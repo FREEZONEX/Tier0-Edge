@@ -15,6 +15,7 @@ import {
   QualityTag,
   sampleSchemaForRecord,
 } from './data-values';
+import useSampleTimeSort from './use-sample-time-sort';
 import styles from './index.module.scss';
 
 type Query = { pageNo: number; pageSize: number; startTime?: number; endTime?: number };
@@ -50,10 +51,14 @@ export default function SampleHistory({
       });
     return () => controller.abort();
   }, [collectionId, recordId, identity, readSamples]);
-  const { data, loading, pagination, setSearchParams, refreshRequest } = usePagination<UnsSample>({
+  const { data, loading, pagination, setSearchParams, refreshRequest, reload } = usePagination<UnsSample>({
     fetchApi: async ({ pageNo, pageSize, ...params }: Query, { signal }: { signal: AbortSignal }) => {
       try {
-        const result = await readSamples(collectionId, { ...params, recordId, page: pageNo, size: pageSize }, signal);
+        const result = await readSamples(
+          collectionId,
+          { ...params, recordId, page: pageNo, size: pageSize, timeOrder },
+          signal
+        );
         if (!signal.aborted) setFailed(false);
         return { data: result.list, total: result.total, pageNo: result.page };
       } catch (error) {
@@ -62,6 +67,7 @@ export default function SampleHistory({
       }
     },
   });
+  const { timeOrder, timeSorter, onTimeSort } = useSampleTimeSort(reload);
   const schema = sampleSchemaForRecord(collection?.data, record);
   const properties = schema?.properties || {};
   const fields = [...new Set([...Object.keys(properties), ...data.flatMap((sample) => Object.keys(sample.data))])];
@@ -210,6 +216,7 @@ export default function SampleHistory({
           columnFit={false}
           dataSource={failed ? [] : data}
           loading={loading}
+          onChange={onTimeSort}
           pagination={{
             current: pagination.page,
             pageSize: pagination.pageSize,
@@ -219,7 +226,14 @@ export default function SampleHistory({
           }}
           scroll={{ x: 500 + fields.length * 160, ...(compact ? { y: 280 } : {}) }}
           columns={[
-            { title: t('UnsMeta.eventTime'), dataIndex: 'time', width: 220, render: displayTime },
+            {
+              ...timeSorter,
+              key: 'sample.time',
+              title: t('UnsMeta.eventTime'),
+              dataIndex: 'time',
+              width: 220,
+              render: displayTime,
+            },
             ...fields.map((name) => ({
               title: properties[name]?.title || name,
               key: name,
