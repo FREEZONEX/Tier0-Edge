@@ -111,11 +111,10 @@ function ConsentForm({ requestId }: { requestId: string }) {
         throw new Error('callback mismatch');
       // A loopback callback on a different port still shares the host's cookies.
       // Deliver only the OAuth result, including when access is denied.
-      if (redirect.hostname === window.location.hostname && redirect.protocol === 'http:') {
+      if (redirect.protocol === 'http:' && (localDesktop || redirect.hostname === window.location.hostname)) {
         await fetch(redirect.href, {
           mode: 'no-cors',
           credentials: 'omit',
-          redirect: 'manual',
           referrerPolicy: 'no-referrer',
           cache: 'no-store',
         });
@@ -124,6 +123,8 @@ function ConsentForm({ requestId }: { requestId: string }) {
       }
       window.location.assign(redirect.href);
     } catch {
+      // A completed decision consumes the request, even if the client has already closed.
+      setRequest(undefined);
       setError(t('decisionFailed'));
       setSubmitting(false);
     }
