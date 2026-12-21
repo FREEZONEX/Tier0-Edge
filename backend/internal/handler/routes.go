@@ -4692,7 +4692,7 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: coreconnectors.ConnectorSendHandler(serverCtx),
 				},
 				{
-					// 发送连接器测试消息
+					// 测试已保存的连接器或试发机器人及 Webhook 草稿
 					Method:  http.MethodPost,
 					Path:    "/test",
 					Handler: coreconnectors.ConnectorTestHandler(serverCtx),

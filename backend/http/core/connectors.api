@@ -1,6 +1,23 @@
 syntax = "v1"
 
+type ConnectorHeader {
+    Name string `json:"name"`
+    Value string `json:"value,optional"`
+}
+
 type ConnectorConfig {
+    Method string `json:"method,optional"`
+    AuthType string `json:"authType,optional"`
+    Token string `json:"token,optional"`
+    Headers []ConnectorHeader `json:"headers,optional"`
+    BodyTemplate string `json:"bodyTemplate,optional"`
+    TitleTemplate string `json:"titleTemplate,optional"`
+    MessageTemplate string `json:"messageTemplate,optional"`
+    MessageFormat string `json:"messageFormat,optional"`
+    DetailUrl string `json:"detailUrl,optional"`
+    MentionUsers []string `json:"mentionUsers,optional"`
+    MentionMobiles []string `json:"mentionMobiles,optional"`
+    SenderName string `json:"senderName,optional"`
     Url string `json:"url,optional"`
     SigningSecret string `json:"signingSecret,optional"`
     Host string `json:"host,optional"`
@@ -25,6 +42,12 @@ type ConnectorSaveReq {
 type ConnectorRef {
     Id string `json:"id"`
     Revision int64 `json:"revision"`
+}
+
+type ConnectorTestReq {
+    Id string `json:"id,optional"`
+    Revision int64 `json:"revision,optional"`
+    Draft *ConnectorSaveReq `json:"draft,optional"`
 }
 
 type ConnectorSendReq {
@@ -54,9 +77,9 @@ service backend {
     @handler ConnectorDelete
     post /delete (ConnectorRef) returns (Envelope)
 
-    @doc(summary: "发送连接器测试消息")
+    @doc(summary: "测试已保存的连接器或试发机器人及 Webhook 草稿")
     @handler ConnectorTest
-    post /test (ConnectorRef) returns (Envelope)
+    post /test (ConnectorTestReq) returns (Envelope)
 
     @doc(summary: "最近的连接器投递记录")
     @handler ConnectorHistory

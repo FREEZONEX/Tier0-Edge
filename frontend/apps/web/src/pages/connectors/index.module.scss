@@ -5,11 +5,19 @@
   color: var(--ui-text-color);
 }
 
+.channels {
+  container-type: inline-size;
+}
+
 .catalog {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  grid-template-columns: repeat(7, minmax(max-content, 1fr));
   gap: 12px;
   margin-bottom: 32px;
+
+  @container (width < 1080px) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 
   button {
     display: flex;
@@ -39,6 +47,21 @@
       }
     }
   }
+
+  @container (width < 704px) {
+    grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+    gap: 8px;
+
+    button {
+      padding: 12px 8px;
+      gap: 4px;
+    }
+  }
+}
+
+.configured :global(.ant-table-container .ant-table-content) {
+  // 窄屏小于列最小宽度总和时，仅让表格内部横向滚动。
+  overflow-x: auto !important;
 }
 
 .fields {

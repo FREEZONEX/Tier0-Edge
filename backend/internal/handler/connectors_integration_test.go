@@ -81,6 +81,39 @@ func TestConnectorHTTPPermissionsAndDelivery(t *testing.T) {
 	settings := string(call("GET", core+"/list", admin.Token, "", 200))
 	require.Contains(t, settings, target.ID)
 	require.NotContains(t, settings, "alarmEnabled")
+	// Only managers can submit a draft. A disabled draft may be inspected
+	// without saving. Invalid drafts must never make a network request.
+	const webhook = `{"name":"MES","kind":"webhook","enabled":false,"config":{"method":"PUT","url":"https://example.invalid/notify?sig=fixture-signature","authType":"bearer","token":"draft-token","headers":[{"name":"X-API-Key","value":"draft-key"}],"bodyTemplate":"{\"message\":\"{{content}}\"}"}}`
+	invalidDraft := `{"draft":` + strings.Replace(webhook, "PUT", "DELETE", 1) + `}`
+	call("POST", core+"/test", operator.Token, invalidDraft, 403)
+	call("POST", core+"/test", admin.Token, invalidDraft, 400)
+	call("POST", core+"/test", admin.Token, `{"draft":`+strings.Replace(save, "https://", "http://", 1)+`}`, 400)
+	call("POST", core+"/test", admin.Token, `{"draft":{"name":"SMTP","kind":"smtp","enabled":false,"config":{}}}`, 400)
+	call("POST", core+"/test", admin.Token, `{"id":"unexpected","draft":`+webhook+`}`, 400)
+	require.NotContains(t, string(call("GET", core+"/list", admin.Token, "", 200)), "MES")
+	var webTarget connector.Option
+	require.NoError(t, json.Unmarshal(call("POST", core+"/save", admin.Token, webhook, 200), &webTarget))
+	settings = string(call("GET", core+"/list", admin.Token, "", 200))
+	staleDraft := fmt.Sprintf(`{"draft":{"id":%q,"revision":%d,%s}`, webTarget.ID, webTarget.Revision+1, webhook[1:])
+	call("POST", core+"/test", admin.Token, staleDraft, 409)
+	require.Contains(t, settings, webTarget.ID)
+	require.Contains(t, settings, "X-API-Key")
+	require.Contains(t, settings, "{{content}}")
+	require.NotContains(t, settings, "draft-key")
+	require.NotContains(t, settings, "draft-token")
+	// Manager-only fields must round-trip without entering either destination picker.
+	const group = `{"name":"Duty","kind":"wecom","enabled":true,"config":{"url":"https://example.invalid/notify?key=fixture-signature","messageFormat":"text","titleTemplate":"[Fleet] {{title}}","messageTemplate":"{{severity}} | {{content}}","mentionUsers":["on-call-1"],"mentionMobiles":["13500000000"]}}`
+	call("POST", core+"/save", admin.Token, group, 200)
+	const discord = `{"name":"Plant","kind":"discord","enabled":true,"config":{"url":"https://example.invalid/messages/fixture-signature","senderName":"OpsBot"}}`
+	call("POST", core+"/save", admin.Token, discord, 200)
+	call("POST", core+"/save", admin.Token, strings.Replace(discord, "discord", "slack", 1), 400)
+	call("POST", core+"/test", admin.Token, `{"draft":`+strings.Replace(group, "on-call-1", "@all", 1)+`}`, 400)
+	call("POST", core+"/test", operator.Token, `{"draft":`+discord+`}`, 403)
+	privateFields := []string{"on-call-1", "13500000000", "[Fleet] {{title}}", "{{severity}} | {{content}}", "OpsBot"}
+	managed := string(call("GET", core+"/list", admin.Token, "", 200))
+	for _, field := range privateFields {
+		require.Contains(t, managed, field)
+	}
 	ref := fmt.Sprintf(`{"id":%q,"revision":%d}`, target.ID, target.Revision)
 	send := fmt.Sprintf(`{"id":%q,"revision":%d,"title":"Test","content":"fixture-body","idempotencyKey":"send-1"}`, target.ID, target.Revision)
 	require.Contains(t, string(call("POST", core+"/test", admin.Token, ref, 200)), "deliveryId")
@@ -110,8 +143,18 @@ func TestConnectorHTTPPermissionsAndDelivery(t *testing.T) {
 		SELECT ?,id FROM sys_resource_info WHERE resource_key=? AND enabled=1`, repo.SystemRoleOperatorID, scope).Error)
 	call("GET", core+"/list", operator.Token, "", 403)
 	call("POST", core+"/test", operator.Token, ref, 403)
-	require.Contains(t, string(call("GET", core+"/options", operator.Token, "", 200)), target.ID)
-	require.Contains(t, string(call("POST", open+"/options", key, "{}", 200)), target.ID)
+	call("POST", core+"/test", operator.Token, invalidDraft, 403)
+	for _, options := range []string{
+		string(call("GET", core+"/options", operator.Token, "", 200)),
+		string(call("POST", open+"/options", key, "{}", 200)),
+	} {
+		require.Contains(t, options, target.ID)
+		require.Contains(t, options, "discord")
+		require.Contains(t, options, "wecom")
+		for _, field := range privateFields {
+			require.NotContains(t, options, field)
+		}
+	}
 
 	delivery := func(path, credential string) string {
 		t.Helper()

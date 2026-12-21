@@ -48,7 +48,10 @@ func (s *Service) queueAlarm(ctx context.Context, tx *gorm.DB, node string, even
 			}
 			msg.Content += " · " + time.UnixMilli(event.OccurredAt).UTC().Format(time.RFC3339)
 		}
-		return connector.Message{Title: msg.Title + " · " + event.Rule.Severity, Content: msg.Content}, nil
+		return connector.Message{
+			Title: msg.Title + " · " + event.Rule.Severity, Content: msg.Content,
+			Severity: event.Rule.Severity, Timestamp: event.OccurredAt,
+		}, nil
 	})
 }
 

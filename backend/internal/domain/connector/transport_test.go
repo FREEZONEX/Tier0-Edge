@@ -39,7 +39,7 @@ func TestTransportConfig(t *testing.T) {
 	} {
 		require.Error(t, validateConfig("webhook", Config{URL: target}), target)
 	}
-	for _, kind := range []string{"teams", "wecom", "feishu", "unknown"} {
+	for _, kind := range []string{"teams", "wecom", "feishu", "slack", "discord", "unknown"} {
 		require.Error(t, validateConfig(kind, Config{URL: "http://example.com"}))
 	}
 	conn, err := dialConnector(t.Context(), "tcp", "127.0.0.1:80")
@@ -47,7 +47,7 @@ func TestTransportConfig(t *testing.T) {
 	require.ErrorContains(t, err, "restricted connector address")
 	cfg := Config{Host: "mail.example.com", Port: 587, From: "a@example.com", To: "b@example.com, c@example.com"}
 	require.NoError(t, validateConfig("smtp", cfg))
-	require.Error(t, deliver(t.Context(), "smtp", cfg, "subject\r\nBcc: injected@example.com", "body"))
+	require.Error(t, deliver(t.Context(), "smtp", cfg, Message{Title: "subject\r\nBcc: injected@example.com", Content: "body"}))
 	cfg.Username = "u"
 	require.Error(t, validateConfig("smtp", cfg))
 	cfg.Password = "p"
@@ -60,8 +60,11 @@ func TestTransportConfig(t *testing.T) {
 
 func TestWebhookPayloads(t *testing.T) {
 	title, body := "设备 1", "超温"
-	require.Equal(t, map[string]any{"title": title, "content": body}, webhookPayload("webhook", Config{}, title, body))
-	teams := webhookPayload("teams", Config{}, title, body)
+	msg := Message{Title: title, Content: body}
+	defaultBody, err := webhookBody("webhook", Config{}, msg)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"title":"设备 1","content":"超温"}`, string(defaultBody))
+	teams := teamsPayload(Config{}, msg)
 	require.Equal(t, "message", teams["type"])
 	attachment := teams["attachments"].([]map[string]any)[0]
 	require.Equal(t, "application/vnd.microsoft.card.adaptive", attachment["contentType"])
@@ -72,11 +75,12 @@ func TestWebhookPayloads(t *testing.T) {
 	blocks := card["body"].([]map[string]any)
 	require.Equal(t, title, blocks[0]["text"])
 	require.Equal(t, body, blocks[1]["text"])
-	wecom := webhookPayload("wecom", Config{}, title, body)
-	require.Equal(t, "设备 1\n超温", wecom["text"].(map[string]string)["content"])
-	unsigned := webhookPayload("feishu", Config{}, title, body)
+	wecom, err := webhookBody("wecom", Config{}, msg)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"msgtype":"text","text":{"content":"设备 1\n超温"}}`, string(wecom))
+	unsigned := feishuPayload(Config{}, msg)
 	require.NotContains(t, unsigned, "sign")
-	signed := webhookPayload("feishu", Config{SigningSecret: "test-signing-key"}, title, body)
+	signed := feishuPayload(Config{SigningSecret: "test-signing-key"}, msg)
 	require.Equal(t, "设备 1\n超温", signed["content"].(map[string]string)["text"])
 	mac := hmac.New(sha256.New, []byte(signed["timestamp"].(string)+"\ntest-signing-key"))
 	require.Equal(t, base64.StdEncoding.EncodeToString(mac.Sum(nil)), signed["sign"])
@@ -100,6 +104,13 @@ func TestWebhookSubmission(t *testing.T) {
 			_, _ = io.WriteString(w, `{"code":123,"errcode":99,"msg":"sensitive"}`)
 		case "/ok":
 			_, _ = io.WriteString(w, `{"code":0,"errcode":0}`)
+		case "/slack":
+			_, _ = io.WriteString(w, "ok\n")
+		case "/discord":
+			if r.URL.Query().Get("thread_id") != "123" || r.URL.Query().Get("wait") != "true" {
+				t.Error("Discord must preserve thread and request delivery confirmation")
+			}
+			_, _ = io.WriteString(w, `{"id":"42"}`)
 		default:
 			w.WriteHeader(http.StatusAccepted)
 		}
@@ -110,10 +121,12 @@ func TestWebhookSubmission(t *testing.T) {
 	for _, tc := range []struct{ kind, path, want string }{
 		{"teams", "/accepted", ""}, {"webhook", "/accepted", ""},
 		{"wecom", "/ok", ""}, {"feishu", "/ok", ""},
+		{"slack", "/slack", ""}, {"slack", "/error", "Slack rejected message"},
+		{"discord", "/rejected", "401"},
 		{"feishu", "/error", "123"}, {"wecom", "/error", "99"}, {"wecom", "/empty", "invalid robot response"},
 		{"teams", "/redirect", "307"}, {"webhook", "/rejected", "401"},
 	} {
-		err := postWebhook(t.Context(), client, tc.kind, Config{URL: server.URL + tc.path + "?sig=sensitive"}, "test", "body")
+		err := postWebhook(t.Context(), client, tc.kind, Config{URL: server.URL + tc.path + "?sig=sensitive"}, Message{Title: "test", Content: "body"})
 		if tc.want == "" {
 			require.NoError(t, err)
 		} else {
@@ -121,9 +134,11 @@ func TestWebhookSubmission(t *testing.T) {
 			require.NotContains(t, err.Error(), "sensitive")
 		}
 	}
+	cfg := Config{URL: server.URL + "/discord?wait=false&thread_id=123"}
+	require.NoError(t, postWebhook(t.Context(), client, "discord", cfg, TestMessage()))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := postWebhook(ctx, client, "webhook", Config{URL: server.URL + "?sig=sensitive"}, "test", "body")
+	err := postWebhook(ctx, client, "webhook", Config{URL: server.URL + "?sig=sensitive"}, Message{Title: "test", Content: "body"})
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "sensitive")
 }

@@ -1,5 +1,17 @@
 import { type FC, useState } from 'react';
-import { Add, Chat, Edit, Email, Group, RecentlyViewed, Send, TrashCan, Webhook } from '@carbon/icons-react';
+import {
+  Add,
+  Chat,
+  Edit,
+  Email,
+  Group,
+  LogoDiscord,
+  LogoSlack,
+  RecentlyViewed,
+  Send,
+  TrashCan,
+  Webhook,
+} from '@carbon/icons-react';
 import { useRequest } from 'ahooks';
 import { Alert, App, Empty, Space } from 'antd';
 import {
@@ -22,8 +34,10 @@ import styles from './index.module.scss';
 
 const catalog = [
   { kind: 'teams', Icon: Group },
+  { kind: 'slack', Icon: LogoSlack },
   { kind: 'feishu', Icon: Send },
   { kind: 'wecom', Icon: Chat },
+  { kind: 'discord', Icon: LogoDiscord },
   { kind: 'webhook', Icon: Webhook },
   { kind: 'smtp', Icon: Email },
 ] as const;
@@ -71,16 +85,18 @@ const Connectors: FC = () => {
         }
       >
         <AuthWrapper auth={manage}>
-          <h3 className={styles.heading}>{t('connector.add')}</h3>
-          <div className={styles.catalog}>
-            {catalog.map(({ kind, Icon }) => (
-              <button type="button" key={kind} onClick={() => setEditor({ kind })}>
-                <Icon size={20} />
-                <span>{t(`connector.${kind}`)}</span>
-                <Add size={16} />
-              </button>
-            ))}
-          </div>
+          <section className={styles.channels}>
+            <h3 className={styles.heading}>{t('connector.add')}</h3>
+            <div className={styles.catalog}>
+              {catalog.map(({ kind, Icon }) => (
+                <button type="button" key={kind} onClick={() => setEditor({ kind })}>
+                  <Icon size={20} />
+                  <span>{t(`connector.${kind}`)}</span>
+                  <Add size={16} />
+                </button>
+              ))}
+            </div>
+          </section>
         </AuthWrapper>
         <h3 className={styles.heading}>{t('connector.configured')}</h3>
         {error ? (
@@ -92,6 +108,7 @@ const Connectors: FC = () => {
           />
         ) : (
           <ProTable
+            className={styles.configured}
             loading={loading}
             dataSource={data ?? []}
             rowKey="id"

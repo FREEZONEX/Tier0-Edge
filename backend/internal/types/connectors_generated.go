@@ -2,14 +2,31 @@
 package types
 
 type ConnectorConfig struct {
-	Url           string `json:"url,optional"`
-	SigningSecret string `json:"signingSecret,optional"`
-	Host          string `json:"host,optional"`
-	Port          int    `json:"port,optional"`
-	Username      string `json:"username,optional"`
-	Password      string `json:"password,optional"`
-	From          string `json:"from,optional"`
-	To            string `json:"to,optional"`
+	Method          string            `json:"method,optional"`
+	AuthType        string            `json:"authType,optional"`
+	Token           string            `json:"token,optional"`
+	Headers         []ConnectorHeader `json:"headers,optional"`
+	BodyTemplate    string            `json:"bodyTemplate,optional"`
+	TitleTemplate   string            `json:"titleTemplate,optional"`
+	MessageTemplate string            `json:"messageTemplate,optional"`
+	MessageFormat   string            `json:"messageFormat,optional"`
+	DetailUrl       string            `json:"detailUrl,optional"`
+	MentionUsers    []string          `json:"mentionUsers,optional"`
+	MentionMobiles  []string          `json:"mentionMobiles,optional"`
+	SenderName      string            `json:"senderName,optional"`
+	Url             string            `json:"url,optional"`
+	SigningSecret   string            `json:"signingSecret,optional"`
+	Host            string            `json:"host,optional"`
+	Port            int               `json:"port,optional"`
+	Username        string            `json:"username,optional"`
+	Password        string            `json:"password,optional"`
+	From            string            `json:"from,optional"`
+	To              string            `json:"to,optional"`
+}
+
+type ConnectorHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value,optional"`
 }
 
 type ConnectorRef struct {
@@ -34,4 +51,10 @@ type ConnectorSendReq struct {
 	Title          string `json:"title"`
 	Content        string `json:"content"`
 	IdempotencyKey string `json:"idempotencyKey"`
+}
+
+type ConnectorTestReq struct {
+	Id       string            `json:"id,optional"`
+	Revision int64             `json:"revision,optional"`
+	Draft    *ConnectorSaveReq `json:"draft,optional"`
 }

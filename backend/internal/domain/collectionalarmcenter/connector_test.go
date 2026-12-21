@@ -12,10 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func alarmConnector(t *testing.T, service *connector.Service, name string) connector.Option {
+func alarmConnector(t *testing.T, service *connector.Service, name, kind string) connector.Option {
 	t.Helper()
 	dest, err := service.Save(t.Context(), connector.SaveInput{
-		Option: connector.Option{Name: name, Kind: "teams"}, Enabled: true,
+		Option: connector.Option{Name: name, Kind: kind}, Enabled: true,
 		Config: connector.Config{URL: "https://example.invalid/"},
 	})
 	require.NoError(t, err)
@@ -49,9 +49,9 @@ func TestConnectorAlarmReceipt(t *testing.T) {
 	center := New(store, nil)
 	svc := connector.New(store, strings.Repeat("ab", 32))
 	center.SetConnectors(svc, true)
-	dest := alarmConnector(t, svc, "selected")
-	other := alarmConnector(t, svc, "other")
-	removed := alarmConnector(t, svc, "removed")
+	dest := alarmConnector(t, svc, "selected", "slack")
+	other := alarmConnector(t, svc, "other", "teams")
+	removed := alarmConnector(t, svc, "removed", "discord")
 	open, _ := alarmEvents()
 	_, err := center.Ingest(ctx, "edge", []collectionalarm.Event{open})
 	require.NoError(t, err)
@@ -103,9 +103,9 @@ func TestPointConnectorAudience(t *testing.T) {
 	center := New(store, nil)
 	svc := connector.New(store, strings.Repeat("ab", 32))
 	center.SetConnectors(svc, true)
-	inherited := alarmConnector(t, svc, "platform")
-	local := alarmConnector(t, svc, "local")
-	remote := alarmConnector(t, svc, "remote")
+	inherited := alarmConnector(t, svc, "platform", "teams")
+	local := alarmConnector(t, svc, "local", "discord")
+	remote := alarmConnector(t, svc, "remote", "slack")
 	_, err := center.PutNotification(ctx, Notification{OnOpen: true, OnResolved: true, ConnectorIDs: []string{inherited.ID}})
 	require.NoError(t, err)
 	open, resolved := alarmPointEvents()

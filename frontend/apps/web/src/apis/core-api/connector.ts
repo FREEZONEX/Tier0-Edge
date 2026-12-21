@@ -4,7 +4,8 @@ import type { TBaseStore } from '@/stores/base/type';
 export const canSendToConnector = ({ currentUserInfo }: TBaseStore) =>
   currentUserInfo?.resourceKeys?.includes('system.connector.send') === true;
 
-export type ConnectorKind = 'teams' | 'feishu' | 'wecom' | 'webhook' | 'smtp';
+export type ChatKind = 'teams' | 'feishu' | 'wecom' | 'slack' | 'discord';
+export type ConnectorKind = ChatKind | 'webhook' | 'smtp';
 export type ConnectorOption = { id: string; revision: number; name: string; kind: ConnectorKind };
 
 type SMTPSettings = {
@@ -15,9 +16,28 @@ type SMTPSettings = {
   to?: string;
 };
 
+export type WebhookHeader = { name: string; value?: string };
+type WebhookSettings = {
+  method?: 'POST' | 'PUT';
+  authType?: 'none' | 'bearer' | 'basic';
+  headers?: WebhookHeader[];
+  bodyTemplate?: string;
+};
+
+export type ChatSettings = {
+  titleTemplate?: string;
+  messageTemplate?: string;
+  messageFormat?: 'text' | 'card' | 'markdown';
+  detailUrl?: string;
+  senderName?: string;
+  mentionUsers?: string[];
+  mentionMobiles?: string[];
+};
+
 export type Connector = ConnectorOption & {
   enabled: boolean;
-  config: SMTPSettings;
+  config: SMTPSettings & WebhookSettings & ChatSettings;
+  insecureHttp?: boolean;
   hasSigningSecret: boolean;
   hasPassword: boolean;
 };
@@ -25,7 +45,7 @@ export type Connector = ConnectorOption & {
 type Target = Pick<ConnectorOption, 'id' | 'revision'>;
 export type ConnectorInput = Partial<Target> &
   Pick<Connector, 'kind' | 'name' | 'enabled'> & {
-    config: SMTPSettings & { url?: string; signingSecret?: string; password?: string };
+    config: Connector['config'] & { url?: string; signingSecret?: string; password?: string; token?: string };
     clearSigningSecret?: boolean;
     clearPassword?: boolean;
   };
@@ -53,4 +73,6 @@ export const saveConnectorApi = (data: ConnectorInput) => coreApi.post('/connect
 export const deleteConnectorApi = ({ id, revision }: Target) => coreApi.post('/connectors/delete', { id, revision });
 export const testConnectorApi = ({ id, revision }: Target): Promise<Queued> =>
   coreApi.post('/connectors/test', { id, revision });
+export const testConnectorDraftApi = (draft: ConnectorInput): Promise<{ success: boolean }> =>
+  coreApi.post('/connectors/test', { draft }, { _noMessage: true });
 export const sendConnectorApi = (data: SendRequest): Promise<Queued> => coreApi.post('/connectors/send', data);

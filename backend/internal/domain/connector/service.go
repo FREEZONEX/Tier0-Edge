@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"backend/internal/domain/common"
@@ -21,7 +22,7 @@ type Service struct {
 	store     *repo.ConnectorRepo
 	cipher    *sourcestream.CredentialCipher
 	limiter   notify.RateLimiter
-	transport func(context.Context, string, Config, string, string) error
+	transport func(context.Context, string, Config, Message) error
 }
 
 func New(in any, key string) *Service {
@@ -44,6 +45,7 @@ type Settings struct {
 	Config           Config `json:"config"`
 	HasSigningSecret bool   `json:"hasSigningSecret"`
 	HasPassword      bool   `json:"hasPassword"`
+	InsecureHTTP     bool   `json:"insecureHttp,omitempty"`
 }
 
 func option(row repo.Connector) Option {
@@ -76,6 +78,19 @@ func (s *Service) List(ctx context.Context) ([]Settings, error) {
 		view := Settings{Option: option(row), Enabled: row.Enabled, HasPassword: cfg.Password != "", HasSigningSecret: cfg.SigningSecret != ""}
 		if row.Kind == "smtp" {
 			view.Config = Config{Host: cfg.Host, Port: cfg.Port, Username: cfg.Username, From: cfg.From, To: cfg.To}
+		}
+		if isRobot(row.Kind) {
+			view.Config = Config{
+				TitleTemplate: cfg.TitleTemplate, MessageTemplate: cfg.MessageTemplate, MessageFormat: cfg.MessageFormat,
+				DetailURL: cfg.DetailURL, MentionUsers: cfg.MentionUsers, MentionMobiles: cfg.MentionMobiles, SenderName: cfg.SenderName,
+			}
+		}
+		if row.Kind == "webhook" {
+			view.InsecureHTTP = strings.HasPrefix(strings.ToLower(cfg.URL), "http://")
+			view.Config = Config{Method: cfg.Method, AuthType: cfg.AuthType, Username: cfg.Username, BodyTemplate: cfg.BodyTemplate}
+			for _, h := range cfg.Headers {
+				view.Config.Headers = append(view.Config.Headers, Header{Name: h.Name})
+			}
 		}
 		result = append(result, view)
 	}
@@ -112,9 +127,48 @@ type SaveInput struct {
 
 func (s *Service) Save(ctx context.Context, in SaveInput) (Option, error) {
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || common.ExceedNameLimit(in.Name) || strings.ContainsAny(in.Name, "\x00\r\n") ||
-		(in.ID == "" && in.Revision != 0) || (in.ID != "" && in.Revision < 1) {
+	if in.Name == "" || common.ExceedNameLimit(in.Name) || strings.ContainsAny(in.Name, "\x00\r\n") {
 		return Option{}, repo.ErrInvalidArgument
+	}
+	cfg, err := s.resolveConfig(ctx, in)
+	if err != nil {
+		return Option{}, err
+	}
+	if in.ID == "" {
+		in.ID = uuid.NewString()
+	}
+	sealed, err := s.seal("config", in.ID, cfg)
+	if err != nil {
+		return Option{}, err
+	}
+	row := repo.Connector{ID: in.ID, Revision: in.Revision + 1, Name: in.Name, Kind: in.Kind, Enabled: in.Enabled, SealedConfig: sealed}
+	return option(row), s.store.Save(ctx, row)
+}
+
+// TestWebhook sends the unsaved settings once. No draft credentials enter the
+// delivery queue or history. Transport errors must never echo the endpoint.
+func (s *Service) TestWebhook(ctx context.Context, in SaveInput, actor string) error {
+	if actor == "" || (in.Kind != "webhook" && !isRobot(in.Kind)) {
+		return repo.ErrInvalidArgument
+	}
+	if limited, err := s.limiter.Hit(ctx, "test:"+actor); err != nil {
+		return err
+	} else if limited {
+		return ErrRateLimit
+	}
+	cfg, err := s.resolveConfig(ctx, in)
+	if err != nil {
+		return err
+	}
+	if err = s.transport(ctx, in.Kind, cfg, TestMessage()); err != nil {
+		return fmt.Errorf("%w: %s", ErrTestFailed, err)
+	}
+	return nil
+}
+
+func (s *Service) resolveConfig(ctx context.Context, in SaveInput) (Config, error) {
+	if (in.ID == "" && in.Revision != 0) || (in.ID != "" && in.Revision < 1) {
+		return Config{}, repo.ErrInvalidArgument
 	}
 	cfg := in.Config
 	cfg.URL = strings.TrimSpace(cfg.URL)
@@ -124,49 +178,75 @@ func (s *Service) Save(ctx context.Context, in SaveInput) (Option, error) {
 	if in.ClearSigningSecret {
 		cfg.SigningSecret = ""
 	}
-	if in.ID == "" {
-		in.ID = uuid.NewString()
-	} else {
+	if in.ID != "" {
 		old, err := s.store.Get(ctx, in.ID)
 		if err != nil {
-			return Option{}, err
+			return Config{}, err
 		}
 		if old.Revision != in.Revision || old.Kind != in.Kind {
-			return Option{}, repo.ErrConflict
+			return Config{}, repo.ErrConflict
 		}
 		var prior Config
 		if err = s.open("config", old.ID, old.SealedConfig, &prior); err != nil {
-			return Option{}, err
+			return Config{}, err
 		}
 		if cfg.URL == "" {
 			cfg.URL = prior.URL
 		}
-		if cfg.SigningSecret == "" && !in.ClearSigningSecret && prior.SigningSecret != "" {
-			if cfg.URL != prior.URL {
-				return Option{}, repo.ErrInvalidArgument
+		switch in.Kind {
+		case "webhook":
+			// Do not write decrypted values back into the caller's draft.
+			cfg.Headers = slices.Clone(cfg.Headers)
+			cfg.restoreWebhookSecrets(prior)
+		case "feishu":
+			if cfg.SigningSecret == "" && !in.ClearSigningSecret && prior.SigningSecret != "" {
+				if cfg.URL != prior.URL {
+					return Config{}, repo.ErrInvalidArgument
+				}
+				cfg.SigningSecret = prior.SigningSecret
 			}
-			cfg.SigningSecret = prior.SigningSecret
-		}
-		if cfg.Password == "" && !in.ClearPassword && prior.Password != "" {
-			if cfg.Host != prior.Host || cfg.Port != prior.Port || cfg.Username != prior.Username {
-				return Option{}, repo.ErrInvalidArgument
+		case "smtp":
+			if cfg.Password == "" && !in.ClearPassword && prior.Password != "" {
+				if cfg.Host != prior.Host || cfg.Port != prior.Port || cfg.Username != prior.Username {
+					return Config{}, repo.ErrInvalidArgument
+				}
+				cfg.Password = prior.Password
 			}
-			cfg.Password = prior.Password
 		}
-	}
-	if in.Kind != "feishu" && cfg.SigningSecret != "" || in.Kind == "smtp" && cfg.URL != "" ||
-		in.Kind != "smtp" && (cfg.Host != "" || cfg.Port != 0 || cfg.Username != "" || cfg.Password != "" || cfg.From != "" || cfg.To != "") {
-		return Option{}, repo.ErrInvalidArgument
 	}
 	if err := validateConfig(in.Kind, cfg); err != nil {
-		return Option{}, fmt.Errorf("%w: %s", repo.ErrInvalidArgument, err)
+		return Config{}, fmt.Errorf("%w: %s", repo.ErrInvalidArgument, err)
 	}
-	sealed, err := s.seal("config", in.ID, cfg)
-	if err != nil {
-		return Option{}, err
+	// The credential cipher stores each value in a single 64 KiB slot.
+	if in.Kind == "webhook" || isRobot(in.Kind) {
+		if encoded, err := json.Marshal(cfg); err != nil || len(encoded) > 64<<10 {
+			return Config{}, fmt.Errorf("%w: webhook settings too large", repo.ErrInvalidArgument)
+		}
 	}
-	row := repo.Connector{ID: in.ID, Revision: in.Revision + 1, Name: in.Name, Kind: in.Kind, Enabled: in.Enabled, SealedConfig: sealed}
-	return option(row), s.store.Save(ctx, row)
+	return cfg, nil
+}
+
+// Only the original endpoint and the same named field may reuse a secret.
+// Missing credentials after a change are rejected by validateConfig.
+func (cfg *Config) restoreWebhookSecrets(prior Config) {
+	if cfg.URL != prior.URL {
+		return
+	}
+	if cfg.AuthType == "basic" && prior.AuthType == "basic" && cfg.Username == prior.Username && cfg.Password == "" {
+		cfg.Password = prior.Password
+	}
+	if cfg.AuthType == "bearer" && prior.AuthType == "bearer" && cfg.Token == "" {
+		cfg.Token = prior.Token
+	}
+	priorValues := make(map[string]string, len(prior.Headers))
+	for _, old := range prior.Headers {
+		priorValues[strings.ToLower(old.Name)] = old.Value
+	}
+	for i, h := range cfg.Headers {
+		if h.Value == "" {
+			cfg.Headers[i].Value = priorValues[strings.ToLower(h.Name)]
+		}
+	}
 }
 
 func (s *Service) Delete(ctx context.Context, id string, revision int64) error {
@@ -180,4 +260,7 @@ func (s *Service) History(ctx context.Context) ([]repo.ConnectorDelivery, error)
 	return s.store.History(ctx)
 }
 
-var ErrRateLimit = errors.New("connector send rate exceeded")
+var (
+	ErrRateLimit  = errors.New("connector send rate exceeded")
+	ErrTestFailed = errors.New("webhook test failed")
+)

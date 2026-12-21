@@ -12,7 +12,7 @@ import (
 
 func ConnectorTestHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req types.ConnectorRef
+		var req types.ConnectorTestReq
 		if err := zero.Parse(r, &req); err != nil {
 			respx.WriteError(w, respx.NewHTTPError(400, "invalid connector request"))
 			return

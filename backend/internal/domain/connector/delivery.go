@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"backend/internal/repo"
@@ -16,7 +17,15 @@ import (
 
 const DeliveryEvent = "connector.deliver"
 
-type Message struct{ Title, Content string }
+type Message struct {
+	Title, Content string
+	Severity       string
+	Timestamp      int64
+}
+
+func TestMessage() Message {
+	return Message{Title: "Tier0", Content: "Connector test", Severity: "warning", Timestamp: time.Now().UnixMilli()}
+}
 
 type SendInput struct {
 	ID       string
@@ -62,6 +71,9 @@ func digest(values ...string) string {
 func (s *Service) enqueue(ctx context.Context, tx *gorm.DB, row repo.Connector, in SendInput) (string, error) {
 	d := repo.ConnectorDelivery{ID: uuid.NewString(), ConnectorID: row.ID, Revision: row.Revision, Name: row.Name, Kind: row.Kind,
 		Source: in.Source, Status: "pending", RequestHash: digest(row.ID, in.Source, in.Actor, in.IdempotencyKey), ContentHash: digest(in.Title, in.Content)}
+	if in.Timestamp == 0 {
+		in.Timestamp = time.Now().UnixMilli()
+	}
 	sealed, err := s.seal("message", d.ID, in.Message)
 	if err != nil {
 		return "", err
@@ -116,7 +128,7 @@ func (s *Service) HandleDelivery(ctx context.Context, event repo.OutboxEvent) er
 		err = s.open("message", d.ID, d.SealedMessage, &msg)
 	}
 	if err == nil {
-		err = s.transport(ctx, row.Kind, cfg, msg.Title, msg.Content)
+		err = s.transport(ctx, row.Kind, cfg, msg)
 	}
 	if ctx.Err() != nil && err != nil {
 		return ctx.Err()

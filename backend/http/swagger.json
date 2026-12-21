@@ -40179,7 +40179,7 @@
     },
     "/api/core/connectors/test": {
       "post": {
-        "summary": "发送连接器测试消息",
+        "summary": "测试已保存的连接器或试发机器人及 Webhook 草稿",
         "operationId": "ConnectorTest",
         "responses": {
           "200": {
@@ -40195,7 +40195,7 @@
             "in": "body",
             "required": true,
             "schema": {
-              "$ref": "#/definitions/ConnectorRef"
+              "$ref": "#/definitions/ConnectorTestReq"
             }
           }
         ],
@@ -71576,6 +71576,51 @@
     "ConnectorConfig": {
       "type": "object",
       "properties": {
+        "method": {
+          "type": "string"
+        },
+        "authType": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ConnectorHeader"
+          }
+        },
+        "bodyTemplate": {
+          "type": "string"
+        },
+        "titleTemplate": {
+          "type": "string"
+        },
+        "messageTemplate": {
+          "type": "string"
+        },
+        "messageFormat": {
+          "type": "string"
+        },
+        "detailUrl": {
+          "type": "string"
+        },
+        "mentionUsers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mentionMobiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "senderName": {
+          "type": "string"
+        },
         "url": {
           "type": "string"
         },
@@ -71693,6 +71738,37 @@
     "mapstringinterface": {
       "type": "object",
       "additionalProperties": true
+    },
+    "ConnectorHeader": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "title": "ConnectorHeader",
+      "required": [
+        "name"
+      ]
+    },
+    "ConnectorTestReq": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "draft": {
+          "$ref": "#/definitions/ConnectorSaveReq"
+        }
+      },
+      "title": "ConnectorTestReq"
     }
   },
   "securityDefinitions": {

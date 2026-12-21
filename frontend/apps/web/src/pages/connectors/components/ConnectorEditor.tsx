@@ -1,23 +1,40 @@
-import { type FC } from 'react';
+import { type FC, useRef } from 'react';
 import { useRequest } from 'ahooks';
-import { App, Checkbox, Form, Input, Space, Switch } from 'antd';
-import { saveConnectorApi, type Connector, type ConnectorInput, type ConnectorKind } from '@/apis/core-api/connector';
+import { App, Form, Input, Space, Switch, Tooltip, type FormProps } from 'antd';
+import {
+  saveConnectorApi,
+  testConnectorDraftApi,
+  type Connector,
+  type ConnectorInput,
+  type ConnectorKind,
+} from '@/apis/core-api/connector';
 import { ButtonPermission } from '@/common-types/button-permission';
 import ComButton from '@/components/com-button';
 import ProModal from '@/components/pro-modal';
 import { useTranslate } from '@/hooks';
 import { MAX_LENGTHS } from '@/utils/limits';
+import ChatFields from './ChatFields';
+import ChatPreview from './ChatPreview';
+import { chatInput, chatDefaults, mentionedUsers } from './chat';
 import SMTPFields from './SMTPFields';
+import WebhookFields from './WebhookFields';
+import WebhookPreview from './WebhookPreview';
+import { DEFAULT_TEMPLATE, webhookInput, type EditorValues } from './webhook';
 import styles from '../index.module.scss';
+import webhookStyles from './Webhook.module.scss';
 
 type Props = { kind: ConnectorKind; initial?: Connector; onClose: () => void; onSaved: () => void };
 
 const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
   const t = useTranslate();
   const { message } = App.useApp();
-  const [form] = Form.useForm<ConnectorInput>();
-  const clearSecret = Form.useWatch('clearSigningSecret', form);
-  const { run, loading } = useRequest(saveConnectorApi, {
+  const [form] = Form.useForm<EditorValues>();
+  const webhook = kind === 'webhook';
+  const chat = !webhook && kind !== 'smtp';
+  const preview = kind !== 'smtp';
+  const optionsSection = useRef<HTMLDetailsElement>(null);
+  const notifyMembers = Form.useWatch((values) => kind === 'wecom' && mentionedUsers(values.config).length > 0, form);
+  const { run: save, loading: saving } = useRequest(saveConnectorApi, {
     manual: true,
     // ApiWrapper 已提示失败，避免 ahooks 将含凭据的请求配置写入控制台。
     onError: () => undefined,
@@ -27,39 +44,83 @@ const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
       onClose();
     },
   });
-  const initialValues = initial || { enabled: true, config: kind === 'smtp' ? { port: 587 } : {} };
+  const { run: test, loading: testing } = useRequest(testConnectorDraftApi, {
+    manual: true,
+    onError: (error) => {
+      const { msg, code } = error as { msg?: string; code?: number };
+      const status = msg?.match(/webhook returned HTTP (\d{3})/i)?.[1];
+      if (status) message.error(t('connector.testHttpStatus', { status }));
+      else if (code === 403) message.error(t('common.noPermission'));
+      else if (msg?.includes('webhook connection failed')) message.error(t('connector.testFailed'));
+      else if (code === 502) message.error(t('connector.robotFailed'));
+      else message.error(msg || t('common.serverBusy'));
+    },
+    onSuccess: () => message.success(t('connector.testSuccess')),
+  });
+  const loading = saving || testing;
+  const config = initial?.config;
+  const initialValues = webhook
+    ? {
+        name: initial?.name,
+        enabled: initial?.enabled ?? true,
+        bodyMode: config?.bodyTemplate ? 'custom' : 'default',
+        config: {
+          method: config?.method || 'POST',
+          authType: config?.authType || 'none',
+          username: config?.username,
+          headers: config?.headers || [],
+          bodyTemplate: config?.bodyTemplate || DEFAULT_TEMPLATE,
+        },
+      }
+    : chat
+      ? chatDefaults(initial)
+      : initial || { enabled: true, config: { port: 587 } };
   const nameRules = [
     { required: true, whitespace: true, message: t('rule.required') },
     { max: MAX_LENGTHS.name, message: t('rule.customCharacterLimit', { length: MAX_LENGTHS.name }) },
   ];
-  const urlRules = [
-    { required: !initial, message: t('rule.required') },
-    {
-      pattern: kind === 'webhook' ? /^https?:\/\/[^\s#]+$/i : /^https:\/\/[^\s#]+$/i,
-      message: t('connector.invalidUrl'),
-    },
-  ];
-  const save = (values: ConnectorInput) => {
+  const toInput = (values: EditorValues): ConnectorInput => {
     const { config, clearSigningSecret, clearPassword } = values;
-    run({
+    return {
       id: initial?.id,
       revision: initial?.revision,
-      ...values,
+      enabled: values.enabled,
+      clearSigningSecret,
+      clearPassword,
       kind,
       name: values.name.trim(),
-      config: {
-        ...config,
-        url: config.url?.trim(),
-        signingSecret: clearSigningSecret ? undefined : config.signingSecret?.trim(),
-        username: clearPassword ? undefined : config.username,
-        password: clearPassword ? undefined : config.password,
-      },
-    });
+      config: webhook
+        ? webhookInput(values)
+        : chat
+          ? chatInput(kind, values)
+          : {
+              ...config,
+              username: clearPassword ? undefined : config.username,
+              password: clearPassword ? undefined : config.password,
+            },
+    };
   };
+  const showError: NonNullable<FormProps['onFinishFailed']> = ({ errorFields }) => {
+    const field = errorFields[0]?.name;
+    if (!field) return;
+    if ((field[1] === 'headers' || (chat && field[0] === 'config' && field[1] !== 'url')) && optionsSection.current) {
+      optionsSection.current.open = true;
+    }
+    form.scrollToField(field, { block: 'nearest' });
+  };
+  const testDraft = () => {
+    form.validateFields().then((values) => test(toInput(values)), showError);
+  };
+  const enabled = (
+    <Form.Item name="enabled" valuePropName="checked" label={t('common.enable')}>
+      <Switch />
+    </Form.Item>
+  );
   return (
     <ProModal
       open
-      size="xs"
+      size={webhook ? 'md' : chat ? 'sm' : 'xs'}
+      className={preview ? webhookStyles.modal : undefined}
       fullScreenable={false}
       maskClosable={false}
       closable={!loading}
@@ -68,79 +129,66 @@ const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
         if (!loading) onClose();
       }}
       footer={
-        <Space>
-          <ComButton disabled={loading} onClick={onClose}>
-            {t('common.cancel')}
-          </ComButton>
-          <ComButton
-            auth={ButtonPermission['Connector.manage']}
-            type="primary"
-            loading={loading}
-            onClick={() => form.submit()}
-          >
-            {t('common.save')}
-          </ComButton>
-        </Space>
+        <div className={preview ? webhookStyles.footer : undefined}>
+          {preview && (
+            <Tooltip title={notifyMembers ? t('connector.testMentions') : undefined}>
+              <span>
+                <ComButton
+                  auth={ButtonPermission['Connector.manage']}
+                  loading={testing}
+                  disabled={saving}
+                  onClick={testDraft}
+                >
+                  {t('connector.test')}
+                </ComButton>
+              </span>
+            </Tooltip>
+          )}
+          <Space>
+            <ComButton disabled={loading} onClick={onClose}>
+              {t('common.cancel')}
+            </ComButton>
+            <ComButton
+              auth={ButtonPermission['Connector.manage']}
+              type="primary"
+              loading={saving}
+              disabled={testing}
+              onClick={() => form.submit()}
+            >
+              {t('common.save')}
+            </ComButton>
+          </Space>
+        </div>
       }
     >
       <Form
         form={form}
-        className={styles.form}
+        className={preview ? webhookStyles.form : styles.form}
         initialValues={initialValues}
         autoComplete="off"
         layout="vertical"
-        onFinish={save}
+        onFinish={(values) => save(toInput(values))}
         disabled={loading}
-        scrollToFirstError
+        onFinishFailed={showError}
       >
-        <Form.Item name="name" label={t('common.name')} rules={nameRules}>
-          <Input autoFocus />
-        </Form.Item>
-        {kind === 'smtp' ? (
-          <SMTPFields initial={initial} />
-        ) : (
-          <Form.Item
-            name={['config', 'url']}
-            label={t(kind === 'teams' ? 'connector.workflowUrl' : 'connector.url')}
-            normalize={(value: string) => value.trim()}
-            rules={urlRules}
-          >
-            <Input.Password autoComplete="new-password" placeholder={initial ? t('connector.keepSecret') : undefined} />
-          </Form.Item>
-        )}
-        {kind === 'feishu' && (
-          <>
-            <Form.Item
-              name={['config', 'signingSecret']}
-              label={t('connector.signingSecret')}
-              dependencies={['clearSigningSecret', ['config', 'url']]}
-              rules={[
-                ({ getFieldValue }) => ({
-                  required:
-                    initial?.hasSigningSecret &&
-                    !getFieldValue('clearSigningSecret') &&
-                    !!getFieldValue(['config', 'url']),
-                  whitespace: true,
-                  message: t('connector.secretChanged'),
-                }),
-              ]}
-            >
-              <Input.Password
-                autoComplete="new-password"
-                disabled={!!clearSecret}
-                placeholder={initial?.hasSigningSecret && !clearSecret ? t('connector.keepSecret') : undefined}
-              />
+        <div>
+          <div className={preview ? webhookStyles.name : undefined}>
+            <Form.Item name="name" label={t('common.name')} rules={nameRules}>
+              <Input autoFocus />
             </Form.Item>
-            {initial?.hasSigningSecret && (
-              <Form.Item name="clearSigningSecret" valuePropName="checked">
-                <Checkbox>{t('connector.clearSecret')}</Checkbox>
-              </Form.Item>
-            )}
-          </>
-        )}
-        <Form.Item name="enabled" valuePropName="checked" label={t('common.enable')}>
-          <Switch />
-        </Form.Item>
+            {preview && enabled}
+          </div>
+          {webhook ? (
+            <WebhookFields initial={initial} headerSection={optionsSection} />
+          ) : kind === 'smtp' ? (
+            <SMTPFields initial={initial} />
+          ) : (
+            <ChatFields kind={kind} initial={initial} optionsSection={optionsSection} />
+          )}
+          {!preview && enabled}
+        </div>
+        {webhook && <WebhookPreview />}
+        {chat && <ChatPreview kind={kind} />}
       </Form>
     </ProModal>
   );

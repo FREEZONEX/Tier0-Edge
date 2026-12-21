@@ -3,10 +3,7 @@ package connector
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,21 +22,44 @@ import (
 
 // Config is private to the connector. A webhook URL can contain a bearer secret.
 type Config struct {
-	URL           string `json:"url,omitempty"`
-	SigningSecret string `json:"signingSecret,omitempty"`
-	Host          string `json:"host,omitempty"`
-	Port          int    `json:"port,omitempty"`
-	Username      string `json:"username,omitempty"`
-	Password      string `json:"password,omitempty"`
-	From          string `json:"from,omitempty"`
-	To            string `json:"to,omitempty"`
+	URL             string   `json:"url,omitempty"`
+	Method          string   `json:"method,omitempty"`
+	AuthType        string   `json:"authType,omitempty"`
+	Token           string   `json:"token,omitempty"`
+	Headers         []Header `json:"headers,omitempty"`
+	BodyTemplate    string   `json:"bodyTemplate,omitempty"`
+	TitleTemplate   string   `json:"titleTemplate,omitempty"`
+	MessageTemplate string   `json:"messageTemplate,omitempty"`
+	DetailURL       string   `json:"detailUrl,omitempty"`
+	MessageFormat   string   `json:"messageFormat,omitempty"`
+	SenderName      string   `json:"senderName,omitempty"`
+	MentionUsers    []string `json:"mentionUsers,omitempty"`
+	MentionMobiles  []string `json:"mentionMobiles,omitempty"`
+	SigningSecret   string   `json:"signingSecret,omitempty"`
+	Host            string   `json:"host,omitempty"`
+	Port            int      `json:"port,omitempty"`
+	Username        string   `json:"username,omitempty"`
+	Password        string   `json:"password,omitempty"`
+	From            string   `json:"from,omitempty"`
+	To              string   `json:"to,omitempty"`
 }
 
 func validateConfig(kind string, cfg Config) error {
-	switch kind {
-	case "smtp":
+	if kind != "webhook" && (cfg.Method != "" || cfg.AuthType != "" || cfg.Token != "" || len(cfg.Headers) != 0 || cfg.BodyTemplate != "") {
+		return errors.New("custom HTTP settings require a generic webhook")
+	}
+	if kind != "smtp" && (cfg.Host != "" || cfg.Port != 0 || cfg.From != "" || cfg.To != "") ||
+		kind != "smtp" && kind != "webhook" && (cfg.Username != "" || cfg.Password != "") ||
+		kind == "smtp" && cfg.URL != "" || kind != "feishu" && cfg.SigningSecret != "" {
+		return errors.New("unexpected settings for connector type")
+	}
+	if err := validateRobotSettings(kind, cfg); err != nil {
+		return err
+	}
+	switch {
+	case kind == "smtp":
 		return validateSMTP(cfg)
-	case "webhook", "teams", "wecom", "feishu":
+	case kind == "webhook" || isRobot(kind):
 		u, err := url.Parse(cfg.URL)
 		if err != nil || u.User != nil || strings.ContainsAny(cfg.URL, "# \t\r\n") ||
 			(u.Scheme != "https" && !(kind == "webhook" && u.Scheme == "http")) || !validHost(u.Hostname()) {
@@ -50,6 +70,9 @@ func validateConfig(kind string, cfg Config) error {
 			if err != nil || n == 0 {
 				return errors.New("invalid webhook port")
 			}
+		}
+		if kind == "webhook" {
+			return validateWebhook(cfg)
 		}
 		return nil
 	default:
@@ -85,16 +108,16 @@ func dialConnector(ctx context.Context, network, address string) (net.Conn, erro
 	return d.DialContext(ctx, network, address)
 }
 
-func deliver(ctx context.Context, kind string, cfg Config, title, content string) error {
+func deliver(ctx context.Context, kind string, cfg Config, msg Message) error {
 	if err := validateConfig(kind, cfg); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if kind == "smtp" {
-		return sendSMTP(ctx, cfg, title, content)
+		return sendSMTP(ctx, cfg, msg.Title, msg.Content)
 	}
-	return postWebhook(ctx, webhookClient, kind, cfg, title, content)
+	return postWebhook(ctx, webhookClient, kind, cfg, msg)
 }
 
 var webhookClient = &http.Client{
@@ -107,47 +130,54 @@ var webhookClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func webhookPayload(kind string, cfg Config, title, content string) map[string]any {
-	text := strings.TrimSpace(title + "\n" + content)
-	switch kind {
-	case "teams":
-		card := map[string]any{
-			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-			"type":    "AdaptiveCard", "version": "1.2",
-			"body": []map[string]any{
-				{"type": "TextBlock", "text": title, "weight": "Bolder", "wrap": true},
-				{"type": "TextBlock", "text": content, "wrap": true},
-			},
+func webhookBody(kind string, cfg Config, msg Message) ([]byte, error) {
+	if kind == "webhook" {
+		if cfg.BodyTemplate != "" {
+			return renderWebhookTemplate(cfg.BodyTemplate, msg)
 		}
-		return map[string]any{"type": "message", "attachments": []map[string]any{{
-			"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": nil, "content": card,
-		}}}
-	case "wecom":
-		return map[string]any{"msgtype": "text", "text": map[string]string{"content": text}}
-	case "feishu":
-		payload := map[string]any{"msg_type": "text", "content": map[string]string{"text": text}}
-		if cfg.SigningSecret != "" {
-			timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-			mac := hmac.New(sha256.New, []byte(timestamp+"\n"+cfg.SigningSecret))
-			payload["timestamp"] = timestamp
-			payload["sign"] = base64.StdEncoding.EncodeToString(mac.Sum(nil))
-		}
-		return payload
-	default:
-		return map[string]any{"title": title, "content": content}
+		return json.Marshal(map[string]string{"title": msg.Title, "content": msg.Content})
 	}
+	msg, err := renderRobotMessage(cfg, msg)
+	if err != nil {
+		return nil, err
+	}
+	return marshalRobot(kind, cfg, msg)
 }
 
-func postWebhook(ctx context.Context, client *http.Client, kind string, cfg Config, title, content string) error {
-	body, err := json.Marshal(webhookPayload(kind, cfg, title, content))
+func postWebhook(ctx context.Context, client *http.Client, kind string, cfg Config, msg Message) error {
+	method := http.MethodPost
+	if kind == "webhook" && cfg.Method != "" {
+		method = cfg.Method
+	}
+	body, err := webhookBody(kind, cfg, msg)
 	if err != nil {
 		return errors.New("invalid webhook payload")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, cfg.URL, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("invalid webhook URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if kind == "discord" {
+		// Without wait, Discord can acknowledge messages that weren't saved.
+		params, err := url.ParseQuery(req.URL.RawQuery)
+		if err != nil {
+			return errors.New("invalid Discord webhook query")
+		}
+		params.Set("wait", "true")
+		req.URL.RawQuery = params.Encode()
+	}
+	if kind == "webhook" {
+		for _, header := range cfg.Headers {
+			req.Header.Set(header.Name, header.Value)
+		}
+		switch cfg.AuthType {
+		case "basic":
+			req.SetBasicAuth(cfg.Username, cfg.Password)
+		case "bearer":
+			req.Header.Set("Authorization", "Bearer "+cfg.Token)
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		// A url.Error includes the full URL. Never persist it in delivery history.
@@ -156,6 +186,13 @@ func postWebhook(ctx context.Context, client *http.Client, kind string, cfg Conf
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
+	}
+	if kind == "slack" {
+		result, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+		if err != nil || len(result) == 128 || strings.TrimSpace(string(result)) != "ok" {
+			return errors.New("Slack rejected message")
+		}
+		return nil
 	}
 	if kind != "wecom" && kind != "feishu" {
 		return nil
