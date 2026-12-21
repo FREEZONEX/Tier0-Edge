@@ -214,6 +214,16 @@ func TestPasswordChangeRevokesOnlyPriorBrowserSessions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.AuthenticateRequest(request(fresh.Token))
 	require.NoError(t, err)
+
+	// A reset through user management invalidates only the target account.
+	require.NoError(t, s.iam.ResetUserPassword(ctx, other.User.ID, hash("other-reset"), admin.User.ID))
+	_, err = restarted.AuthenticateRequest(request(other.Token))
+	require.True(t, IsUnauthorized(err))
+	_, err = restarted.Login(ctx, "other", "other-reset")
+	require.NoError(t, err)
+	_, err = restarted.AuthenticateRequest(request(fresh.Token))
+	require.NoError(t, err)
+	require.ErrorIs(t, s.iam.ResetUserPassword(ctx, admin.User.ID, hash("blocked-reset"), admin.User.ID), repo.ErrSystemReadonly)
 }
 
 func TestPasswordChangeRollsBackWhenRevocationFails(t *testing.T) {
