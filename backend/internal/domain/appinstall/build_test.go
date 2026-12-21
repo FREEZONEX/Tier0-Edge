@@ -3,6 +3,7 @@ package appinstall
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,7 +45,7 @@ func TestNativeHelloBundleRunsViaLoopback(t *testing.T) {
 		t.Skip("Node.js executable required for the native App smoke test")
 	}
 	files := map[string]string{}
-	for _, name := range []string{"meta.json", "package.json", "server.mjs"} {
+	for _, name := range []string{"meta.json", "package.json", "server.mjs", "index.html"} {
 		contents, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "runtime", "native-app-examples", "hello", name))
 		require.NoError(t, err)
 		files["hello/"+name] = string(contents)
@@ -89,6 +90,21 @@ func TestNativeHelloBundleRunsViaLoopback(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&info))
 	require.Equal(t, id, info.AppID)
 	require.Equal(t, "/apps/"+id, info.BasePath)
+
+	upstream.Path = info.BasePath + "/"
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, upstream.String(), nil)
+	require.NoError(t, err)
+	page, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer page.Body.Close()
+	require.Equal(t, http.StatusOK, page.StatusCode)
+	require.Equal(t, "text/html; charset=utf-8", page.Header.Get("Content-Type"))
+	body, err := io.ReadAll(page.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "<title>Native Hello</title>")
+	require.Contains(t, string(body), "./api/info")
+	require.Contains(t, string(body), "./events")
+
 	require.NoError(t, service.Uninstall(ctx, id))
 	_, _, err = service.Upstream(id)
 	require.Error(t, err)
