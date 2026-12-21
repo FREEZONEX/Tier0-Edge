@@ -114,11 +114,23 @@ function ConsentForm({ requestId }: { requestId: string }) {
       if (redirect.origin !== expected.origin || redirect.pathname !== expected.pathname)
         throw new Error('callback mismatch');
       // A loopback callback on a different port still shares the host's cookies.
-      // Deliver only the OAuth result, including when access is denied.
-      if (redirect.protocol === 'http:' && (localDesktop || redirect.hostname === window.location.hostname)) {
+      // Deliver only the OAuth result without cookies or redirect following.
+      const isLoopbackHost = (host: string) =>
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host === '[::1]' ||
+        /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+      if (
+        redirect.protocol === 'http:' &&
+        (localDesktop ||
+          redirect.hostname === window.location.hostname ||
+          (isLoopbackHost(window.location.hostname) && isLoopbackHost(redirect.hostname)))
+      ) {
         await fetch(redirect.href, {
           mode: 'no-cors',
           credentials: 'omit',
+          redirect: 'manual',
           referrerPolicy: 'no-referrer',
           cache: 'no-store',
         });

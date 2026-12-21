@@ -279,3 +279,84 @@ func TestDeploymentConfigurationRemovedDeclarations(t *testing.T) {
 	require.Equal(t, []string{"NEW_VARIABLE"}, readded.RemovedEnvironment)
 	require.Equal(t, value, readded.EnvironmentValues("runtime")["REMOVED"])
 }
+
+func TestSecurity_BuildSecretCannotDowngradeOrLeakAcrossScopes(t *testing.T) {
+	buildSecret := "BUILD-ONLY-SECRET-VALUE"
+	bothSecret := "BOTH-SCOPE-SECRET-VALUE"
+	runtimeSecret := "RUNTIME-SECRET-VALUE"
+	previous := &DeploymentConfiguration{
+		Name:       "Demo",
+		AccessMode: "path",
+		Environment: []EnvironmentVariable{
+			{Key: "CI_TOKEN", Scope: "build", Secret: true, Value: &buildSecret},
+			{Key: "SHARED_TOKEN", Scope: "both", Secret: true, Value: &bothSecret},
+			{Key: "API_SECRET", Scope: "runtime", Secret: true, Value: &runtimeSecret},
+		},
+	}
+
+	// 1. Omitting value on a runtime variable with the same key as a build-only secret must NOT copy it.
+	cfg, err := normalizeConfiguration(&DeploymentConfiguration{
+		Name:       "Demo",
+		AccessMode: "path",
+		Environment: []EnvironmentVariable{
+			{Key: "CI_TOKEN", Scope: "build", Secret: true, Value: nil},
+			{Key: "CI_TOKEN", Scope: "runtime", Secret: false, Value: nil},
+		},
+	}, previous)
+	require.NoError(t, err)
+	for _, v := range cfg.Environment {
+		if v.Key == "CI_TOKEN" && v.Scope == "runtime" {
+			require.Nil(t, v.Value, "build-only secret must not leak into runtime")
+		}
+	}
+
+	// 2. Downgrading an existing secret to secret=false while omitting value must be rejected.
+	_, err = normalizeConfiguration(&DeploymentConfiguration{
+		Name:       "Demo",
+		AccessMode: "path",
+		Environment: []EnvironmentVariable{
+			{Key: "API_SECRET", Scope: "runtime", Secret: false, Value: nil},
+		},
+	}, previous)
+	require.ErrorContains(t, err, "must remain secret")
+
+	// 3. Merging both build and runtime secrets into scope=both without a new value must be rejected.
+	_, err = normalizeConfiguration(&DeploymentConfiguration{
+		Name:       "Demo",
+		AccessMode: "path",
+		Environment: []EnvironmentVariable{
+			{Key: "COLLIDE", Scope: "both", Secret: true, Value: nil},
+		},
+	}, &DeploymentConfiguration{
+		Name:       "Demo",
+		AccessMode: "path",
+		Environment: []EnvironmentVariable{
+			{Key: "COLLIDE", Scope: "build", Secret: true, Value: &buildSecret},
+			{Key: "COLLIDE", Scope: "runtime", Secret: true, Value: &runtimeSecret},
+		},
+	})
+	require.ErrorContains(t, err, "Provide a new secret value")
+
+	// 4. Downgrading a secret while widening scope to both must also be rejected.
+	_, err = normalizeConfiguration(&DeploymentConfiguration{
+		Name:       "Demo",
+		AccessMode: "path",
+		Environment: []EnvironmentVariable{
+			{Key: "CI_TOKEN", Scope: "both", Secret: false, Value: nil},
+		},
+	}, previous)
+	require.ErrorContains(t, err, "must remain secret")
+
+	// 5. Retaining a both-scoped secret inside runtime while keeping secret=true remains supported.
+	retained, err := normalizeConfiguration(&DeploymentConfiguration{
+		Name:       "Demo",
+		AccessMode: "path",
+		Environment: []EnvironmentVariable{
+			{Key: "SHARED_TOKEN", Scope: "runtime", Secret: true, Value: nil},
+		},
+	}, previous)
+	require.NoError(t, err)
+	require.Len(t, retained.Environment, 1)
+	require.NotNil(t, retained.Environment[0].Value)
+	require.Equal(t, bothSecret, *retained.Environment[0].Value)
+}
