@@ -33,7 +33,7 @@ func TestReadyzLogic_Readyz_OK(t *testing.T) {
 	var probes atomic.Int32
 	var unavailable atomic.Bool
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/readyz" {
+		if r.Method != http.MethodGet || r.URL.Path != "/modbus/readyz" {
 			http.NotFound(w, r)
 			return
 		}
@@ -88,14 +88,14 @@ func TestReadyzLogicK3sPodProbeKeepsDetailedDependencyFailure(t *testing.T) {
 	prior := runtimeenv.BuildDeployment
 	runtimeenv.BuildDeployment = runtimeenv.K3s
 	t.Cleanup(func() { runtimeenv.BuildDeployment = prior })
-	t.Setenv("TIER0_K3S_CONTAINERIZED", "true")
 	l := NewReadyzLogic(context.Background(), svcCtx)
 	resp, err := l.PodReadyz()
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"db": "ok", "cache": "ok"}, resp.Data)
 	_, err = l.Readyz()
 	requireHTTPError(t, err, http.StatusServiceUnavailable)
-	t.Setenv("TIER0_K3S_CONTAINERIZED", "false")
+
+	runtimeenv.BuildDeployment = runtimeenv.Docker
 	_, err = l.PodReadyz()
 	requireHTTPError(t, err, http.StatusServiceUnavailable)
 }
