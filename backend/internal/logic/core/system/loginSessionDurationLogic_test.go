@@ -1,8 +1,8 @@
 package system
 
 // 测试目标:登录有效期设置的 GET/PUT logic 与权限判定(真实 PG 库,复用 schema 迁移)。
-// 覆盖的正常路径:从未写入时 GET 返回默认 12h;PUT 保存后 GET 读回同值;admin 角色经 seed 放行 GET/PUT。
-// 覆盖的异常情况:PUT 非法枚举值返回 400 且不落库;operator 角色无该资源,GET/PUT 均拒绝。
+// 覆盖的正常路径:从未写入时 GET 返回默认 12h;PUT 保存后 GET 读回同值;仅 admin 角色获得会话管理资源。
+// 覆盖的异常情况:PUT 非法枚举值返回 400 且不落库;Edge 未开放平台设置,admin 和 operator 的 GET/PUT 均被拒绝。
 
 import (
 	"strings"
@@ -10,6 +10,7 @@ import (
 
 	"backend/internal/contextx"
 	backendpermission "backend/internal/permission"
+	"backend/internal/product"
 	"backend/internal/repo"
 	"backend/internal/svc/svctest"
 	"backend/internal/types"
@@ -68,24 +69,22 @@ func TestLoginSessionDurationPut_InvalidDuration(t *testing.T) {
 }
 
 func TestLoginSessionDurationPermission(t *testing.T) {
+	const resourceKey = "system.session.manage"
+	require.Equal(t, "platformSettings", product.ResourceCapability(resourceKey))
+	require.False(t, product.ProfileFor("edge").AllowsCapability("platformSettings"))
+
 	svcCtx := svctest.NewTestServiceContext(t)
 	ctx := svctest.CtxWithUser(1)
 
 	keys, err := repo.NewIAMRepo(ctx).ResourceKeysForUser(ctx, 1)
 	require.NoError(t, err)
-	require.Contains(t, keys, "system.session.manage", "admin 角色应通过 seed 获得该资源")
+	require.Contains(t, keys, resourceKey, "admin 角色应通过 seed 获得该资源")
 
 	adminSubject := contextx.Subject{
 		UserID:       1,
 		UserName:     "tier0",
 		AuthType:     "session",
 		ResourceKeys: toKeySet(keys),
-	}
-	for _, method := range []string{"GET", "PUT"} {
-		allowed, matchedKey, allowErr := backendpermission.New(ctx).Allow(
-			ctx, adminSubject, "api", method, "/api/core/system/login-session-duration")
-		require.NoError(t, allowErr)
-		require.Truef(t, allowed, "%s 应放行 admin(matched=%s)", method, matchedKey)
 	}
 
 	// operator 角色不持有该资源,GET/PUT 都拒绝
@@ -100,7 +99,7 @@ func TestLoginSessionDurationPermission(t *testing.T) {
 
 	operatorKeys, err := repo.NewIAMRepo(ctx).ResourceKeysForUser(svctest.CtxWithUser(1000000001), 1000000001)
 	require.NoError(t, err)
-	require.NotContains(t, operatorKeys, "system.session.manage")
+	require.NotContains(t, operatorKeys, resourceKey)
 
 	operatorSubject := contextx.Subject{
 		UserID:       1000000001,
@@ -108,11 +107,15 @@ func TestLoginSessionDurationPermission(t *testing.T) {
 		AuthType:     "session",
 		ResourceKeys: toKeySet(operatorKeys),
 	}
-	for _, method := range []string{"GET", "PUT"} {
-		allowed, _, allowErr := backendpermission.New(ctx).Allow(
-			ctx, operatorSubject, "api", method, "/api/core/system/login-session-duration")
-		require.NoError(t, allowErr)
-		require.Falsef(t, allowed, "%s 不应放行 operator", method)
+	evaluator := backendpermission.New(ctx)
+	for _, subject := range []contextx.Subject{adminSubject, operatorSubject} {
+		for _, method := range []string{"GET", "PUT"} {
+			allowed, matchedKey, allowErr := evaluator.Allow(
+				ctx, subject, "api", method, "/api/core/system/login-session-duration")
+			require.NoError(t, allowErr)
+			require.Equal(t, resourceKey, matchedKey, "%s 应匹配会话管理资源", method)
+			require.Falsef(t, allowed, "Edge 不应放行 %s 的 %s 请求", subject.UserName, method)
+		}
 	}
 }
 
