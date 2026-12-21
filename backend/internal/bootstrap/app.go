@@ -369,6 +369,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	if err := repo.ConfigureCollectionStorageReader(repo.GetUnsConn(ctx), app.Cluster.ReadCollectionStorage); err != nil {
 		panic(err)
 	}
+	app.MCP.SetNativeApps(app.NativeAppManagement, app.Asset, app.Audit, app.MCPOAuth.RefreshSubject)
 	app.MCP.SetFleet(&fleetapi.Service{Cluster: app.Cluster, Uns: app.UnsV2, SourceStream: app.SourceStream, Audit: app.Audit})
 	app.Cluster.BindAudit(app.Audit)
 	app.Gateway = domaingateway.New(ctx)

@@ -127,3 +127,17 @@ func TestAgentModelDraftExcludedFromAuditPayload(t *testing.T) {
 		require.Nil(t, captureJSONRequestPayload(req))
 	}
 }
+
+func TestModelAuditKeepsOrdinaryFields(t *testing.T) {
+	req := httptest.NewRequest("POST", "/api/core/projects/0/uns-agent/settings/model/probe", strings.NewReader(`{"operation":"test","model":"demo","apiKey":"draft-key"}`))
+	req.Header.Set("Content-Type", "application/json")
+	require.Equal(t, map[string]any{"operation": "test", "model": "demo"}, captureJSONRequestPayload(req))
+}
+
+func TestMCPUploadExcludedFromAuditPayload(t *testing.T) {
+	for _, path := range []string{"/mcp", "/mcp/", "/mcp/app-upload", "/mcp/app-upload/"} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(`{"zipBase64":"private"}`))
+		req.Header.Set("Content-Type", "application/json")
+		require.Nil(t, captureJSONRequestPayload(req), path)
+	}
+}

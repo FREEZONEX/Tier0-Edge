@@ -30,9 +30,10 @@ func (s *Service) server(r *http.Request) *mcp.Server {
 	subject.UIActions = append([]string(nil), subject.UIActions...)
 	sort.Strings(subject.UIActions)
 	raw, _ := json.Marshal(struct {
-		Subject  contextx.Subject
-		CodeMode bool
-	}{subject, r.URL.Query().Get("codemode") != "false"})
+		Subject   contextx.Subject
+		CodeMode  bool
+		LocalApps bool
+	}{subject, r.URL.Query().Get("codemode") != "false", s.apps != nil && localAppRequest(r)})
 	sum := sha256.Sum256(raw)
 	key := hex.EncodeToString(sum[:])
 	now := time.Now()

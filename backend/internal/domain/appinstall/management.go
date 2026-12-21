@@ -2,9 +2,12 @@ package appinstall
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -23,6 +26,7 @@ import (
 )
 
 type InstallRequest struct {
+	MCP              *mcpConfirmation         `json:"mcp,omitempty"`
 	Configuration    *DeploymentConfiguration `json:"configuration,omitempty"`
 	ConfigurationRef string                   `json:"configurationRef,omitempty"`
 	SkipInvalidRoles bool                     `json:"skipInvalidRoles,omitempty"`
@@ -95,7 +99,8 @@ func (m *Management) snapshot(ctx context.Context, fileID string) (string, error
 		return "", invalidRequest("invalid App file ID")
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.AuthType != "session" {
+	run := mcpRunFrom(ctx)
+	if !ok || subject.AuthType != "session" && (run == nil || run.fileID != fileID || run.api.management != m) {
 		return "", forbiddenRequest("App upload requires a platform session")
 	}
 	item, reader, _, err := m.assets.Open(ctx, id)
@@ -106,7 +111,7 @@ func (m *Management) snapshot(ctx context.Context, fileID string) (string, error
 	if item.CreatedBy != subject.UserID {
 		return "", forbiddenRequest("App ZIP must be uploaded by the current user")
 	}
-	if item.SizeBytes > maxBundleBytes {
+	if item.SizeBytes > MaxBundleBytes {
 		return "", invalidRequest("App ZIP exceeds size limit")
 	}
 	dir := filepath.Join(m.root, "uploads")
@@ -123,7 +128,13 @@ func (m *Management) snapshot(ctx context.Context, fileID string) (string, error
 			os.Remove(file.Name())
 		}
 	}()
-	n, err := io.Copy(file, io.LimitReader(contextReader{ctx: ctx, reader: reader}, maxBundleBytes+1))
+	var target io.Writer = file
+	var hasher hash.Hash
+	if run != nil {
+		hasher = sha256.New()
+		target = io.MultiWriter(file, hasher)
+	}
+	n, err := io.Copy(target, io.LimitReader(contextReader{ctx: ctx, reader: reader}, MaxBundleBytes+1))
 	closeErr := file.Close()
 	if err != nil {
 		return "", err
@@ -131,8 +142,11 @@ func (m *Management) snapshot(ctx context.Context, fileID string) (string, error
 	if closeErr != nil {
 		return "", closeErr
 	}
-	if n > maxBundleBytes {
+	if n > MaxBundleBytes {
 		return "", errors.New("App ZIP exceeds size limit")
+	}
+	if run != nil && hex.EncodeToString(hasher.Sum(nil)) != run.SHA256 {
+		return "", invalidRequest("App ZIP does not match the confirmed SHA-256")
 	}
 	ok = true
 	return file.Name(), nil
@@ -146,6 +160,9 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 	bundle, err := InspectBundle(name)
 	if err != nil {
 		return Bundle{}, invalidRequest(err.Error())
+	}
+	if mcpRunFrom(ctx) != nil && (bundle.Metadata != nil || bundle.CloudCollections != nil || bundle.InvalidRoles || len(bundle.Roles) != 0 || len(bundle.Ignored) != 0 || len(bundle.Configuration.Environment) != 0) {
+		return Bundle{}, invalidRequest("Use the App page to review roles, resource imports or environment configuration")
 	}
 	if err := ValidateRuntimeTarget(bundle.Runtime.Target, m.runtime.runtimeEnvironment()); err != nil {
 		return Bundle{}, invalidRequest(err.Error())
@@ -216,9 +233,13 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 }
 func (m *Management) Install(ctx context.Context, request InstallRequest) (map[string]any, error) {
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.AuthType != "session" || !contextx.HasResource(subject, "uns.app.manage") {
+	if !ok || subject.AuthType != "session" || !contextx.HasResource(subject, "uns.app.manage") || request.MCP != nil {
 		return nil, forbiddenRequest("native App management permission required")
 	}
+	return m.enqueueInstall(ctx, subject, request)
+}
+
+func (m *Management) enqueueInstall(ctx context.Context, subject contextx.Subject, request InstallRequest) (map[string]any, error) {
 	if strings.TrimSpace(request.IdempotencyKey) != request.IdempotencyKey || len(request.IdempotencyKey) < 1 || len(request.IdempotencyKey) > 128 {
 		return nil, invalidRequest("valid App idempotency key required")
 	}
@@ -277,9 +298,14 @@ func (m *Management) Install(ctx context.Context, request InstallRequest) (map[s
 	}
 	m.mu.Unlock()
 	if created {
+		run := mcpRunFrom(ctx)
 		go func() {
 			defer m.jobs.Done()
 			jobCtx := contextx.WithSubject(m.ctx, subject)
+			if run != nil {
+				run.releaseID = mcpReleaseID(job)
+				jobCtx = context.WithValue(jobCtx, mcpRunKey{}, run)
+			}
 			jobs := repo.NewAsyncJobRepo(jobCtx)
 			select {
 			case m.installSlots <- struct{}{}:
@@ -364,6 +390,11 @@ func (m *Management) appLock(id string) *sync.Mutex {
 	return lock
 }
 func (m *Management) installLocked(ctx context.Context, request InstallRequest) (repo.AppInstallation, error) {
+	if run := mcpRunFrom(ctx); run != nil {
+		if err := run.checkInstall(ctx, request); err != nil {
+			return repo.AppInstallation{}, err
+		}
+	}
 	quotaLock := m.appLock("configuration/quota")
 	quotaLock.Lock()
 	installed, qerr := m.isInstalledApp(ctx, request.AppID)
@@ -457,6 +488,11 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 		runtimeConfiguration = bundle.Configuration
 	}
 	result, err := m.runtime.install(ctx, request.AppID, path, func(ctx context.Context, id string) error {
+		if run := mcpRunFrom(ctx); run != nil {
+			if err := run.checkInstall(ctx, request); err != nil {
+				return err
+			}
+		}
 		m.metadataMu.Lock()
 		err := m.provisionDefinition(ctx, request, bundle)
 		m.metadataMu.Unlock()
@@ -485,13 +521,13 @@ func (m *Management) Job(ctx context.Context, id string) (map[string]any, error)
 	if job.JobType != repo.NativeAppInstallJob || job.CreatedBy != subject.UserID {
 		return nil, repo.ErrNotFound
 	}
-	stage := "preparing"
 	var request InstallRequest
-	if json.Unmarshal(job.RequestJSON, &request) == nil {
-		if row, e := repo.NewAppInstallationRepo(ctx).Get(ctx, request.AppID); e == nil && row.OperationID != "" {
-			stage = row.Stage
-		}
-	}
+	_ = json.Unmarshal(job.RequestJSON, &request)
+	return installJobStatus(ctx, job, request.AppID), nil
+}
+
+func installJobStatus(ctx context.Context, job repo.AsyncJob, appID string) map[string]any {
+	stage := "preparing"
 	switch job.Status {
 	case repo.AsyncJobStatusPending:
 		stage = "queued"
@@ -499,20 +535,43 @@ func (m *Management) Job(ctx context.Context, id string) (map[string]any, error)
 		stage = "ready"
 	case repo.AsyncJobStatusFailed:
 		stage = "failed"
+	default:
+		if appID != "" {
+			if row, err := repo.NewAppInstallationRepo(ctx).Get(ctx, appID); err == nil && row.OperationID != "" {
+				stage = row.Stage
+			}
+		}
 	}
-	return map[string]any{"jobId": job.JobKey, "appId": request.AppID, "stage": stage, "status": job.Status, "progress": job.Progress, "error": job.ErrorMessage, "result": job.ResultJSON}, nil
+	return map[string]any{"jobId": job.JobKey, "appId": appID, "stage": stage, "status": job.Status, "progress": job.Progress, "error": job.ErrorMessage, "result": job.ResultJSON}
 }
 func (m *Management) Action(ctx context.Context, id, action string) error {
 	subject, ok := contextx.SubjectFrom(ctx)
 	if !ok || subject.AuthType != "session" || !contextx.HasResource(subject, "uns.app.manage") {
 		return forbiddenRequest("native App management permission required")
 	}
+	return m.action(ctx, id, action)
+}
+
+func (m *Management) action(ctx context.Context, id, action string) error {
 	if _, err := uuid.Parse(id); err != nil {
 		return invalidRequest("invalid App identity")
 	}
 	lock := m.appLock(id)
 	lock.Lock()
 	defer lock.Unlock()
+	if run := mcpRunFrom(ctx); run != nil {
+		if err := run.refresh(ctx); err != nil {
+			return err
+		}
+		if _, err := run.owned(ctx, id); err != nil {
+			return err
+		}
+		if action != "stop" {
+			if _, _, err := m.credentials.validate(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app"); err != nil {
 		return err
 	}

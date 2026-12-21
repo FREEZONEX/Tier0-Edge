@@ -3,6 +3,7 @@ package mcpaccess
 
 import (
 	"slices"
+	"strings"
 
 	"backend/internal/contextx"
 )
@@ -12,6 +13,10 @@ type Definition struct {
 	Resources []string
 	Writable  bool
 }
+
+const AppDeployScope = "uns.app.deploy"
+
+var appDeployResources = []string{"uns.read", "uns.app.read", "uns.app.manage", "uns.app.credentials", "asset.file.upload"}
 
 var Definitions = []Definition{
 	{"fleet.control.automate", []string{"control.automate"}, true},
@@ -36,6 +41,7 @@ var Definitions = []Definition{
 	{"stream.requests.invoke", []string{"stream.requests.invoke"}, true},
 	{"stream.requests.write", []string{"stream.requests.write"}, true},
 	{"uns.app.manage", []string{"uns.app.manage", "uns.app.read"}, true},
+	{AppDeployScope, appDeployResources, true},
 	{"uns.delete", []string{"uns.delete"}, true},
 	{"offline_access", nil, false},
 }
@@ -55,9 +61,35 @@ func Has(subject contextx.Subject, scope string) bool {
 	}
 	return false
 }
+
+// Sessions may consent in the browser. Only a grant-bound user can deploy.
+func appDeployPrincipal(subject contextx.Subject) bool {
+	return subject.UserID > 0 && subject.FleetTask == nil &&
+		subject.APIKeyID == 0 && subject.APIKeyName == "" && subject.APIKeyPrefix == "" &&
+		subject.APIKeyAppID == "" && subject.APIKeyUsageType == "" &&
+		subject.KeyType == "" && subject.APIKeyPermission == "" &&
+		(subject.AuthType == "session" || subject.AuthType == "mcpOAuth" && strings.TrimSpace(subject.MCPGrantID) != "")
+}
+
+func CanDeployApp(subject contextx.Subject) bool {
+	if subject.AuthType != "mcpOAuth" || !subject.MCPRestricted || !appDeployPrincipal(subject) ||
+		!Has(subject, AppDeployScope) || !Has(subject, "uns.app.manage") {
+		return false
+	}
+	for _, key := range appDeployResources {
+		if !contextx.HasResource(subject, key) {
+			return false
+		}
+	}
+	return true
+}
+
 func Available(subject contextx.Subject) []string {
 	out := []string{}
 	for _, d := range Definitions {
+		if d.Scope == AppDeployScope && !appDeployPrincipal(subject) {
+			continue
+		}
 		allowed := true
 		// App data keys derive writes from explicit Collection grants/resources,
 		// not the legacy personal-key permission tier (see UNS ResourceAllowed).
@@ -80,6 +112,9 @@ func Constrain(subject contextx.Subject, requested []string) contextx.Subject {
 	effective := []string{}
 	resources := map[string]struct{}{}
 	for _, d := range Definitions {
+		if d.Scope == AppDeployScope && !slices.Contains(requested, "uns.app.manage") {
+			continue
+		}
 		selected := false
 		for _, v := range requested {
 			if v == d.Scope {

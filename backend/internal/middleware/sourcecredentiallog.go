@@ -15,11 +15,11 @@ func sensitiveSourceRequest(r *http.Request) bool {
 	if path == "/api/core/fleet/current/connection" || path == "/api/core/v2/fleet/connection/configure" {
 		return true
 	}
-	if r.URL.Path == "/api/core/app-runtime/install" {
+	if path == "/api/core/app-runtime/install" {
 		return true
 	}
 	// MCP 的认证头与模型查询参数不进入详细请求日志或 5xx body dump。
-	if r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/oauth/") || strings.HasPrefix(r.URL.Path, "/api/core/mcp/oauth/") {
+	if path == "/mcp" || path == "/mcp/app-upload" || strings.HasPrefix(path, "/mcp/oauth/") || strings.HasPrefix(path, "/api/core/mcp/oauth/") {
 		return true
 	}
 	if strings.HasPrefix(r.URL.Path, "/openapi/v2/uns/sources/") || strings.HasPrefix(r.URL.Path, "/api/core/v2/uns/sources/") {

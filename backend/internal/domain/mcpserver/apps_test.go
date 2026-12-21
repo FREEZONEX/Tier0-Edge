@@ -1,0 +1,292 @@
+package mcpserver
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"backend/internal/config"
+	"backend/internal/contextx"
+	"backend/internal/domain/appinstall"
+	"backend/internal/domain/asset"
+	"backend/internal/domain/auth"
+	"backend/internal/domain/mcpoauth"
+	"backend/internal/domain/unsmeta"
+	"backend/internal/domain/unsv2"
+	"backend/internal/mcpaccess"
+	"backend/internal/permission"
+	"backend/internal/repo"
+	"backend/internal/testkit"
+	"backend/internal/types"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+// Exercise real PKCE, grant lookup and MCP transport. Only the browser's
+// already logged-in test user is injected directly.
+func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, deploy bool) string {
+	t.Helper()
+	ctx := t.Context()
+	const redirect = "http://127.0.0.1/callback"
+	registration, err := oauth.Register(ctx, types.McpOAuthRegisterReq{RedirectUris: []string{redirect}})
+	require.NoError(t, err)
+	clientID := registration.(map[string]any)["client_id"].(string)
+	verifier := strings.Repeat("v", 43)
+	hash := sha256.Sum256([]byte(verifier))
+	pending, browser, err := oauth.Begin(ctx, types.McpOAuthAuthorizeReq{ClientId: clientID, RedirectUri: redirect, Resource: resource, State: "local", ResponseType: "code", CodeChallenge: base64.RawURLEncoding.EncodeToString(hash[:]), CodeChallengeMethod: "S256"})
+	require.NoError(t, err)
+	scopes := []string{"uns.read", "uns.app.manage"}
+	if deploy {
+		scopes = append(scopes, mcpaccess.AppDeployScope)
+	}
+	session := contextx.WithSubject(ctx, contextx.Subject{AuthType: "session", UserID: 1})
+	decision, err := oauth.Decide(session, types.McpOAuthDecisionReq{RequestId: pending.RequestID, Allow: true, Scopes: scopes}, browser)
+	require.NoError(t, err)
+	callback, err := url.Parse(decision.(map[string]any)["redirectUri"].(string))
+	require.NoError(t, err)
+	token, err := oauth.Exchange(ctx, types.McpOAuthTokenReq{ClientId: clientID, Code: callback.Query().Get("code"), GrantType: "authorization_code", CodeVerifier: verifier, Resource: resource, RedirectUri: redirect})
+	require.NoError(t, err)
+	return token.(map[string]any)["access_token"].(string)
+}
+
+func localAppZIP(t *testing.T, version string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for _, file := range []string{"server.mjs", "package.json", "meta.json"} {
+		contents, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "runtime", "native-app-examples", "hello", file))
+		require.NoError(t, err)
+		if file == "server.mjs" {
+			contents = bytes.ReplaceAll(contents, []byte("node: process.version"), []byte("node: process.version, revision: '"+version+"'"))
+		}
+		if version == "broken" {
+			contents = bytes.ReplaceAll(contents, []byte("tier0-native-hello"), []byte("tier0-broken"))
+			contents = bytes.ReplaceAll(contents, []byte("Native Hello"), []byte("Broken App"))
+			if file == "server.mjs" {
+				contents = []byte(`console.error("启动失败\n  detail=a&b <test>"); throw new Error("startup test")`)
+			}
+		}
+		w, err := z.Create(file)
+		require.NoError(t, err)
+		_, err = w.Write(contents)
+		require.NoError(t, err)
+	}
+	require.NoError(t, z.Close())
+	return buf.Bytes()
+}
+
+func TestLocalAppDeployment(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required")
+	}
+	store, _ := testkit.NewTestDB(t)
+	ctx := t.Context()
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	config := config.MCPConf{PublicURL: server.URL + EndpointPath}
+	oauth := mcpoauth.New(ctx, auth.New(ctx, uuid.NewString()), config)
+	uns := unsv2.New(unsmeta.New(), oauth.RefreshSubject)
+	files, err := asset.New(ctx, asset.Config{FileRoot: t.TempDir(), PublicBaseURL: server.URL})
+	require.NoError(t, err)
+	root := filepath.Join(t.TempDir(), "apps")
+	secret := uuid.NewString()
+	creds, err := appinstall.NewCredentials(root, secret, server.URL, uns)
+	require.NoError(t, err)
+	rt, err := appinstall.New(ctx, appinstall.Options{Root: root, ConfigurationKey: secret, Tools: appinstall.Tools{Node: node}, Repository: repo.NewAppInstallationRepo(store), Environment: creds.Environment, Validate: func(ctx context.Context, id string) error {
+		_, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
+		return err
+	}})
+	require.NoError(t, err)
+	defer rt.Close()
+	management, err := appinstall.NewManagement(ctx, rt, creds, uns, files, root)
+	require.NoError(t, err)
+	defer management.Close()
+	service, err := New(uns, "test", config)
+	require.NoError(t, err)
+	service.SetNativeApps(management, files, nil, oauth.RefreshSubject)
+	mux.HandleFunc(EndpointPath, oauth.Protect(permission.New(ctx), service.ServeHTTP))
+	mux.HandleFunc(AppUploadPath, service.ServeAppUpload)
+	limited := appToken(t, oauth, config.PublicURL, false)
+	token := appToken(t, oauth, config.PublicURL, true)
+	other := appToken(t, oauth, config.PublicURL, true)
+	rpc := func(auth, method string, params any, forwarded bool) map[string]any {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(ctx, "POST", config.PublicURL, bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+auth)
+		if forwarded {
+			req.Header.Set("X-Forwarded-For", "192.0.2.3")
+		}
+		res, err := server.Client().Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		require.Equal(t, http.StatusOK, res.StatusCode)
+		var payload struct {
+			Result map[string]any
+			Error  *struct {
+				Code    int
+				Message string
+			}
+		}
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&payload))
+		require.Nil(t, payload.Error)
+		return payload.Result
+	}
+	list := func(auth string, forwarded bool) []string {
+		var names []string
+		for _, tool := range rpc(auth, "tools/list", map[string]any{}, forwarded)["tools"].([]any) {
+			names = append(names, tool.(map[string]any)["name"].(string))
+		}
+		return names
+	}
+	require.NotContains(t, list(limited, false), "app_import")
+	require.Contains(t, list(token, false), "app_import")
+	require.NotContains(t, list(token, true), "app_import")
+	call := func(auth, tool string, args any, success bool) map[string]any {
+		t.Helper()
+		result := rpc(auth, "tools/call", map[string]any{"name": tool, "arguments": args}, false)
+		if !success {
+			require.Equal(t, true, result["isError"], tool)
+			return nil
+		}
+		if result["isError"] == true {
+			t.Fatalf("%s rejected: %v", tool, result["content"])
+		}
+		out, ok := result["structuredContent"].(map[string]any)
+		require.True(t, ok, tool)
+		return out
+	}
+	post := func(ticket string, data []byte) int {
+		req, err := http.NewRequestWithContext(ctx, "POST", server.URL+AppUploadPath, bytes.NewReader(data))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+ticket)
+		req.Header.Set("Content-Type", "application/zip")
+		res, err := server.Client().Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		return res.StatusCode
+	}
+	var appID string
+	for _, revision := range []string{"initial", "updated"} {
+		data := localAppZIP(t, revision)
+		in := appUploadInput{SizeBytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+		if appID != "" {
+			in.ZIPBase64 = base64.StdEncoding.EncodeToString(data)
+		}
+		upload := call(token, "app_upload", in, true)
+		previewArgs := appPreviewInput{UploadID: upload["uploadId"].(string)}
+		if appID == "" {
+			ticket := upload["ticket"].(string)
+			call(token, "app_preview", previewArgs, false)
+			path := filepath.Join(t.TempDir(), "local.zip")
+			require.NoError(t, os.WriteFile(path, data, 0600))
+			cmd := exec.CommandContext(ctx, node, filepath.Join("..", "..", "..", "..", "scripts", "mcp-app-upload.mjs"), path, "--url", server.URL+AppUploadPath)
+			cmd.Stdin = strings.NewReader(ticket)
+			result, err := cmd.Output()
+			require.NoError(t, err)
+			require.Contains(t, string(result), in.SHA256)
+			require.Equal(t, http.StatusUnauthorized, post(ticket, data))
+		}
+		call(other, "app_preview", previewArgs, false)
+		preview := call(token, "app_preview", previewArgs, true)
+		require.Equal(t, in.SHA256, preview["sha256"])
+		require.Equal(t, appID, preview["existingAppId"])
+		importArgs := appImportInput{UploadID: previewArgs.UploadID, PlanDigest: preview["planDigest"].(string), IdempotencyKey: uuid.NewString()}
+		call(token, "app_import", importArgs, false)
+		importArgs.Confirmed = true
+		if appID != "" {
+			call(token, "app_import", importArgs, false)
+			importArgs.ReplaceAppID = appID
+		}
+		installed := call(token, "app_import", importArgs, true)
+		appID = installed["appId"].(string)
+		job := appStatusInput{JobID: installed["jobId"].(string)}
+		call(other, "app_status", job, false)
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			state := call(token, "app_status", job, true)
+			if state["status"] == "succeeded" {
+				break
+			}
+			if state["status"] == "failed" || time.Now().After(deadline) {
+				t.Fatalf("test installation failed at stage %v", state["stage"])
+			}
+		}
+		require.Equal(t, job.JobID, call(token, "app_import", importArgs, true)["jobId"])
+		target := appTarget{AppID: appID}
+		call(other, "app_stop", target, false)
+		status := call(token, "app_status", target, true)
+		require.Equal(t, true, status["running"])
+		require.Equal(t, true, status["healthy"])
+		require.Equal(t, in.SHA256, status["sha256"])
+		require.Equal(t, "/apps/"+appID+"/", status["url"])
+		check := func() {
+			address, _, err := rt.Upstream(appID)
+			require.NoError(t, err)
+			resp, err := server.Client().Get(address.String() + status["url"].(string) + "api/info")
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			var info struct{ AppID, Revision, Node string }
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&info))
+			require.Equal(t, appID, info.AppID)
+			require.Equal(t, revision, info.Revision)
+			t.Logf("MCP %s, HTTP %d, Node %s", revision, resp.StatusCode, info.Node)
+		}
+		check()
+		call(other, "app_logs", target, false)
+		call(token, "app_logs", appStatusInput{JobID: job.JobID, AppID: appID}, false)
+		require.Contains(t, call(token, "app_logs", target, true), "logs")
+		require.Equal(t, false, call(token, "app_stop", target, true)["running"])
+		require.Equal(t, true, call(token, "app_start", target, true)["running"])
+		check()
+	}
+	broken := localAppZIP(t, "broken")
+	upload := call(token, "app_upload", appUploadInput{SizeBytes: int64(len(broken)), SHA256: fmt.Sprintf("%x", sha256.Sum256(broken)), ZIPBase64: base64.StdEncoding.EncodeToString(broken)}, true)
+	preview := call(token, "app_preview", appPreviewInput{UploadID: upload["uploadId"].(string)}, true)
+	bad := call(token, "app_import", appImportInput{UploadID: upload["uploadId"].(string), PlanDigest: preview["planDigest"].(string), Confirmed: true, IdempotencyKey: uuid.NewString()}, true)
+	job := appStatusInput{JobID: bad["jobId"].(string)}
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		state := call(token, "app_status", job, true)
+		if state["status"] == "failed" {
+			require.NotEmpty(t, state["error"])
+			break
+		}
+		if state["status"] == "succeeded" || time.Now().After(deadline) {
+			t.Fatalf("expected startup failure, got %v", state["status"])
+		}
+	}
+	call(other, "app_logs", job, false)
+	logs := call(token, "app_logs", job, true)
+	require.NotEmpty(t, logs["error"])
+	require.Contains(t, logs["logs"], "启动失败\n  detail=a&b <test>\n")
+	require.Contains(t, logs["logs"], "Error: startup test\n    at ")
+	data := localAppZIP(t, "revoked")
+	in := appUploadInput{SizeBytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+	wrong := call(token, "app_upload", in, true)
+	require.Equal(t, http.StatusUnprocessableEntity, post(wrong["ticket"].(string), make([]byte, len(data))))
+	pending := call(token, "app_upload", in, true)
+	subject, err := oauth.Authenticate(httptest.NewRequest("POST", config.PublicURL, nil), token)
+	require.NoError(t, err)
+	_, err = oauth.RevokeGrant(contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session"}), subject.MCPGrantID)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusForbidden, post(pending["ticket"].(string), data))
+}

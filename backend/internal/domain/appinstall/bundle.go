@@ -19,7 +19,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-const maxBundleBytes int64 = 512 << 20
+const MaxBundleBytes int64 = 512 << 20
 const maxExtractedBytes int64 = 2 << 30
 const maxBundleFiles = 100000
 const maxMetadataBytes int64 = 1 << 20
@@ -68,6 +68,8 @@ func (r RuntimeManifest) validateNative() error {
 }
 
 type Bundle struct {
+	// Persisted by the installer only. Never decoded from a ZIP.
+	MCPOwner             string                   `json:"mcpOwner,omitempty"`
 	ConfigurationRef     string                   `json:"configurationRef,omitempty"`
 	Configuration        *DeploymentConfiguration `json:"-"`
 	PreviewConfiguration *DeploymentConfiguration `json:"configuration,omitempty"`
@@ -548,7 +550,7 @@ func InspectBundle(filename string) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	if info.Size() > maxBundleBytes {
+	if info.Size() > MaxBundleBytes {
 		return Bundle{}, errors.New("App ZIP exceeds size limit")
 	}
 	z, err := zip.OpenReader(filename)
@@ -579,7 +581,7 @@ func ExtractBundle(ctx context.Context, filename, destination string) (b Bundle,
 	if err != nil {
 		return b, err
 	}
-	if info.Size() > maxBundleBytes {
+	if info.Size() > MaxBundleBytes {
 		return b, errors.New("App ZIP exceeds size limit")
 	}
 	z, err := zip.OpenReader(filename)

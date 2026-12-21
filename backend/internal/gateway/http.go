@@ -566,7 +566,7 @@ func isInternalPath(path string) bool {
 		return true
 	}
 	// 原生 MCP/OAuth 交给 Backend 的协议鉴权，不能被 GET SPA fallback 当作 HTML。
-	if path == "/mcp" || strings.HasPrefix(path, "/mcp/oauth/") ||
+	if path == "/mcp" || path == "/mcp/app-upload" || strings.HasPrefix(path, "/mcp/oauth/") ||
 		path == "/.well-known/oauth-protected-resource" || path == "/.well-known/oauth-protected-resource/mcp" ||
 		path == "/.well-known/oauth-authorization-server" || path == "/.well-known/openid-configuration" {
 		return true

@@ -166,6 +166,9 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 		grants = request.Collections
 	}
 	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, request.AppID, true, "app")
+	if request.MCP != nil && (err == nil && request.MCP.ReplaceAppID == "" || errors.Is(err, repo.ErrNotFound) && request.MCP.ReplaceAppID != "") {
+		return repo.ErrConflict
+	}
 	var data unsv2.AppData
 	action := "meta.create"
 	var revision int64

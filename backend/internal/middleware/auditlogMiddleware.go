@@ -107,6 +107,13 @@ func captureJSONRequestPayload(r *http.Request) map[string]any {
 	if err := decoder.Decode(&payload); err != nil {
 		return nil
 	}
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	if strings.HasPrefix(path, "/api/core/projects/") && (strings.HasSuffix(path, "/uns-agent/settings/model") || strings.HasSuffix(path, "/uns-agent/settings/model/probe")) {
+		delete(payload, "apiKey")
+		if len(payload) == 0 {
+			return nil
+		}
+	}
 	return payload
 }
 

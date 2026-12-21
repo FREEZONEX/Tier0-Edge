@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"backend/internal/domain/appinstall"
 	"backend/internal/domain/mcpserver"
 	"backend/internal/domain/unsv2"
 	coresystem "backend/internal/handler/core/system"
@@ -43,6 +44,10 @@ func RegisterOpenAPIDocumentationHandlers(server *rest.Server) {
 
 func registerMCPHandlers(server *rest.Server, ctx *svc.ServiceContext) {
 	// OAuth 与 API Key 均复用当前用户权限匹配；标准 JSON-RPC 不套业务 Envelope。
+	// This route only receives the exact ZIP previously authorized by app_upload.
+	server.AddRoutes([]rest.Route{
+		{Method: http.MethodPost, Path: mcpserver.AppUploadPath, Handler: ctx.App.MCP.ServeAppUpload},
+	}, rest.WithMaxBytes(appinstall.MaxBundleBytes), rest.WithTimeout(5*time.Minute))
 	mcpHandler := ctx.App.MCPOAuth.Protect(ctx.App.Permission, ctx.App.MCP.ServeHTTP)
 	server.AddRoutes([]rest.Route{
 		{Method: http.MethodPost, Path: mcpserver.EndpointPath, Handler: mcpHandler},
