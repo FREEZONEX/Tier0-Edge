@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -68,6 +69,13 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 			request.Scope = tc.requested
 			pending, cookie, err := service.Begin(ctx, request)
 			require.NoError(t, err)
+			page := httptest.NewRequest(http.MethodGet, pending.Issuer+"/mcp-authorize?requestId="+pending.RequestID, nil)
+			require.False(t, service.PendingBrowser(page))
+			page.AddCookie(&http.Cookie{Name: cookieName(pending.RequestID), Value: cookie})
+			require.True(t, service.PendingBrowser(page))
+			page.Host = "127.0.0.1"
+			require.False(t, service.PendingBrowser(page))
+			page.Host = "localhost"
 			detail, err := service.Request(browser, pending.RequestID, cookie)
 			require.NoError(t, err)
 			options := detail.(map[string]any)["availableScopes"].([]string)
@@ -81,6 +89,7 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			require.False(t, service.PendingBrowser(page), "completed consent cannot sign in another browser")
 			callback, err := url.Parse(result.(map[string]any)["redirectUri"].(string))
 			require.NoError(t, err)
 			reply, err := service.Exchange(ctx, types.McpOAuthTokenReq{

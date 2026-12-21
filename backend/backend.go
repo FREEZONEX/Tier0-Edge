@@ -222,7 +222,7 @@ func main() {
 
 	server.PrintRoutes()
 	fmt.Printf("Starting server at %s:%d...\n", c.Host, c.Port)
-	server.StartWithOpts(gateway.WithHTTPGateway(app.HTTPGateway))
+	server.StartWithOpts(gateway.WithHTTPGateway(app.HTTPGateway), gateway.WithDesktopBrowser(app.HTTPGateway, app.MCPOAuth, c.Port))
 }
 
 // This administrative mode opens no HTTP listener, starts no workers and does

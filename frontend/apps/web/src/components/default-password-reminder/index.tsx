@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo, useState } from 'react';
 import { App, Form, Modal, Typography, theme } from 'antd';
+import { isLocalEdgeDesktop } from '@/utils/product-edition';
 import { useTranslate } from '@/hooks';
 import { userResetPwd } from '@/apis/core-api/user-manage';
 import { updateForUserInfo, useBaseStore } from '@/stores/base';
@@ -42,6 +43,7 @@ const suppressForCurrentSession = (key: string) => {
 
 const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
   const { pathname, search } = useLocation();
+  const localDesktop = useBaseStore((state) => isLocalEdgeDesktop(state.systemInfo));
   const isMcpAuthorization =
     pathname === '/mcp-authorize' ||
     (pathname === LOGIN_URL && new URLSearchParams(search).get('redirectUri')?.split(/[?#]/)[0] === '/mcp-authorize');
@@ -57,6 +59,7 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
 
   // Derive this before child dialogs mount, rather than opening in a later effect.
   const open = Boolean(
+    !localDesktop &&
     !isMcpAuthorization &&
     currentUserInfo?.forceChangePassword &&
     storageKey &&

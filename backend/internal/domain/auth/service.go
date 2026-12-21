@@ -82,7 +82,7 @@ func (s *Service) Login(ctx context.Context, username, password string) (LoginRe
 	return s.loginUser(ctx, user, UsesDefaultPassword(user))
 }
 
-// LoginNativeAdmin is used only after redeeming a local desktop launch ticket.
+// LoginNativeAdmin is used after a desktop launch ticket or a verified desktop browser navigation.
 func (s *Service) LoginNativeAdmin(ctx context.Context) (LoginResult, error) {
 	user, err := s.iam.GetUserByUsername(ctx, "tier0")
 	if err != nil {

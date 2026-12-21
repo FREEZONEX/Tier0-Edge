@@ -5,6 +5,8 @@ import { Connect } from '@carbon/icons-react';
 import HelpTooltip from '@/components/help-tooltip';
 import { getMcpOAuthRequest, decideMcpOAuth, type McpOAuthRequest } from '@/apis/core-api/mcp';
 import { LOGIN_URL } from '@/common-types/constans';
+import { isLocalEdgeDesktop } from '@/utils/product-edition';
+import { useBaseStore } from '@/stores/base';
 import { hasSession } from '@/utils/auth';
 import { useTranslate } from '@/hooks';
 import {
@@ -26,6 +28,8 @@ export default function McpAuthorizePage() {
 
 function ConsentForm({ requestId }: { requestId: string }) {
   const t = useTranslate('MCPOAuth');
+  const localDesktop = useBaseStore((state) => isLocalEdgeDesktop(state.systemInfo));
+  const [completed, setCompleted] = useState(false);
   const [request, setRequest] = useState<McpOAuthRequest>();
   const [preset, setPreset] = useState<McpAccessPreset>('read');
   const [deploy, setDeploy] = useState(false);
@@ -50,7 +54,10 @@ function ConsentForm({ requestId }: { requestId: string }) {
           setError('');
           setDeploy(false);
           setMqtt(false);
-          setPreset('read');
+          const fullAccess =
+            localDesktop &&
+            mcpPresetScopes('all', value.requestedScopes, value.availableScopes).includes(MCP_APP_ROLES_SCOPE);
+          setPreset(fullAccess ? 'all' : 'read');
           setExpired(false);
         }
       } catch (err) {
@@ -69,7 +76,7 @@ function ConsentForm({ requestId }: { requestId: string }) {
     };
     void prepare();
     return () => controller.abort();
-  }, [requestId, t]);
+  }, [localDesktop, requestId, t]);
 
   useEffect(() => {
     if (!request) return;
@@ -102,6 +109,19 @@ function ConsentForm({ requestId }: { requestId: string }) {
       // 服务端验证并签发的 callback 才可打开，不使用页面查询参数当跳转目标。
       if (redirect.origin !== expected.origin || redirect.pathname !== expected.pathname)
         throw new Error('callback mismatch');
+      // A loopback callback on a different port still shares the host's cookies.
+      // Deliver only the OAuth result, including when access is denied.
+      if (redirect.hostname === window.location.hostname && redirect.protocol === 'http:') {
+        await fetch(redirect.href, {
+          mode: 'no-cors',
+          credentials: 'omit',
+          redirect: 'manual',
+          referrerPolicy: 'no-referrer',
+          cache: 'no-store',
+        });
+        setCompleted(true);
+        return;
+      }
       window.location.assign(redirect.href);
     } catch {
       setError(t('decisionFailed'));
@@ -119,7 +139,8 @@ function ConsentForm({ requestId }: { requestId: string }) {
         <h1>{t('title')}</h1>
         {loading && <Spin aria-label={t('loading')} />}
         {error && <Alert type="error" showIcon message={error} />}
-        {request && (
+        {completed && <p role="status">{t('returnToClient')}</p>}
+        {!completed && request && (
           <>
             <dl>
               <dt>
@@ -224,7 +245,7 @@ function ConsentForm({ requestId }: { requestId: string }) {
                 loading={submitting}
                 disabled={!request.availableScopes.includes('uns.read') || expired}
               >
-                {t('allow')}
+                {t(preset === 'all' ? 'allowFull' : 'allow')}
               </Button>
             </div>
           </>
