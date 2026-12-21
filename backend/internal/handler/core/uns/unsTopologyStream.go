@@ -112,6 +112,9 @@ func collectMqttMonitor(ctx context.Context, svcCtx *svc.ServiceContext, data *g
 		return
 	}
 	apiKey, apiSecret := secrets.EMQXAPIKey()
+	if apiKey == "" || apiSecret == "" {
+		return
+	}
 	req.SetBasicAuth(apiKey, apiSecret)
 
 	resp, err := (&http.Client{Timeout: emqxMonitorTimeout}).Do(req)

@@ -42,6 +42,9 @@ func (s *Service) brokerRequest(ctx context.Context, method, path string) (*http
 		return nil, brokerUnavailable{}
 	}
 	key, secret := secrets.EMQXAPIKey()
+	if key == "" || secret == "" {
+		return nil, brokerUnavailable{}
+	}
 	req.SetBasicAuth(key, secret)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

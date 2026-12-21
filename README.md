@@ -18,7 +18,7 @@ docker compose up -d --no-build --pull never --wait --wait-timeout 200
 
 ## 从源码构建
 
-准备 Git、Go 1.26.x、Node.js 22.20 或以上及 pnpm 10.13.1。下面的命令从仓库根目录执行。保留 Git 检出目录，打包时会记录当前提交。Go 模块使用仓库内的 `third_party`，其余依赖从公开 Go 和 npm 源获取。单独运行后端时，请通过安全配置提供独立的 `JWT_SECRET` 和 `ADMIN_INITIAL_PASSWORD`，不要提交到仓库。
+准备 Git、Go 1.26.x、Node.js 22.20 或以上及 pnpm 10.13.1。下面的命令从仓库根目录执行。保留 Git 检出目录，打包时会记录当前提交。Go 模块使用仓库内的 `third_party`，其余依赖从公开 Go 和 npm 源获取。单独运行后端时，请通过安全配置提供独立的 `JWT_SECRET` 和 `ADMIN_INITIAL_PASSWORD`，不要提交到仓库。手动配置 MQTT 服务时请显式提供 `MQTT_BACKEND_PASSWORD`、`EMQX_API_KEY` 和 `EMQX_API_SECRET`。Docker 和原生包会自动配置。
 
 ```bash
 export GOTOOLCHAIN=go1.26.12

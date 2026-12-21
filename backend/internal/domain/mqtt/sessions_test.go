@@ -34,6 +34,8 @@ func TestListSessionsKeepsRealClientIDs(t *testing.T) {
 }
 
 func TestSessionsFailClosed(t *testing.T) {
+	t.Setenv("EMQX_API_KEY", "test-key")
+	t.Setenv("EMQX_API_SECRET", "test-secret")
 	for _, body := range []string{`{"data":[],"meta":{}}`, `{"data":null,"meta":{"count":0}}`, `invalid`} {
 		t.Run(body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
@@ -56,6 +58,8 @@ func TestSessionsFailClosed(t *testing.T) {
 }
 
 func TestDisconnectUsesExactEscapedClientID(t *testing.T) {
+	t.Setenv("EMQX_API_KEY", "test-key")
+	t.Setenv("EMQX_API_SECRET", "test-secret")
 	status := http.StatusNoContent
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +87,8 @@ func TestDisconnectUsesExactEscapedClientID(t *testing.T) {
 }
 
 func TestListSearchWithoutCount(t *testing.T) {
+	t.Setenv("EMQX_API_KEY", "test-key")
+	t.Setenv("EMQX_API_SECRET", "test-secret")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"data":[],"meta":{"page":1,"limit":20,"hasnext":false}}`)
 	}))

@@ -380,6 +380,9 @@ func (s *Service) kickClient(ctx context.Context, clientID string) {
 		return
 	}
 	apiKey, apiSecret := secrets.EMQXAPIKey()
+	if apiKey == "" || apiSecret == "" {
+		return
+	}
 	req.SetBasicAuth(apiKey, apiSecret)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
