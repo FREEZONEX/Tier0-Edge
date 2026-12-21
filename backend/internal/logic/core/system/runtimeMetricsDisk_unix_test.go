@@ -1,3 +1,5 @@
+//go:build unix
+
 // TASK-028 runtimeMetricsDisk_unix 单元测试：
 //
 //	目标：覆盖 Unix 平台 diskUsage 的 statfs 解析与块大小归一化。

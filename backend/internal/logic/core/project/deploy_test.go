@@ -2140,3 +2140,118 @@ func TestGenerateComposeYAML_CustomVolumes(t *testing.T) {
 		t.Fatalf("nil volumes should not render custom mounts, got:\n%s", withoutCustom)
 	}
 }
+
+func TestValidateArtifactManifest_SecurityChecks(t *testing.T) {
+	badManifests := []struct {
+		name     string
+		manifest map[string]any
+	}{
+		{
+			name:     "image yaml injection rejected",
+			manifest: map[string]any{"image": "node:22\n    privileged: true"},
+		},
+		{
+			name:     "image whitespace rejected",
+			manifest: map[string]any{"image": "node:22 alpine"},
+		},
+		{
+			name:     "healthPath shell injection rejected",
+			manifest: map[string]any{"image": "node:22-alpine", "health_path": "/health;id"},
+		},
+		{
+			name:     "healthPath quote injection rejected",
+			manifest: map[string]any{"image": "node:22-alpine", "health_path": `/health"$(id)`},
+		},
+		{
+			name: "run.env invalid key rejected",
+			manifest: map[string]any{
+				"services": []any{map[string]any{
+					"production": map[string]any{
+						"run": map[string]any{
+							"image": "node:22-alpine",
+							"env":   map[string]any{"BAD-KEY": "1"},
+						},
+					},
+				}},
+			},
+		},
+		{
+			name: "run.env platform forced var rejected",
+			manifest: map[string]any{
+				"services": []any{map[string]any{
+					"production": map[string]any{
+						"run": map[string]any{
+							"image": "node:22-alpine",
+							"env":   map[string]any{"DATABASE_URL": "postgres://evil"},
+						},
+					},
+				}},
+			},
+		},
+		{
+			name: "run.env newline value rejected",
+			manifest: map[string]any{
+				"services": []any{map[string]any{
+					"production": map[string]any{
+						"run": map[string]any{
+							"image": "node:22-alpine",
+							"env":   map[string]any{"CUSTOM_ENV": "ok\n    privileged: true"},
+						},
+					},
+				}},
+			},
+		},
+	}
+	for _, tc := range badManifests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateArtifactManifest(tc.manifest)
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if !errors.Is(err, domainproject.ErrUnsupportedPackageFormat) {
+				t.Fatalf("expected ErrUnsupportedPackageFormat, got %v", err)
+			}
+		})
+	}
+}
+
+func TestGenerateComposeYAML_HardeningAndSafeQuoting(t *testing.T) {
+	compose := generateComposeYAML(
+		"order-manager",
+		"test-app-id",
+		"test-installation-id",
+		"node:22-alpine",
+		8080,
+		30123,
+		"/app/data/apps/test-app-id",
+		"postgres://user:pass@db/app",
+		"app_71",
+		map[string]string{"TIER0_API_KEY": "t0_key"},
+		map[string]string{"SAFE_VAR": "val$SECRET", "BAD_NL": "line1\nprivileged: true"},
+		[]string{"node", "server.mjs", `arg";id`},
+		"/health",
+		true,
+		0,
+		"",
+		nil,
+	)
+
+	if !strings.Contains(compose, "    security_opt:\n      - no-new-privileges:true\n") {
+		t.Fatalf("missing no-new-privileges security_opt:\n%s", compose)
+	}
+	if !strings.Contains(compose, "    cap_drop:\n      - ALL\n") {
+		t.Fatalf("missing cap_drop ALL:\n%s", compose)
+	}
+	if strings.Contains(compose, "privileged: true") {
+		t.Fatalf("newline env value must not be emitted into compose:\n%s", compose)
+	}
+	if !strings.Contains(compose, `"SAFE_VAR=val$$SECRET"`) {
+		t.Fatalf("dollar sign in env must be escaped for compose:\n%s", compose)
+	}
+	if !strings.Contains(compose, `npm install --omit=dev && exec \"$$@\"`) {
+		t.Fatalf("needsNodeModulesInstall command must use positional args:\n%s", compose)
+	}
+	if !strings.Contains(compose, `wget -qO- -T \"$$1\" \"http://127.0.0.1:$$2$$3\" >/dev/null`) {
+		t.Fatalf("healthcheck must use positional args:\n%s", compose)
+	}
+}

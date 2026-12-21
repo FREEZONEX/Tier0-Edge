@@ -35,10 +35,10 @@ const { Text } = Typography;
 
 const fixedColumnWidth = {
   time: 166,
-  operation: 86,
+  operation: 110,
 };
 const tableScrollbarReserve = 12;
-const auditMinimumTableWidth = 1120;
+const auditMinimumTableWidth = 1024;
 const flexibleColumnConfig = {
   scope: { min: 88, max: 150, padding: 46 },
   module: { min: 112, max: 180, padding: 46 },
@@ -242,10 +242,10 @@ const AuditLogPage = () => {
     }
   };
 
-  const applyFilters = (value: AuditFilters) => {
+  const applyFilters = (value: AuditFilters, nextDraft?: AuditFilters) => {
     const next = cleanFilters(value);
     setApplied(next);
-    setDraft(next);
+    setDraft(nextDraft ?? next);
     setPageNo(1);
     setSearchParams(writeFilters(searchParams, next, 1, pageSize), { replace: true });
     void fetchList(1, pageSize, next);

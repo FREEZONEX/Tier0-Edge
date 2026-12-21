@@ -1,18 +1,35 @@
-import { useState } from 'react';
-import { Alert, App, Button, Drawer, Input, Modal, Pagination, Select, Table, type TableColumnsType } from 'antd';
-import { Copy, RecentlyViewed, Renew, Search } from '@carbon/icons-react';
+import { useState, type ReactNode } from 'react';
+import { Alert, App, Button, Input, Modal, Pagination, Select, Table, type TableColumnsType } from 'antd';
+import { Add, Copy, RecentlyViewed, Renew, Search } from '@carbon/icons-react';
+import type { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import { recordPage } from '@/apis/core-api/uns-v2';
 import type { UnsMetadata, UnsRecord } from '@/apis/core-api/uns-metadata';
 import { usePagination, useTranslate } from '@/hooks';
 import { copyToClipboard } from '@/utils/common';
-import SampleHistory from './sample-history';
-import { displayValue } from './data-values';
+import { isRecordTable, scalarNames } from '../source-stream/opcua-collection';
+import RecordEditor from '@/pages/collections/components/record-editor';
+import RecordSamplesDrawer from './record-samples-drawer';
+import { displayTime, displayValue, isNonGoodQuality, QualityTag, visibleRecordData } from './data-values';
 import styles from './collection-detail.module.scss';
 
 type Query = NonNullable<Parameters<typeof recordPage>[1]>;
-const operators = { eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤' };
+const operators = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte'];
 
-export default function CollectionRecords({ collection }: { collection: UnsMetadata }) {
+export default function CollectionRecords({
+  collection,
+  canAdd,
+  alarmAction,
+  loadRecords = recordPage,
+  loadSamples,
+  nodeId,
+}: {
+  collection: UnsMetadata;
+  canAdd: boolean;
+  alarmAction?: (recordId: string) => ReactNode;
+  loadRecords?: ReturnType<typeof fleetMetadata>['records'];
+  loadSamples?: ReturnType<typeof fleetMetadata>['samples'];
+  nodeId?: string;
+}) {
   const t = useTranslate();
   const { message } = App.useApp();
   const [field, setField] = useState<string>();
@@ -21,6 +38,7 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
   const [invalid, setInvalid] = useState(false);
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState<Pick<Query, 'filter' | 'sort'>>({});
+  const [adding, setAdding] = useState(false);
   const [record, setRecord] = useState<UnsRecord>();
   const [history, setHistory] = useState<UnsRecord>();
   const properties = collection.data.recordSchema?.properties ?? {};
@@ -43,7 +61,7 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
       { signal }: { signal: AbortSignal }
     ) => {
       try {
-        const result = await recordPage(collection.id, { page: pageNo, size: pageSize, filter, sort }, signal);
+        const result = await loadRecords(collection.id, { page: pageNo, size: pageSize, filter, sort }, signal);
         if (!signal.aborted) setFailed(false);
         return { data: result.list, total: result.total, pageNo };
       } catch (error) {
@@ -70,17 +88,68 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
     setInvalid(false);
     apply({ ...query, filter: field ? { [field]: { ['$' + operator]: parsed } } : undefined });
   };
-  const names = [...new Set([...Object.keys(properties), ...data.flatMap((item) => Object.keys(item.data))])];
+  const names = [...new Set([...Object.keys(properties), ...data.flatMap((item) => Object.keys(item.data))])].filter(
+    (key) => collection.data.sampleSchemaMode !== 'record' || key !== 'sampleSchema'
+  );
+  const hasHistory = !!collection.data.sampleSchema || collection.data.sampleSchemaMode === 'record';
   const sortable = (key: string) => ({
     sorter: fields.includes(key),
     sortOrder:
       query.sort?.field === key ? (query.sort.direction === 1 ? ('ascend' as const) : ('descend' as const)) : null,
   });
-  const columns: TableColumnsType<UnsRecord> = [
+  const pointRecords = isRecordTable(collection.data);
+  const renderField = (key: string, row: UnsRecord) => {
+    const cell = row.data[key];
+    if (
+      key === 'dataType' &&
+      pointRecords &&
+      typeof cell === 'string' &&
+      typeof row.data.nodeId === 'string' &&
+      /^(?:ns=\d+;)?[isgb]=/.test(row.data.nodeId)
+    ) {
+      const id = cell.replace(/^ns=0;/, '');
+      if (Object.hasOwn(scalarNames, id)) return <span title={cell}>{scalarNames[id]}</span>;
+    }
+    if (key === 'quality' && typeof cell === 'string') return <QualityTag quality={cell} />;
+    if (
+      key === 'current' &&
+      isNonGoodQuality(row.data.quality) &&
+      cell &&
+      typeof cell === 'object' &&
+      !Array.isArray(cell) &&
+      Object.keys(cell).length === 0
+    ) {
+      return <span className={styles.badValue}>NaN</span>;
+    }
+    return displayValue(cell);
+  };
+  const columns = [
+    {
+      key: '_meta.createdAt',
+      title: t('UnsUi.createdAt'),
+      fixed: 'left',
+      width: 200,
+      render: (_, row) => (
+        <Button type="text" size="small" onClick={() => setRecord(row)}>
+          {displayTime(row.createdAt)}
+        </Button>
+      ),
+    },
+    ...names.map((key) => ({
+      key,
+      width: key === 'quality' ? 180 : 160,
+      title: (
+        <span title={key}>
+          {label(key)}
+          {properties[key]?.unit && ' (' + properties[key].unit + ')'}
+        </span>
+      ),
+      ...sortable(key),
+      render: (_: unknown, row: UnsRecord) => <span className={styles.cell}>{renderField(key, row)}</span>,
+    })),
     {
       key: '_id',
       title: 'ID',
-      fixed: 'left',
       width: 126,
       ...sortable('_id'),
       render: (_, row) => (
@@ -102,18 +171,18 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
         </div>
       ),
     },
-    ...names.map((key) => ({
-      key,
-      title: (
-        <span title={key}>
-          {label(key)}
-          {properties[key]?.unit && ' (' + properties[key].unit + ')'}
-        </span>
-      ),
-      ...sortable(key),
-      render: (_: unknown, row: UnsRecord) => <span className={styles.cell}>{displayValue(row.data[key])}</span>,
-    })),
-    ...(collection.data.sampleSchema
+    ...(alarmAction
+      ? [
+          {
+            key: 'alarm',
+            title: t('fleet.alarm.title'),
+            fixed: 'right' as const,
+            width: 86,
+            render: (_: unknown, row: UnsRecord) => alarmAction(row.id),
+          },
+        ]
+      : []),
+    ...(hasHistory
       ? [
           {
             key: 'history',
@@ -128,7 +197,7 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
           },
         ]
       : []),
-  ];
+  ] satisfies TableColumnsType<UnsRecord>;
   return (
     <div className={styles.records}>
       <form
@@ -140,7 +209,7 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
       >
         <Select
           aria-label={t('UnsMeta.field')}
-          placeholder={t('common.all')}
+          placeholder={t('NamespaceView.allRecords')}
           allowClear
           value={field}
           options={fields.map((key) => ({ value: key, label: label(key) }))}
@@ -157,9 +226,9 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
           disabled={!field}
           value={operator}
           onChange={setOperator}
-          options={Object.entries(operators)
-            .filter(([key]) => numeric || ['eq', 'ne'].includes(key))
-            .map(([value, label]) => ({ value, label }))}
+          options={operators
+            .filter((key) => numeric || ['eq', 'ne'].includes(key))
+            .map((value) => ({ value, label: t('NamespaceView.' + value) }))}
         />
         {boolean ? (
           <Select
@@ -182,15 +251,45 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
           />
         )}
         <Button htmlType="submit" icon={<Search size={15} />} loading={loading}>
-          {t('common.search')}
+          {t('NamespaceView.query')}
         </Button>
         <Button
           type="text"
-          aria-label={t('common.refresh')}
-          icon={<Renew size={16} />}
-          onClick={() => refreshRequest()}
-        />
+          disabled={loading || (!field && !query.filter)}
+          onClick={() => {
+            setField(undefined);
+            setOperator('eq');
+            setValue('');
+            setInvalid(false);
+            apply({ ...query, filter: undefined });
+          }}
+        >
+          {t('common.clear')}
+        </Button>
+        <div className={styles.recordActions}>
+          <Button
+            type="text"
+            aria-label={t('common.refresh')}
+            icon={<Renew size={16} />}
+            onClick={() => refreshRequest()}
+          />
+          {canAdd && (
+            <Button type="primary" icon={<Add size={16} />} onClick={() => setAdding(true)}>
+              {t('Collections.addRecord')}
+            </Button>
+          )}
+        </div>
       </form>
+      {canAdd && adding && (
+        <RecordEditor
+          collection={collection}
+          onClose={() => setAdding(false)}
+          onSaved={() => {
+            setAdding(false);
+            refreshRequest();
+          }}
+        />
+      )}
       {invalid && <Alert type="warning" message={t('NamespaceView.invalidValue')} />}
       {failed ? (
         <Alert
@@ -207,7 +306,7 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
             dataSource={data}
             columns={columns}
             pagination={false}
-            scroll={{ x: Math.max(470, names.length * 160 + 212), y: '100%' }}
+            scroll={{ x: columns.reduce((width, column) => width + column.width, 0), y: '100%' }}
             onChange={(_, __, sorter) => {
               const sort = Array.isArray(sorter) ? sorter[0] : sorter;
               apply({
@@ -238,14 +337,14 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
         {record && (
           <>
             <dl className={styles.values}>
-              {Object.entries(record.data).map(([key, v]) => (
+              {Object.keys(visibleRecordData(collection.data, record)).map((key) => (
                 <div key={key}>
                   <dt>{label(key)}</dt>
-                  <dd>{displayValue(v)}</dd>
+                  <dd>{renderField(key, record)}</dd>
                 </div>
               ))}
             </dl>
-            {collection.data.sampleSchema && (
+            {hasHistory && (
               <Button
                 type="link"
                 onClick={() => {
@@ -258,22 +357,23 @@ export default function CollectionRecords({ collection }: { collection: UnsMetad
             )}
             <details>
               <summary>{t('UnsMeta.rawData')}</summary>
-              <pre className={styles.json}>{JSON.stringify(record, null, 2)}</pre>
+              <pre className={styles.json}>
+                {JSON.stringify({ ...record, data: visibleRecordData(collection.data, record) }, null, 2)}
+              </pre>
             </details>
           </>
         )}
       </Modal>
-      <Drawer open={!!history} width={740} title={history?.id} onClose={() => setHistory(undefined)}>
-        {history && (
-          <SampleHistory
-            key={history.id}
-            compact
-            collection={collection}
-            collectionId={collection.id}
-            recordId={history.id}
-          />
-        )}
-      </Drawer>
+      {history && (
+        <RecordSamplesDrawer
+          key={collection.id + '/' + history.id}
+          collection={collection}
+          record={history}
+          loadSamples={loadSamples}
+          nodeId={nodeId}
+          onClose={() => setHistory(undefined)}
+        />
+      )}
     </div>
   );
 }

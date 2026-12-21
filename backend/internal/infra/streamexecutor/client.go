@@ -4,32 +4,66 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"backend/internal/domain/sourcestream"
 	"backend/internal/streamexec"
 )
 
+const maxExecutorSlots = 128
+
 type Client struct {
-	http      *http.Client
-	slots     []*http.Client
-	health    []*http.Client
-	available chan *http.Client
-	admission chan struct{}
+	http        *http.Client
+	slots       []*http.Client
+	health      []*http.Client
+	available   []uint64 // guarded by poolMu, one bit per free slot
+	nextSlot    int      // guarded by poolMu, start of the next unscoped search
+	admission   chan struct{}
+	poolMu      sync.Mutex
+	poolChanged chan struct{}
+	routes      map[string]int
+	routeOrder  []string
+	initialized map[string]bool
+}
+
+var _ Executor = (*Client)(nil)
+
+// ExecutionSlots reports prebuilt execution capacity to RAW fan-out admission.
+func (c *Client) ExecutionSlots() int {
+	return max(1, len(c.slots))
+}
+
+func (c *Client) scopeInitialized(scope string) bool {
+	c.poolMu.Lock()
+	initialized := c.initialized[scope]
+	c.poolMu.Unlock()
+	return initialized
+}
+
+func (c *Client) markScopeInitialized(scope string) {
+	c.poolMu.Lock()
+	if len(c.initialized) >= 256 {
+		for existing := range c.initialized {
+			delete(c.initialized, existing)
+			break
+		}
+	}
+	c.initialized[scope] = true
+	c.poolMu.Unlock()
 }
 
 func New(socket string) *Client {
 	paths := strings.Split(socket, ",")
-	if len(paths) > 16 {
+	if len(paths) > maxExecutorSlots {
 		paths = []string{""}
 	}
-	client := &Client{available: make(chan *http.Client, len(paths)), admission: make(chan struct{}, len(paths)*3)}
+	client := &Client{admission: make(chan struct{}, len(paths)*3), poolChanged: make(chan struct{}), routes: map[string]int{}, initialized: map[string]bool{}, available: make([]uint64, (len(paths)+63)/64)}
 	seen := map[string]bool{}
 	for _, path := range paths {
 		path = strings.TrimSpace(path)
@@ -48,7 +82,8 @@ func New(socket string) *Client {
 		// A busy execution owns its slot's single connection. Health checks need
 		// an independent, bounded pool to avoid mistaking admission for failure.
 		client.health = append(client.health, &http.Client{Transport: transport.Clone(), Timeout: time.Second})
-		client.available <- httpClient
+		index := len(client.slots) - 1
+		client.available[index/64] |= 1 << (index % 64)
 	}
 	client.http = client.slots[0]
 	return client
@@ -56,7 +91,11 @@ func New(socket string) *Client {
 
 // acquire bounds both executing jobs and waiters; slots are prebuilt, never created per script.
 func (c *Client) acquire(ctx context.Context) (*http.Client, func(), error) {
-	if c.available == nil {
+	return c.acquireScoped(ctx, "")
+}
+
+func (c *Client) acquireScoped(ctx context.Context, scope string) (*http.Client, func(), error) {
+	if len(c.slots) == 0 {
 		return c.http, func() {}, nil
 	}
 	select {
@@ -64,14 +103,111 @@ func (c *Client) acquire(ctx context.Context) (*http.Client, func(), error) {
 	default:
 		return nil, nil, sourcestream.ErrUnavailable
 	}
-	select {
-	case client := <-c.available:
-		return client, func() { c.available <- client; <-c.admission }, nil
-	case <-ctx.Done():
-		<-c.admission
-		return nil, nil, ctx.Err()
+	c.poolMu.Lock()
+	preferred := -1
+	if scope != "" {
+		var exists bool
+		preferred, exists = c.routes[scope]
+		if !exists {
+			if len(c.routeOrder) == len(c.slots)*2 {
+				delete(c.routes, c.routeOrder[0])
+				c.routeOrder = c.routeOrder[1:]
+			}
+			counts := make([]int, len(c.slots))
+			for _, slot := range c.routes {
+				counts[slot]++
+			}
+			preferred = 0
+			for i := range counts {
+				if counts[i] < counts[preferred] {
+					preferred = i
+				}
+			}
+			c.routes[scope] = preferred
+			c.routeOrder = append(c.routeOrder, scope)
+		}
+	}
+	var fallback *time.Timer
+	var fallbackC <-chan time.Time
+	defer func() {
+		if fallback != nil {
+			fallback.Stop()
+		}
+	}()
+	for {
+		if ctx.Err() != nil {
+			c.poolMu.Unlock()
+			<-c.admission
+			return nil, nil, ctx.Err()
+		}
+		index := c.availableSlot(preferred)
+		if index >= 0 {
+			if preferred < 0 {
+				c.nextSlot = (index + 1) % len(c.slots)
+			}
+			c.available[index/64] &^= 1 << (index % 64)
+			c.poolMu.Unlock()
+			var once sync.Once
+			return c.slots[index], func() {
+				once.Do(func() {
+					c.poolMu.Lock()
+					c.available[index/64] |= 1 << (index % 64)
+					close(c.poolChanged)
+					c.poolChanged = make(chan struct{})
+					c.poolMu.Unlock()
+					<-c.admission
+				})
+			}, nil
+		}
+		// Affinity must not waste an otherwise free slot. When all slots are
+		// busy, wait for their releases instead of expiring affinity in advance.
+		if preferred >= 0 && c.hasAvailableSlot() && fallback == nil {
+			fallback = time.NewTimer(2 * time.Millisecond)
+			fallbackC = fallback.C
+		} else if !c.hasAvailableSlot() && fallback != nil {
+			fallback.Stop()
+			fallback = nil
+			fallbackC = nil
+		}
+		changed := c.poolChanged
+		c.poolMu.Unlock()
+		select {
+		case <-ctx.Done():
+			<-c.admission
+			return nil, nil, ctx.Err()
+		case <-changed:
+		case <-fallbackC:
+			preferred = -1
+			fallbackC = nil
+		}
+		c.poolMu.Lock()
 	}
 }
+func (c *Client) hasAvailableSlot() bool {
+	for _, word := range c.available {
+		if word != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) availableSlot(preferred int) int {
+	if preferred >= 0 {
+		if word := c.available[preferred/64]; word&(1<<(preferred%64)) != 0 {
+			return preferred
+		}
+		return -1
+	}
+	for offset := range c.slots {
+		index := (c.nextSlot + offset) % len(c.slots)
+		if c.available[index/64]&(1<<(index%64)) != 0 {
+			return index
+		}
+	}
+	return -1
+}
+
 func (c *Client) Ready(ctx context.Context) error {
 	if len(c.health) > 0 {
 		for _, client := range c.health {
@@ -133,7 +269,7 @@ func (c *Client) execute(ctx context.Context, request streamexec.Request) (strea
 		return result, streamexec.ErrOutput
 	}
 	if result.Error != "" {
-		return result, errors.New(result.Error)
+		return result, streamexec.WithScriptFailure(executionResultError(result.Error), result.ScriptFailure)
 	}
 	return result, nil
 }
@@ -235,7 +371,7 @@ func (c *Client) executeLegacy(ctx context.Context, request streamexec.Request, 
 				return streamexec.Result{}, err
 			}
 			if frame.Result.Error != "" {
-				return streamexec.Result{}, errors.New(frame.Result.Error)
+				return streamexec.Result{}, streamexec.WithScriptFailure(executionResultError(frame.Result.Error), frame.Result.ScriptFailure)
 			}
 			return *frame.Result, nil
 		}

@@ -1,5 +1,7 @@
 package sourcestream
 
+// 独立 PG 与本地 NGP 服务验证商户授权同样绑定会话或 Key，不按 Key 创建人共用握手。
+
 import (
 	"context"
 	"encoding/base64"
@@ -19,6 +21,17 @@ import (
 )
 
 func TestVendorNGPMerchantAuthorizationLifecycle(t *testing.T) {
+	for _, subject := range []contextx.Subject{
+		{UserID: 1, AuthType: "session"},
+		{UserID: 1, AuthType: "oauth"},
+		{UserID: 1, AuthType: "mcpOAuth", MCPGrantID: "grant-a", MCPRestricted: true},
+		{AuthType: "apiKey", APIKeyID: 602, KeyType: "service", APIKeyUsageType: "internal", APIKeyPermission: "full_access"},
+	} {
+		t.Run(subject.AuthType, func(t *testing.T) { testVendorNGPMerchantAuthorizationLifecycle(t, subject) })
+	}
+}
+
+func testVendorNGPMerchantAuthorizationLifecycle(t *testing.T, subject contextx.Subject) {
 	testkit.NewTestDB(t)
 	var exchanges atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +49,8 @@ func TestVendorNGPMerchantAuthorizationLifecycle(t *testing.T) {
 	defer server.Close()
 	s := New(nil, nil, base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	httpTestManager(t, s.httpManager, server)
-	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{"uns.source": {}, "uns.source.credentials": {}}})
+	subject.ResourceKeys = map[string]struct{}{"uns.source": {}, "uns.source.credentials": {}}
+	ctx := contextx.WithSubject(context.Background(), subject)
 	d := SourceDefinition{Name: "NGP merchant", SourceType: "ngp", Protocol: HTTP, RuntimeLocation: "local", Endpoint: "http://fixture.internal/", HTTP: &HTTPConnection{Authentication: "custom", Parameters: map[string]any{"redirectUri": "http://127.0.0.1:5178/uns"}}}
 	view, err := s.CreateSource(ctx, d, 0)
 	require.NoError(t, err)
@@ -56,9 +70,21 @@ func TestVendorNGPMerchantAuthorizationLifecycle(t *testing.T) {
 	require.Equal(t, "app", destination.Query().Get("app_key"))
 	require.Empty(t, destination.Query().Get("app_secret"))
 	require.Empty(t, destination.Query().Get("client_id"))
-	other := contextx.WithSubject(ctx, contextx.Subject{UserID: 2, ResourceKeys: map[string]struct{}{"uns.source.credentials": {}}})
+	otherSubject := subject
+	if otherSubject.APIKeyID > 0 {
+		otherSubject.APIKeyID++
+	} else if otherSubject.MCPGrantID != "" {
+		otherSubject.MCPGrantID = "grant-b"
+	} else {
+		otherSubject.UserID++
+	}
+	other := contextx.WithSubject(ctx, otherSubject)
 	_, err = s.OAuthComplete(other, id, start["state"].(string), "granted")
 	require.ErrorIs(t, err, ErrOAuthState)
+	restrictedSubject := subject
+	restrictedSubject.ResourceKeys = map[string]struct{}{"uns.source": {}}
+	_, err = s.OAuthComplete(contextx.WithSubject(ctx, restrictedSubject), id, start["state"].(string), "granted")
+	require.ErrorIs(t, err, ErrForbidden)
 	_, err = s.OAuthComplete(ctx, id, strings.Repeat("x", 43), "granted")
 	require.ErrorIs(t, err, ErrOAuthState)
 	view, err = s.OAuthComplete(ctx, id, start["state"].(string), "granted")

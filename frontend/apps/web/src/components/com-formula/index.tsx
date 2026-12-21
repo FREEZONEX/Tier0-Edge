@@ -98,7 +98,7 @@ const ComFormula: FC<ComFormulaProps> = ({
     const editor: any = codeEditorRef.current?.getEditor();
     const span = document.createElement('span');
     span.className = className;
-    span.innerHTML = label;
+    span.textContent = label;
     if (dataId) {
       span.setAttribute('data-id', dataId);
     }

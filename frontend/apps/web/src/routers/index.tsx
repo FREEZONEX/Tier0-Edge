@@ -1,9 +1,8 @@
 import { isRemovedFeatureEntry } from '@/utils/removed-feature-pages';
-import { capabilityAllowsPath, capabilityEnabled } from '@/utils/product-capabilities';
+import { capabilityAllowsPath, localRuntimeEnabled } from '@/utils/product-capabilities';
 import { LOGIN_URL, OMC_MODEL } from '@/common-types/constans';
 import LaunchpadShell from '@/layout/LaunchpadShell';
 import Layout from '@/layout';
-import AccountManagement from '@/pages/account-management';
 import AuditLogPage from '@/pages/audit-log';
 import LoginLogPage from '@/pages/login-log';
 import DevPage from '@/pages/dev-page';
@@ -17,6 +16,7 @@ import NotPage from '@/pages/not-found-Page';
 import NoPermission from '@/pages/not-found-Page/NoPermission';
 import NotFoundPage from '@/pages/not-found-Page/NotFoundPage';
 import OAuthClients from '@/pages/oauth-clients';
+import IdentityProviders from '@/pages/identity-providers';
 import OpenData from '@/pages/open-data';
 import PermissionManagement from '@/pages/permission-management';
 import RoutingManagement from '@/pages/routing-management';
@@ -37,24 +37,40 @@ import {
   getUserDefaultHomePath,
   isLaunchpadStandaloneAllowedPath,
   isLaunchpadStandaloneSite,
+  isNativeAppOpenPath,
+  isSafeNativeAppOpenRedirect,
   withLaunchpadStandaloneQuery,
 } from '@/utils/launchpad-site';
 import Cookies from 'js-cookie';
 import qs from 'qs';
 import { lazy, type ReactNode, Suspense, useEffect } from 'react';
-import { type Location, Navigate, type RouteObject, useNavigate, useRoutes } from 'react-router';
+import {
+  matchPath,
+  type Location,
+  Navigate,
+  type RouteObject,
+  useLocation,
+  useNavigate,
+  useRoutes,
+} from 'react-router';
 import DynamicMFComponent from '../components/dynamic-mf-component';
 
 // 根路径重定向到外部login页
 
 const getDefaultPostLoginPath = () =>
-  isLaunchpadStandaloneSite() ? withLaunchpadStandaloneQuery('/launchpad') : '/home';
+  isLaunchpadStandaloneSite() && capabilityAllowsPath(useBaseStore.getState().systemInfo, '/launchpad')
+    ? withLaunchpadStandaloneQuery('/launchpad')
+    : '/home';
 const LaunchpadPage = lazy(() => import('@/pages/launchpad'));
 const LaunchpadProjectDetail = lazy(() => import('@/pages/launchpad/project-detail'));
 const MiniAppPage = lazy(() => import('@/pages/launchpad/mini-app'));
 const LaunchpadAppDetail = lazy(() => import('@/pages/launchpad/app-detail'));
 const MessageCenterPage = lazy(() => import('@/pages/message-center'));
 const NotificationManageRedirect = () => <Navigate to="/settings/notifications" replace />;
+const AccountManagementRedirect = () => {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: '/settings/users', search, hash }} replace />;
+};
 
 const AdminOnlyPage = ({ children }: { children: ReactNode }) => {
   const isAdmin = useBaseStore((state) => state.currentUserInfo?.superAdmin === true);
@@ -62,7 +78,7 @@ const AdminOnlyPage = ({ children }: { children: ReactNode }) => {
 };
 
 const FleetRuntimeAdminPage = () => {
-  const allowed = useBaseStore((state) => capabilityEnabled(state.systemInfo, 'containerConsole'));
+  const allowed = useBaseStore((state) => localRuntimeEnabled(state.systemInfo));
   return !allowed ? (
     <Navigate to="/home" replace />
   ) : (
@@ -72,29 +88,45 @@ const FleetRuntimeAdminPage = () => {
   );
 };
 
-
-
 const normalizeRedirectUri = (redirectUri?: string | string[] | null) => {
   if (typeof redirectUri !== 'string') {
     return '';
   }
   const next = redirectUri.trim();
-  if (!next || !next.startsWith('/')) {
+  if (
+    !next ||
+    !next.startsWith('/') ||
+    next.startsWith('//') ||
+    next.includes('\\') ||
+    /%5c/i.test(next) ||
+    /[\u0000-\u001f\u007f]/.test(next)
+  ) {
     return '';
   }
-  const targetUrl = new URL(next, window.location.origin);
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(next, window.location.origin);
+  } catch {
+    return '';
+  }
+  if (targetUrl.origin !== window.location.origin) {
+    return '';
+  }
   const pathname = targetUrl.pathname;
+  const normalized = `${pathname}${targetUrl.search}${targetUrl.hash}`;
+  if (!capabilityAllowsPath(useBaseStore.getState().systemInfo, pathname)) return '';
+  if (isNativeAppOpenPath(pathname)) return isSafeNativeAppOpenRedirect(targetUrl) ? normalized : '';
   const isStandaloneContext = isLaunchpadStandaloneSite() || isLaunchpadStandaloneSite(pathname, targetUrl.search);
   if (
-    next === '/' ||
-    next === '/?isLogin=true' ||
-    next === '/login' ||
-    next === LOGIN_URL ||
+    normalized === '/' ||
+    normalized === '/?isLogin=true' ||
+    normalized === '/login' ||
+    normalized === LOGIN_URL ||
     (isStandaloneContext && pathname !== '/' && !isLaunchpadStandaloneAllowedPath(pathname))
   ) {
     return '';
   }
-  return isStandaloneContext ? withLaunchpadStandaloneQuery(next) : next;
+  return isStandaloneContext ? withLaunchpadStandaloneQuery(normalized) : normalized;
 };
 
 const RootRedirect = () => {
@@ -125,13 +157,22 @@ const RootRedirect = () => {
         return;
       }
 
-
       window.location.replace(getLaunchpadStandaloneLoginPath(systemInfo?.loginPath || LOGIN_URL));
     };
 
     handleRedirect();
-  }, [params?.isLogin, currentUserInfo?.homePage, systemInfo?.loginPath]);
+  }, [params?.isLogin, currentUserInfo, systemInfo?.loginPath]);
   return null;
+};
+
+// Older Source and Stream bookmarks used the Data URL. Check the destination menu's grant.
+const DataPage = ({ allowed = true }: { allowed?: boolean }) => {
+  const location = useLocation();
+  const view = new URLSearchParams(location.search).get('view');
+  if (matchPath('/uns', location.pathname) && view && ['source', 'stream', 'tags'].includes(view)) {
+    return <Navigate replace to={{ pathname: '/connect', search: location.search, hash: location.hash }} />;
+  }
+  return allowed ? <Uns /> : <NoPermission />;
 };
 
 export const childrenRoutes = [
@@ -167,8 +208,6 @@ export const childrenRoutes = [
     path: '/connect',
     Component: Uns,
     handle: {
-      parentPath: '/_common',
-      type: 'all',
       code: 'UnsConnect.connect',
       showName: 'UnsConnect.connect',
       dynamicTabName: true,
@@ -176,7 +215,7 @@ export const childrenRoutes = [
   },
   {
     path: '/uns',
-    Component: Uns,
+    Component: DataPage,
     handle: { code: 'UnsMeta.namespace', showName: 'UnsMeta.namespace', dynamicTabName: true },
   },
   {
@@ -221,7 +260,8 @@ export const childrenRoutes = [
   // },
   {
     path: '/account-management',
-    Component: AccountManagement,
+    Component: AccountManagementRedirect,
+    handle: { parentPath: '/settings', code: 'common.settings', type: 'all', tabKey: '/settings/:section' },
   },
   {
     path: '/settings',
@@ -293,6 +333,10 @@ export const childrenRoutes = [
   {
     path: '/OpenData',
     Component: OpenData,
+  },
+  {
+    path: '/identity-providers',
+    Component: IdentityProviders,
   },
   {
     path: '/oauth-clients',
@@ -490,6 +534,12 @@ const getRoutes = () => [
   },
 ];
 
+const unsPageGrants: Record<string, string[]> = {
+  '/connect': ['uns.connect.page'],
+  '/uns': ['uns.page'],
+  '/uns/topology': ['uns.page', 'uns.overview.page'],
+};
+
 export const getRoutesDom = ({
   menuGroup,
   systemInfo,
@@ -500,7 +550,13 @@ export const getRoutesDom = ({
   currentUserInfo?: UserInfoProps;
 }) => {
   return getRoutes().map((route) => {
+    if (!capabilityAllowsPath(systemInfo || {}, route.path)) {
+      return { path: route.path, element: <NoPermission /> };
+    }
     if ((route.handle as any)?.layout === 'launchpad') {
+      if (!capabilityAllowsPath(systemInfo || {}, '/launchpad')) {
+        return { ...route, element: <NoPermission />, children: [] };
+      }
       return route;
     }
     if (route.children) {
@@ -511,6 +567,18 @@ export const getRoutesDom = ({
           ...((route.children ?? [])
             ?.map((child) => {
               if (!capabilityAllowsPath(systemInfo || {}, child.path)) return null;
+              const pageGrants = unsPageGrants[child.path];
+              if (
+                pageGrants &&
+                systemInfo?.authEnable &&
+                !currentUserInfo?.superAdmin &&
+                !pageGrants.some((key) => currentUserInfo?.resourceKeys?.includes(key))
+              ) {
+                return {
+                  path: child.path,
+                  element: child.path === '/uns' ? <DataPage allowed={false} /> : <NoPermission />,
+                };
+              }
               const info = menuGroup?.find((f) => f.isFrontend && child.path === f?.url);
               if (info) {
                 return {
@@ -617,7 +685,7 @@ export const RoutesElement = ({ routeDom }: { routeDom: RouteObject[] }) => {
 export const useLocationNavigate = () => {
   const navigate = useNavigate();
   return (location: Partial<Location>) => {
-    const { pathname, search, state } = location;
-    navigate(withLaunchpadStandaloneQuery(pathname + (search ?? '')), { state });
+    const { pathname, search, hash, state } = location;
+    navigate(withLaunchpadStandaloneQuery(pathname + (search ?? '') + (hash ?? '')), { state });
   };
 };

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -155,6 +156,17 @@ func (s *Service) List(ctx context.Context, ownerType string, ownerID int64) (ma
 	return map[string]any{"list": list, "total": len(list)}, nil
 }
 
+func isSafeStorageKey(key string) bool {
+	if strings.HasPrefix(key, "/") ||
+		strings.Contains(key, `\`) ||
+		strings.ContainsRune(key, 0) ||
+		strings.Contains(key, "..") {
+		return false
+	}
+	// Private chat storage is never addressable via generic asset metadata.
+	return !strings.HasPrefix(path.Clean(key), "private-chat/")
+}
+
 func (s *Service) Upload(ctx context.Context, cmd UploadCommand) (map[string]any, error) {
 	if strings.TrimSpace(cmd.FileName) == "" {
 		return nil, ErrInvalid
@@ -162,10 +174,22 @@ func (s *Service) Upload(ctx context.Context, cmd UploadCommand) (map[string]any
 	// A caller-supplied storage key that already has an active row in the
 	// legacy deployment-level scope is reused instead of duplicated, so a
 	// later metadata-only row can never silently shadow the real asset.
-	if storageKey := strings.TrimSpace(cmd.StorageKey); storageKey != "" {
+	storageKey := strings.TrimSpace(cmd.StorageKey)
+	if storageKey != "" {
+		if !isSafeStorageKey(storageKey) {
+			return nil, ErrInvalid
+		}
 		existing, err := s.repo.ListActiveAssetFilesByStorageKey(ctx, storageKey)
 		if err != nil {
 			return nil, err
+		}
+		for _, item := range existing {
+			if item.ProjectID != 0 {
+				return nil, ErrForbidden
+			}
+			if item.CreatedBy > 0 && item.CreatedBy != cmd.UserID {
+				return nil, ErrForbidden
+			}
 		}
 		for _, item := range existing {
 			if item.ProjectID == 0 {
@@ -179,7 +203,7 @@ func (s *Service) Upload(ctx context.Context, cmd UploadCommand) (map[string]any
 		SizeBytes:     cmd.Size,
 		Sha256:        cmd.Sha256,
 		StorageDriver: s.driver,
-		StorageKey:    cmd.StorageKey,
+		StorageKey:    storageKey,
 		Bucket:        s.privateBucket,
 	}
 	file.CreatedBy = cmd.UserID

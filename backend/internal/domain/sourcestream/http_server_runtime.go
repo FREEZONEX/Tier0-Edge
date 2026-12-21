@@ -10,9 +10,13 @@ import (
 	"strconv"
 	"time"
 
+	"backend/internal/infra/loglimit"
 	"backend/internal/repo"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
+)
+
+var (
+	httpServerReconcileLog = loglimit.New("source_stream.http_reconcile")
 )
 
 func httpServerEnabled() bool {
@@ -63,7 +67,7 @@ func (s *Service) StartHTTPServers(parent context.Context) {
 			err := s.ReconcileHTTPServers(readCtx)
 			done()
 			if err != nil && ctx.Err() == nil {
-				logx.WithContext(ctx).Error("SourceStream HTTP Server reconciliation failed; stale routes expire closed")
+				httpServerReconcileLog.Errorf(ctx, "SourceStream HTTP Server reconciliation failed; stale routes expire closed")
 			}
 			select {
 			case <-ctx.Done():

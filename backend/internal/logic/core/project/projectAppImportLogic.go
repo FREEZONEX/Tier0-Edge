@@ -22,7 +22,6 @@ import (
 
 	"backend/internal/appgateway"
 	"backend/internal/contextx"
-	domainlicense "backend/internal/domain/license"
 	domainproject "backend/internal/domain/project"
 	respx "backend/internal/httpx"
 	"backend/internal/logic/logicx"
@@ -372,15 +371,7 @@ func cancelArtifactDeployAndWait(projectID, appID int64) error {
 
 // checkAppQuota 检查 Enterprise License 的 max_apps 配额
 func (l *ProjectAppImportLogic) checkAppQuota() error {
-	licenseSvc := domainlicense.Default()
-	if licenseSvc == nil {
-		return nil
-	}
-	count, err := repo.NewProjectRepo(l.ctx).CountProjectApps(l.ctx)
-	if err != nil {
-		return fmt.Errorf("failed to count apps: %w", err)
-	}
-	return licenseSvc.CheckQuota("max_apps", count)
+	return l.svcCtx.App.Project.CheckAppQuota(l.ctx)
 }
 
 // artifactRedeployTargetFromApp 校验同名更新导入的目标应用是否为已部署的动态应用（manifest 含 docker app_id），

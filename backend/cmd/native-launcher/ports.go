@@ -3,6 +3,7 @@
 package main
 
 import (
+	"backend/internal/runtimeenv"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,7 +17,21 @@ import (
 var requestedPortOffset = -1
 var servicePortOffset int
 
-var nativePorts = []string{"18080", "15432", "14222", "11883", "18083", "19732", "19443", "19733"}
+var nativePorts = runtimeenv.NativeServicePorts()
+
+type servicePorts struct {
+	Offset int `json:"offset"`
+}
+
+func hasDesktopNetworkState(root string) (bool, error) {
+	for _, marker := range []string{"state/network.json", "state/network.pending.json", "state/install-state.json", "state/environment.json", "state/upgrade-pending.json", "data/postgres/PG_VERSION"} {
+		_, err := os.Lstat(filepath.Join(root, marker))
+		if !os.IsNotExist(err) {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
 
 func servicePort(original string) string {
 	n, _ := strconv.Atoi(original)
@@ -40,9 +55,7 @@ func loadServicePorts(root string) (func() error, error) {
 	name := filepath.Join(root, "state", "ports.json")
 	raw, err := os.ReadFile(name)
 	exists := err == nil
-	var state struct {
-		Offset int `json:"offset"`
-	}
+	var state servicePorts
 	if exists {
 		if err = json.Unmarshal(raw, &state); err != nil {
 			return nil, err
@@ -50,7 +63,7 @@ func loadServicePorts(root string) (func() error, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if state.Offset < 0 || state.Offset > 40000 || requestedPortOffset < -1 || requestedPortOffset > 40000 {
+	if state.Offset < 0 || state.Offset > runtimeenv.MaxNativePortOffset || requestedPortOffset < -1 || requestedPortOffset > runtimeenv.MaxNativePortOffset {
 		return nil, fmt.Errorf("port offset must be between 0 and 40000")
 	}
 	changed := requestedPortOffset >= 0 && requestedPortOffset != state.Offset

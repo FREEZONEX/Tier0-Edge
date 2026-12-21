@@ -51,6 +51,7 @@ func (s *Service) CollaborationNode(ctx context.Context, id string) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	s.managementStatus(&node)
 	return map[string]any{"node": node}, nil
 }
 func (s *Service) CollaborationNodes(ctx context.Context, page, size int) (map[string]any, error) {
@@ -63,6 +64,9 @@ func (s *Service) CollaborationNodes(ctx context.Context, page, size int) (map[s
 	}
 	if nodes == nil {
 		nodes = []repo.FleetCollaborationNodeView{}
+	}
+	for i := range nodes {
+		s.managementStatus(&nodes[i])
 	}
 	return map[string]any{"items": nodes, "page": page, "size": size, "total": total}, nil
 }

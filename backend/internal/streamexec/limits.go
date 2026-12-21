@@ -3,7 +3,11 @@ package streamexec
 import "time"
 
 // Transport allowance is separate from each execution's enforced deadline.
-const MaxExecutorTransportTimeout = time.Duration(MaxProgramTimeoutMs)*time.Millisecond + 2*time.Second
+// The server may stop/reap an isolated child after its script deadline. The
+// caller leaves another second for the terminal frame and duplex shutdown.
+const ExecutorFinalizationGrace = time.Second
+const ExecutorTransportGrace = ExecutorFinalizationGrace + time.Second
+const MaxExecutorTransportTimeout = time.Duration(MaxProgramTimeoutMs)*time.Millisecond + ExecutorTransportGrace
 
 // Program source calls have a separate ceiling; legacy reads retain 25 seconds.
 const MaxProgramSourceTimeoutMs = 45000

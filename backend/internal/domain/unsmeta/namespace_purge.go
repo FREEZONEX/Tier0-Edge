@@ -79,6 +79,9 @@ func FenceNamespacePurge(ctx context.Context, id, kind, jobID string, dryRun boo
 	if err != nil {
 		return false, err
 	}
+	if err := checkAppTrash(ctx, row); err != nil {
+		return false, err
+	}
 	if row.DeletedAt == 0 {
 		return false, repo.ErrConflict
 	}

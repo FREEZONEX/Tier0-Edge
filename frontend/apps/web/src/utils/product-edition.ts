@@ -8,6 +8,6 @@ import edgeLogoDark from '@/assets/custom-nav/logo-edge-dark.svg';
 // installation mode, URL parameters or the currently activated license plan.
 export const isEdgeEdition = (info?: Pick<SystemInfoProps, 'productEdition'>) => info?.productEdition === 'edge';
 export const productName = (info?: Pick<SystemInfoProps, 'productEdition'>) =>
-  isEdgeEdition(info) ? 'Tier0 Edge' : 'Tier0 enterprise';
+  isEdgeEdition(info) ? 'Tier0 Edge' : 'Tier0 Enterprise';
 export const productLogo = (info: Pick<SystemInfoProps, 'productEdition'> | undefined, dark = false) =>
   isEdgeEdition(info) ? (dark ? edgeLogoDark : edgeLogoLight) : dark ? logoDark : logoLight;

@@ -1,0 +1,36 @@
+syntax = "v1"
+
+// OpenLineage 血缘导出设置。token 只写不读：留空表示沿用已保存的令牌（目录地址的协议、主机、端口不变时）。
+type OpenLineageSettingsReq {
+    enabled bool `json:"enabled"`
+    endpoint string `json:"endpoint,optional"`
+    authType string `json:"authType,optional"`
+    token string `json:"token,optional"`
+    path string `json:"path,optional"`
+    profile string `json:"profile,optional"`
+    jobNamespace string `json:"jobNamespace,optional"`
+    datasetNamespace string `json:"datasetNamespace,optional"`
+    intervalSeconds int64 `json:"intervalSeconds,optional"`
+    includeApps bool `json:"includeApps,default=true"`
+    revision int64 `json:"revision,optional"`
+}
+
+type OpenLineageSyncReq {
+    full bool `json:"full,optional"`
+}
+
+@server(
+    prefix: /api/core/datacatalog
+    group: core/datacatalog
+    middleware: SessionAuth, Permission
+)
+service backend {
+    @handler OpenLineageGet
+    get /openlineage returns (Envelope)
+
+    @handler OpenLineageUpdate
+    put /openlineage (OpenLineageSettingsReq) returns (Envelope)
+
+    @handler OpenLineageSync
+    post /openlineage/sync (OpenLineageSyncReq) returns (Envelope)
+}

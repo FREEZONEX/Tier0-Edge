@@ -4,7 +4,6 @@ import (
 	"backend/internal/contextx"
 	"backend/internal/domain/fleetapi"
 	"backend/internal/domain/unsv2"
-	"backend/internal/mcpaccess"
 	"context"
 	"encoding/json"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -15,8 +14,7 @@ func (s *Service) addFleetTools(server *mcp.Server, subject contextx.Subject) {
 		return
 	}
 	for _, contract := range fleetapi.Contracts() {
-		permission, scope := fleetapi.OperationAccess(contract.Name, subject)
-		if !contextx.HasResource(subject, permission) || (subject.MCPRestricted && !mcpaccess.Has(subject, scope)) {
+		if !fleetapi.OperationAllowed(contract.Name, subject) {
 			continue
 		}
 		op := contract

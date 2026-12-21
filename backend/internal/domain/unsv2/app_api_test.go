@@ -143,8 +143,24 @@ func TestNativeAtomicSourceTLSCreationAndReplay(t *testing.T) {
 	request["document"].(object)["name"] = "Invalid TLS Source"
 	request["credentials"].(object)["values"] = object{"clientCertificatePem": certificate}
 	_, err = invoke()
-	require.Error(t, err)
+	var fault *unsv2.Fault
+	require.ErrorAs(t, err, &fault)
+	require.Equal(t, "credentials.values.clientCertificatePem", fault.Path)
+	require.Equal(t, "pairRequired", fault.Reason)
+	require.Contains(t, fault.Message, "matching private key")
+	require.NotContains(t, fault.Message, certificate)
 	require.EqualValues(t, 1, count(), "invalid TLS material must roll back the new Source in the same API call")
+
+	delete(request, "credentials")
+	request["document"] = object{"name": "Invalid OPC UA certificate", "protocol": "opcua", "role": "client", "runtimeLocation": "local", "endpoint": "opc.tcp://localhost:4840", "opcua": object{"securityMode": "SignAndEncrypt", "securityPolicy": "Basic256Sha256", "serverCertificate": "malformed certificate content"}}
+	_, err = invoke()
+	require.ErrorAs(t, err, &fault)
+	require.Equal(t, "INVALID_REQUEST", fault.Code)
+	require.Equal(t, "opcua.serverCertificate", fault.Path)
+	require.Equal(t, "invalid", fault.Reason)
+	require.Contains(t, fault.Message, "PEM")
+	require.NotContains(t, fault.Message, "malformed certificate content")
+	require.EqualValues(t, 1, count())
 }
 
 type documentTestExecutor struct {
@@ -241,8 +257,7 @@ func TestNativeDocumentDryRunDefault(t *testing.T) {
 }
 
 func TestFleetNativeResourcePermissions(t *testing.T) {
-	nativeEdgeTestProduct(t)
-	subject := contextx.Subject{UserID: 1, AuthType: "apiKey", APIKeyPermission: "read_write", MCPRestricted: true,
+	subject := contextx.Subject{UserID: 1, AuthType: "apiKey", APIKeyPermission: repo.APIKeyPermissionWrite, MCPRestricted: true,
 		MCPScopes:    []string{"uns.app.read", "fleet.ssh"},
 		ResourceKeys: map[string]struct{}{"uns.app.read": {}, "fleet.ssh.manage": {}},
 	}
@@ -456,7 +471,6 @@ func appResourcePath(path string) string {
 
 func newAppAPI(t *testing.T) *appAPI {
 	t.Helper()
-	nativeEdgeTestProduct(t)
 	s := svctest.NewTestServiceContext(t)
 	s.App.UnsMeta = unsmeta.New()
 	s.App.UnsV2 = unsv2.New(s.App.UnsMeta, s.App.Auth.RefreshSubject)
@@ -481,42 +495,51 @@ func newAppAPI(t *testing.T) *appAPI {
 		"apps:replace":        handlers.UnsV2AppReplaceHandler(s),
 		"apps/create":         handlers.UnsV2AppCreateHandler(s),
 
-		"records/find":                              handlers.UnsV2RecordFindHandler(s),
-		"collections/:collectionId/records:get":     handlers.UnsV2RecordGetHandler(s),
-		"records/count":                             handlers.UnsV2RecordCountHandler(s),
-		"records/insert-one":                        handlers.UnsV2RecordInsertOneHandler(s),
-		"records/update-one":                        handlers.UnsV2RecordUpdateOneHandler(s),
-		"records/replace-one":                       handlers.UnsV2RecordReplaceOneHandler(s),
-		"records/delete-one":                        handlers.UnsV2RecordDeleteOneHandler(s),
-		"records/update-many":                       handlers.UnsV2RecordUpdateManyHandler(s),
-		"records/delete-many":                       handlers.UnsV2RecordDeleteManyHandler(s),
-		"records/bulk-write":                        handlers.UnsV2RecordBulkWriteHandler(s),
-		"samples/query-series":                      handlers.UnsV2SampleFindHandler(s),
-		"samples/aggregate":                         handlers.UnsV2SampleAggregateHandler(s),
-		"samples/latest-values":                     handlers.UnsV2SampleLatestValuesHandler(s),
-		"samples/delete-range":                      handlers.UnsV2SampleDeleteRangeHandler(s),
-		"collections/:collectionId/records:lock":    handlers.UnsV2RecordLockHandler(s),
-		"collections/:collectionId/records:renew":   handlers.UnsV2RecordRenewHandler(s),
-		"collections/:collectionId/records:unlock":  handlers.UnsV2RecordUnlockHandler(s),
-		"collections/:collectionId/records:restore": handlers.UnsV2RecordRestoreHandler(s),
-		"records:transact":                          handlers.UnsV2RecordTransactionExecuteHandler(s),
-		"samples/append":                            handlers.UnsV2SampleAppendHandler(s),
-		"apps/context":                              handlers.UnsV2AppContextHandler(s),
-		"apps/keys/create":                          handlers.UnsV2AppKeyCreateHandler(s),
-		"apps/keys/revoke":                          handlers.UnsV2AppKeyRevokeHandler(s),
-		"app-stream-policy/get":                     handlers.UnsV2AppStreamPolicyGetHandler(s),
-		"app-stream-policy/update":                  handlers.UnsV2AppStreamPolicyUpdateHandler(s),
-		"stream-requests/grants/get":                handlers.UnsV2StreamRequestGrantGetHandler(s),
-		"app-stream-access/list":                    handlers.UnsV2AppStreamAccessListHandler(s),
-		"stream-requests/grants/set":                handlers.UnsV2StreamRequestGrantSetHandler(s),
-		"records/query":                             handlers.UnsV2RecordAggregatePipelineHandler(s),
-		"records:queryBatch":                        handlers.UnsV2RecordQueryBatchHandler(s),
-		"topics/view":                               handlers.UnsV2TopicsHandler(s),
-		"jobs/query":                                handlers.UnsV2JobsHandler(s),
+		"records/find":                                  handlers.UnsV2RecordFindHandler(s),
+		"collections/:collectionId/records:get":         handlers.UnsV2RecordGetHandler(s),
+		"records/count":                                 handlers.UnsV2RecordCountHandler(s),
+		"records/explain":                               handlers.UnsV2RecordExplainHandler(s),
+		"records/insert-one":                            handlers.UnsV2RecordInsertOneHandler(s),
+		"records/update-one":                            handlers.UnsV2RecordUpdateOneHandler(s),
+		"records/replace-one":                           handlers.UnsV2RecordReplaceOneHandler(s),
+		"records/delete-one":                            handlers.UnsV2RecordDeleteOneHandler(s),
+		"records/update-many":                           handlers.UnsV2RecordUpdateManyHandler(s),
+		"records/delete-many":                           handlers.UnsV2RecordDeleteManyHandler(s),
+		"records/bulk-write":                            handlers.UnsV2RecordBulkWriteHandler(s),
+		"samples/query-series":                          handlers.UnsV2SampleFindHandler(s),
+		"samples/aggregate":                             handlers.UnsV2SampleAggregateHandler(s),
+		"samples/latest-values":                         handlers.UnsV2SampleLatestValuesHandler(s),
+		"samples/delete-range":                          handlers.UnsV2SampleDeleteRangeHandler(s),
+		"collections/:collectionId/records:lock":        handlers.UnsV2RecordLockHandler(s),
+		"collections/:collectionId/records:renew":       handlers.UnsV2RecordRenewHandler(s),
+		"collections/:collectionId/records:unlock":      handlers.UnsV2RecordUnlockHandler(s),
+		"collections/:collectionId/records:restore":     handlers.UnsV2RecordRestoreHandler(s),
+		"records:transact":                              handlers.UnsV2RecordTransactionExecuteHandler(s),
+		"samples/append":                                handlers.UnsV2SampleAppendHandler(s),
+		"sample-subscriptions":                          handlers.UnsV2SampleSubscriptionCreateHandler(s),
+		"sample-subscriptions:get":                      handlers.UnsV2SampleSubscriptionGetHandler(s),
+		"sample-subscriptions:register":                 handlers.UnsV2SampleSubscriptionRegisterHandler(s),
+		"sample-subscriptions:unregister":               handlers.UnsV2SampleSubscriptionUnregisterHandler(s),
+		"sample-subscriptions:delete":                   handlers.UnsV2SampleSubscriptionDeleteHandler(s),
+		"apps/context":                                  handlers.UnsV2AppContextHandler(s),
+		"apps/keys/create":                              handlers.UnsV2AppKeyCreateHandler(s),
+		"apps/keys/revoke":                              handlers.UnsV2AppKeyRevokeHandler(s),
+		"app-stream-policy/get":                         handlers.UnsV2AppStreamPolicyGetHandler(s),
+		"app-stream-policy/update":                      handlers.UnsV2AppStreamPolicyUpdateHandler(s),
+		"stream-requests/grants/get":                    handlers.UnsV2StreamRequestGrantGetHandler(s),
+		"app-stream-access/list":                        handlers.UnsV2AppStreamAccessListHandler(s),
+		"stream-requests/grants/set":                    handlers.UnsV2StreamRequestGrantSetHandler(s),
+		"records/query":                                 handlers.UnsV2RecordAggregatePipelineHandler(s),
+		"records:updateManyAtomic":                      handlers.UnsV2RecordUpdateManyAtomicHandler(s),
+		"collections/:collectionId/samples:deleteExact": handlers.UnsV2SampleDeleteExactHandler(s),
+		"records:queryBatch":                            handlers.UnsV2RecordQueryBatchHandler(s),
+		"topics/view":                                   handlers.UnsV2TopicsHandler(s),
+		"jobs/query":                                    handlers.UnsV2JobsHandler(s),
 	} {
 		pattern := strings.ReplaceAll(strings.ReplaceAll(appResourcePath(path), ":collectionId", "{collectionId}"), ":recordId", "{recordId}")
 		mux.HandleFunc("POST /openapi/v2/uns/"+pattern, s.ApiKeyAuth(handler))
 	}
+	mux.HandleFunc("GET /openapi/v2/uns/samples:subscribe", s.ApiKeyAuth(handlers.UnsV2SampleSubscribeHandler(s)))
 	mux.HandleFunc("POST /openapi/v1/uns/write", s.ApiKeyAuth(func(w http.ResponseWriter, r *http.Request) { t.Error("App key reached legacy handler") }))
 	a := &appAPI{t: t, svc: s, server: httptest.NewServer(mux)}
 	var contract struct {
@@ -1078,15 +1101,15 @@ func TestNativeAppCredentialRefresh(t *testing.T) {
 	require.Contains(t, current.ResourceKeys, "uns.write", "data scopes survive rotation")
 	require.EqualValues(t, 1, activeKeys())
 	a.post(currentKey, "records/find", object{"collectionId": "orders"}, 200)
-	// A real filesystem failure after database revocation must not retain the
-	// candidate Key. Restoring storage and explicitly retrying creates a new key.
+	// A real filesystem failure on atomic rename must clean up the newly issued
+	// candidate key and keep the previous key intact (Write-Rename-Then-Revoke).
+	// Restoring storage and explicitly retrying replaces and revokes the old key.
 	credentialPath := filepath.Join(root, id, "credential.enc")
 	backupPath := filepath.Join(root, id, "previous.enc")
 	injected := false
 	callback := "test:native_credential_replace_failure"
-	require.NoError(t, a.svc.App.Store.CommonDB().Callback().Update().After("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
-		values, ok := tx.Statement.Dest.(map[string]interface{})
-		if injected || tx.Statement.Table != "sys_api_key" || !ok || values["deleted_time"] == nil || tx.Error != nil {
+	require.NoError(t, a.svc.App.Store.CommonDB().Callback().Create().After("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+		if injected || tx.Statement.Table != "sys_api_key" || tx.Error != nil {
 			return
 		}
 		injected = true
@@ -1095,12 +1118,12 @@ func TestNativeAppCredentialRefresh(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(credentialPath, "blocked"), []byte("test"), 0600))
 	}))
 	err = management.Action(manager, id, "refreshCredentials")
-	require.NoError(t, a.svc.App.Store.CommonDB().Callback().Update().Remove(callback))
+	require.NoError(t, a.svc.App.Store.CommonDB().Callback().Create().Remove(callback))
 	require.Error(t, err)
 	require.True(t, injected)
-	require.Zero(t, activeKeys())
-	_, err = credentials.Environment(manager, id)
-	require.Error(t, err)
+	require.EqualValues(t, 1, activeKeys(), "failed rename must clean up candidate key while preserving the old key")
+	_, err = keys.ValidateAPIKeyDetail(ctx, currentKey)
+	require.NoError(t, err, "failed rename must not revoke the previous working credential")
 	row, err := repo.NewAppInstallationRepo(ctx).Get(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, "stopped", row.Status)
@@ -1455,13 +1478,16 @@ func TestAppHTTPDataLifecycle(t *testing.T) {
 	delete(query, "bucket")
 	delete(query, "fields")
 	history := a.post(key, "samples/query-series", query, 200)
-	require.Len(t, history["items"], 1)
+	require.Empty(t, history["items"])
+	otherHistory := a.post(key, "samples/query-series", object{"collectionId": "orders", "recordIds": []string{"c"}, "from": now - 1000, "to": now + 1000}, 200)
+	require.Len(t, otherHistory["items"], 1)
 	a.post(key, "records/insert-one", object{"collectionId": "orders", "id": "e", "data": object{"title": "Pump b", "priority": 0, "done": false}}, 200)
 	a.post(key, "records/insert-one", object{"collectionId": "orders", "id": "b", "data": object{"title": "Revived b", "priority": 0, "done": false}}, 409)
 	a.post(key, "collections/orders/records:restore", object{"ids": []string{"b", "a"}}, 409)
 	a.post(key, "records/delete-one", object{"collectionId": "orders", "filter": object{"_id": "e"}}, 200)
 	restored := a.post(key, "collections/orders/records:restore", object{"ids": []string{"b", "a"}}, 200)
 	require.EqualValues(t, 1, restored["restoredCount"])
+	require.Empty(t, a.post(key, "samples/query-series", query, 200)["items"])
 	bulk := a.post(key, "records/bulk-write", object{"collectionId": "orders", "ordered": false, "operations": []object{{"insertOne": object{"id": "a", "data": object{"title": "duplicate ID", "priority": 0, "done": false}}}, {"insertOne": object{"id": "f", "data": object{"title": "Pump f", "priority": 0, "done": false}}}}}, 200)
 	require.EqualValues(t, 1, bulk["insertedCount"])
 	require.Len(t, bulk["writeErrors"], 1)
@@ -1479,9 +1505,9 @@ func TestAppHTTPDataLifecycle(t *testing.T) {
 	require.Equal(t, changed["modifiedCount"], replay["modifiedCount"])
 	require.Equal(t, true, replay["replayed"])
 	deleteSamples := object{"collectionId": "orders", "recordIds": []string{"b", "c"}, "from": now - 1000, "to": now + 1000, "dryRun": true}
-	require.EqualValues(t, 2, a.post(key, "samples/delete-range", deleteSamples, 200)["deletedCount"])
+	require.EqualValues(t, 1, a.post(key, "samples/delete-range", deleteSamples, 200)["deletedCount"])
 	deleteSamples["dryRun"] = false
-	require.EqualValues(t, 2, a.post(key, "samples/delete-range", deleteSamples, 200)["deletedCount"])
+	require.EqualValues(t, 1, a.post(key, "samples/delete-range", deleteSamples, 200)["deletedCount"])
 	require.Empty(t, a.post(key, "samples/query-series", query, 200)["items"])
 	a.post(a.admin, "apps/keys/revoke", object{"appId": "maintenance", "keyId": keyID}, 200)
 	a.post(key, "apps/context", object{}, 401)
@@ -1500,6 +1526,12 @@ func TestAppHTTPAuthorization(t *testing.T) {
 	foreign := order("foreign", 1, false)
 	foreign["collectionId"] = "private"
 	a.apply(key, 403, foreign)
+	a.apply(key, 403, order("within-scope", 1, false), foreign)
+	require.Empty(t, a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{}}, 200)["items"])
+	batch := object{"idempotencyKey": "authorized-batch", "mode": "sync",
+		"items": []object{order("first-authorized", 1, false), order("second-authorized", 1, false)}}
+	require.Equal(t, "committed", a.post(key, "records:transact", batch, 200)["status"])
+	require.Equal(t, true, a.post(key, "records:transact", batch, 200)["replayed"])
 	a.apply(key, 403, object{"opId": "escalate", "action": "meta.create", "kind": "collection", "data": object{}})
 	a.post(key, "apps/keys/create", object{"appId": "maintenance", "name": "escalate"}, 403)
 	a.post(key, "apps/context", object{"appId": "another"}, 422)
@@ -1519,6 +1551,7 @@ func TestAppHTTPAuthorization(t *testing.T) {
 	a.post(key, "metadata:find", object{"kind": "collection", "filter": object{"sampleSchema.type": "object"}}, 422)
 	a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{}}, 200)
 	a.apply(key, 403, order("denied", 1, false))
+	a.post(key, "records:transact", batch, 403)
 	a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{{"$lookup": object{"collectionId": "orders", "kind": "samples", "recordId": "b", "localField": "_id", "foreignField": "_meta.recordId", "as": "readings"}}}}, 403)
 	now := time.Now().UnixMilli()
 	a.post(key, "samples/query-series", object{"collectionId": "orders", "recordIds": []string{"b"}, "from": now - 1000, "to": now + 1000}, 403)
@@ -1551,11 +1584,11 @@ func TestAppHTTPScopesAndJobs(t *testing.T) {
 	key, _ := a.provision()
 	ctx := context.Background()
 	keys := repo.NewAPIKeyRepo(ctx)
-	// Existing Launchpad credentials use app_id as metadata, not UNS App grants.
+	// Legacy App-shaped keys cannot fall back to ordinary user data access.
 	legacy, legacyKey, err := keys.CreateAPIKey(ctx, "existing-launchpad", 1, 1, "read_only", "external", "app", []string{"uns.read"})
 	require.NoError(t, err)
 	require.NoError(t, repo.GetCommonConn(ctx).Table("sys_api_key").Where("id = ?", legacy.ID).Update("app_id", "123").Error)
-	a.query(legacyKey, "records/query", object{"collectionId": "private", "pipeline": []object{}}, 200)
+	a.query(legacyKey, "records/query", object{"collectionId": "private", "pipeline": []object{}}, 403)
 	a.post(legacyKey, "apps/context", object{}, 403)
 	a.post(a.admin, "apps/keys/revoke", object{"appId": "123", "keyId": fmt.Sprint(legacy.ID)}, 404)
 	_, err = keys.ValidateAPIKeyDetail(ctx, legacyKey)
@@ -1741,6 +1774,20 @@ func TestNativeAppRequestGrantBoundReleaseAndRevocation(t *testing.T) {
 	set := func(token string, active int, actions []string, status int) object {
 		return a.post(manager, "stream-requests/grants/set", object{"code": "app.echo", "principalKind": "app", "principalID": id, "active": active, "actions": actions, "expectedSnapshotToken": token}, status)
 	}
+	legacyBody := func(code string, observed object, active int, actions []string) object {
+		targets := []object{}
+		for _, value := range observed["targets"].([]any) {
+			target := value.(map[string]any)
+			if active == 1 && target["current"].(float64) == 1 || active == 2 && target["revision"].(float64) > 0 {
+				targets = append(targets, object{"digest": target["digest"], "revision": target["revision"]})
+			}
+		}
+		body := object{"code": code, "principalKind": "app", "principalID": id, "active": active, "actions": actions, "expectedCodeRevision": observed["revision"], "targetRevisions": targets}
+		if active == 1 {
+			body["expectedBindingDigest"] = observed["bindingDigest"]
+		}
+		return body
+	}
 	firstToken := view["snapshotToken"].(string)
 	view = set(firstToken, 1, permissions, 200)
 	set(firstToken, 1, permissions, 409)
@@ -1767,6 +1814,18 @@ func TestNativeAppRequestGrantBoundReleaseAndRevocation(t *testing.T) {
 	}
 	firstStatus, secondStatus := <-statuses, <-statuses
 	require.ElementsMatch(t, []int{200, 409}, []int{firstStatus, secondStatus})
+	// Published SDK clients may use the legacy full revision tuple instead of
+	// the native snapshot token. Every supplied version remains a real fence.
+	legacyEcho := legacyBody("app.echo", get(), 1, permissions)
+	legacyEcho["expectedSnapshotToken"] = get()["snapshotToken"]
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 422)
+	delete(legacyEcho, "expectedSnapshotToken")
+	digest := legacyEcho["expectedBindingDigest"]
+	legacyEcho["expectedBindingDigest"] = strings.Repeat("f", 64)
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 409)
+	legacyEcho["expectedBindingDigest"] = digest
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 200)
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 409)
 	access := a.post(manager, "app-stream-access/list", object{"appId": id, "includeInactive": 1}, 200)
 	require.EqualValues(t, 1, access["total"])
 	require.Equal(t, "available", access["items"].([]any)[0].(map[string]any)["state"])
@@ -1777,9 +1836,13 @@ func TestNativeAppRequestGrantBoundReleaseAndRevocation(t *testing.T) {
 	first := call("/invoke", invocation, 200)
 	require.Equal(t, false, first["replayed"])
 	require.Equal(t, true, call("/invoke", invocation, 200)["replayed"])
-	// Neither an App key nor a client-forged principal may manage grants.
+	// An App key cannot manage grants. User projections expose current RBAC,
+	// with no configurable second grant; malformed local IDs remain invalid.
 	a.post(appKey, "stream-requests/grants/get", principal, 403)
-	a.post(manager, "stream-requests/grants/get", object{"code": "app.echo", "principalKind": "user", "principalID": "1"}, 422)
+	userView := a.post(manager, "stream-requests/grants/get", object{"code": "app.echo", "principalKind": "user", "principalID": "1"}, 200)
+	require.EqualValues(t, 2, userView["activationSupported"])
+	require.EqualValues(t, 2, userView["registered"])
+	a.post(manager, "stream-requests/grants/get", object{"code": "app.echo", "principalKind": "user", "principalID": "01"}, 422)
 	// A changed release requires explicit review; the old key cannot execute a
 	// different publication merely because its public code stayed the same.
 	stream, err = runtime.SaveStream(publishCtx, stream["id"].(int64), stream["revision"].(int64), object{"name": "App request", "script": object{"code": script + "\n// reviewed second release", "timeoutMs": 3000}})
@@ -1799,17 +1862,57 @@ func TestNativeAppRequestGrantBoundReleaseAndRevocation(t *testing.T) {
 	_, err = runtime.Deploy(publishCtx, dataStream["id"].(int64), dataStream["revision"].(int64), 0, 0)
 	require.NoError(t, err)
 	dataView := a.post(manager, "stream-requests/grants/get", object{"code": "app.orders", "principalKind": "app", "principalID": id}, 200)
+	dataLegacy := legacyBody("app.orders", dataView, 1, permissions)
+	dataTargets := dataLegacy["targetRevisions"].([]object)
+	require.NotEmpty(t, dataTargets)
+	for _, target := range dataTargets {
+		require.EqualValues(t, 0, target["revision"], "a new target is an observed absence, not the unrelated code version")
+	}
+	dataLegacy["targetRevisions"] = []object{}
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	dataLegacy["targetRevisions"] = append(append([]object{}, dataTargets...), object{"digest": strings.Repeat("0", 64), "revision": 0})
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	dataLegacy["targetRevisions"] = append(append([]object{}, dataTargets...), dataTargets[0])
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 422)
+	oldTargetRevision := dataTargets[0]["revision"]
+	dataTargets[0]["revision"] = 1
+	dataLegacy["targetRevisions"] = dataTargets
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	dataTargets[0]["revision"] = oldTargetRevision
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 200)
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	// Native clients still update the same stored authority after a legacy write.
+	dataView = a.post(manager, "stream-requests/grants/get", object{"code": "app.orders", "principalKind": "app", "principalID": id}, 200)
 	a.post(manager, "stream-requests/grants/set", object{"code": "app.orders", "principalKind": "app", "principalID": id, "active": 1, "actions": permissions, "expectedSnapshotToken": dataView["snapshotToken"]}, 200)
 	call("/invoke", object{"code": "app.orders", "idempotencyKey": "data-read", "input": object{}}, 200)
 	doc["collections"] = []object{}
 	a.apply(a.admin, 200, object{"opId": "remove-data", "action": "meta.replace", "kind": "app", "id": id, "expectedRevision": 1, "data": doc})
 	call("/invoke", object{"code": "app.orders", "idempotencyKey": "data-read", "input": object{}}, 403)
 	call("/invoke", object{"code": "app.orders", "idempotencyKey": "data-read-new", "input": object{}}, 403)
+	// Revocation fences the full stored closure even after independent data
+	// permissions disappear, and never needs a new recipient authorization.
+	dataView = a.post(manager, "stream-requests/grants/get", object{"code": "app.orders", "principalKind": "app", "principalID": id}, 200)
+	dataRevoke := legacyBody("app.orders", dataView, 2, []string{})
+	revokeTargets := dataRevoke["targetRevisions"].([]object)
+	require.NotEmpty(t, revokeTargets)
+	dataRevoke["targetRevisions"] = []object{}
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 409)
+	dataRevoke["targetRevisions"] = revokeTargets
+	observedRevision := revokeTargets[0]["revision"]
+	revokeTargets[0]["revision"] = 0
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 422)
+	revokeTargets[0]["revision"] = observedRevision
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 200)
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 409)
 	// Revocation works while the App is stopped and takes effect for completed
 	// receipts as well as new execution; no new execution key is manufactured.
 	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "stopped").Error)
 	view = get()
 	require.EqualValues(t, 2, view["recipientEligible"])
+	legacyRevoke := legacyBody("app.echo", view, 2, []string{})
+	a.post(manager, "stream-requests/grants/set", legacyRevoke, 200)
+	a.post(manager, "stream-requests/grants/set", legacyRevoke, 409)
+	view = get()
 	set(view["snapshotToken"].(string), 2, []string{}, 200)
 	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "running").Error)
 	call("/invoke", object{"code": "app.echo", "idempotencyKey": "new-release", "input": object{}}, 403)
@@ -1965,4 +2068,43 @@ func TestRecordSubscribeHTTPStreamingAuthenticationAndResume(t *testing.T) {
 	require.Contains(t, reset.data, "SCOPE_CHANGED")
 	revoked.Body.Close()
 	require.Eventually(t, func() bool { return active.Load() == 0 }, time.Second, 10*time.Millisecond)
+}
+
+func TestNativeBlockedHTTPSourceAndFirstRelease(t *testing.T) {
+	nativeEdgeTestProduct(t)
+	testkit.NewTestDB(t)
+	runtime := sourcestream.New(nil, documentTestExecutor{scripttest.New(t)}, "")
+	t.Cleanup(runtime.Close)
+	service := unsv2.New(unsmeta.New(), nil)
+	service.SetSourceRuntime(runtime)
+	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{
+		"uns.source": {}, "uns.source.manage": {}, "uns.stream.manage": {}, "uns.stream.deploy": {}, "uns.read": {}, "uns.write": {},
+	}})
+	source, err := runtime.CreateSource(ctx, object{"name": "Local queue", "protocol": "http-api", "runtimeLocation": "local", "endpoint": "http://127.0.0.1:631", "http": object{"authentication": "none"}}, 0)
+	require.NoError(t, err)
+	for _, mode := range []string{"connection", "data"} {
+		check, err := runtime.CheckSource(ctx, source["id"].(int64), mode, 3000)
+		require.NoError(t, err)
+		require.Equal(t, "unhealthy", check.Health)
+		require.Equal(t, "SOURCE_ADDRESS_BLOCKED", check.ErrorCode)
+		require.Contains(t, check.Message, "loopback")
+	}
+	call := func(operation string, request object) (any, error) {
+		raw, err := json.Marshal(request)
+		require.NoError(t, err)
+		return service.Execute(ctx, operation, raw)
+	}
+	sourceID := fmt.Sprint(source["id"])
+	code := fmt.Sprintf(`module.exports=api=>{api.sources.use({id:%q,resources:[]});api.stream.onRequest({id:"read"},()=>1);};`, sourceID)
+	draft, err := call("streamDocumentCreate", object{"document": object{"name": "Queue observations", "script": object{"code": code, "timeoutMs": 1000}}})
+	require.NoError(t, err)
+	view := draft.(map[string]any)
+	for _, preview := range []bool{true, false} {
+		_, err := call("streamProgramDeploy", object{"id": view["id"], "expectedRevision": view["revision"], "expectedActiveVersion": "0", "dryRun": preview, "idempotencyKey": fmt.Sprintf("queue-release-%t", preview)})
+		var fault *unsv2.Fault
+		require.ErrorAs(t, err, &fault)
+		require.Equal(t, "STREAM_SOURCE_NOT_HEALTHY", fault.Code)
+		require.Equal(t, sourceID, fault.ObjectID)
+		require.Contains(t, fault.Message, "Local queue")
+	}
 }

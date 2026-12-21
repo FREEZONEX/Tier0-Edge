@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"time"
 
+	"backend/internal/contextx"
 	"backend/internal/repo"
 )
 
@@ -32,7 +33,7 @@ func (s *Service) changeNGP(ctx context.Context, id int64, fn func(repo.Source, 
 	})
 }
 
-func (s *Service) ngpAuthorizationStart(ctx context.Context, id, userID int64, redirect string) (map[string]any, error) {
+func (s *Service) ngpAuthorizationStart(ctx context.Context, id int64, subject contextx.Subject, redirect string) (map[string]any, error) {
 	state, err := oauthRandom()
 	if err != nil {
 		return nil, err
@@ -43,7 +44,7 @@ func (s *Service) ngpAuthorizationStart(ctx context.Context, id, userID int64, r
 		if configured := vendorParameter(d, "redirectUri"); configured != "" && configured != redirect {
 			return invalid("redirectUri", "notRegistered")
 		}
-		pending := oauthPending{State: state, RedirectURI: redirect, UserID: userID, ExpiresAt: time.Now().Add(10 * time.Minute).Unix(), Configuration: oauthConfiguration(d)}
+		pending := oauthPending{State: state, RedirectURI: redirect, UserID: subject.UserID, KeyID: subject.APIKeyID, AuthType: subject.AuthType, MCPGrantID: subject.MCPGrantID, ExpiresAt: time.Now().Add(10 * time.Minute).Unix(), Configuration: oauthConfiguration(d)}
 		raw, err := json.Marshal(pending)
 		if err != nil {
 			return err
@@ -62,13 +63,13 @@ func (s *Service) ngpAuthorizationStart(ctx context.Context, id, userID int64, r
 	return map[string]any{"authorizationUrl": destination, "state": state}, err
 }
 
-func (s *Service) ngpAuthorizationComplete(ctx context.Context, id, userID int64, state, code string) (map[string]any, error) {
+func (s *Service) ngpAuthorizationComplete(ctx context.Context, id int64, subject contextx.Subject, state, code string) (map[string]any, error) {
 	var row repo.Source
 	var d SourceDefinition
 	var credential Credential
 	var pending oauthPending
 	err := s.changeNGP(ctx, id, func(source repo.Source, definition SourceDefinition, c *Credential) error {
-		if json.Unmarshal([]byte(c.Values["_vendorPending"]), &pending) != nil || pending.UserID != userID || pending.ExpiresAt <= time.Now().Unix() || pending.Configuration != oauthConfiguration(definition) || subtle.ConstantTimeCompare([]byte(pending.State), []byte(state)) != 1 {
+		if json.Unmarshal([]byte(c.Values["_vendorPending"]), &pending) != nil || !pending.matches(subject) || pending.ExpiresAt <= time.Now().Unix() || pending.Configuration != oauthConfiguration(definition) || subtle.ConstantTimeCompare([]byte(pending.State), []byte(state)) != 1 {
 			return ErrOAuthState
 		}
 		row, d, credential = source, definition, *c

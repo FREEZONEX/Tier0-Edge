@@ -1,0 +1,132 @@
+:global(.ant-modal-root) .dialog:global(.ant-modal.pro-modal) {
+  max-width: calc(100vw - 32px);
+
+  :global(.ant-modal-content) {
+    display: flex;
+    flex-direction: column;
+    max-height: min(816px, calc(100dvh - 32px));
+    padding: clamp(20px, 5vw, 32px);
+  }
+
+  :global(.ant-modal-header),
+  :global(.ant-modal-footer) {
+    flex: none;
+  }
+
+  :global(.ant-modal-header) {
+    margin-bottom: 32px;
+  }
+
+  :global(.ant-modal-title) {
+    font-size: 24px;
+    font-weight: 600;
+  }
+
+  :global(.ant-modal-footer) {
+    margin-top: 32px;
+  }
+
+  :global(.ant-modal-footer .ant-btn) {
+    height: 36px;
+    min-width: auto;
+    padding-inline: 16px;
+    margin-inline-start: 0;
+  }
+
+  :global(.ant-modal-footer .ant-btn-default:not(:disabled)) {
+    background: var(--ui-modal-color) !important;
+    border: 1px solid var(--ui-line-color) !important;
+  }
+
+  :global(.ant-modal-body) {
+    min-height: 0;
+    overflow: auto;
+  }
+}
+
+.steps {
+  display: flex;
+  gap: 24px;
+  list-style: none;
+  padding: 0 0 16px;
+  margin: 0 0 20px;
+  border-bottom: 1px solid var(--ui-line-color);
+  color: var(--ui-description-card-color);
+
+  [aria-current='step'] {
+    color: var(--ui-text-color);
+    font-weight: 500;
+  }
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.field + .field {
+  margin-top: 16px;
+}
+
+.field label {
+  font-weight: 500;
+}
+
+.field :global(.ant-select),
+.field > :global(.ant-input:not(textarea)) {
+  height: 36px;
+}
+
+.field textarea {
+  height: 64px;
+  min-height: 64px;
+  resize: vertical;
+}
+
+.section,
+.advanced {
+  border-top: 1px solid var(--ui-line-color);
+  padding-top: 16px;
+}
+
+.field + .section,
+.advanced {
+  margin-top: 20px;
+}
+
+.sectionHead,
+.switchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sectionHead {
+  margin-bottom: 12px;
+
+  h3 {
+    margin: 0;
+    font-weight: 500;
+    font-size: 16px;
+  }
+}
+
+.example {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.advanced summary {
+  cursor: pointer;
+}
+
+.switchRow {
+  margin: 16px 0;
+}
+
+.error {
+  color: var(--ui-error-color);
+  margin: 0 0 16px;
+}

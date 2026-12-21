@@ -15,12 +15,16 @@ import (
 	"time"
 
 	"backend/internal/contextx"
+	"backend/internal/domain/collectionalarm"
+	"backend/internal/domain/mqtt"
 	"backend/internal/domain/unsmeta"
+	"backend/internal/industrialread/ads"
 	"backend/internal/repo"
 	"backend/internal/sourceresource"
 	"backend/internal/streamexec"
 
 	"github.com/google/uuid"
+	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -28,6 +32,7 @@ var ErrUnavailable = errors.New("SourceStream.unavailable")
 var ErrForbidden = errors.New("SourceStream.forbidden")
 var ErrReferenced = errors.New("SourceStream.referenced")
 var ErrUnknownResult = errors.New("SourceStream.resultUnknown")
+var ErrReleaseViewUnavailable = errors.New("SourceStream.releaseViewUnavailable")
 var ErrExecutionFailed = errors.New("SourceStream.executionFailed")
 var ErrControlInvalidInput = errors.New("CONTROL_INVALID_INPUT")
 var ErrControlOutputInvalid = errors.New("CONTROL_OUTPUT_INVALID")
@@ -103,6 +108,9 @@ type ProtocolRuntime interface {
 	Invoke(context.Context, int64, RuntimeSource, Credential, string, any) (any, error)
 }
 type Service struct {
+	localBrokerEndpoint  string
+	mqttServerDisabled   bool
+	collectionAlarms     *collectionalarm.Service
 	impactOnce           sync.Once
 	impactKey            []byte
 	impactErr            error
@@ -112,24 +120,42 @@ type Service struct {
 	httpServers          *HTTPServerManager
 	runtime              ProtocolRuntime
 	executor             ScriptExecutor
+	collectorExecution   chan struct{}
+	collectorDefinition  collectorDefinitionCache
 	cipher               *CredentialCipher
 	asyncReadyMu         sync.RWMutex
 	asyncReady           func() bool
 	watchState           func(WatchQuery) string
+	discoveryReaders     sync.Map // discoveryTarget -> *discoveryBinding
+	pointPreviews        sync.Map // discoveryTarget -> *PointPreview
 	programReader        func(context.Context, int64) (json.RawMessage, error)
 	programSink          StreamSink
+	cloudOutputDescribe  func(context.Context, string) (repo.ProgramCloudTarget, error)
 	controlAccess        func(context.Context, string) error
 	requestAccess        func(context.Context, string, []string, []repo.ProgramRequestTarget) error
 	requestSubject       func(context.Context, contextx.Subject) (contextx.Subject, error)
 	programAuthority     func(context.Context, repo.ProgramAuthorityRef) (contextx.Subject, error)
 	remoteControlAccess  func() error
 	programExecution     programExecutionLifecycle
+	deferredMQTTMu       sync.Mutex
+	deferredMQTT         *deferredMQTTQueue
+	deferredMQTTClosed   bool
+	sourceIndexMu        sync.Mutex
+	sourceIndexes        map[ExecutionRef]*sourceResourceIndex
+	pointSubscribers     map[ExecutionRef]*pointMQTTSubscription
 	executionEvidence    executionEvidence
 	subscriptionMu       sync.Mutex
 	subscriptions        map[string]*edgeSubscription
+	edgeSourcePush       *edgeSourcePublisher
+	centerSourceCall     func(context.Context, string, string, any) (json.RawMessage, error)
 	openProtocolMu       sync.Mutex
 	openProtocolSessions map[string]*openProtocolSession
 	openProtocolClosed   bool
+}
+
+// 发布时解析并冻结云端写目标，不向脚本暴露连接凭据。
+func (s *Service) SetCloudOutputDescriber(describe func(context.Context, string) (repo.ProgramCloudTarget, error)) {
+	s.cloudOutputDescribe = describe
 }
 
 // 启动时接入统一 App 授权；脚本和协议层不自行维护 App 权限副本。
@@ -199,6 +225,7 @@ func (s *Service) releaseSource(id int64) {
 }
 
 func (s *Service) Close() {
+	s.closeDeferredMQTT()
 	s.closeOpenProtocol()
 	s.closeSalesforce()
 	s.subscriptionMu.Lock()
@@ -206,6 +233,9 @@ func (s *Service) Close() {
 		subscription.cancel()
 	}
 	s.subscriptionMu.Unlock()
+	if s.edgeSourcePush != nil {
+		s.edgeSourcePush.close()
+	}
 	s.closeProgramExecutions()
 	if s.httpManager != nil {
 		s.httpManager.Close()
@@ -219,20 +249,30 @@ func (s *Service) Close() {
 }
 
 func New(runtime ProtocolRuntime, executor ScriptExecutor, credentialKey string) *Service {
-	c, _ := NewCredentialCipher(credentialKey)
-	return &Service{runtime: runtime, executor: executor, cipher: c, httpClient: sourceHTTPClient(), httpManager: NewHTTPClientManager(), httpServers: NewHTTPServerManager()}
+	c, err := NewCredentialCipher(credentialKey)
+	if err != nil && strings.TrimSpace(credentialKey) != "" {
+		// Otherwise the first Source with a password or token fails much later
+		// with "credential encryption is not configured" and no hint why.
+		logx.Error("SourceStream credentials are unavailable: SOURCE_CREDENTIAL_KEY must encode exactly 32 bytes as base64 or 64 hexadecimal digits")
+	}
+	service := &Service{runtime: runtime, executor: executor, cipher: c, httpClient: sourceHTTPClient(), httpManager: NewHTTPClientManager(), httpServers: NewHTTPServerManager()}
+	service.collectorExecution = make(chan struct{}, max(1, service.rawExecutionSlots()))
+	return service
 }
 
 // Documents use a single contract; vendor fields belong in extensions.
 func parseDocument[T any](input any) (T, string, error) {
 	var result T
 	raw, err := json.Marshal(input)
-	if err != nil || len(raw) > 1024*1024 || string(raw) == "null" {
+	if err != nil || len(raw) > streamexec.MaxProgramDataBytes || string(raw) == "null" {
 		return result, "", invalid("document", "invalidJSON")
 	}
 	var object map[string]json.RawMessage
 	if json.Unmarshal(raw, &object) != nil || object == nil {
 		return result, "", invalid("document", "objectRequired")
+	}
+	if _, source := any(result).(SourceDefinition); source && object["resources"] != nil {
+		return result, "", invalid("document.resources", "readOnly")
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
@@ -243,11 +283,36 @@ func parseDocument[T any](input any) (T, string, error) {
 		}
 		return result, "", invalid("document", "invalidType")
 	}
+	if def, source := any(result).(SourceDefinition); source && def.Protocol == CenterEdgeSource {
+		return result, "", invalid("protocol", "internalReferenceOnly")
+	}
+	if len(raw) > streamexec.MaxJSONBytes {
+		opcua := false
+		switch def := any(result).(type) {
+		case SourceDefinition:
+			opcua = def.Protocol == OPCUA && def.ConnectionRole() == ClientRole
+		case StreamDefinition:
+			for _, binding := range def.programBindings() {
+				if streamexec.OPCUAResourceList(binding.Resources) {
+					opcua = true
+					break
+				}
+			}
+		}
+		if !opcua {
+			return result, "", invalid("document", "invalidJSON")
+		}
+	}
 	if _, source := any(result).(SourceDefinition); source {
 		var document any
 		if json.Unmarshal(raw, &document) != nil || containsSecret(document) {
 			return result, "", invalid("document", "credentialReferenceRequired")
 		}
+		canonical, marshalErr := json.Marshal(result)
+		if marshalErr != nil {
+			return result, "", invalid("document", "invalidJSON")
+		}
+		raw = canonical
 	}
 	return result, string(raw), nil
 }
@@ -274,12 +339,19 @@ func containsSecret(value any) bool {
 	}
 	return false
 }
-func sourceView(item repo.Source) map[string]any {
+func (s *Service) sourceView(item repo.Source) map[string]any {
 	var document any
 	_ = json.Unmarshal([]byte(item.Document), &document)
 	resources := []NativeResource{}
-	_ = json.Unmarshal([]byte(item.Resources), &resources)
+	if item.Protocol == string(ModbusTCP) {
+		_ = item.DecodeProgramResources(&resources)
+	} else {
+		_ = json.Unmarshal([]byte(item.Resources), &resources)
+	}
 	view := map[string]any{"id": item.ID, "name": item.Name, "protocol": item.Protocol, "document": document, "revision": item.Revision, "configRevision": item.ConfigRevision, "health": item.Health, "healthMessage": item.HealthMessage, "resources": resources, "checkedAt": item.CheckedAt, "lastDataAt": item.LastDataAt, "createdAt": item.CreatedAt, "updatedAt": item.UpdatedAt}
+	if item.Builtin != "" {
+		view["builtin"] = item.Builtin
+	}
 	view["desiredState"], view["runtimeState"] = item.DesiredState, item.DesiredState
 	if item.ConnectionCheck != nil {
 		view["connectionCheck"] = item.ConnectionCheck
@@ -288,8 +360,9 @@ func sourceView(item repo.Source) map[string]any {
 		view["dataCheck"] = item.DataCheck
 	}
 	var def SourceDefinition
-	if json.Unmarshal([]byte(item.Document), &def) == nil && def.Protocol == MQTT && def.ConnectionRole() == ServerRole && def.CredentialRef != "" {
+	if json.Unmarshal([]byte(item.Document), &def) == nil && !s.mqttServerDisabled && def.Protocol == MQTT && def.ConnectionRole() == ServerRole && def.CredentialRef != "" {
 		view["mqttServer"] = map[string]any{
+			"endpoint":       PublicMQTTSourceBroker(),
 			"topicPrefix":    MQTTServerPrefix(item.ID, def.CredentialRef),
 			"usernamePrefix": fmt.Sprintf("source:%d:%s:", item.ID, def.CredentialRef),
 			"clientIdPrefix": MQTTServerClientPrefix(item.ID, def.CredentialRef),
@@ -456,7 +529,7 @@ func (s *Service) Sources(ctx context.Context, f repo.SourceFilter) (map[string]
 }
 
 func (s *Service) sourceHTTPView(item repo.Source) map[string]any {
-	view := sourceView(item)
+	view := s.sourceView(item)
 	var def SourceDefinition
 	if json.Unmarshal([]byte(item.Document), &def) == nil && def.Protocol == HTTP && def.ConnectionRole() == ServerRole && def.HTTP != nil {
 		view["httpServer"] = s.httpServers.View(item.ID, def.HTTP.Port)
@@ -468,10 +541,20 @@ func (s *Service) Source(ctx context.Context, id int64) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
-	view := s.sourceHTTPView(item)
+	if item.Protocol == string(CenterEdgeSource) {
+		return nil, repo.ErrNotFound
+	}
+	if item.Builtin == repo.LocalBrokerSource && s.mqttServerDisabled {
+		return nil, mqtt.ErrManagedDisabled
+	}
+	view := s.sourceView(item)
 	if item.Protocol == string(HTTP) {
 		var def SourceDefinition
-		if json.Unmarshal([]byte(item.Document), &def) == nil && def.CredentialRef != "" {
+		if json.Unmarshal([]byte(item.Document), &def) == nil && def.ConnectionRole() == ServerRole && def.HTTP != nil {
+			subject, _ := contextx.SubjectFrom(ctx)
+			view["httpServer"] = s.httpServers.ingressView(ctx, item.ID, def.HTTP.Port, true, contextx.HasResource(subject, "uns.stream") && subject.AuthType != "apiKey")
+		}
+		if def.CredentialRef != "" {
 			stored, err := repo.NewSourceStreamRepo(ctx).Credential(ctx, item.ID, def.CredentialRef)
 			if err != nil {
 				return nil, err
@@ -510,6 +593,23 @@ func (s *Service) Source(ctx context.Context, id int64) (map[string]any, error) 
 	return view, nil
 }
 
+// Site engineers manage acquisition connections. Device listeners and
+// credential-bearing endpoints require their existing administrative grants.
+func authorizeEngineerSourceChange(ctx context.Context, def SourceDefinition) error {
+	subject, _ := contextx.SubjectFrom(ctx)
+	if task := subject.FleetTask; task != nil && task.EngineerAction == "edit" {
+		if !def.Protocol.EngineerAcquisitionProtocol() || def.ConnectionRole() != ClientRole ||
+			def.CredentialRef != "" || len(def.Extensions) != 0 {
+			return ErrForbidden
+		}
+	}
+	return nil
+}
+
+func (p Protocol) EngineerAcquisitionProtocol() bool {
+	return p == OPCUA || p == MQTT || p == ModbusTCP
+}
+
 func (s *Service) CreateSource(ctx context.Context, input any, revision int64) (map[string]any, error) {
 	if revision != 0 {
 		return nil, repo.ErrConflict
@@ -519,6 +619,12 @@ func (s *Service) CreateSource(ctx context.Context, input any, revision int64) (
 		return nil, err
 	}
 	if err = def.Validate(); err != nil {
+		return nil, err
+	}
+	if err = s.checkMQTTServer(def); err != nil {
+		return nil, err
+	}
+	if err := authorizeEngineerSourceChange(ctx, def); err != nil {
 		return nil, err
 	}
 	if def.CredentialRef != "" {
@@ -565,6 +671,9 @@ func sourceImpact(ctx context.Context, r *repo.SourceStreamRepo, id int64) (map[
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%d:%d;", id, source.Revision)
 	for _, stream := range streams {
+		if repo.StreamHidden(ctx, stream.ID) {
+			return nil, ErrForbidden
+		}
 		views = append(views, streamView(stream))
 		fmt.Fprintf(hash, "%d:%d:%d:%s;", stream.ID, stream.Revision, stream.ActiveVersion, stream.Status)
 	}
@@ -596,6 +705,9 @@ func (s *Service) UpdateSource(ctx context.Context, id, revision int64, input an
 	if err = def.Validate(); err != nil {
 		return nil, err
 	}
+	if err = s.checkMQTTServer(def); err != nil {
+		return nil, err
+	}
 	connectionChanged := false
 	item, err := repo.NewSourceStreamRepo(ctx).ChangeSource(ctx, id, revision, func(tx *gorm.DB, item *repo.Source) error {
 		if !sameSourceConfiguration(item.Document, raw) || confirmed != "" {
@@ -609,6 +721,12 @@ func (s *Service) UpdateSource(ctx context.Context, id, revision int64, input an
 		}
 		if old.Protocol != def.Protocol || old.CredentialRef != def.CredentialRef {
 			return invalid("document", "immutableProtocolOrCredential")
+		}
+		if err := authorizeEngineerSourceChange(ctx, old); err != nil {
+			return err
+		}
+		if err := authorizeEngineerSourceChange(ctx, def); err != nil {
+			return err
 		}
 		if _, _, err := s.resolveSourceTLS(repo.WithUnsTransaction(ctx, tx), id, def, Credential{}); err != nil {
 			return err
@@ -637,7 +755,7 @@ func (s *Service) UpdateSource(ctx context.Context, id, revision int64, input an
 	if connectionChanged {
 		s.refreshSource(ctx, id)
 	}
-	return sourceView(item), nil
+	return s.sourceView(item), nil
 }
 func (s *Service) DeleteSource(ctx context.Context, id, revision int64, confirmed string) (map[string]any, error) {
 	_, err := repo.NewSourceStreamRepo(ctx).ChangeSource(ctx, id, revision, func(tx *gorm.DB, item *repo.Source) error {
@@ -653,43 +771,61 @@ func (s *Service) DeleteSource(ctx context.Context, id, revision int64, confirme
 	return map[string]any{"id": id}, err
 }
 func (s *Service) connection(ctx context.Context, id int64, input any) (SourceDefinition, Credential, int64, error) {
+	def, credential, source, err := s.connectionSnapshot(ctx, id, input)
+	return def, credential, source.Revision, err
+}
+
+func (s *Service) connectionSnapshot(ctx context.Context, id int64, input any) (SourceDefinition, Credential, repo.Source, error) {
 	var def SourceDefinition
-	var revision int64
+	var source repo.Source
 	if id > 0 {
 		item, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
 		if err != nil {
-			return def, Credential{}, 0, err
+			return def, Credential{}, source, err
+		}
+		if item.Builtin == repo.LocalBrokerSource && s.mqttServerDisabled {
+			return def, Credential{}, source, mqtt.ErrManagedDisabled
 		}
 		if item.DesiredState == "disabled" {
-			return def, Credential{}, 0, invalid("desiredState", "sourceDisabled")
+			return def, Credential{}, source, invalid("desiredState", "sourceDisabled")
 		}
-		revision = item.Revision
 		if err = json.Unmarshal([]byte(item.Document), &def); err != nil {
-			return def, Credential{}, 0, err
+			return def, Credential{}, source, err
 		}
+		if item.Builtin == repo.LocalBrokerSource {
+			if s.localBrokerEndpoint == "" {
+				return def, Credential{}, source, ErrUnavailable
+			}
+			def.Endpoint = s.localBrokerEndpoint
+			def.LocalBroker = true
+		}
+		source = item
 	} else {
 		parsed, _, err := parseDocument[SourceDefinition](input)
 		if err != nil {
-			return def, Credential{}, 0, err
+			return def, Credential{}, source, err
 		}
 		def = parsed
 	}
 	if err := def.Validate(); err != nil {
-		return def, Credential{}, 0, err
+		return def, Credential{}, source, err
+	}
+	if err := s.checkMQTTServer(def); err != nil {
+		return def, Credential{}, source, err
 	}
 	credential := Credential{}
 	if def.CredentialRef != "" {
 		item, err := repo.NewSourceStreamRepo(ctx).Credential(ctx, id, def.CredentialRef)
 		if err != nil {
-			return def, credential, 0, ErrCredential
+			return def, credential, source, ErrCredential
 		}
 		credential, err = s.cipher.Open(id, item.Ciphertext)
 		if err != nil {
-			return def, credential, 0, err
+			return def, credential, source, err
 		}
 	}
 	def, credential, err := s.resolveSourceTLS(ctx, id, def, credential)
-	return def, credential, revision, err
+	return def, credential, source, err
 }
 func (s *Service) probeData(ctx context.Context, id int64, input any, timeoutMs int) (map[string]any, error) {
 	if timeoutMs < 100 || timeoutMs > 10000 {
@@ -713,11 +849,10 @@ func (s *Service) probeData(ctx context.Context, id int64, input any, timeoutMs 
 			return nil, repo.ErrConflict
 		}
 		resources := declaredResources(def, source)
-		if len(resources) == 0 {
-			return nil, invalid("resourceRef", "undeclared")
-		}
-		if potentiallyWritingSQL(def) {
+		if def.connectionOnlySQL() || potentiallyWritingSQL(def) {
 			err = probeNamedSQL(operationCtx, def, credential)
+		} else if len(resources) == 0 {
+			return nil, invalid("resourceRef", "undeclared")
 		} else {
 			_, err = s.extendedPage(operationCtx, source, def, resources[0].ResourceRef, "", 1, 0, timeoutMs, true)
 		}
@@ -770,22 +905,50 @@ func (s *Service) probeData(ctx context.Context, id int64, input any, timeoutMs 
 	}
 	return map[string]any{"health": health, "checkedAt": time.Now().UnixMilli()}, nil
 }
-func (s *Service) Discover(ctx context.Context, id, revision int64, parent string) (map[string]any, error) {
-	def, credential, actual, err := s.connection(ctx, id, nil)
+func (s *Service) Discover(ctx context.Context, id, revision int64, parent string, resourceRefs ...string) (map[string]any, error) {
+	return s.discover(ctx, id, revision, parent, false, resourceRefs)
+}
+func (s *Service) DiscoverSelection(ctx context.Context, id, revision int64, parent string) (map[string]any, error) {
+	return s.discover(ctx, id, revision, parent, true, nil)
+}
+func (s *Service) discover(ctx context.Context, id, revision int64, parent string, selectionOnly bool, resourceRefs []string) (map[string]any, error) {
+	def, credential, source, err := s.connectionSnapshot(ctx, id, nil)
 	if err != nil {
 		return nil, err
 	}
-	if actual != revision {
+	if source.Revision != revision {
 		return nil, repo.ErrConflict
 	}
+	browseADS := def.Protocol == ADS && strings.HasPrefix(parent, ads.SymbolParent)
+	if browseADS {
+		subject, ok := contextx.SubjectFrom(ctx)
+		if !ok || !contextx.HasResource(subject, "uns.source.manage") || subject.AuthType == "apiKey" && subject.APIKeyPermission == "read_only" {
+			return nil, ErrForbidden
+		}
+	}
+	if selectionOnly {
+		if def.Protocol == OPCDA {
+			if def.ConnectionRole() != ClientRole || def.OPCDA == nil {
+				return nil, invalid("parentResourceRef", "invalidPointSelection")
+			}
+		} else if def.OPCUA == nil || def.ConnectionRole() != ClientRole || (parent != "" && len(def.OPCUA.NodeIDs) > 0) {
+			return nil, invalid("parentResourceRef", "invalidPointSelection")
+		}
+		def.DiscoverSelection = true
+	}
+	if resourceRefs != nil {
+		if def.OPCUA == nil || def.ConnectionRole() != ClientRole || parent != "" || len(resourceRefs) == 0 || len(resourceRefs) > 100 || !uniqueResourceRefs(resourceRefs) {
+			return nil, invalid("resourceRefs", "invalidPointSelection")
+		}
+		for _, ref := range resourceRefs {
+			node, ok := OPCUANodeIDFromRef(ref)
+			if !ok || !def.OPCUA.allowsNode(node) {
+				return nil, invalid("resourceRefs", "resourceMismatch")
+			}
+		}
+		def.DiscoverResourceRefs = resourceRefs
+	}
 	if def.Protocol == OpenProtocol || def.Protocol == EdgeSQL || def.Protocol == FileRead {
-		source, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if source.Revision != revision {
-			return nil, repo.ErrConflict
-		}
 		items := []NativeResource{}
 		for _, resource := range declaredResources(def, source) {
 			schema, err := json.Marshal(resource.OutputSchema)
@@ -794,6 +957,7 @@ func (s *Service) Discover(ctx context.Context, id, revision int64, parent strin
 			}
 			items = append(items, NativeResource{ID: resource.ResourceRef, Name: resource.Name, Schema: schema, Metadata: resource.Metadata})
 		}
+		items = append(items, sqlInsertResources(def)...)
 		return map[string]any{"list": items, "total": len(items)}, nil
 	}
 	if def.Protocol == HTTP && def.SourceType == "" {
@@ -805,12 +969,21 @@ func (s *Service) Discover(ctx context.Context, id, revision int64, parent strin
 	}
 	discoveryTimeout := 10 * time.Second
 	if def.Protocol == OPCUA {
+		ctx = context.WithValue(ctx, watchConfigRevisionKey{}, source.ConfigRevision)
 		// Allow the managed Node discovery's 30-second budget plus persistence;
 		// this management operation does not extend Stream execution limits.
 		discoveryTimeout = 35 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+	caller := ctx
+	ctx, cancel := context.WithTimeout(caller, discoveryTimeout)
 	defer cancel()
+	// Most drivers just list configured points, topics or frames. Only a
+	// discovery that contacts the endpoint can establish connection health.
+	var verifiedAt time.Time
+	if def.SourceType != "" || def.Protocol == MQTT || def.Protocol == OPCUA ||
+		def.Protocol == ModbusTCP || (def.Protocol == USBHID && parent == "") {
+		verifiedAt = time.Now()
+	}
 	var items []NativeResource
 	if def.SourceType != "" {
 		items, err = s.vendorDiscover(ctx, id, def)
@@ -820,33 +993,42 @@ func (s *Service) Discover(ctx context.Context, id, revision int64, parent strin
 	if err != nil {
 		return nil, err
 	}
-	// 增量 OPC UA 浏览与已选范围并存，原生资源 ID 是后续 Stream 引用的依据。
-	source, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
+	// Symbol candidates have no read/write grants. Never persist them as Stream resources.
+	if selectionOnly || browseADS {
+		return map[string]any{"list": items, "total": len(items)}, nil
+	}
+	// A large cached MQTT inventory can take longer to merge than the remaining
+	// broker scan budget. Both operations still obey the caller's deadline.
+	if def.Protocol == MQTT {
+		cancel()
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(caller, discoveryTimeout)
+		defer stop()
+	}
+	// Merge under the state row lock so simultaneous imports and browsing retain both pages.
+	err = repo.NewSourceStreamRepo(ctx).MergeSourceDiscovery(ctx, id, revision, verifiedAt, func(raw json.RawMessage) (json.RawMessage, error) {
+		var previous []NativeResource
+		if len(raw) > 0 && json.Unmarshal(raw, &previous) != nil {
+			return nil, repo.ErrInvalidArgument
+		}
+		seen := make(map[string]NativeResource, len(previous)+len(items))
+		for _, item := range previous {
+			seen[item.ID] = item
+		}
+		for _, ref := range resourceRefs {
+			delete(seen, ref)
+		}
+		for _, item := range items {
+			seen[item.ID] = item
+		}
+		merged := make([]NativeResource, 0, len(seen))
+		for _, item := range seen {
+			merged = append(merged, item)
+		}
+		sort.Slice(merged, func(i, j int) bool { return merged[i].ID < merged[j].ID })
+		return json.Marshal(merged)
+	})
 	if err != nil {
-		return nil, err
-	}
-	var previous []NativeResource
-	if json.Unmarshal([]byte(source.Resources), &previous) != nil {
-		return nil, repo.ErrInvalidArgument
-	}
-	seen := map[string]NativeResource{}
-	for _, item := range previous {
-		seen[item.ID] = item
-	}
-	for _, item := range items {
-		seen[item.ID] = item
-	}
-	merged := make([]NativeResource, 0, len(seen))
-	for _, item := range seen {
-		merged = append(merged, item)
-	}
-	sort.Slice(merged, func(i, j int) bool { return merged[i].ID < merged[j].ID })
-	raw, err := json.Marshal(merged)
-	if err != nil {
-		return nil, err
-	}
-	resources := string(raw)
-	if err = repo.NewSourceStreamRepo(ctx).ObserveSource(ctx, id, revision, "healthy", "", &resources); err != nil {
 		return nil, err
 	}
 	return map[string]any{"list": items, "total": len(items)}, nil
@@ -870,6 +1052,9 @@ func (s *Service) SaveCredential(ctx context.Context, id, revision int64, creden
 		if err := json.Unmarshal([]byte(item.Document), &document); err != nil {
 			return err
 		}
+		if s.mqttServerDisabled && document["protocol"] == string(MQTT) && document["role"] == string(ServerRole) {
+			return mqtt.ErrManagedDisabled
+		}
 		if document["protocol"] == string(OpenProtocol) {
 			return ErrCredential
 		}
@@ -884,6 +1069,23 @@ func (s *Service) SaveCredential(ctx context.Context, id, revision int64, creden
 			}
 			if d.ConnectionRole() == ServerRole && !d.HTTP.Anonymous && credential.Secret == "" && credential.Values["token"] == "" {
 				return ErrCredential
+			}
+		} else if document["protocol"] == string(SNMP) {
+			if !ValidSNMPCredential(credential) {
+				return ErrCredential
+			}
+			var definition SourceDefinition
+			if json.Unmarshal([]byte(item.Document), &definition) != nil {
+				return ErrCredential
+			}
+			if definition.usesIndustrialDriver() {
+				reader, err := definition.industrialReader()
+				if err != nil {
+					return ErrCredential
+				}
+				if _, err := reader.WithSNMPCredentials(SNMPWireCredentials(credential)); err != nil {
+					return ErrCredential
+				}
 			}
 		} else if document["protocol"] == string(FileRead) {
 			var d SourceDefinition
@@ -955,24 +1157,96 @@ func (s *Service) SaveCredential(ctx context.Context, id, revision int64, creden
 		return nil, err
 	}
 	s.refreshSource(ctx, id)
-	return sourceView(item), nil
+	return s.sourceView(item), nil
 }
+
+type programReleaseNumbersKey struct{}
+
+func isContinuousStreamView(view map[string]any) bool {
+	if mode, ok := view["executionMode"].(string); ok && mode == "mqtt-subscription" {
+		return true
+	}
+	manifest, ok := view["manifest"].(streamexec.ProgramManifest)
+	if !ok {
+		manifest, _ = view["draftManifest"].(streamexec.ProgramManifest)
+	}
+	for _, entry := range manifest.Entries {
+		if entry.Kind == "source-event" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) Streams(ctx context.Context, f repo.StreamFilter) (map[string]any, error) {
-	items, total, err := repo.NewSourceStreamRepo(ctx).ListStreams(ctx, f)
+	r := repo.NewSourceStreamRepo(ctx)
+	f.HiddenIDs = repo.HiddenStreams(ctx)
+	items, total, err := r.ListStreams(ctx, f)
 	if err != nil {
 		return nil, err
 	}
+	var releaseTargets []repo.ProgramReleaseTarget
+	for _, item := range items {
+		if item.Model == string(ProgramAccess) && item.SourceID == 0 && item.ActiveVersion > 0 {
+			releaseTargets = append(releaseTargets, repo.ProgramReleaseTarget{StreamID: item.ID, VersionID: item.ActiveVersion})
+		}
+	}
+	if len(releaseTargets) > 0 {
+		releases, err := r.ProgramReleaseNumbers(ctx, releaseTargets)
+		if err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, programReleaseNumbersKey{}, releases)
+	}
 	views := make([]map[string]any, 0, len(items))
+	targets := make([]repo.StreamSummaryTarget, 0, len(items))
 	for _, item := range items {
 		view, err := s.executionView(ctx, item)
 		if err != nil {
 			return nil, err
 		}
 		views = append(views, view)
+		targets = append(targets, repo.StreamSummaryTarget{
+			StreamID:   item.ID,
+			VersionID:  item.ActiveVersion,
+			Continuous: isContinuousStreamView(view),
+		})
 	}
-	return map[string]any{"list": views, "total": total}, nil
+	now := time.Now()
+	summaries, err := r.SummarizeStreams24h(ctx, targets, now)
+	if err != nil {
+		return nil, err
+	}
+	var failed24hTotal int64
+	if int64(len(items)) >= total {
+		for _, item := range items {
+			if summary := summaries[item.ID]; summary.FailedRuns24h > 0 || summary.AcquisitionFailures24h > 0 {
+				failed24hTotal++
+			}
+		}
+	} else {
+		failed24hTotal, err = r.CountFailedStreams24h(ctx, f, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i, item := range items {
+		summary, ok := summaries[item.ID]
+		if !ok {
+			granularity := "run"
+			if targets[i].Continuous {
+				granularity = "minute"
+			}
+			summary = repo.StreamRecentSummary{Granularity: granularity, RecentRuns: []repo.StreamRecentRun{}}
+		}
+		views[i]["recentSummary"] = summary
+	}
+	return map[string]any{"list": views, "total": total, "failed24hTotal": failed24hTotal}, nil
 }
 func (s *Service) Stream(ctx context.Context, id int64) (map[string]any, error) {
+	if repo.StreamHidden(ctx, id) {
+		return nil, ErrForbidden
+	}
 	item, err := repo.NewSourceStreamRepo(ctx).Stream(ctx, id)
 	if err != nil {
 		return nil, err
@@ -1006,6 +1280,9 @@ func authorizeTopics(ctx context.Context, def StreamDefinition) error {
 	return nil
 }
 func (s *Service) SaveStream(ctx context.Context, id, revision int64, input any) (map[string]any, error) {
+	if repo.StreamHidden(ctx, id) {
+		return nil, ErrForbidden
+	}
 	def, raw, err := parseDocument[StreamDefinition](input)
 	if err != nil {
 		return nil, err
@@ -1046,6 +1323,9 @@ func (s *Service) TestEntry(ctx context.Context, input, payload any, sourceRevis
 }
 
 func (s *Service) Deploy(ctx context.Context, id, revision, sourceRevision, versionID int64) (map[string]any, error) {
+	if repo.StreamHidden(ctx, id) {
+		return nil, ErrForbidden
+	}
 	r := repo.NewSourceStreamRepo(ctx)
 	item, err := r.Stream(ctx, id)
 	if err != nil {
@@ -1070,6 +1350,9 @@ func (s *Service) Deploy(ctx context.Context, id, revision, sourceRevision, vers
 }
 
 func (s *Service) Disable(ctx context.Context, id, revision int64, remove bool) (map[string]any, error) {
+	if repo.StreamHidden(ctx, id) {
+		return nil, ErrForbidden
+	}
 	item, err := repo.NewSourceStreamRepo(ctx).DisableStream(ctx, id, revision, remove)
 	if err != nil {
 		return nil, err
@@ -1080,6 +1363,9 @@ func (s *Service) Disable(ctx context.Context, id, revision int64, remove bool) 
 	return s.executionView(ctx, item)
 }
 func (s *Service) Versions(ctx context.Context, id int64, page, size int) (map[string]any, error) {
+	if repo.StreamHidden(ctx, id) {
+		return nil, ErrForbidden
+	}
 	items, total, err := repo.NewSourceStreamRepo(ctx).Versions(ctx, id, page, size)
 	if err != nil {
 		return nil, err
@@ -1104,43 +1390,59 @@ func runView(run repo.StreamRun) map[string]any {
 	_ = json.Unmarshal([]byte(run.Summary), &rawSummary)
 	summary, _ := rawSummary.(map[string]any)
 	view := map[string]any{"id": run.ID, "sourceId": run.SourceID, "streamId": run.StreamID, "versionId": run.VersionID, "entryId": run.EntryID, "model": run.Model, "status": run.Status, "summary": rawSummary, "durationMs": run.DurationMs, "messageId": run.MessageID, "createdAt": run.CreatedAt}
+	if run.DiagnosticAt > 0 {
+		view["diagnosticAt"], view["diagnosticCode"] = run.DiagnosticAt, run.DiagnosticCode
+	}
 	if diagnostic := publicRunError(run.Status, summary); diagnostic != nil {
 		view["error"] = diagnostic
-		if code, ok := summary["hostErrorCode"].(string); ok {
-			if observed := projectRunError(code); observed != nil {
-				observed.Repair += " This host failure was observed during the run and may have been caught by the script; it is not proof of the final cause."
-				view["diagnostics"] = map[string]any{"hostError": observed}
-			}
+		if observed := storedHostDiagnostic(summary); observed != nil {
+			view["diagnostics"] = map[string]any{"hostError": observed}
 		}
 	}
 	return view
 }
 
 func (s *Service) Runs(ctx context.Context, f repo.StreamRunFilter) (map[string]any, error) {
-	items, total, err := repo.NewSourceStreamRepo(ctx).Runs(ctx, f)
+	if repo.StreamHidden(ctx, f.StreamID) {
+		return nil, ErrForbidden
+	}
+	page, err := repo.NewSourceStreamRepo(ctx).RunsPage(ctx, f)
 	if err != nil {
 		return nil, err
 	}
 	list := []map[string]any{}
-	for _, item := range items {
+	for _, item := range page.Items {
 		view, err := runReleaseView(ctx, item)
 		if err != nil {
 			return nil, err
 		}
 		list = append(list, view)
 	}
-	return map[string]any{"list": list, "total": total}, nil
+	result := map[string]any{"list": list, "items": list, "size": page.Size, "nextCursor": page.NextCursor, "checkedAt": page.CheckedAt}
+	if f.Cursor == "" {
+		result["page"] = page.Page
+		result["total"] = page.Total
+	}
+	return result, nil
 }
 func (s *Service) Run(ctx context.Context, id string) (map[string]any, error) {
 	item, err := repo.NewSourceStreamRepo(ctx).Run(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	if repo.StreamHidden(ctx, item.StreamID) {
+		return nil, ErrForbidden
+	}
 	return runReleaseView(ctx, item)
 }
 
 func runReleaseView(ctx context.Context, item repo.StreamRun) (map[string]any, error) {
 	view := runView(item)
+	if summary, ok := view["summary"].(map[string]any); ok {
+		if err := refreshCloudOutputSummary(ctx, item.ID, summary); err != nil {
+			return nil, err
+		}
+	}
 	if item.Model == string(ProgramAccess) && item.VersionID > 0 {
 		release, err := repo.NewSourceStreamRepo(ctx).ReleaseNumber(ctx, item.StreamID, item.VersionID)
 		if err != nil && !repo.IsSourceStreamMissing(err) {

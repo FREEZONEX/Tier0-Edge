@@ -16,6 +16,7 @@ import (
 // 翻成异常；真正的发送经 __tier0Host 交给父进程。
 const executePrelude = `
 const tier0 = Object.freeze({
+` + streamObservationHelpers + `
   async request(options) {
     if (options === null || typeof options !== "object") {
       throw new TypeError("tier0.request expects an options object: { method, path, query, body }");
@@ -140,6 +141,9 @@ func runSandboxJob(job sandboxJob, dec *json.Decoder, enc *json.Encoder) (string
 		}
 	case sandboxModeExecute:
 		host := newChildHost(vm, dec, enc, job.MaxRequests)
+		if err := vm.Set("__observationPause", func() { time.Sleep(1500 * time.Millisecond) }); err != nil {
+			return "", err
+		}
 		if err := vm.Set("__tier0Host", host.call); err != nil {
 			return "", err
 		}

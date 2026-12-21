@@ -1,23 +1,24 @@
-# Tier0 Edge — Linux AMD64 原生包
+# Tier0 Edge — Linux AMD64 / ARM64 原生包
 
-目标系统：Ubuntu 24.04 x86_64（glibc 2.39），普通非 root 用户，至少 2 GB 可用内存及 2 GB 可用磁盘；升级还需要一份完整数据冷备份空间。系统需有 Bash、coreutils、util-linux（flock）、tar、gzip、CA 证书，以及 `libssl3t64`、`zlib1g`、`libstdc++6`、`libgcc-s1`。桌面可选安装 `xdg-utils`。系统依赖由管理员通过发行版包管理器预装，安装器不执行 sudo、不修改防火墙。
+构建基线：Ubuntu 24.04，AMD64（x86_64）或 ARM64（aarch64 / ARMv8.0），glibc 2.39。CM4 使用 ARM64 包及 64 位系统；Raspberry Pi OS（Debian 13）为 ARM64 运行验收目标，不支持 32 位 Raspberry Pi OS。每个安装包只含一种架构，安装器拒绝异架构包。
 
-包内含 PostgreSQL 17 / TimescaleDB、Node.js/npm/pnpm、NATS、Backend/Web、独立 Fleet Agent 及公共运行组件。无需 Docker、Redis 或 RustFS。Edition 由二进制编译绑定为 Edge，免激活，但没有中心管理能力。当前验证范围为 Ubuntu 24.04 AMD64。
+安装需要 root 或 sudo，以及正在运行的 systemd 系统管理器。建议至少 2 GB 可用内存及 2 GB 可用磁盘，升级另需下载、解包及保留上一版程序的空间。系统需有 Bash、coreutils、util-linux（flock 和 runuser）、useradd、tar、gzip、CA 证书，以及 `libssl3t64`、`zlib1g`、`libstdc++6`、`libgcc-s1`。
+
+包内含 PostgreSQL 17 / TimescaleDB、Node.js、NATS、统一协议运行时 `source-runtime`（Modbus、OPC UA、S7、KNXnet/IP、BACnet/IP）、Backend/Web 和独立 Fleet Agent。Backend 按需启动包内的 `stream-executor` 来执行 Stream 脚本，无需配置服务或端口。Node.js 用于运行原生 MQTT 适配器（Aedes）和安装管理脚本。Edge 已裁剪 App、Launchpad、AI Settings、系统配置、OAuth Client 和审计日志入口，包内省去 npm/pnpm。Edition 由二进制编译绑定为 Edge，免激活。具体发行版和业务功能的实测范围以该包的验收记录为准。
 
 ## 安装
 
-校验下载目录中的 `SHA256SUMS`，解压到安装目录之外：
+下载与 CPU 架构匹配的 `.run`，在文件所在目录执行以下命令。
 
 ```bash
-sha256sum -c SHA256SUMS
-tar -xzf Tier0-Edge-<完整安装包版本>-linux-amd64.tar.gz
-bash payload/install.sh --install-dir "$HOME/tier0-edge/program" \
-  --data-dir "$HOME/tier0-edge/data" --port-offset 1000
+sudo bash ./Tier0-Edge-linux-amd64.run
 ```
 
-必须使用非 root 用户；程序目录必须是新目录。路径支持空格和中文。安装默认后台启动并等待 ready；各服务状态存于数据目录 `state/startup-progress.json`。若只准备程序，加 `--no-start`，这不表示安装或升级完成。可加 `--desktop` 创建本用户桌面菜单入口，启动终端显示状态；不需要图形界面即可完整安装和运行。
+ARM64 使用 `Tier0-Edge-linux-arm64.run`。安装包校验架构及内容后自动解压和安装，显示校验、安装和启动进度。可以用 `bash ./Tier0-Edge-linux-amd64.run --check` 校验安装包，或加 `--verbose` 查看详细安装输出。安装器创建 `tier0-edge` 系统账号，通过 systemd 启动服务并启用开机启动。退出 SSH 后继续运行。
 
-默认账号 `tier0`、初始密码 `tier0`，首次登录后修改。已有账号密码不重置。示例偏移 1000 时访问 `http://服务器地址:19080`；未传偏移时默认 web 18080。内部服务只监听 loopback。安装预检通过后保存端口偏移，升级必须沿用。如果新装在初始化前因端口占用而停止，可在新程序目录使用其他偏移，并继续使用原数据目录。不支持通过环境变量修改产品身份。
+程序默认放在 `/opt/tier0-edge` 下，数据默认放在 `/var/lib/tier0-edge`，管理入口为 `/etc/tier0-edge/current/tier0`。可以用 `--install-dir` 和 `--data-dir` 指定路径，父目录必须由 root 管理，已有数据目录须属于 `tier0-edge`。使用 `--no-start` 只准备程序和服务单元，之后用 `sudo systemctl enable --now tier0-edge.service` 启动并启用。
+
+首次安装成功后，终端显示平台地址、初始账号 `tier0` 和随机生成的初始密码。首次登录后请修改密码。升级或保留数据重装后，继续使用原有账号和密码。新装优先选择可用的局域网 IPv4，平台端口默认为 18080。没有合适的局域网地址时使用 `http://127.0.0.1:18080`。示例偏移 1000 时端口为 19080。安装前可用 `--listen-ip` 指定本机网卡的 IPv4 地址，也可指定 `127.0.0.1` 仅本机访问，或用 `0.0.0.0` 允许所有 IPv4 接口。用 `--web-port` 单独指定 Web 端口。端口预检在复制程序前执行，内部服务使用回环地址，升级沿用已保存配置。
 
 | 服务 | 默认端口（加安装偏移） |
 | --- | --- |
@@ -27,39 +28,56 @@ bash payload/install.sh --install-dir "$HOME/tier0-edge/program" \
 | MQTT / WS | 11883 / 18083 |
 | Fleet local / ingress / SOCKS | 19732 / 19443 / 19733 |
 
+## 无浏览器连接云端
+
+首次交互式安装就绪后，终端显示授权链接，在窗口够宽时同时显示二维码。授权后终端显示连接结果和工作空间。按 Ctrl+C 可以回到命令行，设备继续等待授权。安装时加 `--no-connect` 可稍后连接。日常操作可以运行：
+
+```bash
+sudo tier0 connect
+sudo tier0 connection status
+sudo tier0 disconnect
+```
+
+用手机扫码或在另一台电脑打开授权链接，登录包对应的 Tier0 云站，选择工作空间并授权。设备会主动领取授权并验证 Fleet 连接。
+
+等待授权时关闭终端，运行中的 Edge 会继续处理。取消或授权过期后可重新运行 `tier0 connect`。离线或取消时，本地工作台仍可使用。新装 Edge 的远程 SSH、元数据写入和远程控制默认开启。
+
 ## 日常操作
 
 ```bash
-"$HOME/tier0-edge/program/tier0" status
-"$HOME/tier0-edge/program/tier0" logs backend
-"$HOME/tier0-edge/program/tier0" stop
-"$HOME/tier0-edge/program/tier0" start
+sudo systemctl status tier0-edge.service
+sudo journalctl -u tier0-edge.service -n 200
+sudo systemctl stop tier0-edge.service
+sudo systemctl start tier0-edge.service
+sudo /etc/tier0-edge/current/tier0 logs backend
+sudo /etc/tier0-edge/current/tier0 network --listen-ip 192.168.1.20 --web-port 18081
 ```
 
-`logs` 只显示最近 200 行，可选择 launcher/backend/postgres/nats/mqtt/opcua/modbus/executor/fleet。停止保留所有数据。重启整套实例先 stop 再 start；独立服务控制、操作查询和有界日志复用产品 RuntimeProvider。依赖服务和管理链路受保护。`run` 是前台模式，适合接入现有服务管理器。
-
-无桌面长期运行可由管理员配置 systemd 服务，以安装用户执行绝对路径 `.../program/tier0 run`，设置 `KillMode=control-group`、`TimeoutStopSec=180`、`Restart=on-failure`。不要同时用 systemd 和 `tier0 start` 启动同一数据目录；systemd 管理时使用 `systemctl stop/start`。本包不自动创建系统账号、systemd 服务或修改登录用户的 linger 配置。
+`tier0 logs` 显示最近 200 行，可选择 launcher/backend/postgres/nats/mqtt/opcua/modbus/executor/fleet。停止保留所有数据。systemd 负责重启退出的 supervisor，产品页面继续管理各采集组件。
 
 Fleet 节点完成组网后，中心可通过该节点的组网地址和短期 SSH 证书打开 Linux Bash 终端。终端以启动 Tier0 的本机账号运行，沿用该账号的系统权限。监听仅在安装实例的组网内，宿主机 OpenSSH 的配置独立管理。
 
 ## 卸载
 
 ```bash
-"$HOME/tier0-edge/program/tier0" uninstall
+sudo /etc/tier0-edge/current/tier0 uninstall
 # 自动化调用（仍保留全部持久化数据）：
-"$HOME/tier0-edge/program/tier0" uninstall --yes
+sudo /etc/tier0-edge/current/tier0 uninstall --yes
+# 清理本实例数据时，按提示输入 DELETE：
+sudo /etc/tier0-edge/current/tier0 uninstall --purge-data
 ```
 
-以原安装用户执行。确认后先正常停机，持有本实例运行锁，再按安装清单删除程序文件及本安装的桌面入口。数据库、App、配置、Fleet 身份、日志和备份仍保留在安装时指定的 `--data-dir` 中；程序目录中的额外用户文件也保留。路径链接、清单越界、数据库未干净关闭或实例正在重启时拒绝删除。失败时保留现场供排查。
-
-如果自行配置了 systemd 或其他进程管理器，先由管理该服务的用户停止并禁用自动重启，再执行卸载；本包不会删除外部配置的服务、系统账号或 Docker 资源。重新安装使用新的程序目录及原 `--data-dir`，继续走版本兼容检查。彻底删除数据需要另外确认备份和实际目录后手动操作；卸载不注销云端节点。
+卸载会停止服务、取消开机启动，并按清单删除当前版本的程序文件。默认保留服务账号、数据库、配置、Fleet 身份、日志、备份及历史程序版本。显式清理数据时仍保留日志和备份。默认卸载后可用新的程序目录和原数据目录重装。云端节点记录在中心单独管理。
 
 ## 升级和恢复
 
-1. 用旧程序 `tier0 stop` 干净停机；保留旧程序和数据。不要覆盖正在运行的程序。
-2. 新包解压在其他目录，运行新 `install.sh`，使用新的 `--install-dir` 和原来的 `--data-dir`，不修改端口偏移。
-3. 安装器核验平台、编译身份、校验和、PostgreSQL major、数据格式、业务版本与构建时间；同一安装包版本不同源码、较旧构建、降级、跨 Edition/平台均拒绝。
-4. 需要升级时，先把 data/state/backend 冷备份到数据目录 `backups/`，然后启动新版。ready 后写入 `state/install-state.json`；密码、App、UNS、文件和 Fleet 身份均从原数据继承。
-5. 失败时保留 `state/upgrade-pending.json`、日志和备份，禁止删除这些标记后强行重试。数据库迁移不自动回滚。检查备份 `backup.json` 的 complete 状态，恢复到一个新数据目录，再使用匹配旧版本的程序；不要直接用旧程序打开已迁移数据。
+在线检查用 `sudo /etc/tier0-edge/current/tier0 check-update`，确认升级用 `sudo /etc/tier0-edge/current/tier0 upgrade`。下载并校验完成后才停服务。旧程序保留供恢复，管理入口跟随已登记的版本。
 
-通过上述版本和数据格式检查的旧版 Linux 原生包可以原地升级数据。Windows/macOS 数据目录及 Docker 卷需要独立的迁移流程。
+1. 本机 `tier0 upgrade`、新版 `.run` 和 Fleet 在线升级共用程序升级事务。通过安装站点的 HTTPS 发布信息核对目标版本、包 SHA-256 和程序清单。旧版如果仍要求升级公钥，管理员先在本机运行同站点新版 `.run`，就能使用新版升级入口。
+2. 在线升级由当前程序下载并校验完整 `.run`。校验通过后，新包的 launcher 在独立的 `tier0-edge-upgrade.service` 中负责停服务、切换、健康检查和失败回退。程序旁只保留上一版程序，数据库、密码、UNS、应用文件、日志和 Fleet 身份沿用原目录。`/etc/tier0-edge/upgrade/state/` 保存事务状态，服务用户只有读取权。
+3. 新版业务启动失败或开机发现中断事务时自动恢复旧程序，旧版业务健康通过后才报告已回退。普通安装及管理员本机升级可在没有 sudo/visudo 的环境运行。Fleet 在线升级需要服务账号的固定 helper 授权。安装器会检查该授权，并在不可用时给出提示。
+4. 历史冷备份仍可通过 `tier0 restore BACKUP_DIR NEW_DATA_DIR` 显式核验并恢复到新目录；该入口与上述程序升级事务分开。
+
+旧用户级安装迁移需要先停止旧实例并备份数据。把数据复制到 root 管理的父目录下，将副本归属改为 `tier0-edge`，再用 `--data-dir` 指定副本。安装器会检查数据和版本兼容性，旧目录可保留用于恢复。
+
+AMD64 机器使用文件名为 `linux-amd64` 的包。通过上述版本和数据格式检查的同架构 Linux 原生包可以原地升级数据；AMD64 与 ARM64 之间不能直接复用原数据目录升级。跨架构、Windows/macOS 数据目录及 Docker 卷需要独立的迁移流程。

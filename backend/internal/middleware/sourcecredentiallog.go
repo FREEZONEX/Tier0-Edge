@@ -8,7 +8,14 @@ import (
 )
 
 func sensitiveSourceRequest(r *http.Request) bool {
-	if r.Method == http.MethodPut && r.URL.Path == "/api/core/fleet/current/connection" {
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	if strings.HasPrefix(path, "/api/core/connectors/") || strings.HasPrefix(path, "/openapi/v1/connectors/") {
+		return true
+	}
+	if path == "/api/core/fleet/current/connection" || path == "/api/core/v2/fleet/connection/configure" {
+		return true
+	}
+	if r.URL.Path == "/api/core/app-runtime/install" {
 		return true
 	}
 	// MCP 的认证头与模型查询参数不进入详细请求日志或 5xx body dump。

@@ -8,8 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"backend/internal/domain/dataingest"
 	"backend/internal/domain/sourcestream"
+	"backend/internal/repo"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 )
 
@@ -54,16 +55,35 @@ func (p messagePolicy) apply(config *nats.StreamConfig) {
 	}
 }
 
+func sampleRawStreamConfig(name, subject string, maxMsgs, maxBytes int64) (nats.StreamConfig, error) {
+	if name == "" || subject == "" || maxMsgs <= 0 || maxBytes <= 0 {
+		return nats.StreamConfig{}, fmt.Errorf("invalid sample RAW stream limits or identity")
+	}
+	return nats.StreamConfig{
+		Name: name, Subjects: []string{subject}, Storage: nats.FileStorage,
+		Retention: nats.WorkQueuePolicy, Discard: nats.DiscardNew,
+		MaxMsgs: maxMsgs, MaxBytes: maxBytes, Replicas: 1,
+		Compression: nats.S2Compression,
+	}, nil
+}
+
 func (p messagePolicy) deadline(subject string, payload []byte, published time.Time) time.Time {
 	at := published
 	switch {
 	case strings.HasPrefix(subject, "tier0.raw.source."):
-		var raw sourcestream.RawInput
-		if json.Unmarshal(payload, &raw) == nil && raw.Input.ReceivedAt > 0 {
-			at = time.UnixMilli(raw.Input.ReceivedAt)
+		var timing struct {
+			MessageID string `json:"messageId"`
+			Input     struct {
+				ReceivedAt int64 `json:"receivedAt"`
+			} `json:"input"`
+		}
+		if json.Unmarshal(payload, &timing) == nil {
+			return p.rawDeadline(sourcestream.RawInput{MessageID: timing.MessageID, Input: sourcestream.SourceInput{ReceivedAt: timing.Input.ReceivedAt}}, published)
 		}
 	case strings.HasPrefix(subject, "tier0.events.topic."):
-		var event dataingest.StreamEvent
+		var event struct {
+			ReceivedAt time.Time `json:"receivedAt"`
+		}
 		if json.Unmarshal(payload, &event) == nil && !event.ReceivedAt.IsZero() {
 			at = event.ReceivedAt
 		}
@@ -75,6 +95,32 @@ func (p messagePolicy) deadline(subject string, payload []byte, published time.T
 			at = time.UnixMilli(task.ReceivedAt)
 		}
 	}
+	return p.ingressDeadline(at, published)
+}
+
+func (p messagePolicy) newRawID(receivedAt int64) string {
+	id := uuid.New()
+	now := time.Now()
+	at := now
+	if receivedAt > 0 {
+		at = time.UnixMilli(receivedAt)
+	}
+	return repo.StreamRawMessageID(id[:], p.ingressDeadline(at, now))
+}
+
+func (p messagePolicy) rawDeadline(raw sourcestream.RawInput, published time.Time) time.Time {
+	at := published
+	if raw.Input.ReceivedAt > 0 {
+		at = time.UnixMilli(raw.Input.ReceivedAt)
+	}
+	deadline := p.ingressDeadline(at, published)
+	if sealed := repo.StreamRawExpiry(raw.MessageID); sealed > 0 && sealed < deadline.UnixMilli() {
+		return time.UnixMilli(sealed)
+	}
+	return deadline
+}
+
+func (p messagePolicy) ingressDeadline(at, published time.Time) time.Time {
 	// A producer timestamp cannot extend the server's retention window.
 	if at.IsZero() || (!published.IsZero() && at.After(published)) {
 		at = published

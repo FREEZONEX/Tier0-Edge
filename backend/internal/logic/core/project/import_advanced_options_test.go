@@ -162,6 +162,21 @@ func TestNormalizeEnvVars(t *testing.T) {
 		}
 	})
 
+	t.Run("control chars in key or value rejected", func(t *testing.T) {
+		for _, item := range []types.EnvVarItem{
+			{Key: "FOO\n", Value: "bar"},
+			{Key: "FOO\r", Value: "bar"},
+			{Key: "FOO\x00", Value: "bar"},
+			{Key: "FOO", Value: "bar\nbaz"},
+			{Key: "FOO", Value: "bar\rbaz"},
+			{Key: "FOO", Value: "bar\x00baz"},
+		} {
+			if _, err := normalizeEnvVars([]types.EnvVarItem{item}); err == nil {
+				t.Fatalf("expected control char rejected for %+v", item)
+			}
+		}
+	})
+
 	t.Run("too many", func(t *testing.T) {
 		items := make([]types.EnvVarItem, maxEnvVarCount+1)
 		for i := range items {
@@ -292,17 +307,17 @@ func TestWrapProjectAppCreateError(t *testing.T) {
 	}
 }
 
-// normalizeVolumes 用例：合法 bind mount、空/相对/逃逸/非法字符路径、保留路径、重复容器路径、超数量
+// normalizeVolumes 用例：合法 bind mount、空/相对/逃逸/非法字符路径、敏感宿主机路径、保留路径、重复容器路径、超数量
 func TestNormalizeVolumes(t *testing.T) {
 	t.Run("normal", func(t *testing.T) {
 		vols, err := normalizeVolumes([]types.AppVolumeItem{
-			{HostPath: "/srv/appdata", ContainerPath: "/data"},
+			{HostPath: "/data/appdata", ContainerPath: "/data"},
 			{HostPath: "/mnt/logs", ContainerPath: "/var/log/app", ReadOnly: true},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(vols) != 2 || vols[0].HostPath != "/srv/appdata" || vols[0].ContainerPath != "/data" || vols[0].ReadOnly {
+		if len(vols) != 2 || vols[0].HostPath != "/data/appdata" || vols[0].ContainerPath != "/data" || vols[0].ReadOnly {
 			t.Fatalf("unexpected volumes: %+v", vols)
 		}
 		if !vols[1].ReadOnly {
@@ -322,7 +337,7 @@ func TestNormalizeVolumes(t *testing.T) {
 			{HostPath: "", ContainerPath: "/data"},
 			{HostPath: "  ", ContainerPath: "/data"},
 			{HostPath: "data", ContainerPath: "/data"},
-			{HostPath: "/srv/a", ContainerPath: "data"},
+			{HostPath: "/data/a", ContainerPath: "data"},
 		} {
 			if _, err := normalizeVolumes([]types.AppVolumeItem{item}); err == nil {
 				t.Fatalf("expected error for %+v", item)
@@ -331,7 +346,7 @@ func TestNormalizeVolumes(t *testing.T) {
 	})
 
 	t.Run("non-canonical or escape path rejected", func(t *testing.T) {
-		for _, p := range []string{"/srv/../etc", "/srv//a", "/srv/./a", "/srv/a/"} {
+		for _, p := range []string{"/data/../etc", "/data//a", "/data/./a", "/data/a/"} {
 			if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: p, ContainerPath: "/data"}}); err == nil {
 				t.Fatalf("expected error for hostPath %q", p)
 			}
@@ -339,7 +354,7 @@ func TestNormalizeVolumes(t *testing.T) {
 	})
 
 	t.Run("yaml-breaking chars rejected", func(t *testing.T) {
-		for _, p := range []string{"/srv/a:b", "/srv/a\"b", "/srv/a\nb"} {
+		for _, p := range []string{"/data/a:b", "/data/a\"b", "/data/a\nb", "/data/a\rb", "/data/a\x00b"} {
 			if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: p, ContainerPath: "/data"}}); err == nil {
 				t.Fatalf("expected error for hostPath %q", p)
 			}
@@ -348,22 +363,43 @@ func TestNormalizeVolumes(t *testing.T) {
 
 	t.Run("reserved container path rejected", func(t *testing.T) {
 		for _, p := range []string{"/", "/app/data", "/app/data/sub", "/proc", "/sys/fs", "/dev/null"} {
-			if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: "/srv/a", ContainerPath: p}}); err == nil {
+			if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: "/data/a", ContainerPath: p}}); err == nil {
 				t.Fatalf("expected reserved container path %q rejected", p)
 			}
 		}
 	})
 
-	t.Run("host root rejected", func(t *testing.T) {
-		if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: "/", ContainerPath: "/data"}}); err == nil {
-			t.Fatal("expected host root rejected")
+	t.Run("sensitive host paths rejected", func(t *testing.T) {
+		for _, p := range []string{
+			"/", "/var/run", "/var/run/docker.sock", "/run", "/etc", "/etc/shadow",
+			"/root", "/home", "/home/alice", "/proc", "/sys", "/dev", "/boot",
+			"/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/var/lib",
+			"/var/spool", "/var/log", "/opt", "/srv", "/srv/appdata", "/tmp", "/app/data/apps",
+		} {
+			if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: p, ContainerPath: "/data"}}); err == nil {
+				t.Fatalf("expected sensitive host path %q rejected", p)
+			}
+		}
+	})
+
+	t.Run("HOST_APPS_ROOT and APP_ALLOWED_HOST_MOUNT_ROOTS enforced", func(t *testing.T) {
+		t.Setenv("HOST_APPS_ROOT", "/data/tier0-apps")
+		if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: "/data/tier0-apps/sub", ContainerPath: "/data"}}); err == nil {
+			t.Fatal("expected HOST_APPS_ROOT subpath rejected")
+		}
+		t.Setenv("APP_ALLOWED_HOST_MOUNT_ROOTS", "/data/shared,/mnt/factory")
+		if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: "/data/shared/sub", ContainerPath: "/data"}}); err != nil {
+			t.Fatalf("expected allowed root accepted, got %v", err)
+		}
+		if _, err := normalizeVolumes([]types.AppVolumeItem{{HostPath: "/data/other", ContainerPath: "/data"}}); err == nil {
+			t.Fatal("expected path outside APP_ALLOWED_HOST_MOUNT_ROOTS rejected")
 		}
 	})
 
 	t.Run("duplicate container path rejected", func(t *testing.T) {
 		if _, err := normalizeVolumes([]types.AppVolumeItem{
-			{HostPath: "/srv/a", ContainerPath: "/data"},
-			{HostPath: "/srv/b", ContainerPath: "/data"},
+			{HostPath: "/data/a", ContainerPath: "/data"},
+			{HostPath: "/data/b", ContainerPath: "/data"},
 		}); err == nil {
 			t.Fatal("expected duplicate container path error")
 		}
@@ -372,7 +408,7 @@ func TestNormalizeVolumes(t *testing.T) {
 	t.Run("too many", func(t *testing.T) {
 		items := make([]types.AppVolumeItem, maxVolumeCount+1)
 		for i := range items {
-			items[i] = types.AppVolumeItem{HostPath: "/srv/a", ContainerPath: "/data" + string(rune('a'+i%26)) + string(rune('a'+i/26))}
+			items[i] = types.AppVolumeItem{HostPath: "/data/a", ContainerPath: "/data" + string(rune('a'+i%26)) + string(rune('a'+i/26))}
 		}
 		if _, err := normalizeVolumes(items); err == nil {
 			t.Fatal("expected too many error")
@@ -402,7 +438,7 @@ func TestResolveArtifactVolumes(t *testing.T) {
 // buildImportOptions volumes：replace 校验生效，非 replace 忽略提交列表
 func TestBuildImportOptionsVolumes(t *testing.T) {
 	t.Run("replace volumes ok", func(t *testing.T) {
-		opts, err := buildImportOptions("", "", nil, "replace", []types.AppVolumeItem{{HostPath: "/srv/a", ContainerPath: "/data"}})
+		opts, err := buildImportOptions("", "", nil, "replace", []types.AppVolumeItem{{HostPath: "/data/a", ContainerPath: "/data"}})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

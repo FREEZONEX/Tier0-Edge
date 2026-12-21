@@ -82,8 +82,6 @@ func TestStreamHistoryPolicyAndFilteredReceipt(t *testing.T) {
 	created, err = s.CommitStreamEvent(ctx, node, event)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(t, s.writer.pool.QueryRow(ctx, `SELECT count(*) FROM public.stream_event_outbox`).Scan(&count))
-	require.Zero(t, count, "no event Outbox writes")
 	require.Equal(t, 1, notifications, "filtered events only leave a completion receipt")
 	event.Drop = false
 	event.Data = map[string]any{"wrong-field": 12}

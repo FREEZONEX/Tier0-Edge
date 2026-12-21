@@ -1,4 +1,7 @@
+import { streamPointsOnly } from './scalar-fields.ts';
 import type { ProgramDocument, ProgramManifest, Source } from '@/apis/core-api/source-stream';
+
+export const MAX_PROGRAM_TIMEOUT_MS = 60_000;
 
 export const emptyProgram = `module.exports = function (api) {
   api.stream.onRequest({ id: 'request' }, async function (context) {
@@ -10,22 +13,56 @@ export const emptyProgram = `module.exports = function (api) {
 
 export type SourceInsertionMode = 'read' | 'source-event' | 'write' | 'invoke' | 'publish' | 'request' | 'http-server';
 
-/** 与宿主的协议操作限制一致；不要为 MQTT 生成不存在的 read 方法。 */
-export function sourceInsertionModes(source: Source, ref: string): SourceInsertionMode[] {
+/** Only offer operations the Stream host supports for this resource. */
+export function sourceInsertionModes(
+  source: Source,
+  ref: string,
+  resource = source.resources.find((item) => item.id === ref)
+): SourceInsertionMode[] {
   if (source.document.sourceType) {
-    const resource = source.resources.find((item) => item.id === ref);
     if (!resource || resource.metadata?.sourceType !== source.document.sourceType) return [];
     return resource.metadata.readOnly === true ? ['read'] : resource.metadata.readOnly === false ? ['invoke'] : [];
   }
   if (source.protocol === 'http-api' || source.protocol === 'oauth2')
     return source.document.role === 'server' ? ['http-server'] : ['request'];
-  const resource = source.resources.find((item) => item.id === ref);
-  if (!resource) return [];
+  if (!resource || streamPointsOnly(source.protocol)) return [];
+  const supports = (model: string) => resource.models?.includes(model as 'publish' | 'subscribe' | 'request-reply');
+  if (source.document.industrial) {
+    const declared = source.document.industrial.points?.some((point) => ref === `${source.protocol}:${point.id}`);
+    return declared && supports('publish')
+      ? supports('subscribe') && resource.metadata?.writable === true
+        ? ['read', 'write']
+        : ['read']
+      : [];
+  }
+  if (
+    source.protocol === 'edge-sql' &&
+    ref.startsWith('sql-insert:') &&
+    source.document.sql?.insertTargets?.[ref.slice(11)] &&
+    resource.metadata?.writable === true
+  )
+    return ['write'];
+  if (source.protocol === 'kafka') {
+    const kafka = source.document.kafka;
+    if (!kafka?.partitions.some((p) => ref === `kafka:${p.topic}:${p.partition}`) || !supports('publish')) return [];
+    const modes: SourceInsertionMode[] = ['read'];
+    if (kafka.group) modes.push('source-event');
+    if (supports('subscribe')) modes.push('publish');
+    return modes;
+  }
   const modes: SourceInsertionMode[] = [];
-  const supports = (model: string) => resource.models.includes(model as 'publish' | 'subscribe' | 'request-reply');
+  if (source.protocol === 'snmp')
+    return supports('subscribe') && resource.metadata?.writable === true
+      ? ['read', 'source-event', 'write']
+      : ['read', 'source-event'];
   const nodeClass = resource.metadata?.nodeClass;
   if (supports('publish')) {
-    if (source.protocol === 'modbus-tcp' || (source.protocol === 'opcua' && nodeClass === 2)) modes.push('read');
+    if (
+      source.protocol === 'modbus-tcp' ||
+      source.protocol === 'opcda' ||
+      (source.protocol === 'opcua' && nodeClass === 2)
+    )
+      modes.push('read');
     modes.push('source-event');
   }
   if (supports('subscribe')) {
@@ -127,9 +164,11 @@ ${body}
     mode === 'source-event' ? 'input' : `await source.${mode}(${reference}${mode === 'read' ? '' : ', input'})`;
   const inputHint =
     mode === 'write'
-      ? source.protocol === 'opcua'
-        ? '      // Request input: { value: ... }\n'
-        : '      // Request input: { values: [...] } matching the configured range quantity.\n'
+      ? source.protocol === 'edge-sql'
+        ? '      // Request input: { row: { COLUMN: value } }. Use the configured columns.\n'
+        : source.protocol === 'opcua' || source.protocol === 'snmp' || source.document.industrial
+          ? '      // Request input: { value: ... }\n'
+          : '      // Request input: { values: [...] } matching the configured range quantity.\n'
       : mode === 'invoke' && source.protocol === 'opcua'
         ? '      // Request input: { arguments: [...] } matching the native Method signature.\n'
         : '';
@@ -256,14 +295,15 @@ export function readProgramDocument(raw: string): ProgramDocument | undefined {
     const document = value as Record<string, unknown>;
     if (
       Object.keys(document).some(
-        (key) => !['name', 'description', 'script', 'timeoutMs', 'extensions'].includes(key)
+        (key) =>
+          !['name', 'description', 'script', 'timeoutMs', 'extensions', 'sources', 'sourceBindings'].includes(key)
       ) ||
       typeof document.name !== 'string' ||
       (document.description !== undefined && typeof document.description !== 'string') ||
       typeof document.script !== 'string' ||
       !Number.isInteger(document.timeoutMs) ||
       Number(document.timeoutMs) < 1 ||
-      Number(document.timeoutMs) > 5000
+      Number(document.timeoutMs) > MAX_PROGRAM_TIMEOUT_MS
     )
       return;
     return { ...document, description: document.description ?? '' } as ProgramDocument;
@@ -277,7 +317,7 @@ export function sampleInput(manifest: ProgramManifest, entryId?: string): string
     manifest.entries.find((item) => item.id === entryId) ??
     (manifest.entries.length === 1 ? manifest.entries[0] : undefined);
   const request = entry?.kind === 'http-request' ? entry : undefined;
-  const resourceRef = entry?.resourceRefs?.length === 1 ? entry.resourceRefs[0] : '';
+  const resourceRef = entry?.resourceRefs?.find((ref) => !ref.startsWith('mqtt:') || !/[+#]/.test(ref)) ?? '';
   return JSON.stringify(
     {
       data: request
@@ -291,9 +331,7 @@ export function sampleInput(manifest: ProgramManifest, entryId?: string): string
             requestId: 'mock-request',
           }
         : {},
-      ...(entry?.kind === 'source-event'
-        ? { event: { resourceRef: resourceRef.startsWith('mqtt:') && /[+#]/.test(resourceRef) ? '' : resourceRef } }
-        : {}),
+      ...(entry?.kind === 'source-event' ? { event: { resourceRef } } : {}),
       sourceSamples: Object.fromEntries(
         manifest.sources.map((source) => [
           source.id,

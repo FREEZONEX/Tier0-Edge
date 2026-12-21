@@ -137,7 +137,9 @@ func main() {
 		g.schemas[name] = map[string]any{"type": "object", "additionalProperties": false, "properties": props, "required": required}
 	}
 	makeDoc("DirectoryData", []string{"schemaVersion", "name", "description", "parentId"}, []string{"schemaVersion", "name"})
-	makeDoc("CollectionData", []string{"schemaVersion", "name", "description", "recordSchema", "sampleSchema", "indexes", "semantics"}, []string{"schemaVersion", "name", "recordSchema"})
+	makeDoc("CollectionData", []string{"schemaVersion", "name", "description", "recordSchema", "sampleSchema", "sampleSchemaMode", "samplePolicy", "indexes", "semantics"}, []string{"schemaVersion", "name", "recordSchema"})
+	g.schemas["SamplePersistencePolicy"].(map[string]any)["properties"].(map[string]any)["mode"] = map[string]any{"type": "string", "enum": []string{unsmeta.SamplePersistenceExisting, unsmeta.SamplePersistenceNone}, "default": unsmeta.SamplePersistenceExisting}
+	g.schemas["SampleRealtimePolicy"].(map[string]any)["properties"].(map[string]any)["enabled"] = map[string]any{"type": "boolean", "default": false}
 
 	g.schema(reflect.TypeOf(unsmeta.IndexState{}))
 	index := g.schemas["IndexSpec"].(map[string]any)
@@ -149,10 +151,17 @@ func main() {
 	index["oneOf"] = []any{map[string]any{"required": []string{"path"}, "not": map[string]any{"required": []string{"paths"}}}, map[string]any{"required": []string{"paths"}, "not": map[string]any{"required": []string{"path"}}}}
 	index["description"] = "Nova index declaration. Unique is supported only for Record B-tree indexes; GIN takes one path. Unique values retain JSON types, exclude soft-deleted Records, allow missing paths, and treat explicit JSON null as a value. Constraints become effective only when indexStatus.state=ready."
 	g.schemas["IndexState"].(map[string]any)["properties"].(map[string]any)["state"] = map[string]any{"type": "string", "enum": []string{"pending", "building", "ready", "failed", "removing", "managedAtSource"}}
-	g.schemas["CollectionData"].(map[string]any)["properties"].(map[string]any)["indexes"].(map[string]any)["maxItems"] = 16
-	makeDoc("TopicData", []string{"schemaVersion", "name", "description", "parentId", "viewMode", "collectionId", "fields"}, []string{"schemaVersion", "name", "viewMode"})
+	g.schemas["CollectionData"].(map[string]any)["properties"].(map[string]any)["sampleSchemaMode"] = map[string]any{"type": "string", "enum": []string{"record"}, "description": "Each Record may declare its Sample schema in data.sampleSchema. Records without a declaration use the Collection sampleSchema."}
+	g.schemas["CollectionData"].(map[string]any)["properties"].(map[string]any)["indexes"].(map[string]any)["maxItems"] = unsmeta.WorkspaceIndexLimit
+	makeDoc("TopicData", []string{"schemaVersion", "name", "description", "parentId", "viewMode", "collectionId", "fields", "columns"}, []string{"schemaVersion", "name", "viewMode"})
 	topic := g.schemas["TopicData"].(map[string]any)
 	props := topic["properties"].(map[string]any)
+	columns := props["columns"].(map[string]any)
+	columns["minItems"], columns["maxItems"] = 1, 128
+	columns["description"] = "Optional display columns for records mode. Applies to all rows of collectionId. Sample columns show each row's latest sample."
+	column := g.schemas["TopicColumn"].(map[string]any)["properties"].(map[string]any)
+	column["name"] = map[string]any{"type": "string", "minLength": 1, "maxLength": common.NameMaxLen}
+	column["kind"] = map[string]any{"type": "string", "enum": []string{"record", "sample"}}
 	props["viewMode"] = map[string]any{"type": "string", "enum": []string{"records", "fields"}}
 	props["collectionId"] = map[string]any{"$ref": "#/components/schemas/UnsV2Identity"}
 	for _, name := range []string{"DirectoryData", "TopicData"} {

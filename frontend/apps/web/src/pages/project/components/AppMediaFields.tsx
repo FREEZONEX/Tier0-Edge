@@ -14,6 +14,7 @@ const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png']);
 export type AppMediaKind = 'cover' | 'icon';
 
 export interface AppMediaFieldsProps {
+  responsive?: boolean;
   coverUrl?: string;
   iconUrl?: string;
   disabled?: boolean;
@@ -21,7 +22,14 @@ export interface AppMediaFieldsProps {
   onSelect: (kind: AppMediaKind, file: RcFile) => Promise<void> | void;
 }
 
-const AppMediaFields = ({ coverUrl, iconUrl, disabled = false, uploadingKind, onSelect }: AppMediaFieldsProps) => {
+const AppMediaFields = ({
+  coverUrl,
+  iconUrl,
+  disabled = false,
+  uploadingKind,
+  onSelect,
+  responsive = false,
+}: AppMediaFieldsProps) => {
   const formatMessage = useTranslate();
   const { message } = App.useApp();
 
@@ -77,7 +85,7 @@ const AppMediaFields = ({ coverUrl, iconUrl, disabled = false, uploadingKind, on
   };
 
   return (
-    <div className={styles['media-fields']}>
+    <div className={classNames(styles['media-fields'], { [styles.responsive]: responsive })}>
       <div className={styles['cover-field']}>
         <label className={styles.label}>{formatMessage('apps.coverImage', {}, 'Cover Image')}</label>
         <Dragger

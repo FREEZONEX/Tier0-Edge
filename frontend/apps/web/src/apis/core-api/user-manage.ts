@@ -100,7 +100,15 @@ const unsupportedHandler =
     return unsupported(name);
   };
 
-const mapRole = (item: any) => ({
+export interface IamRole {
+  roleId: string;
+  roleName: string;
+  roleCode: string;
+  defaultHomePage: string;
+  resourceList: { uri: string }[];
+}
+
+const mapRole = (item: any): IamRole => ({
   ...item,
   roleId: String(item.id ?? item.roleId),
   roleName: item.name ?? item.roleName ?? item.code,
@@ -243,7 +251,7 @@ export const createUser = async (data?: Record<string, any>) =>
   );
 
 // 获取角色列表
-export const getRoleList = async () => {
+export const getRoleList = async (): Promise<IamRole[]> => {
   const resp = await iamApi.get('/roles');
   const list = Array.isArray(resp?.list) ? resp.list : [];
   return list.map(mapRole);

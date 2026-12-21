@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, DataBase, Flow, Document, Add } from '@carbon/ic
 import ComButton from '@/components/com-button';
 import { useTranslate } from '@/hooks';
 import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
-import { isProgramDocument, type MetadataTarget } from '@/apis/core-api/source-stream';
+import type { MetadataTarget } from '@/apis/core-api/source-stream';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useIntegrationRoute } from '../source-stream/IntegrationTabs';
 import type useConnections from './use-connections';
@@ -48,7 +48,7 @@ export default function Topology({
   );
   const links = connections.streams.flatMap((stream) => {
     const active = stream.activeDocument?.metadataTarget;
-    const draft = stream.document.metadataTarget;
+    const draft = stream.document?.metadataTarget;
     const targets = active ? [{ target: active, active: true }] : [];
     if (draft && (!active || !sameMapping(draft, active))) targets.push({ target: draft, active: false });
     return targets
@@ -56,7 +56,7 @@ export default function Topology({
       .map((entry) => ({ ...entry, stream }));
   });
   const programLinks = connections.streams.flatMap((stream) => {
-    if (!isProgramDocument(stream.document)) return [];
+    if (stream.model !== 'program') return [];
     const versions = [
       ...(stream.manifest ? [{ manifest: stream.manifest, active: true }] : []),
       ...(stream.draftManifest && JSON.stringify(stream.draftManifest) !== JSON.stringify(stream.manifest)

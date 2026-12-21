@@ -24,6 +24,12 @@ import (
 	"gorm.io/gorm"
 )
 
+// ConfigureProgramHTTPTestTransport 仅供外部包的真实 worker 回归复用现有网络夹具。
+func ConfigureProgramHTTPTestTransport(t *testing.T, service *Service, server *httptest.Server) {
+	t.Helper()
+	httpTestManager(t, service.httpManager, server)
+}
+
 // 真读预览须复用来源凭据和权限，同时禁止外部写入与 UNS 落库。
 func TestProgramV2FetchPreviewHTTPAndPermissions(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)

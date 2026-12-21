@@ -1,6 +1,7 @@
 package sourceprotocol
 
 import (
+	"backend/internal/infra/sparkplug"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,13 +11,17 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	domainmqtt "backend/internal/domain/mqtt"
 	"backend/internal/domain/sourcestream"
+
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/google/uuid"
@@ -40,6 +45,7 @@ type Runtime struct {
 	drivers       map[sourcestream.Protocol]Driver
 	serverDrivers map[sourcestream.Protocol]Driver
 	connections   *sourceConnectionPool
+	asyncMQTT     mqttAsyncRegistry
 	watchMu       sync.Mutex
 	watches       map[string]*sourceWatch
 	sharedMu      sync.Mutex
@@ -91,11 +97,14 @@ func (r *Runtime) watchContext(ctx context.Context, id int64, def sourcestream.S
 		scopeDef.OPCUA.SamplingIntervalMs = def.OPCUA.SamplingIntervalMs
 		sort.Strings(scopeDef.OPCUA.NodeIDs)
 	}
-	raw, err := json.Marshal(scopeDef)
+	raw, err := json.Marshal([]any{scopeDef, def.WatchIndustrial, def.WatchDiscovery, def.WatchPointIdentity, def.WatchPointSchema, def.WatchNamespaceURIs, def.WatchMethod, def.WatchNamespacePinned})
 	if err != nil {
 		return nil, nil, ErrProtocol
 	}
 	scopeKey := key + ":" + fmt.Sprintf("%x", sha256.Sum256(raw))
+	if def.WatchOnce {
+		scopeKey += ":poll-once"
+	}
 	if def.MQTT != nil && def.MQTT.Ephemeral {
 		scopeKey += ":" + uuid.NewString()
 	}
@@ -138,6 +147,7 @@ func (r *Runtime) ReleaseSource(id int64) {
 		}
 	}
 	r.watchMu.Unlock()
+	r.releaseAsyncMQTT(id)
 	r.connections.releaseSource(id)
 	for _, driver := range r.lifecycleDrivers() {
 		if lifecycle, ok := driver.(interface{ ReleaseSource(int64) }); ok {
@@ -158,6 +168,7 @@ func (r *Runtime) Close() {
 		watch.cancel()
 	}
 	r.watchMu.Unlock()
+	r.closeAsyncMQTT()
 	r.connections.close()
 	for _, driver := range r.lifecycleDrivers() {
 		if lifecycle, ok := driver.(interface{ Close() }); ok {
@@ -195,6 +206,17 @@ func (r *Runtime) isClosed() bool {
 }
 
 func (r *Runtime) withMQTT(ctx context.Context, id int64, def sourcestream.SourceDefinition, credential sourcestream.Credential, action func(context.Context, mqtt.Client) (any, error)) (any, error) {
+	if def.LocalBroker || (def.MQTT != nil && def.MQTT.DeviceIdentity) {
+		if r.isClosed() {
+			return nil, sourcestream.ErrUnavailable
+		}
+		client, err := mqttConnection(ctx, id, def, credential)
+		if err != nil {
+			return nil, err
+		}
+		defer client.Disconnect(100)
+		return action(ctx, client)
+	}
 	entry, err := r.connections.entry(ctx, id, def, credential)
 	if err != nil {
 		return nil, err
@@ -227,11 +249,16 @@ func waitMQTT(ctx context.Context, token mqtt.Token) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-token.Done():
-		if errors.Is(token.Error(), packets.ErrorRefusedBadUsernameOrPassword) || errors.Is(token.Error(), packets.ErrorRefusedNotAuthorised) {
-			return sourcestream.ErrCredential
-		}
-		if token.Error() != nil {
-			return ErrProtocol
+		if err := token.Error(); err != nil {
+			kind := ErrProtocol
+			if errors.Is(err, packets.ErrorRefusedBadUsernameOrPassword) || errors.Is(err, packets.ErrorRefusedNotAuthorised) {
+				kind = sourcestream.ErrCredential
+			}
+			detail := sourcestream.NativeErrorInfo(err)
+			if conn, ok := token.(*mqtt.ConnectToken); ok && conn.ReturnCode() != 0 {
+				detail.Code = strconv.Itoa(int(conn.ReturnCode()))
+			}
+			return sourcestream.WithNativeError(errors.Join(kind, err), detail)
 		}
 		return nil
 	}
@@ -256,6 +283,9 @@ func mqttSubscriptions(def sourcestream.SourceDefinition) map[string]byte {
 func mqttWatchScope(def sourcestream.SourceDefinition) string {
 	subscriptions := mqttSubscriptions(def)
 	raw, _ := json.Marshal(subscriptions)
+	if def.MQTT != nil && def.MQTT.PayloadFormat == sparkplug.Format {
+		raw = append(raw, []byte("\x00"+sparkplug.Format)...)
+	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:8])
 }
@@ -280,11 +310,30 @@ func connectMQTT(ctx context.Context, id int64, def sourcestream.SourceDefinitio
 		return nil, context.DeadlineExceeded
 	}
 	options := mqtt.NewClientOptions().AddBroker(endpoint.String()).SetClientID(fmt.Sprintf("source-%d-%s-%s", id, def.MQTT.ClientID, uuid.NewString()[:8])).SetCleanSession(true).SetAutoReconnect(false).SetConnectTimeout(timeout).SetWriteTimeout(timeout).SetOrderMatters(false)
+	if def.MQTT.KeepAliveSeconds != nil {
+		options.SetKeepAlive(time.Duration(*def.MQTT.KeepAliveSeconds) * time.Second)
+	}
 	if watch && !def.MQTT.Ephemeral {
 		// Each watcher installs exactly the current plan set; never resume stale subscriptions.
 		// Broker-side offline buffering is not retained across watcher reconnections.
 		options.SetClientID(fmt.Sprintf("source-%d-%s-acquire-%s", id, def.MQTT.ClientID, mqttWatchScope(def))).SetCleanSession(true).SetAutoAckDisabled(true).SetOrderMatters(true)
 		options.SetConnectionLostHandler(lost)
+	}
+	if def.LocalBroker {
+		var lease *domainmqtt.TopicObserver
+		if def.LocalBrokerPublishTopic != "" {
+			lease, err = domainmqtt.CreateLocalBrokerPublisher(ctx, def.LocalBrokerPublishTopic)
+		} else {
+			filters := make([]string, 0)
+			for topic := range mqttSubscriptions(def) {
+				filters = append(filters, topic)
+			}
+			lease, err = domainmqtt.CreateLocalBrokerObserver(ctx, filters)
+		}
+		if err != nil {
+			return nil, err
+		}
+		options.SetClientID(lease.ClientID).SetUsername(lease.Username).SetPassword(lease.Password)
 	}
 	if len(handlers) > 0 {
 		// Persistent sessions may deliver queued messages before SUBSCRIBE.
@@ -294,11 +343,44 @@ func connectMQTT(ctx context.Context, id int64, def sourcestream.SourceDefinitio
 	if err != nil {
 		return nil, err
 	}
-	if credential.Kind == "basic" {
+	if !def.LocalBroker && credential.Kind == "basic" {
 		options.SetUsername(credential.Username).SetPassword(credential.Secret)
 	}
 	if config != nil {
 		options.SetTLSConfig(config)
+	}
+	if def.MQTT.DeviceIdentity {
+		release, ok := reserveMQTTDevice(endpoint.Host, def.MQTT.ClientID)
+		if !ok {
+			return nil, errors.New("MQTT device identity is already in use")
+		}
+		options.SetProtocolVersion(4).SetClientID(def.MQTT.ClientID)
+		previous := options.OnConnectionLost
+		options.SetConnectionLostHandler(func(client mqtt.Client, err error) {
+			release()
+			if previous != nil {
+				previous(client, err)
+			}
+		})
+		client := mqtt.NewClient(options)
+		if err = waitMQTT(ctx, client.Connect()); err != nil {
+			client.Disconnect(0)
+			release()
+			return nil, err
+		}
+		closeDevice := release
+		if watch && id > 0 {
+			key, err := sourceConnectionKey(ctx, id, def, credential)
+			if err != nil {
+				client.Disconnect(0)
+				release()
+				return nil, err
+			}
+			mqttWatchPublishers.Store(key, client)
+			cleanup := release
+			closeDevice = sync.OnceFunc(func() { mqttWatchPublishers.CompareAndDelete(key, client); cleanup() })
+		}
+		return &deviceMQTTClient{Client: client, release: closeDevice}, nil
 	}
 	client := mqtt.NewClient(options)
 	if err = waitMQTT(ctx, client.Connect()); err != nil {
@@ -322,6 +404,11 @@ func (r *Runtime) Probe(ctx context.Context, id int64, def sourcestream.SourceDe
 	}
 	switch def.Protocol {
 	case sourcestream.MQTT:
+		if def.MQTT != nil {
+			options := *def.MQTT
+			options.Ephemeral = true
+			def.MQTT = &options
+		}
 		_, err := r.withMQTT(ctx, id, def, credential, func(context.Context, mqtt.Client) (any, error) { return nil, nil })
 		return err
 	default:
@@ -352,8 +439,17 @@ func (r *Runtime) Discover(ctx context.Context, id int64, def sourcestream.Sourc
 	}
 	switch def.Protocol {
 	case sourcestream.MQTT:
-		result, err := r.withMQTT(ctx, id, def, credential, func(ctx context.Context, client mqtt.Client) (any, error) {
-			items, err := discoverMQTT(ctx, client, def)
+		connection := def.Connection()
+		// Discovery subscribes for a full sampling window. A temporary lease keeps
+		// its subscriptions and unversioned context off the Stream publish connection.
+		if connection.MQTT != nil {
+			connection.MQTT.Ephemeral = true
+		}
+		if def.LocalBroker {
+			connection.MQTT.TopicFilters, _ = mqttDiscoveryFilters(def.MQTT.TopicFilters, parent)
+		}
+		result, err := r.withMQTT(ctx, id, connection, credential, func(ctx context.Context, client mqtt.Client) (any, error) {
+			items, err := discoverMQTT(ctx, client, def, parent)
 			return items, err
 		})
 		if err != nil {
@@ -368,30 +464,64 @@ func (r *Runtime) Discover(ctx context.Context, id int64, def sourcestream.Sourc
 	}
 }
 
-func discoverMQTT(ctx context.Context, client mqtt.Client, def sourcestream.SourceDefinition) ([]sourcestream.NativeResource, error) {
+const maxMQTTSamplePayloadBytes = 4096
+
+func mqttDiscoveryFilters(configured []string, parent string) ([]string, bool) {
+	trimmedParent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(parent), "mqtt:"))
+	if len(configured) == 0 {
+		if trimmedParent != "" && !strings.ContainsAny(trimmedParent, " \t\r\n") {
+			return []string{trimmedParent}, false
+		}
+		return []string{"#"}, true
+	}
+	return configured, false
+}
+
+func truncateMQTTPayload(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if len(raw) > maxMQTTSamplePayloadBytes {
+		raw = raw[:maxMQTTSamplePayloadBytes]
+	}
+	return strings.ToValidUTF8(string(raw), "")
+}
+
+func discoverMQTT(ctx context.Context, client mqtt.Client, def sourcestream.SourceDefinition, parent string) ([]sourcestream.NativeResource, error) {
+	filters, usedDefaultWildcard := mqttDiscoveryFilters(def.MQTT.TopicFilters, parent)
 	defer func() {
-		if len(def.MQTT.TopicFilters) > 0 {
-			client.Unsubscribe(def.MQTT.TopicFilters...).WaitTimeout(time.Second)
+		if len(filters) > 0 {
+			client.Unsubscribe(filters...).WaitTimeout(time.Second)
 		}
 	}()
 	var err error
 	seen := map[string]sourcestream.NativeResource{}
 	var lock sync.Mutex
-	for _, filter := range def.MQTT.TopicFilters {
-		resource := mqttResource(filter, false)
-		if strings.ContainsAny(filter, "+#") {
-			// A configured input filter is selectable even before a device
-			// publishes. It is not a valid destination for an MQTT publish.
-			resource.Models = []sourcestream.AccessModel{sourcestream.Publish}
-			resource.Metadata["topicFilter"] = true
-		}
-		lock.Lock()
-		seen[filter] = resource
-		lock.Unlock()
-		if err = waitMQTT(ctx, client.Subscribe(filter, byte(def.MQTT.QoS), func(_ mqtt.Client, message mqtt.Message) {
+	for _, filter := range filters {
+		if !usedDefaultWildcard && len(def.MQTT.TopicFilters) > 0 {
+			resource := mqttResource(filter, false)
+			if strings.ContainsAny(filter, "+#") {
+				// A configured input filter is selectable even before a device
+				// publishes. It is not a valid destination for an MQTT publish.
+				resource.Models = []sourcestream.AccessModel{sourcestream.Publish}
+				resource.Metadata["topicFilter"] = true
+			}
 			lock.Lock()
-			if len(seen) < 1000 || seen[message.Topic()].ID != "" {
-				seen[message.Topic()] = mqttResource(message.Topic(), true)
+			seen[filter] = resource
+			lock.Unlock()
+		}
+		if err = waitMQTT(ctx, client.Subscribe(filter, byte(def.MQTT.QoS), func(_ mqtt.Client, message mqtt.Message) {
+			topic := message.Topic()
+			if (def.LocalBroker && !domainmqtt.LocalBrokerTopic(topic)) || (usedDefaultWildcard && strings.HasPrefix(topic, "$SYS/")) {
+				return
+			}
+			lock.Lock()
+			if len(seen) < 1000 || seen[topic].ID != "" {
+				res := mqttResource(topic, true)
+				if sample := truncateMQTTPayload(message.Payload()); sample != "" {
+					res.Metadata["samplePayload"] = sample
+				}
+				seen[topic] = res
 			}
 			lock.Unlock()
 		})); err != nil {
@@ -405,8 +535,20 @@ func discoverMQTT(ctx context.Context, client mqtt.Client, def sourcestream.Sour
 	}
 	lock.Lock()
 	defer lock.Unlock()
+	for _, topic := range def.MQTT.PublishTopics {
+		resource, exists := seen[topic]
+		if !exists {
+			resource = mqttResource(topic, false)
+			resource.Models = []sourcestream.AccessModel{sourcestream.Subscribe}
+		}
+		resource.Metadata["publishTopic"] = true
+		seen[topic] = resource
+	}
 	items := make([]sourcestream.NativeResource, 0, len(seen)+1)
 	for _, item := range seen {
+		if def.LocalBroker {
+			item.Models = []sourcestream.AccessModel{sourcestream.Publish}
+		}
 		items = append(items, item)
 	}
 	if def.MQTT.RequestTopic != "" {
@@ -425,10 +567,13 @@ func (r *Runtime) Watch(ctx context.Context, id int64, def sourcestream.SourceDe
 // known contains only this Source's configured/discovered subscription filters.
 // It is a reconciliation hint, never an authorization or additional input scope.
 func (r *Runtime) WatchWithKnownSubscriptions(ctx context.Context, id int64, def sourcestream.SourceDefinition, credential sourcestream.Credential, known []string, emit func(Input) error) error {
+	if def.WatchOnce {
+		return r.watchWithKnownSubscriptions(ctx, id, def, credential, known, emit)
+	}
 	if def.Protocol == sourcestream.ModbusTCP && def.ConnectionRole() == sourcestream.ClientRole {
 		return r.sharedModbusRanges(ctx, id, def, credential, emit)
 	}
-	if def.Protocol == sourcestream.USBHID {
+	if def.Protocol == sourcestream.USBHID || def.Protocol == sourcestream.TCP {
 		return r.sharedSourceWatch(ctx, id, def, credential, known, emit)
 	}
 	if def.Protocol == sourcestream.MQTT && def.ConnectionRole() != sourcestream.ServerRole && def.MQTT != nil && !def.MQTT.Ephemeral {
@@ -483,46 +628,135 @@ func (r *Runtime) watchWithKnownSubscriptions(ctx context.Context, id int64, def
 		current[filter] = true
 		refs = append(refs, "mqtt:"+filter)
 	}
+	var sparkDecoder sparkplug.Decoder
+	if def.MQTT.PayloadFormat == sparkplug.Format {
+		for _, filter := range def.MQTT.TopicFilters {
+			if !sparkplug.LifecycleFilter(filter) {
+				return ErrProtocol
+			}
+		}
+	}
 	scope := sourcestream.StreamDefinition{Model: sourcestream.Publish, NativeResourceRefs: refs}
 	failed := make(chan error, 1)
+	stopped := make(chan struct{})
 	var halted atomic.Bool
+	var preparationFailed bool
 	fail := func(err error) {
-		halted.Store(true)
+		if !halted.CompareAndSwap(false, true) {
+			return
+		}
+		close(stopped)
 		sourcestream.ReportWatchReady(ctx, false)
 		select {
 		case failed <- err:
 		default:
 		}
 	}
+	var queue chan mqttAcceptance
+	if !def.MQTT.Ephemeral && sourcestream.DeferredMQTTAcceptanceEnabled(ctx) {
+		queue = make(chan mqttAcceptance, mqttAcceptanceWindow)
+		done := make(chan struct{})
+		acceptCtx, stop := context.WithCancel(ctx)
+		defer func() { stop(); <-done }()
+		go func() {
+			defer close(done)
+			if err := acceptMQTTDeliveries(acceptCtx, queue, &halted); err != nil {
+				fail(err)
+			}
+		}()
+	}
+	enqueue := func(item mqttAcceptance) {
+		select {
+		case queue <- item:
+		case <-ctx.Done():
+		case <-stopped:
+		}
+	}
 	handler := func(_ mqtt.Client, message mqtt.Message) {
-		if ctx.Err() != nil || halted.Load() {
+		if ctx.Err() != nil || halted.Load() || preparationFailed {
 			return
 		}
 		if !scope.MatchesResource("mqtt:" + message.Topic()) {
 			// Obsolete queued deliveries must not fill the inflight window or
 			// enter UNS. Current-scope deliveries still require durable acceptance.
+			if queue != nil {
+				enqueue(mqttAcceptance{message: message})
+			} else {
+				message.Ack()
+			}
+			return
+		}
+		if def.LocalBroker && !domainmqtt.LocalBrokerTopic(message.Topic()) {
 			message.Ack()
 			return
 		}
 		if len(message.Payload()) > 1024*1024 {
-			fail(ErrProtocol)
+			if queue != nil {
+				preparationFailed = true
+				enqueue(mqttAcceptance{err: ErrProtocol})
+			} else {
+				fail(ErrProtocol)
+			}
 			return
 		}
 		var data any
-		if json.Unmarshal(message.Payload(), &data) != nil {
+		if def.MQTT.PayloadFormat == sparkplug.Format {
+			if sparkplug.CommandTopic(message.Topic()) {
+				message.Ack()
+				return
+			}
+			event, decodeErr := sparkDecoder.Decode(message.Topic(), message.Payload(), message.Duplicate())
+			if decodeErr != nil {
+				if queue != nil {
+					preparationFailed = true
+					enqueue(mqttAcceptance{err: decodeErr})
+				} else {
+					fail(decodeErr)
+				}
+				return
+			}
+			data = event
+		} else if json.Unmarshal(message.Payload(), &data) != nil {
 			data = string(message.Payload())
 		}
 		receivedAt := time.Now().UnixMilli()
 		if def.MQTT.PacketEnvelope {
 			data = map[string]any{"topic": message.Topic(), "payload": data, "payloadBase64": base64.StdEncoding.EncodeToString(message.Payload()), "qos": message.Qos(), "retain": message.Retained(), "duplicate": message.Duplicate(), "receivedAt": receivedAt}
 		}
-		if err := emit(Input{ResourceRef: "mqtt:" + message.Topic(), Data: data, ReceivedAt: receivedAt}); err != nil {
-			fail(err)
+		input := Input{ResourceRef: "mqtt:" + message.Topic(), Data: data, ReceivedAt: receivedAt}
+		if queue == nil {
+			if err := emit(input); err != nil {
+				fail(err)
+				return
+			}
+			message.Ack()
 			return
 		}
-		message.Ack()
+		item := mqttAcceptance{message: message}
+		input.DeferMQTTAcceptance = func(persist func(context.Context) error) { item.persist = persist }
+		input.DeferOrderedMQTTAcceptance = func(ordered sourcestream.OrderedMQTTAcceptance) {
+			item.ordered = ordered
+			item.persist = ordered.Persist
+		}
+		input.SynchronizeMQTTAcceptance = func() error {
+			barrier := make(chan struct{})
+			enqueue(mqttAcceptance{barrier: barrier})
+			select {
+			case <-barrier:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-stopped:
+				return ErrProtocol
+			}
+		}
+		item.err = emit(input)
+		preparationFailed = item.err != nil
+		enqueue(item)
 	}
-	client, err := connectMQTT(ctx, id, def, credential, true, func(_ mqtt.Client, _ error) { fail(ErrProtocol) }, handler)
+	client, err := connectMQTT(ctx, id, def, credential, true, func(_ mqtt.Client, err error) {
+		fail(sourcestream.WithNativeError(errors.Join(ErrProtocol, err), sourcestream.NativeErrorInfo(err)))
+	}, handler)
 	if err != nil {
 		return err
 	}
@@ -586,10 +820,106 @@ func (r *Runtime) watchWithKnownSubscriptions(ctx context.Context, id int64, def
 		return err
 	}
 }
+
+const mqttAcceptanceWindow = 1024
+
+type mqttAcceptance struct {
+	message mqtt.Message
+	persist func(context.Context) error
+	ordered sourcestream.OrderedMQTTAcceptance
+	err     error
+	barrier chan struct{}
+}
+
+func acceptMQTTDeliveries(ctx context.Context, queue <-chan mqttAcceptance, halted *atomic.Bool) error {
+	var items [mqttAcceptanceWindow]mqttAcceptance
+	for ctx.Err() == nil && !halted.Load() {
+		select {
+		case <-ctx.Done():
+			return nil
+		case items[0] = <-queue:
+		}
+		count := 1
+		if items[0].ordered.Start != nil {
+			// Bound the coalescing delay at low traffic and the number of
+			// outstanding writes at high traffic.
+			timer := time.NewTimer(250 * time.Microsecond)
+		collect:
+			for count < len(items) && items[count-1].ordered.Start != nil {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil
+				case <-timer.C:
+					break collect
+				case items[count] = <-queue:
+					count++
+				}
+			}
+			timer.Stop()
+		}
+		if err := acceptMQTTWindow(ctx, items[:count], halted); err != nil {
+			return err
+		}
+		clear(items[:count])
+	}
+	return nil
+}
+
+func acceptMQTTWindow(ctx context.Context, items []mqttAcceptance, halted *atomic.Bool) error {
+	var pending [mqttAcceptanceWindow]func(context.Context) error
+	previousID := ""
+	if len(items) > 1 {
+		for i, item := range items {
+			if item.err != nil || item.ordered.Start == nil || ctx.Err() != nil || halted.Load() {
+				break
+			}
+			await, err := item.ordered.Start(ctx, previousID)
+			if err != nil || await == nil {
+				break
+			}
+			pending[i] = await
+			previousID = item.ordered.ID
+		}
+	}
+	retryInOrder := false
+	for i, item := range items {
+		if ctx.Err() != nil || halted.Load() {
+			return nil
+		}
+		if item.err != nil {
+			return item.err
+		}
+		if pending[i] != nil && !retryInOrder {
+			retryInOrder = pending[i](ctx) != nil
+			if !retryInOrder {
+				item.persist = nil
+			}
+		}
+		if item.persist != nil {
+			if err := item.persist(ctx); err != nil {
+				return err
+			}
+		}
+		if ctx.Err() != nil || halted.Load() {
+			return nil
+		}
+		if item.barrier != nil {
+			close(item.barrier)
+		} else {
+			item.message.Ack()
+		}
+	}
+	return nil
+}
+
 func mqttResource(topic string, observed bool) sourcestream.NativeResource {
 	return sourcestream.NativeResource{ID: "mqtt:" + topic, Name: topic, Models: []sourcestream.AccessModel{sourcestream.Publish, sourcestream.Subscribe}, Metadata: map[string]any{"topic": topic, "observed": observed}}
 }
 func (r *Runtime) Invoke(ctx context.Context, id int64, def sourcestream.SourceDefinition, credential sourcestream.Credential, ref string, input any) (any, error) {
+	if def.LocalBroker && (def.Protocol != sourcestream.MQTT || ref != "mqtt:"+def.LocalBrokerPublishTopic || !domainmqtt.LocalBrokerPublishTopic(def.LocalBrokerPublishTopic)) {
+		return nil, sourcestream.ErrForbidden
+	}
 	if r.isClosed() {
 		return nil, sourcestream.ErrUnavailable
 	}
@@ -601,6 +931,22 @@ func (r *Runtime) Invoke(ctx context.Context, id int64, def sourcestream.SourceD
 	}
 	switch def.Protocol {
 	case sourcestream.MQTT:
+		if def.MQTT != nil && def.MQTT.AsyncPublish && strings.HasPrefix(ref, "mqtt:") {
+			return r.enqueueMQTT(ctx, id, def, credential, ref, input)
+		}
+		if def.MQTT != nil && def.MQTT.DeviceIdentity && strings.HasPrefix(ref, "mqtt:") {
+			key, err := sourceConnectionKey(ctx, id, def, credential)
+			if err != nil {
+				return nil, err
+			}
+			if registered, ok := mqttWatchPublishers.Load(key); ok {
+				client := registered.(mqtt.Client)
+				if !client.IsConnectionOpen() {
+					return nil, sourcestream.ErrUnavailable
+				}
+				return invokeMQTTClient(ctx, client, def, ref, input)
+			}
+		}
 		return r.withMQTT(ctx, id, def, credential, func(ctx context.Context, client mqtt.Client) (any, error) {
 			return invokeMQTTClient(ctx, client, def, ref, input)
 		})
@@ -660,13 +1006,13 @@ func invokeMQTTClient(ctx context.Context, client mqtt.Client, def sourcestream.
 			return nil, err
 		}
 		if err = waitMQTT(ctx, client.Publish(def.MQTT.RequestTopic, byte(def.MQTT.QoS), false, raw)); err != nil {
-			return nil, sourcestream.ErrUnknownResult
+			return nil, sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnknownResult, err), sourcestream.NativeErrorInfo(err))
 		}
 		select {
 		case response := <-responses:
 			return response, nil
 		case <-ctx.Done():
-			return nil, sourcestream.ErrUnknownResult
+			return nil, sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnknownResult, ctx.Err()), sourcestream.NativeErrorInfo(ctx.Err()))
 		}
 	}
 	if !strings.HasPrefix(ref, "mqtt:") || strings.ContainsAny(strings.TrimPrefix(ref, "mqtt:"), "+#") {
@@ -677,10 +1023,25 @@ func invokeMQTTClient(ctx context.Context, client mqtt.Client, def sourcestream.
 	if err != nil {
 		return nil, err
 	}
-	if err = waitMQTT(ctx, client.Publish(topic, byte(def.MQTT.QoS), false, raw)); err != nil {
-		return nil, sourcestream.ErrUnknownResult
+	qos := byte(def.MQTT.QoS)
+	if def.MQTT.PayloadFormat == sparkplug.Format {
+		if !slices.Contains(def.MQTT.PublishTopics, topic) {
+			return nil, ErrProtocol
+		}
+		raw, err = sparkplug.EncodeCommand(topic, raw, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		qos = 0
 	}
-	return map[string]any{"receipt": "broker-accepted", "deviceExecuted": false, "topic": topic}, nil
+	if err = waitMQTT(ctx, client.Publish(topic, qos, false, raw)); err != nil {
+		return nil, sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnknownResult, err), sourcestream.NativeErrorInfo(err))
+	}
+	receipt := "broker-accepted"
+	if qos == 0 {
+		receipt = "transport-written"
+	}
+	return map[string]any{"receipt": receipt, "deviceExecuted": false, "topic": topic}, nil
 }
 func setCorrelation(data map[string]any, field, value string) {
 	parts := strings.Split(field, ".")

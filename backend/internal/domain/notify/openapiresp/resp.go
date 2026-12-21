@@ -44,16 +44,28 @@ func WriteError(w http.ResponseWriter, statusCode int, errorCode, message string
 // WriteLogicError 业务错误入口：按映射表选状态码与 errorCode；
 // message 取 err 实际消息（可含更具体的提示）；未命中映射表兜底 500 INTERNAL_ERROR，不暴露内部错误栈。
 func WriteLogicError(w http.ResponseWriter, err error) {
+	status, code, message := LogicError(err)
+	WriteError(w, status, code, message)
+}
+
+func LogicError(err error) (status int, code, message string) {
 	ce, ok := domainnotify.AsCodedError(err)
 	if ok {
 		for _, m := range errorMapping {
 			if m.code == ce.ErrorCode() {
-				WriteError(w, m.httpStatus, m.errorCode, ce.Error())
-				return
+				return m.httpStatus, m.errorCode, ce.Error()
 			}
 		}
 	}
-	WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error")
+	return http.StatusInternalServerError, "INTERNAL_ERROR", "internal error"
+}
+
+func IsV2Route(path string) bool {
+	switch path {
+	case "/openapi/v2/notifications/send", "/openapi/v2/notifications/get", "/openapi/v2/notifications/list":
+		return true
+	}
+	return false
 }
 
 // WriteOK 成功体：直接写业务 JSON（不走 Envelope）。

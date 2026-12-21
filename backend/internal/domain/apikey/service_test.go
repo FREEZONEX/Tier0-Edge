@@ -65,6 +65,10 @@ func TestAPIKeyLifecycle(t *testing.T) {
 	// 非法名称
 	_, err = svc.Create(ctx, "", 1, "", "external", "personal", nil)
 	require.ErrorIs(t, err, ErrInvalid)
+	for _, userID := range []int64{0, -1} {
+		_, err = svc.Create(ctx, "forged-workload", userID, "full_access", "internal", "service", []string{"uns.manage"})
+		require.ErrorIs(t, err, ErrInvalid, "公共签发入口不能创建平台无人员凭据")
+	}
 	longName := make([]byte, 101)
 	for i := range longName {
 		longName[i] = 'a'

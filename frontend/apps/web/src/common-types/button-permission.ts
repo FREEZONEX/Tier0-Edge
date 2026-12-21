@@ -11,6 +11,9 @@ export const ButtonPermission = {
   'Control.write': 'Control.write',
   'Control.automate': 'Control.automate',
   'Control.manage': 'Control.manage',
+  'IdentityProvider.manage': 'IdentityProvider.manage',
+  'Connector.manage': 'connectorManage',
+  'Connector.send': 'connectorSend',
   'AuditLog.export': 'AuditLog.export',
   // Home
   'Home.import': 'Home.import',
@@ -112,6 +115,7 @@ export const ButtonPermission = {
   'RoutingManagement.test': 'RoutingManagement.test',
   // MQTT Auth
   'MqttAuth.add': 'MqttAuth.add',
+  'MqttAuth.disconnect': 'MqttAuth.disconnect',
   'MqttAuth.reset': 'MqttAuth.reset',
   'MqttAuth.enable': 'MqttAuth.enable',
   'MqttAuth.disable': 'MqttAuth.disable',
@@ -152,6 +156,7 @@ export const ButtonPermission = {
   'OpenData.aiConfigEdit': 'OpenData.aiConfigEdit',
   'OpenData.aiConfigDelete': 'OpenData.aiConfigDelete',
   'OpenData.aiTrustedHostsManage': 'OpenData.aiTrustedHostsManage',
+  'OpenData.openLineageManage': 'OpenData.openLineageManage',
   // 项目
   'Project.add': 'Project.add',
   'Project.edit': 'Project.edit',

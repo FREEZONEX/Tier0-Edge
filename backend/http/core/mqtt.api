@@ -36,3 +36,28 @@ service backend {
     @handler MqttAuthClientDelete
     delete /auth-clients/:id (IdReq) returns (Envelope)
 }
+
+type MqttSessionListReq {
+    page int `form:"page,default=1,range=[1:100000]"`
+    size int `form:"size,default=20,range=[1:100]"`
+    keyword string `form:"keyword,optional"`
+}
+type MqttTopicObserverReq {
+    sourceIds []int64 `json:"sourceIds"`
+}
+type MqttSessionDisconnectReq {
+    clientID string `json:"clientID"`
+}
+@server(
+    prefix: /api/core/mqtt
+    group: core/mqtt
+    middleware: SessionAuth, Permission
+)
+service backend {
+    @handler MqttTopicObserver
+    post /topic-observer (MqttTopicObserverReq) returns (Envelope)
+    @handler MqttSessionList
+    get /sessions (MqttSessionListReq) returns (Envelope)
+    @handler MqttSessionDisconnect
+    post /sessions/disconnect (MqttSessionDisconnectReq) returns (Envelope)
+}

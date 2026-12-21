@@ -70,6 +70,59 @@ func TestProgramHTTPSourceCallsAndRequestEnvelope(t *testing.T) {
 	require.ErrorIs(t, err, ErrInput)
 }
 
+func TestProgramHTTPReplyPermissionValidationAndSingleResponse(t *testing.T) {
+	registration := programRequest(`module.exports=api=>{const s=api.sources.use({id:'1',resources:[]});try{s.parameters()}catch(e){};api.stream.onRequest({id:'run'},()=>1);};`, "run")
+	registration.CheckOnly = true
+	_, registrationErr := ExecuteProgram(context.Background(), registration, nil)
+	require.ErrorIs(t, registrationErr, ErrSourceDenied, "registration cannot hide an attempted host operation")
+	code := func(body string) string {
+		return `module.exports=api=>{const s=api.sources.use({id:"1",resources:[]});api.stream.onRequest({id:"receive",source:s,method:"POST",path:"/"},async ctx=>{` + body + `});};`
+	}
+	run := func(body string, allowed bool, host ProgramHost) (ProgramResult, error) {
+		r := programRequest(code(body), "receive")
+		r.CheckOnly = true
+		compiled, err := ExecuteProgram(context.Background(), r, nil)
+		require.NoError(t, err)
+		r.CheckOnly, r.ExpectedManifest, r.AllowHTTPReply = false, &compiled.Manifest, allowed
+		r.Input = json.RawMessage(`{"body":{"value":7}}`)
+		return ExecuteProgram(context.Background(), r, host)
+	}
+	host := func(_ context.Context, call ProgramCall) (json.RawMessage, error) {
+		require.Equal(t, HTTPReplyCallKind, call.Kind)
+		require.Equal(t, "receive", call.ResourceRef)
+		require.NoError(t, ValidateHTTPReply(call.Input))
+		return json.RawMessage(`null`), nil
+	}
+	for _, allowed := range []bool{false, true} {
+		result, err := run(`return typeof ctx.reply;`, allowed, nil)
+		require.NoError(t, err)
+		require.JSONEq(t, `"undefined"`, string(result.Data))
+	}
+	result, err := run(`await ctx.reply({status:202,body:ctx.request.body});return {status:500};`, true, host)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"status":202,"body":{"value":7}}`, string(result.Data))
+	_, err = run(`await ctx.reply({status:202});try{await ctx.reply({status:200})}catch(e){};`, true, host)
+	require.Error(t, err, "catching a second reply cannot turn it into success")
+	for _, body := range []string{
+		`try{await ctx.reply({status:200,headers:{"Set-Cookie":"secret"}})}catch(e){};`,
+		`try{await ctx.reply({status:199})}catch(e){};`,
+		`await ctx.reply({status:200,body:"x".repeat(1024*1024+1)});`,
+	} {
+		_, err = run(body, true, func(context.Context, ProgramCall) (json.RawMessage, error) {
+			t.Fatal("invalid response must not reach a host")
+			return nil, nil
+		})
+		require.Error(t, err)
+	}
+	manifest := ProgramManifest{Entries: []ProgramEntry{{ID: "receive", Kind: "http-request", SourceID: "1", Method: "POST", Path: "/"}}}
+	call := ProgramCall{ID: 1, Kind: HTTPReplyCallKind, ResourceRef: "receive", Input: json.RawMessage(`{"status":202}`)}
+	require.True(t, AllowsProgramCall(manifest, call))
+	call.SourceID = "1"
+	require.False(t, AllowsProgramCall(manifest, call))
+	call.SourceID, call.ResourceRef = "", "other"
+	require.False(t, AllowsProgramCall(manifest, call))
+}
+
 func TestProgramHTTPCallsRejectUnscopedAndInvalidShape(t *testing.T) {
 	m := ProgramManifest{Sources: []ProgramSource{{ID: "1", Resources: []string{}}}}
 	for _, kind := range []string{"source.parameters", "source.secrets", "source.request"} {

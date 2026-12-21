@@ -329,25 +329,32 @@ func TestProgramExecutionOwnerFreezeSerializesWithRetirement(t *testing.T) {
 	_, err := r.AdmitOwnedProgramV2Run(context.Background(), run, true, o.ID(), []int64{23})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	started, release := make(chan struct{}), make(chan struct{})
+	db, err := store.UnsDB().DB()
+	require.NoError(t, err)
+	barrier, err := db.Conn(ctx)
+	require.NoError(t, err)
+	_, err = barrier.ExecContext(ctx, "SELECT pg_advisory_lock(21406329)")
+	require.NoError(t, err)
 	var once sync.Once
 	var workers sync.WaitGroup
-	callback := "test-owner-task-freeze"
+	release := func() {
+		once.Do(func() {
+			_, err := barrier.ExecContext(context.Background(), "SELECT pg_advisory_unlock(21406329)")
+			require.NoError(t, err)
+		})
+	}
 	t.Cleanup(func() {
 		cancel()
-		once.Do(func() { close(release) })
+		release()
 		workers.Wait()
-		require.NoError(t, store.UnsDB().Callback().Create().Remove(callback))
+		require.NoError(t, barrier.Close())
 	})
-	require.NoError(t, store.UnsDB().Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
-		if _, ok := tx.Statement.Model.(*repo.StreamTask); ok {
-			close(started)
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		}
-	}))
+	// Observe the real INSERT boundary for both GORM and native SQL writers.
+	require.NoError(t, store.UnsDB().WithContext(ctx).Exec(`CREATE FUNCTION public.block_owner_task_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF NEW.id='freeze-before-loss' THEN PERFORM pg_advisory_xact_lock(21406329); END IF;
+		RETURN NEW; END $$;
+		CREATE TRIGGER block_owner_task_freeze BEFORE INSERT ON public.uns_stream_task
+		FOR EACH ROW EXECUTE FUNCTION public.block_owner_task_freeze()`).Error)
 	type frozenResult struct {
 		task repo.StreamTask
 		err  error
@@ -359,11 +366,13 @@ func TestProgramExecutionOwnerFreezeSerializesWithRetirement(t *testing.T) {
 		task, err := r.PutProgramV2Task(ctx, repo.StreamTask{ID: run.ID, StreamID: stream.ID, VersionID: version.ID, EntryID: run.EntryID, Model: "program", Output: `{"outputs":[],"data":{"known":true}}`, ReceivedAt: time.Now().UnixMilli()}, run)
 		finished <- frozenResult{task, err}
 	}()
-	select {
-	case <-started:
-	case <-ctx.Done():
-		t.Fatal("result did not reach the locked freeze transaction")
-	}
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := store.UnsDB().WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM pg_locks
+			WHERE locktype='advisory' AND objid=21406329 AND NOT granted
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond, "result did not reach the locked freeze transaction")
 	require.NoError(t, o.Close())
 	ownerSessionReleased(t, store, o.ID())
 	waitCtx, stopWait := context.WithTimeout(ctx, 75*time.Millisecond)
@@ -371,7 +380,7 @@ func TestProgramExecutionOwnerFreezeSerializesWithRetirement(t *testing.T) {
 	stopWait()
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, blocked.Lost, "failed retirement must not report rolled-back changes")
-	once.Do(func() { close(release) })
+	release()
 	frozen := <-finished
 	require.NoError(t, frozen.err)
 	recovered, err := r.RecoverProgramExecutionOwner(ctx, o.ID(), 10)

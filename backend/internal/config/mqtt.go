@@ -6,12 +6,58 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"backend/internal/runtimeenv"
 )
 
 const DefaultMQTTBrokers = "tcp://emqx:1883"
 
 // DefaultMQTTWSPort 是 EMQX 内部明文 WebSocket listener 端口（emqx.conf 常开）。
 const DefaultMQTTWSPort = "8083"
+
+// ManagedMQTTEnabled controls the deployment-owned Broker. Source connections
+// to their own brokers do not use this setting.
+func (Config) ManagedMQTTEnabled() bool {
+	return getenvBool("TIER0_MANAGED_MQTT_ENABLED", !runtimeenv.IsK3s())
+}
+
+func (c *Config) DisableManagedMQTT() {
+	c.DataIngest.MqttEnabled = false
+	c.DataIngest.MqttBrokers = ""
+	c.Gateway.EmqxUrl = ""
+	c.Gateway.MqttWsUpstreamUrl = ""
+	c.Gateway.managedMQTTDisabled = true
+	c.Tier0Sdk.MqttHost = ""
+	c.Tier0Sdk.MqttPort = ""
+	c.Cluster.ExternalMqttBrokerHost = ""
+	c.Cluster.LegacyMQTTEnabled = false
+}
+
+func (c GatewayConf) ManagedMQTTDisabled() bool {
+	return c.managedMQTTDisabled
+}
+
+// Only advertise the deployment-owned Broker behind the existing public
+// HTTPS gateway. A business Source or an arbitrary LAN broker is not a
+// Fleet endpoint. The Center subscriber uses the private gateway upstream.
+func (c *Config) configureFleetReports(public string) {
+	f := &c.Cluster
+	if f.ManagementMQTTURL != "" || f.ManagementMQTTFile != "" || f.ManagementTransport == "mqtt5" || f.ManagementTransport == "https" ||
+		c.Gateway.ManagedMQTTDisabled() || c.Gateway.MqttWsUpstreamUrl == "" {
+		return
+	}
+	if public == "" {
+		u, err := url.Parse(f.ExternalHTTPBaseURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
+			return
+		}
+		public = "wss://" + u.Host + "/mqtt"
+	}
+	if strings.HasPrefix(public, "wss://") {
+		f.ManagementMQTTURL = public
+		f.ManagedReportUpstream = c.Gateway.MqttWsUpstreamUrl
+	}
+}
 
 // MQTTEndpoint is one MQTT listener. Generated Node-RED and SDK clients use the
 // first configured broker; DataIngest retains its complete failover broker list.
@@ -87,6 +133,9 @@ func (e MQTTEndpoint) URL() string {
 // SDKMQTTAddress resolves the App SDK's WebSocket endpoint. A TCP listener's port
 // is never used as a WebSocket port. Explicit SDK settings override derivation.
 func (c Config) SDKMQTTAddress() (host, port string, err error) {
+	if !c.ManagedMQTTEnabled() {
+		return "", "", nil
+	}
 	endpoint, err := ParseMQTTEndpoint(c.DataIngest.MqttBrokers)
 	if err != nil {
 		return "", "", err

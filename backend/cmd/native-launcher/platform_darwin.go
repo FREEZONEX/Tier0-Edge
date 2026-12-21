@@ -8,21 +8,26 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
+
+func publishRestoredData(staging, destination string) error {
+	return unix.RenameatxNp(unix.AT_FDCWD, staging, unix.AT_FDCWD, destination, unix.RENAME_EXCL)
+}
 
 type processJob int
 
 const nativeProductVersion = "macos-native-edge"
-const nativeHTTPListenHost = "0.0.0.0"
 
 func binaryName(s string) string { return s }
 func terminationSignals() []os.Signal {
 	return []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
 }
-func opcuaSocket(dir, id string) string  { return filepath.Join(dir, "o.sock") }
-func configureCommand(c *exec.Cmd)       { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
-func newServiceJob() (processJob, error) { return 0, nil }
-func closeJob(processJob) error          { return nil }
+func runtimeSocket(dir, id string) string { return filepath.Join(dir, "p.sock") }
+func configureCommand(c *exec.Cmd)        { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+func newServiceJob() (processJob, error)  { return 0, nil }
+func closeJob(processJob) error           { return nil }
 func startInJob(c *exec.Cmd, _ processJob, _ ...processJob) error {
 	configureCommand(c)
 	return c.Start()

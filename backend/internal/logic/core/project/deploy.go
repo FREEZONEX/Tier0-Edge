@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -259,7 +260,10 @@ func artifactDeployWithTarget(
 	hostAppDir := resolveHostAppDir(appDir)
 	hostWorkDir := resolveHostAppDir(workDir)
 
-	// 解析 manifest 获取镜像、端口、启动命令、环境变量和健康检查路径
+	// 解析并复核 manifest 获取镜像、端口、启动命令、环境变量和健康检查路径
+	if err := validateArtifactManifest(manifest); err != nil {
+		return "", 0, "", err
+	}
 	cfg = parseArtifactConfig(manifest)
 	image = cfg.Image
 	containerPort := cfg.ContainerPort
@@ -283,7 +287,7 @@ func artifactDeployWithTarget(
 		}
 	}
 
-	// docker pull 镜像（总是先 pull，失败且本地有则降级用本地）
+	// 本地已有镜像直接使用；缺失时再拉取，适配升级包已预置运行时的离线现场。
 	if err := dockerPullImage(ctx, image); err != nil {
 		return "", 0, "", fmt.Errorf("docker pull failed: %w", err)
 	}
@@ -791,24 +795,26 @@ func dockerImageExists(image string) bool {
 	return err == nil
 }
 
-// dockerPullImage 拉取 Docker 镜像。总是先尝试 pull（10 分钟超时）以获取最新镜像；
-// pull 失败但本地已存在该镜像时降级使用本地镜像；本地也没有时回退到私有镜像仓库（harbor）。
+// dockerPullImage 准备应用镜像：本地已有镜像直接使用，缺失时再拉取；不再回退已废弃的 Harbor。
 func dockerPullImage(ctx context.Context, image string) error {
-	logx.Infof("[artifactDeploy] docker pull %s", image)
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return errors.New("image reference is empty")
+	}
+	if dockerImageExists(image) {
+		logx.Infof("[artifactDeploy] docker image %s exists locally, skip pull", image)
+		return nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	logx.Infof("[artifactDeploy] docker pull %s", image)
 	pullCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	output, err := exec.CommandContext(pullCtx, "docker", "pull", image).CombinedOutput()
 	if err == nil {
 		return nil
 	}
-	if dockerImageExists(image) {
-		logx.Infof("[artifactDeploy] docker pull %s 失败，降级使用本地已有镜像: %v, output: %s", image, err, string(output))
-		return nil
-	}
-
 	return fmt.Errorf("docker pull %s failed: %v, output: %s", image, err, string(output))
 }
 
@@ -944,7 +950,8 @@ func waitForContainerHealthy(ctx context.Context, containerName, healthPath stri
 			probeTimeout = 10
 		}
 		cmd2 := exec.CommandContext(ctx, "docker", "exec", containerName, "sh", "-c",
-			fmt.Sprintf("wget -qO- -T %d http://127.0.0.1:%d%s > /dev/null", probeTimeout, containerPort, healthPath))
+			`wget -qO- -T "$1" "http://127.0.0.1:$2$3" >/dev/null`, "_",
+			strconv.Itoa(probeTimeout), strconv.Itoa(containerPort), healthPath)
 		if err := cmd2.Run(); err == nil {
 			return "", nil
 		}
@@ -1505,10 +1512,60 @@ func generateExtraEnvs(ctx context.Context, appID string, projectID int64, conf 
 
 	// SDK uses WebSocket; derive the hostname from the internal MQTT broker and
 	// allow a separate internal WebSocket listener through TIER0_SDK_MQTT_*.
-	envs["TIER0_MQTT_HOST"] = mqttHost
-	envs["TIER0_MQTT_PORT"] = mqttPort
+	if mqttHost != "" {
+		envs["TIER0_MQTT_HOST"] = mqttHost
+		envs["TIER0_MQTT_PORT"] = mqttPort
+	}
 
 	return envs, nil
+}
+
+var (
+	ociImageRefRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$`)
+	healthPathRe  = regexp.MustCompile(`^/[A-Za-z0-9._~/%?&=+-]*$`)
+)
+
+// yamlComposeScalar 将任意字符串编码为单行双引号 YAML 1.2 标量，并将 $ 转义为 $$ 防止 Docker Compose 环境变量插值泄漏或注入。
+func yamlComposeScalar(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '$':
+			b.WriteString(`$$`)
+		case '\x00':
+			b.WriteString(`\0`)
+		case '\a':
+			b.WriteString(`\a`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\v':
+			b.WriteString(`\v`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\x1b':
+			b.WriteString(`\e`)
+		default:
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // generateComposeYAML 生成 docker-compose.yml 内容
@@ -1518,40 +1575,61 @@ func generateComposeYAML(appName, appID, installationID, image string, container
 	forcedEnvs := platformForcedEnvs
 
 	envLines := ""
+	appendEnv := func(k, v string) {
+		if strings.ContainsAny(k, "\r\n\x00") || strings.ContainsAny(v, "\r\n\x00") || !envVarKeyRe.MatchString(k) {
+			return
+		}
+		envLines += fmt.Sprintf("      - %s\n", yamlComposeScalar(k+"="+v))
+	}
 	if databaseURL != "" {
-		envLines += fmt.Sprintf("      - DATABASE_URL=%s\n", databaseURL)
+		appendEnv("DATABASE_URL", databaseURL)
 	}
 	if schemaName != "" {
-		envLines += fmt.Sprintf("      - DB_SCHEMA=%s\n", schemaName)
+		appendEnv("DB_SCHEMA", schemaName)
 	}
 	// 注入容器端口，确保应用监听在 containerPort
-	envLines += fmt.Sprintf("      - PORT=%d\n", containerPort)
+	appendEnv("PORT", strconv.Itoa(containerPort))
 	// 覆盖 Docker 默认注入的 HOSTNAME，避免 Node/TanStack 优先绑定到容器 hostname 而不是 0.0.0.0
-	envLines += fmt.Sprintf("      - HOSTNAME=%s\n", getAppContainerHost())
+	appendEnv("HOSTNAME", getAppContainerHost())
 
 	// 先写入 artifact.toml 中的环境变量（可被平台默认值补全，但不可覆盖平台强制变量）
-	for k, v := range artifactEnvs {
+	artifactKeys := make([]string, 0, len(artifactEnvs))
+	for k := range artifactEnvs {
+		artifactKeys = append(artifactKeys, k)
+	}
+	sort.Strings(artifactKeys)
+	for _, k := range artifactKeys {
 		if forcedEnvs[k] {
 			continue
 		}
-		envLines += fmt.Sprintf("      - %s=%s\n", k, v)
+		appendEnv(k, artifactEnvs[k])
 	}
 
 	// 再用平台默认值补全 artifact.toml 未声明的变量（强制变量最后统一写入，避免重复）
-	for k, v := range extraEnvs {
+	extraKeys := make([]string, 0, len(extraEnvs))
+	for k := range extraEnvs {
+		extraKeys = append(extraKeys, k)
+	}
+	sort.Strings(extraKeys)
+	for _, k := range extraKeys {
 		if _, ok := artifactEnvs[k]; ok {
 			continue
 		}
 		if forcedEnvs[k] {
 			continue
 		}
-		envLines += fmt.Sprintf("      - %s=%s\n", k, v)
+		appendEnv(k, extraEnvs[k])
 	}
 
 	// 最后写入平台强制变量，确保关键注入项始终生效且不会被 artifact.toml 覆盖
+	forcedKeys := make([]string, 0, len(forcedEnvs))
 	for k := range forcedEnvs {
+		forcedKeys = append(forcedKeys, k)
+	}
+	sort.Strings(forcedKeys)
+	for _, k := range forcedKeys {
 		if v, ok := extraEnvs[k]; ok {
-			envLines += fmt.Sprintf("      - %s=%s\n", k, v)
+			appendEnv(k, v)
 		}
 	}
 
@@ -1569,14 +1647,21 @@ func generateComposeYAML(appName, appID, installationID, image string, container
 	if len(command) > 0 {
 		quoted := make([]string, len(command))
 		for i, c := range command {
-			quoted[i] = fmt.Sprintf("%q", c)
+			quoted[i] = yamlComposeScalar(c)
 		}
 		if needsNodeModulesInstall {
 			if startupTimeout <= 0 {
 				startPeriod = 180
 			}
-			wrapped := strings.Join(command, " ")
-			commandBlock = fmt.Sprintf("    command: [\"sh\", \"-c\", \"npm install --omit=dev && exec %s\"]\n", wrapped)
+			parts := make([]string, 0, len(quoted)+4)
+			parts = append(parts,
+				yamlComposeScalar("sh"),
+				yamlComposeScalar("-c"),
+				yamlComposeScalar(`npm install --omit=dev && exec "$@"`),
+				yamlComposeScalar("_"),
+			)
+			parts = append(parts, quoted...)
+			commandBlock = fmt.Sprintf("    command: [%s]\n", strings.Join(parts, ", "))
 		} else {
 			commandBlock = fmt.Sprintf("    command: [%s]\n", strings.Join(quoted, ", "))
 		}
@@ -1585,11 +1670,11 @@ func generateComposeYAML(appName, appID, installationID, image string, container
 	// 应用文件挂载：默认宿主机目录 bind mount；HOST_APPS_VOLUME 存在时（Windows 部署）
 	// 改为挂载共享 named volume 的 subpath（要求 Docker Engine >= 26 / Compose >= 2.26）。
 	appsVolume := getAppsVolumeName()
-	appDataMount := fmt.Sprintf("      - %s:/app/data\n", appDir)
+	appDataMount := fmt.Sprintf("      - %s\n", yamlComposeScalar(appDir+":/app/data"))
 	if appsVolume != "" {
 		appDataMount = fmt.Sprintf(
 			"      - type: volume\n        source: apps\n        target: /app/data\n        volume:\n          subpath: %s\n",
-			appID)
+			yamlComposeScalar(appID))
 	}
 
 	nodeModulesVolume := ""
@@ -1601,14 +1686,14 @@ func generateComposeYAML(appName, appID, installationID, image string, container
 	customMountLines := ""
 	for _, v := range customVolumes {
 		if v.ReadOnly {
-			customMountLines += fmt.Sprintf("      - %q\n", v.HostPath+":"+v.ContainerPath+":ro")
+			customMountLines += fmt.Sprintf("      - %s\n", yamlComposeScalar(v.HostPath+":"+v.ContainerPath+":ro"))
 		} else {
-			customMountLines += fmt.Sprintf("      - %q\n", v.HostPath+":"+v.ContainerPath)
+			customMountLines += fmt.Sprintf("      - %s\n", yamlComposeScalar(v.HostPath+":"+v.ContainerPath))
 		}
 	}
 	volumesTopEntries := ""
 	if appsVolume != "" {
-		volumesTopEntries += fmt.Sprintf("  apps:\n    external: true\n    name: %s\n", appsVolume)
+		volumesTopEntries += fmt.Sprintf("  apps:\n    external: true\n    name: %s\n", yamlComposeScalar(appsVolume))
 	}
 	if needsNodeModulesInstall {
 		volumesTopEntries += "  node_modules:\n"
@@ -1622,7 +1707,7 @@ func generateComposeYAML(appName, appID, installationID, image string, container
 	// 不再创建 <uuid>_default 网络，避免每个应用额外占用一个 Docker 子网。
 	networksBlock := "    networks:\n      - runtime\n"
 	if len(networkAlias) > 0 && networkAlias[0] != "" {
-		networksBlock = fmt.Sprintf("    networks:\n      runtime:\n        aliases:\n          - %q\n", networkAlias[0])
+		networksBlock = fmt.Sprintf("    networks:\n      runtime:\n        aliases:\n          - %s\n", yamlComposeScalar(networkAlias[0]))
 	}
 	networksTop := fmt.Sprintf("networks:\n  runtime:\n    external: true\n    name: %s\n", getRuntimeNetworkName())
 	if containerName == "" {
@@ -1630,10 +1715,20 @@ func generateComposeYAML(appName, appID, installationID, image string, container
 	}
 	shortAppID := shortID(appID)
 	fleetLabels := fmt.Sprintf(
-		"    labels:\n      com.tier0.fleet.managed: \"true\"\n      com.tier0.fleet.installation-id: %q\n      com.tier0.fleet.service: %q\n      com.tier0.ha.group: \"active\"\n      com.tier0.ha.start-order: \"40\"\n      com.tier0.fleet.app-name: %q\n      com.tier0.fleet.restartable: \"true\"\n",
-		strings.TrimSpace(installationID),
-		"app-"+shortAppID,
-		appName,
+		"    labels:\n      com.tier0.fleet.managed: \"true\"\n      com.tier0.fleet.installation-id: %s\n      com.tier0.fleet.service: %s\n      com.tier0.ha.group: \"active\"\n      com.tier0.ha.start-order: \"40\"\n      com.tier0.fleet.app-name: %s\n      com.tier0.fleet.restartable: \"true\"\n",
+		yamlComposeScalar(strings.TrimSpace(installationID)),
+		yamlComposeScalar("app-"+shortAppID),
+		yamlComposeScalar(appName),
+	)
+	healthcheckTest := fmt.Sprintf("[%s, %s, %s, %s, %s, %s, %s, %s]",
+		yamlComposeScalar("CMD"),
+		yamlComposeScalar("sh"),
+		yamlComposeScalar("-c"),
+		yamlComposeScalar(`wget -qO- -T "$1" "http://127.0.0.1:$2$3" >/dev/null`),
+		yamlComposeScalar("_"),
+		yamlComposeScalar("10"),
+		yamlComposeScalar(strconv.Itoa(containerPort)),
+		yamlComposeScalar(healthPath),
 	)
 
 	return fmt.Sprintf(`version: "3.8"
@@ -1642,17 +1737,21 @@ services:
     image: %s
     container_name: %s
     working_dir: /app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 %s    volumes:
 %s%s%s%s%s%s    ports:
       - %d:%d
     restart: ${FLEET_HA_BUSINESS_RESTART_POLICY:-unless-stopped}
     healthcheck:
-      test: ["CMD", "sh", "-c", "wget -qO- http://127.0.0.1:%d%s >/dev/null"]
+      test: %s
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: %ds
-%s%s`, containerName, image, containerName, fleetLabels, appDataMount, nodeModulesVolume, customMountLines, envBlock, commandBlock, networksBlock, hostPort, containerPort, containerPort, healthPath, startPeriod, volumesTop, networksTop)
+%s%s`, containerName, yamlComposeScalar(image), containerName, fleetLabels, appDataMount, nodeModulesVolume, customMountLines, envBlock, commandBlock, networksBlock, hostPort, containerPort, healthcheckTest, startPeriod, volumesTop, networksTop)
 }
 
 // artifactConfig 解析后的 artifact.toml 部署配置
@@ -1706,7 +1805,14 @@ func parseArtifactConfig(manifest map[string]any) artifactConfig {
 					}
 					if env, ok := run["env"].(map[string]any); ok {
 						for k, v := range env {
-							cfg.Env[k] = fmt.Sprintf("%v", v)
+							val := fmt.Sprintf("%v", v)
+							if strings.ContainsAny(k, "\r\n\x00") || strings.ContainsAny(val, "\r\n\x00") {
+								continue
+							}
+							if !envVarKeyRe.MatchString(k) || platformForcedEnvs[k] {
+								continue
+							}
+							cfg.Env[k] = val
 						}
 					}
 				}
@@ -1964,11 +2070,44 @@ func validateArtifactManifest(manifest map[string]any) error {
 	if strings.TrimSpace(cfg.Image) == "" {
 		return fmt.Errorf("%w: artifact 配置缺少镜像（image）", domainproject.ErrUnsupportedPackageFormat)
 	}
+	if strings.ContainsAny(cfg.Image, "\r\n\x00") || !ociImageRefRe.MatchString(cfg.Image) {
+		return fmt.Errorf("%w: artifact 镜像名称格式非法: %q", domainproject.ErrUnsupportedPackageFormat, cfg.Image)
+	}
 	if p, ok := artifactManifestPort(manifest); ok && (p < 1 || p > 65535) {
 		return fmt.Errorf("%w: artifact 端口 %d 超出范围 [1,65535]", domainproject.ErrUnsupportedPackageFormat, p)
 	}
 	if !strings.HasPrefix(cfg.HealthPath, "/") {
 		return fmt.Errorf("%w: artifact health_path %q 必须以 / 开头", domainproject.ErrUnsupportedPackageFormat, cfg.HealthPath)
+	}
+	if strings.ContainsAny(cfg.HealthPath, "\r\n\x00") || !healthPathRe.MatchString(cfg.HealthPath) {
+		return fmt.Errorf("%w: artifact health_path 格式非法: %q", domainproject.ErrUnsupportedPackageFormat, cfg.HealthPath)
+	}
+	for _, arg := range cfg.Command {
+		if strings.ContainsRune(arg, 0) {
+			return fmt.Errorf("%w: artifact 启动命令参数不允许包含空字符", domainproject.ErrUnsupportedPackageFormat)
+		}
+	}
+	if svcList, ok := manifest["services"].([]any); ok && len(svcList) > 0 {
+		if svc, ok := svcList[0].(map[string]any); ok {
+			if prod, ok := svc["production"].(map[string]any); ok {
+				if run, ok := prod["run"].(map[string]any); ok {
+					if env, ok := run["env"].(map[string]any); ok {
+						for k, v := range env {
+							if strings.ContainsAny(k, "\r\n\x00") || !envVarKeyRe.MatchString(k) {
+								return fmt.Errorf("%w: artifact 环境变量 key 格式非法: %q", domainproject.ErrUnsupportedPackageFormat, k)
+							}
+							if platformForcedEnvs[k] {
+								return fmt.Errorf("%w: artifact 环境变量 %s 为平台保留变量，不允许声明", domainproject.ErrUnsupportedPackageFormat, k)
+							}
+							val := fmt.Sprintf("%v", v)
+							if strings.ContainsAny(val, "\r\n\x00") {
+								return fmt.Errorf("%w: artifact 环境变量 %s 的值不允许包含换行或空字符", domainproject.ErrUnsupportedPackageFormat, k)
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 	return nil
 }

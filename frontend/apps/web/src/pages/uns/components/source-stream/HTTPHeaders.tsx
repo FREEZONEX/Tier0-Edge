@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Input, Space } from 'antd';
-import { Add, TrashCan } from '@carbon/icons-react';
+import { Alert, Input } from 'antd';
+import { Plus, Trash2 } from 'lucide-react';
 import ComButton from '@/components/com-button';
-import HelpTooltip from '@/components/help-tooltip';
+import ProtocolFieldHelp from './ProtocolFieldHelp';
+import styles from './index.module.scss';
 import { useTranslate } from '@/hooks';
 
 const reserved = new Set([
@@ -85,48 +86,51 @@ export default function HTTPHeaders({
     }
   };
   return (
-    <Space direction="vertical" style={{ width: '100%' }}>
-      <Space>
-        <strong>{t('SourceStream.httpHeaders')}</strong>
-        <HelpTooltip title={t('SourceStream.httpHeadersHint')} />
+    <div className={styles.httpHeaders}>
+      <div className={styles.repeatFieldsHeading}>
+        <ProtocolFieldHelp label={t('SourceStream.httpHeaders')} hint={t('SourceStream.httpHeadersHint')} />
+      </div>
+      <div className={styles.configGroupList}>
+        {rows.map((row, index) => (
+          <div key={row.id} className={styles.httpHeaderRow}>
+            <Input
+              aria-label={`${t('SourceStream.parameterName')} ${index + 1}`}
+              value={row.name}
+              maxLength={128}
+              readOnly={readOnly}
+              placeholder="Accept"
+              onChange={(event) =>
+                change(rows.map((item) => (item.id === row.id ? { ...item, name: event.target.value } : item)))
+              }
+            />
+            <Input
+              aria-label={`${t('SourceStream.parameterValue')} ${index + 1}`}
+              value={row.value}
+              maxLength={4096}
+              readOnly={readOnly}
+              placeholder="application/json"
+              onChange={(event) =>
+                change(rows.map((item) => (item.id === row.id ? { ...item, value: event.target.value } : item)))
+              }
+            />
+            <ComButton
+              icon={<Trash2 size={16} aria-hidden />}
+              aria-label={t('common.delete')}
+              disabled={readOnly}
+              onClick={() => change(rows.filter((item) => item.id !== row.id))}
+            />
+          </div>
+        ))}
         <ComButton
-          icon={<Add />}
-          aria-label={t('common.add')}
+          className={styles.formAddButton}
+          icon={<Plus size={16} aria-hidden />}
           disabled={readOnly || rows.length >= 64}
           onClick={() => change([...rows, { id: nextId.current++, name: '', value: '' }])}
-        />
-      </Space>
-      {rows.map((row, index) => (
-        <div key={row.id} style={{ display: 'flex', gap: 8 }}>
-          <Input
-            aria-label={`${t('SourceStream.parameterName')} ${index + 1}`}
-            value={row.name}
-            maxLength={128}
-            readOnly={readOnly}
-            placeholder="Accept"
-            onChange={(event) =>
-              change(rows.map((item) => (item.id === row.id ? { ...item, name: event.target.value } : item)))
-            }
-          />
-          <Input
-            aria-label={`${t('SourceStream.parameterValue')} ${index + 1}`}
-            value={row.value}
-            maxLength={4096}
-            readOnly={readOnly}
-            placeholder="application/json"
-            onChange={(event) =>
-              change(rows.map((item) => (item.id === row.id ? { ...item, value: event.target.value } : item)))
-            }
-          />
-          <ComButton
-            icon={<TrashCan />}
-            aria-label={t('common.delete')}
-            disabled={readOnly}
-            onClick={() => change(rows.filter((item) => item.id !== row.id))}
-          />
-        </div>
-      ))}
+        >
+          {t('SourceStream.addHttpHeader')}
+        </ComButton>
+      </div>
       {invalid && <Alert type="error" showIcon message={t('SourceStream.httpHeadersInvalid')} />}
-    </Space>
+    </div>
   );
 }

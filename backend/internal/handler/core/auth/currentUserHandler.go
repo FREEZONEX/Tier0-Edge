@@ -20,6 +20,9 @@ func CurrentUserHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			respx.WriteError(w, err)
 			return
 		}
+		if token, expires, ok := svcCtx.App.Auth.BrowserSession(r); ok {
+			respx.RefreshBrowserSession(w, r, token, expires, respx.BrowserSessionSecure(r, svcCtx.Config.AppGateway.Scheme))
+		}
 		gozerohttpx.OkJson(w, resp)
 	}
 }

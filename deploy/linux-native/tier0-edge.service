@@ -1,0 +1,19 @@
+[Unit]
+Description=Tier0 Edge
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=tier0-edge
+Group=tier0-edge
+ExecStartPre=+/usr/libexec/tier0-edge-upgrade --recover
+ExecStart=/etc/tier0-edge/current/tier0 run
+Restart=on-failure
+RestartSec=10s
+KillMode=mixed
+TimeoutStopSec=180s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

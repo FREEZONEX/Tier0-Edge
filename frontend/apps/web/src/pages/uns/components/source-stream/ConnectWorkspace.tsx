@@ -1,3 +1,4 @@
+import { type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Empty, Input, Segmented, Space, Spin } from 'antd';
 import { useSize } from 'ahooks';
@@ -53,7 +54,7 @@ export default function ConnectWorkspace({
   const [basis, setBasis] = useState<ConnectBasis>('active');
   const [search, setSearch] = useState('');
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const [expanded, setExpanded] = useState(new Set<number>());
+  const [expanded, setExpanded] = useState(new Set<RuntimeInt64>());
   const [selected, setSelected] = useState<string>();
   const [focusedResource, setFocusedResource] = useState<string>();
   const stage = useRef<HTMLDivElement>(null);
@@ -61,14 +62,14 @@ export default function ConnectWorkspace({
   const canvasSize = useSize(canvas);
   const compact = (canvasSize?.width ?? MIN_HORIZONTAL_CANVAS_WIDTH) < MIN_HORIZONTAL_CANVAS_WIDTH;
   const { data, loading } = useConnectWorkspace(sourceAllowed, streamAllowed, metadataAllowed, refresh + refreshKey);
-  const openSource = useCallback((id: number) => go({ view: 'source', sourceId: id }), [go]);
-  const openStream = useCallback((id: number) => go({ view: 'stream', streamId: id }), [go]);
+  const openSource = useCallback((id: RuntimeInt64) => go({ view: 'source', sourceId: id }), [go]);
+  const openStream = useCallback((id: RuntimeInt64) => go({ view: 'stream', streamId: id }), [go]);
   const canManageStreams = streamAllowed && hasPermission(ButtonPermission['uns.streamManage']);
   const canManageSource =
     sourceAllowed &&
     (hasPermission(ButtonPermission['uns.sourceManage']) || hasPermission(ButtonPermission['uns.sourceCredentials']));
   const manageSource = useCallback(
-    (id: number) => {
+    (id: RuntimeInt64) => {
       if (
         sourceAllowed &&
         (hasPermission(ButtonPermission['uns.sourceManage']) ||
@@ -79,20 +80,20 @@ export default function ConnectWorkspace({
     [sourceAllowed, go]
   );
   const createStream = useCallback(
-    (id: number) => {
+    (id: RuntimeInt64) => {
       if (streamAllowed && hasPermission(ButtonPermission['uns.streamManage']))
-        go({ view: 'stream', sourceId: id, create: 'stream' });
+        go({ view: 'source', layout: 'canvas', draftSourceId: id, create: 'stream' });
     },
     [streamAllowed, go]
   );
   const openProgram = useCallback(
-    (id: number) => {
+    (id: RuntimeInt64) => {
       if (streamAllowed && hasPermission(ButtonPermission['uns.streamManage']))
         go({ view: 'stream', streamId: id, edit: 'stream' });
     },
     [streamAllowed, go]
   );
-  const expandSource = useCallback((id: number) => {
+  const expandSource = useCallback((id: RuntimeInt64) => {
     setExpanded((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
@@ -288,7 +289,7 @@ export default function ConnectWorkspace({
     }
     return keys;
   }, [focusedResource, selectedRelation, namespace]);
-  const editStream = (id: number, editable: boolean) => {
+  const editStream = (id: RuntimeInt64, editable: boolean) => {
     if (editable && canManageStreams) openProgram(id);
     else openStream(id);
   };

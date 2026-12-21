@@ -9,6 +9,11 @@ import (
 
 // 在元数据事务锁内调用，统一创建、复制、移动和恢复的名称规则。
 func validateNamespaceName(ctx context.Context, tx *gorm.DB, id, kind string, doc Document, originNodeID string) error {
+	// Fleet replicas are keyed by the source node and Collection ID. Multiple
+	// source folders can contain the same name and project to the Center root.
+	if kind == "collection" && originNodeID != "" {
+		return nil
+	}
 	storageKind := kind
 	if kind == "folder" {
 		storageKind = "directory"

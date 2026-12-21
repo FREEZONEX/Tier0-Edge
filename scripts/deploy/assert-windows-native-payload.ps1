@@ -5,7 +5,7 @@ if ($IsLinux) {
  $link=Get-ChildItem -LiteralPath $root -Force -Recurse | Where-Object LinkType -eq 'SymbolicLink' | Select-Object -First 1
  if($link){throw "Symbolic links cannot enter the Windows payload: $($link.FullName)"}
 }
-$files=@(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object Name -notin @('SIZE-REPORT.json','FILES.txt'))
+$files=@(Get-ChildItem -LiteralPath $root -Force -File -Recurse | Where-Object {$_.DirectoryName -ne $root -or $_.Name -notin @('SIZE-REPORT.json','FILES.txt')})
 $total=0L
 $components=@{}
 foreach($file in $files) {

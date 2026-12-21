@@ -1,5 +1,5 @@
 import { getLaunchpadProjectsApi, getLaunchpadRecentsApi, recordLaunchpadAppViewApi } from '@/apis/core-api/launchpad';
-import NativeAppPanel from '@/pages/native-app/components/NativeAppPanel';
+import NativeLaunchpadWorkspace from './NativeLaunchpadWorkspace';
 import { useBaseStore } from '@/stores/base';
 import empty from '@/assets/common/empty.svg';
 import { useActivate } from '@/contexts/tabs-lifecycle-context';
@@ -199,23 +199,6 @@ const LaunchpadPage: FC = () => {
 };
 
 export default function Launchpad() {
-  const t = useTranslate('Launchpad');
-  const nativeApps = useBaseStore(
-    (s) => s.systemInfo?.runtimeMode === 'native' && s.systemInfo?.capabilities?.app?.enabled
-  );
-  return nativeApps ? (
-    <div className={styles.launchpadPage}>
-      <div className={styles.pageHeader}>
-        <div className={styles.pageTitle}>
-          <PageTitleIcon resourceKey="launchpad.view" />
-          <h1>{t('title')}</h1>
-        </div>
-      </div>
-      <div className={styles.mainContent}>
-        <NativeAppPanel launchpad />
-      </div>
-    </div>
-  ) : (
-    <LaunchpadPage />
-  );
+  const nativeApps = useBaseStore((s) => s.systemInfo?.capabilities?.app?.enabled);
+  return nativeApps ? <NativeLaunchpadWorkspace /> : <LaunchpadPage />;
 }

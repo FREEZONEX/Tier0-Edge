@@ -16,6 +16,9 @@ export function readMqttEndpoint(endpoint: string) {
 export function updateMqttEndpoint(endpoint: string, patch: { host?: string; port?: number; scheme?: MqttScheme }) {
   const current = readMqttEndpoint(endpoint);
   if (!current) return endpoint;
+  // A broker URL pasted into the host field supplies its own scheme and port.
+  const pasted = patch.host?.trim();
+  if (pasted && readMqttEndpoint(pasted)) return pasted;
   const host = (patch.host ?? current.host).trim().replace(/^\[|\]$/g, '');
   const authority = host.includes(':') ? `[${host}]` : host;
   const port = patch.port === undefined ? current.explicitPort : String(patch.port);

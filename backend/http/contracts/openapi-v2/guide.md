@@ -16,7 +16,7 @@
 <a id="authentication"></a>
 ## 认证与边界
 
-普通请求使用 `POST /openapi/v2/{接口后缀}`、`Content-Type: application/json` 和 `X-API-Key` 请求头。记录变更订阅使用 `GET /openapi/v2/uns/records:subscribe`、`Accept: text/event-stream` 和相同 API Key；集合与记录 ID 使用重复查询参数，断线续传使用 `Last-Event-ID`。接口参考中的 `/uns/...`、`/platform/...`、`/notifications/...`、`/files/...` 都需要加 `/openapi/v2` 前缀。
+普通请求使用 `POST /openapi/v2/{接口后缀}`、`Content-Type: application/json` 和 `X-API-Key` 请求头。文件 URL 与下载接口使用 GET 查询参数；下载成功返回 302/Location。记录变更订阅使用 `GET /openapi/v2/uns/records:subscribe`、`Accept: text/event-stream` 和相同 API Key；集合与记录 ID 使用重复查询参数，断线续传使用 `Last-Event-ID`。Sample 实时流先创建并管理 `sample-subscriptions`，再通过 `GET /openapi/v2/uns/samples:subscribe?subscriptionId=...` 接收带值、时间和质量码的 SSE；它允许丢失且不支持 `Last-Event-ID`。详细限制见[Sample 实时订阅](uns-v2/data-api.md#sample-实时订阅)。GET 不发送 JSON 请求体。接口参考中的所有路径都需要加 `/openapi/v2` 前缀。
 
 平台层与业务 App 层按使用职责分类，不是两套服务器，也不是仅凭 URL 前缀判断权限。平台身份可在授权范围内读写业务数据；App 身份可使用部分只读元数据及显式授权的通用能力。Swagger 的 tag 只是导航，不会授予权限。
 
@@ -40,7 +40,7 @@ X-API-Key: <APP_API_KEY>
 {}
 ```
 
-响应通常为 `{code,msg,requestId,data}`；失败附带结构化 `error`。以具体接口 Schema 为准，不能只根据 HTTP 200 判断写入已提交。时间字段按接口定义使用 Unix 毫秒；ID 和字段名区分大小写，对外字段使用小驼峰。
+响应通常为 `{code,msg,requestId,data}`；失败附带结构化 `error`。Stream 请求使用平铺的公开结果和 `{errorCode,message}` 错误，SSE 返回事件流，文件下载返回重定向；以具体接口 Schema 为准，不能只根据 HTTP 200 判断写入已提交。时间字段按接口定义使用 Unix 毫秒；ID 和字段名区分大小写，保留契约规定的 `runID` 等拼写。
 
 <a id="workspace"></a>
 ## 平台层（Workspace）
@@ -85,7 +85,7 @@ X-API-Key: <APP_API_KEY>
 | 接口或资源 | App 范围 |
 | --- | --- |
 | `discovery/search` | 发现具备 `record:read` 授权的集合 |
-| `discovery/describe`、`collections/get`、`collections/query` 的 detail 模式 | 读取授权集合定义；Sample Schema 还要求相应 Sample 读权限；关系目标按授权裁剪 |
+| `discovery/describe`、`uns/app/collections/list` | 读取授权集合定义（含 App 自有集合管理接口 `uns/app/collections/*`）；Sample Schema 还要求相应 Sample 读权限；关系目标按授权裁剪 |
 | `topics/view` | 只读展示数据，逐一检查引用集合的读权限 |
 | 全量 metadata、namespace、references 查询，目录/Topic/Collection 列表，目录/Topic get | 不对 App 数据身份开放 |
 | Source、Stream、App 配置管理及元数据写入 | 不对 App 数据身份开放；签发/撤销 App Key 也属于管理操作 |
@@ -118,7 +118,7 @@ Record 身份为 `(collectionId,id)`；Sample 身份为 `(collectionId,recordId,
 
 给 App 增加 `platformPermissions` 不会扩大已经签发的 Key scope；撤销授权会在后续鉴权中生效。集合 grants 不自动授予公共服务权限。
 
-Stream 请求使用 `POST /openapi/v2/stream-requests/discover`、`/{requestCode}/describe`、`/{requestCode}/invoke`；内部对应前缀为 `/api/core/v2/stream-requests`。发现只列活动 request 合同，返回 `{total,list}`；详情直接返回公开合同。调用 Body 为 `{input,idempotencyKey?}`，无业务输入须传 `input:null`，路径编码不可放入 Body 或 Query；Body 必须是合法 UTF-8、最多 1 MiB，幂等键最多 128 个 UTF-8 字节。写合同必须有持久键，只读合同遵循其 `idempotency`。成功直接返回 `{code,contractVersion,result,runID,status,replayed}`；错误为 `{errorCode,message}`，结果未知使用 HTTP 504 / `STREAM_REQUEST_RESULT_UNKNOWN`。SDK 入口为 `client.streamRequests.use({code})`，不自动重试。Native App 使用独立 Stream policy，并在停止后显式刷新凭据应用新增权限；Project App 使用稳定身份和当前发布状态。按 Request code 与目标逐项委托的授权管理尚未迁移。
+Stream 请求使用 `POST /openapi/v2/stream-requests/discover`、`/{requestCode}/describe`、`/{requestCode}/invoke`；内部对应前缀为 `/api/core/v2/stream-requests`。发现只列活动 request 合同，返回 `{total,list}`；详情直接返回公开合同。调用 Body 为 `{input,idempotencyKey?}`，无业务输入须传 `input:null`，路径编码不可放入 Body 或 Query；Body 必须是合法 UTF-8、最多 1 MiB，幂等键最多 128 个 UTF-8 字节。写合同必须有持久键，只读合同遵循其 `idempotency`。成功直接返回 `{code,contractVersion,result,runID,status,replayed}`；错误为 `{errorCode,message}`，结果未知使用 HTTP 504 / `STREAM_REQUEST_RESULT_UNKNOWN`。SDK 入口为 `client.streamRequests.use({code})`，不自动重试。Native App 使用独立 Stream policy，并在停止后显式刷新凭据应用新增权限；Project App 使用稳定身份和当前发布状态。按 Request code 与冻结版本的 App 授权可通过 `POST /openapi/v2/uns/stream-requests/grants/get` 与 `/set` 查询或维护（需 `stream.requests.manage`）。
 
 Control 是单独的公开契约，端点为 `POST /openapi/v1/controls/discover`、`POST /openapi/v1/controls/{code}/describe` 与 `POST /openapi/v1/controls/{code}/invoke`，不是将本册 V2 前缀直接替换为 V1。通过服务端 SDK 的 `client.controls.use({code}).invoke(body,{idempotencyKey})` 调用，业务 JSON 原样放在 Body，持久化的幂等键放在 `Idempotency-Key` Header。同步执行不经过 NATS；受理异步命令只代表已提交，须另查业务回执。平台运行成功、协议接受和设备实际执行完成不是同一件事。SDK 不自动重试设备操作，超时先核对原意图的结果，不更换幂等键重复控制。
 
@@ -135,32 +135,32 @@ Control 是单独的公开契约，端点为 `POST /openapi/v1/controls/discover
 | --- | --- | --- |
 | 普通元数据资源增删改 | `metadata`、`metadata:updateOne/replaceOne/deleteOne` 及对应批量动作 | 默认整批提交或回滚 |
 | 多种元数据操作编排 | `metadata:transact`，预检 `dryRun:true` | 一个元数据批次 |
-| Record 普通增删改 | 集合文档动作 | 单条原子；many/bulk 默认逐文档，atomic:true 整批且最多 200 项 |
+| Record 普通增删改 | 集合文档动作 | 单条原子。many/bulk 默认非原子。使用 atomic:true 时，bulkWrite 最多 2048 项，条件 updateMany/deleteMany 最多 200 项 |
 | Record 读、条件和混合写入 | `/uns/records:transact`，预检 `dryRun:true` | 始终整个事务 |
 | Sample 追加 | `/uns/collections/{collectionId}/records/{recordId}/samples`，`items` 数组 | 默认整批；显式部分模式逐项返回结果 |
 
 集合文档动作的 dryRun 默认 false。保留的普通数组资源写接口要求显式 `dryRun`：`true` 仅校验并回滚，`false` 提交。程序调用、部署、探测等运行时接口保留各自单目标结构，不能机械套用数组包装；以逐接口参数为准。预检不保留锁、不预留资源，正式提交会重新检查。
 
-Sample 追加路径为 `/uns/collections/{collectionId}/records/{recordId}/samples`，正文为 `{dryRun,items:[{time,data,id?,quality?}],mode?}`。一批只追加到 URL 指定的已存在父 Record，items 禁止携带 recordId；写多个父 Record 时分别请求。
+Sample 追加路径为 `/uns/collections/{collectionId}/records/{recordId}/samples`，正文为 `{dryRun,items:[{time,data,quality?}],mode?}`。一批只追加到 URL 指定的已存在父 Record。写多个父 Record 时分别请求。
 
 `idempotencyKey` 和 `expectedRevision` 都可选。提供版本时必须匹配，不匹配失败；省略版本表示操作当前存在记录，不意味着不存在时自动创建。业务防重应同时使用稳定业务 ID、唯一键或事务条件。
 
 普通资源写入的幂等键在同一主体内共用命名空间，不按 URL 隔离；建议每个业务动作使用独立键。相同键与相同请求可恢复已保存结果，不同内容复用键会冲突。部分批次适配器有自己的键派生规则，恢复未决请求必须保持原入口、原键和原请求，不能换到另一接口重放。未提供键时，重复 HTTP 请求不会自动去重。
 
-最多 10000 项、请求体最多 16 MiB；同步模式最多 200 项，`mode:"auto"` 可转异步。必须原子提交的操作不能为了绕过限制而静默拆批。`allowPartial:true` 时应检查 `summary` 及逐项结果；不要重试已经提交的项。普通结果预览和 MCP 输出各有上限，完整状态按回执/分页查询，不能将预览当成全部结果。
+请求体最多 16 MiB。企业版 Sample 原子追加同步最多 8192 项，每请求最多 10000 项，`mode:"auto"` 可转异步。Record 的 `bulkWrite` 原子批最多 2048 项，非原子请求最多 10000 项。其他批写的同步和请求上限见各接口。使用 `allowPartial:true` 时同步最多 200 项，应检查 `summary` 和逐项结果，重试只包含尚未提交的项。普通结果预览和 MCP 输出各有上限，完整状态按回执或分页查询。
 
 <a id="queries"></a>
 ## 查询与统计
 
 数据接口仅分为「业务数据」「时序数据」两类，管理接口各归其类。完整路径和统一响应见 [数据接口契约](uns-v2/data-api.md)。下列路径均带公共前缀 /openapi/v2。
 
-Record 的普通列表使用 POST /uns/collections/{collectionId}/records:find，正文为 {filter?,sort?,projection?,limit?,cursor?,page?}；单独计数用 records:count，去重用 records:distinct，复杂统计或关联用 records:aggregate。没有 Record latest 接口。Sample 使用同一集合下 samples:find、samples:aggregate、samples:latest；追加使用 /records/{recordId}/samples，显式范围删除使用 samples:delete。
+Record 的普通列表使用 POST /uns/collections/{collectionId}/records:find，正文为 {filter?,sort?,projection?,limit?,cursor?,page?}；按 ID 读取用 records:get，单独计数用 records:count，复杂统计、去重（`$distinct` 阶段）或关联用 records:aggregate，批量查询可用 records:queryBatch（含 `op:"distinct"`）。没有 Record latest 接口。Sample 使用同一集合下 samples:find、samples:aggregate、samples:latest；追加使用 /records/{recordId}/samples，显式范围删除使用 samples:delete，按精确 `(recordId, time)` 删除使用 samples:deleteExact。
 
-samples:find/aggregate 必填 Unix 毫秒 from/to，范围为 [from,to)；可选 recordIds 最多 20 个，省略表示当前授权集合，空数组或 null 无效。samples:latest/delete 必须显式指定 recordIds；delete 还必须指定 from/to，可 dryRun。集合、记录、时间范围由服务端独立约束，filter/pipeline 只能进一步收窄，OR 条件不能放大授权和数据范围。分页覆盖所选全部记录，不是逐记录分别分页。
+samples:find/aggregate 必填 Unix 毫秒 from/to，范围为 [from,to)。find 和普通聚合可选最多 20 个 recordIds，省略表示当前授权集合，空数组或 null 无效。samples:aggregate 可用 resultFormat:"series" 按显式 recordIds 的输入顺序分页，每个点位返回一组聚合结果。直接对 Sample 分组时，$first 和 $last 可按采样时间取分组首值和末值。samples:latest 必须显式指定非空且不重复的 recordIds，并按输入顺序返回结果。samples:delete 必须指定 1 至 20 个 recordIds 和 from/to，可 dryRun。集合、记录、时间范围由服务端独立约束，filter/pipeline 只能进一步收窄，OR 条件不能放大授权和数据范围。
 
 查询字段直接写 quantity、customer.name；系统字段写 _id、_meta.updatedAt、_meta.time 等。filter 与 pipeline 的 $match 使用同一谓词，sort 为 [[field,1|-1]]。支持 $eq/$ne/$gt/$gte/$lt/$lte/$in/$nin/$exists，$and/$or/$nor/$not，以及 $elemMatch/$all/$size 和受限 $expr。字段路径的字面点用反斜杠转义，JSON 字符串再次转义；不提交 SQL 或 JavaScript。
 
-普通 find 返回 {items,pageInfo}，Record 对象为 {id,collectionId,data,revision,createdAt,updatedAt,sourceId,sourceTime,lock?}；Sample 对象为 {id,collectionId,recordId,time,receivedAt,quality,data,sourceId,streamId?,bindingId?}。Sample find/latest 共用同一对象，latest 无数据时 sample=null。业务字段在 data 内，缺失来源为 null；时间为 Unix 毫秒。projection 只选择业务内容，身份和系统字段保留。findOneAnd、lock.record、事务 document/query.records 复用同一 Record 对象。
+普通 find 返回 {items,pageInfo}，Record 对象为 {id,collectionId,data,revision,createdAt,updatedAt,sourceId,sourceTime,lock?}；Sample 对象为 {id,collectionId,recordId,time,receivedAt,quality,data,sourceId,streamId?,bindingId?}。Sample find/latest 共用同一对象，latest 无数据时 sample=null。业务字段在 data 内，缺失来源为 null；时间为 Unix 毫秒。projection 只选择业务内容，身份和系统字段保留。单条写入 returnDocument、lock.record、事务 document/query.records 复用同一 Record 对象。
 
 查询字段与响应位置不同是明确契约：filter 写 {"temperature":{"$gt":20}}，响应读 data.temperature；filter 写 _meta.updatedAt，响应读 updatedAt。不能为了匹配响应而给业务查询字段增加 data. 前缀，这会查询业务对象中名为 data 的真实嵌套字段。事务 record.read 的 data 仍是结果绑定使用的业务载荷，document 才是规范 Record 对象。
 
@@ -176,7 +176,7 @@ $project 选择列或改名，$set 计算结果列，均不修改数据库；$un
 {"recordIds":["equipment-001","equipment-002"],"from":1791936000000,"to":1792022400000,"filter":{"_meta.quality":"good","temperature":{"$gte":20}},"sort":[["_meta.time",-1],["_id",-1]],"limit":20}
 ~~~
 
-records:count 成功返回完整 {count}，超时返回错误，不返回截断计数。records:distinct 返回 {values,pageInfo}，values 保留 JSON 值类型，使用 page:{page,size} 做 offset 分页，不能同时传 limit。
+records:count 成功返回完整 {count}，超时返回错误，不返回截断计数。去重在 records:aggregate 中使用 `$distinct` 阶段，或在 records:queryBatch 中使用 `op:"distinct"`（返回 `{values,pageInfo}`，值保留 JSON 类型，page 与 limit 互斥）。
 
 Collection 使用 indexes 声明普通查询索引与 Record 唯一索引，业务字段不用 data. 前缀；describe.indexStatus.state=ready 后约束才生效。Record 的业务唯一索引在表上以 deleted_at IS NULL 过滤，软删除释放业务键。upsert 仅用于单条更新/替换，filter 必须有 _id 等值，或覆盖某个 ready 唯一索引全部字段等值；范围条件与 OR 条件不能替代。
 

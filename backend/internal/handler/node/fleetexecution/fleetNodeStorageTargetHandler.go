@@ -11,15 +11,24 @@ import (
 	"net/http"
 )
 
+var fleetStorageTargetSlots = make(chan struct{}, 8)
+
 func FleetNodeStorageTargetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		httpx.PrepareUnsV2(r)
+		select {
+		case fleetStorageTargetSlots <- struct{}{}:
+			defer func() { <-fleetStorageTargetSlots }()
+		default:
+			zerohttp.WriteJson(w, http.StatusTooManyRequests, map[string]any{"code": 429, "msg": "FLEET_STORAGE_BUSY", "error": map[string]string{"code": "FLEET_STORAGE_BUSY"}})
+			return
+		}
 		mediaType, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if mediaErr != nil || mediaType != "application/json" {
 			shared.WriteError(w, r, shared.ErrInvalid)
 			return
 		}
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1048576))
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8388608))
 		if err != nil {
 			shared.WriteError(w, r, shared.ErrInvalid)
 			return
@@ -27,6 +36,10 @@ func FleetNodeStorageTargetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc 
 		resp, err := shared.Dispatch(shared.TransportContext(r.Context(), r.Header.Get("Authorization")), svcCtx, "FleetNodeStorageTarget", raw)
 		if err != nil {
 			shared.WriteError(w, r, err)
+			return
+		}
+		if accepted, ok := resp.(interface{ HTTPStatus() int }); ok && accepted.HTTPStatus() == http.StatusAccepted {
+			zerohttp.WriteJson(w, http.StatusAccepted, map[string]any{"code": 202, "msg": "accepted", "requestId": httpx.UnsV2RequestID(r.Context()), "data": resp})
 			return
 		}
 		zerohttp.OkJson(w, map[string]any{"code": 200, "msg": "success", "requestId": httpx.UnsV2RequestID(r.Context()), "data": resp})

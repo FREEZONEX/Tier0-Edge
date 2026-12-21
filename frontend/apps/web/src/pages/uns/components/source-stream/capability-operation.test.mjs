@@ -1,33 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { operationReady, readinessReasonKey } from './capability-operation.ts';
+import { operationUnavailableReason, readinessReasonKey } from '../../../../apis/core-api/capability-operation.ts';
 test('UI uses operation grants and actual proof expiry, never aggregate read-ready', () => {
   const operation = {
     operation: 'execute',
     state: 'ready',
-    releaseEnabled: true,
-    allowed: true,
-    enabled: true,
-    availability: 'available',
+    reasonCode: 'READY',
     requiresResourceCheck: true,
     checkedAt: '2026-10-28T00:00:00Z',
     validUntil: '2026-10-28T00:00:02Z',
   };
-  assert.equal(operationReady(operation, Date.parse('2026-10-28T00:00:01Z')), true);
-  assert.equal(operationReady(operation, Date.parse(operation.validUntil)), false);
+  assert.equal(operationUnavailableReason(operation, Date.parse('2026-10-28T00:00:01Z')), undefined);
+  assert.equal(operationUnavailableReason(operation, Date.parse(operation.validUntil)), 'READINESS_EXPIRED');
   for (const patch of [
     { state: 'unavailable' },
-    { enabled: false },
-    { allowed: false },
-    { releaseEnabled: false },
+    { state: 'disabled' },
+    { state: 'readiness_unknown' },
     { validUntil: 'bad' },
   ])
-    assert.equal(operationReady({ ...operation, ...patch }, 0), false);
-  assert.equal(operationReady(undefined), false);
+    assert.ok(operationUnavailableReason({ ...operation, reasonCode: undefined, ...patch }, 0));
+  assert.equal(operationUnavailableReason(undefined), 'DEPENDENCIES_NOT_READY');
   const read = { ...operation, operation: 'read', validUntil: undefined };
-  assert.equal(operationReady(read), true);
+  assert.equal(operationUnavailableReason(read), undefined);
   const disable = { ...read, operation: 'disable' };
-  assert.equal(operationReady(disable), true);
+  assert.equal(operationUnavailableReason(disable), undefined);
 });
 test('unknown/private readiness reason falls back to a localized safe message', () => {
   assert.equal(readinessReasonKey('postgres://private-host/secret'), 'SourceStream.readiness.dependencies');

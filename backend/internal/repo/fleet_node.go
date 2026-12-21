@@ -505,12 +505,12 @@ func (r *FleetRepo) DeactivateNodeSession(ctx context.Context, fleetNodeID, sess
 		}).Error)
 }
 
-func (r *FleetRepo) MarkOnlineNodesOffline(ctx context.Context, disconnectedAt int64) error {
+func (r *FleetRepo) MarkOnlineMQTTNodesOffline(ctx context.Context, disconnectedAt int64) error {
 	if disconnectedAt <= 0 {
 		return ErrInvalidArgument
 	}
 	return normalizeDBError(r.db.WithContext(ctx).Model(&FleetNode{}).
-		Where("status = ?", FleetNodeStatusOnline).
+		Where("status = ? AND active_session_id <> ''", FleetNodeStatusOnline).
 		Updates(map[string]any{
 			"status":            FleetNodeStatusOffline,
 			"active_session_id": "",
@@ -519,7 +519,54 @@ func (r *FleetRepo) MarkOnlineNodesOffline(ctx context.Context, disconnectedAt i
 		}).Error)
 }
 
+// RecordFleetHTTPHeartbeat maintains online presence for a registered installation
+// without creating or taking over a broker session.
+func (r *FleetRepo) RecordFleetHTTPHeartbeat(ctx context.Context, input ActivateFleetNodeSessionInput, installationID string) error {
+	if input.FleetNodeID == "" || installationID == "" || input.ConnectedAt <= 0 {
+		return ErrInvalidArgument
+	}
+	return normalizeDBError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var node FleetNode
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("fleet_node_id = ? AND status <> ?", input.FleetNodeID, FleetNodeStatusDeleted).
+			Take(&node).Error; err != nil {
+			return err
+		}
+		var registration FleetCollaborationNode
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("node_id = ? AND installation_id = ? AND registration_status = 'registered'", input.FleetNodeID, installationID).
+			Take(&registration).Error; err != nil {
+			return err
+		}
+		if node.ActiveSessionID != "" || input.ConnectedAt <= node.LastOnlineAt || input.ConnectedAt <= node.LastOfflineAt {
+			return nil
+		}
+		return tx.Model(&node).Updates(map[string]any{
+			"status":           FleetNodeStatusOnline,
+			"first_joined_at":  gorm.Expr("CASE WHEN first_joined_at = 0 THEN ? ELSE first_joined_at END", input.ConnectedAt),
+			"last_online_at":   input.ConnectedAt,
+			"agent_version":    input.AgentVersion,
+			"protocol_version": input.ProtocolVersion,
+			"os":               input.OS,
+			"arch":             input.Arch,
+			"updated_time":     repoTimeFromMilli(input.ConnectedAt),
+		}).Error
+	}))
+}
+
+func (r *FleetRepo) ExpireFleetHTTPHeartbeats(ctx context.Context, cutoff, disconnectedAt int64) error {
+	return normalizeDBError(r.db.WithContext(ctx).Model(&FleetNode{}).
+		Where("status = ? AND active_session_id = '' AND last_online_at <= ?", FleetNodeStatusOnline, cutoff).
+		Updates(map[string]any{
+			"status":          FleetNodeStatusOffline,
+			"last_offline_at": disconnectedAt,
+			"updated_time":    repoTimeFromMilli(disconnectedAt),
+		}).Error)
+}
+
 func lockFleetQuota(tx *gorm.DB) error {
+	// The compatibility view acquires a transaction lock through the same query
+	// that locked the single quota row in earlier versions.
 	type fleetQuotaLock struct {
 		ID int16 `gorm:"column:id"`
 	}

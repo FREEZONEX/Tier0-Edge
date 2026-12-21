@@ -31,6 +31,23 @@
   margin-left: auto;
   flex-shrink: 0;
 }
+
+.bulkActions {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.bulkPlan {
+  max-height: 45vh;
+  overflow: auto;
+}
+
+.bulkDetails {
+  margin: 4px 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
 .filter {
   width: 148px;
   flex-shrink: 0;
@@ -91,4 +108,14 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.icon,
+.glyph {
+  color: var(--ui-tag-info-color);
 }

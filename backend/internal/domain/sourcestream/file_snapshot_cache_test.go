@@ -33,11 +33,31 @@ func fileSnapshotHTTPServer(t *testing.T, handler http.HandlerFunc) *httptest.Se
 	require.NoError(t, err)
 	for _, addr := range addrs {
 		prefix, err := netip.ParsePrefix(addr.String())
-		if err != nil || !prefix.Addr().Is4() || !prefix.Addr().IsPrivate() || !httpSourceAddressAllowed(prefix.Addr().String(), prefix.Addr()) {
+		if err != nil || !prefix.Addr().Is4() || !prefix.Addr().IsPrivate() {
 			continue
 		}
-		listener, err := net.Listen("tcp4", net.JoinHostPort(prefix.Addr().String(), "0"))
+		ip := prefix.Addr().Unmap()
+		listener, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), "0"))
 		if err != nil {
+			continue
+		}
+		testAllowedSelfIPsMu.Lock()
+		if testAllowedSelfIPs == nil {
+			testAllowedSelfIPs = make(map[netip.Addr]int)
+		}
+		testAllowedSelfIPs[ip]++
+		testAllowedSelfIPsMu.Unlock()
+		t.Cleanup(func() {
+			testAllowedSelfIPsMu.Lock()
+			if testAllowedSelfIPs[ip] <= 1 {
+				delete(testAllowedSelfIPs, ip)
+			} else {
+				testAllowedSelfIPs[ip]--
+			}
+			testAllowedSelfIPsMu.Unlock()
+		})
+		if !httpSourceAddressAllowed(ip.String(), ip) {
+			_ = listener.Close()
 			continue
 		}
 		server := httptest.NewUnstartedServer(handler)

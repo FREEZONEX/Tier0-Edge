@@ -11,17 +11,7 @@ const declaration = source.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'readSourceDocument'
 );
 const fixture = { exports: {} };
-const sourceTypesFixture = { exports: {} };
-vm.runInNewContext(
-  ts.transpileModule(
-    readFileSync(resolve(__dirname, '../src/pages/uns/components/source-stream/source-types.ts'), 'utf8'),
-    {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-    }
-  ).outputText,
-  { module: sourceTypesFixture, exports: sourceTypesFixture.exports }
-);
-fixture.validSourceType = sourceTypesFixture.exports.validSourceType;
+fixture.validSourceType = require('../src/pages/uns/components/source-stream/source-types.ts').validSourceType;
 vm.runInNewContext(
   ts.transpileModule(declaration.getText(source), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -273,6 +263,7 @@ test(
           if (id === '@carbon/icons-react') return new Proxy({}, { get: () => () => null });
           if (id === '@/hooks') return { useTranslate: () => (key) => key };
           if (id.endsWith('.scss')) return { default: {} };
+          if (id === './SourceProtocolIcon') return { default: () => null };
           throw new Error('unexpected catalog fixture dependency');
         },
       }
@@ -716,6 +707,45 @@ test('connection-only industrial Sources retain optional legacy scope and unknow
   assert.ok(parse({ ...base, protocol: 'modbus-tcp', mqtt: undefined, modbus: { unitId: 1 } }));
 });
 
+test('asynchronous MQTT publishing is opt-in and limited to ordinary QoS 0 clients', () => {
+  const mqtt = { ...base.mqtt, asyncPublish: true, publishTopics: ['line/temperature'] };
+  assert.equal(parse(base).mqtt.asyncPublish, undefined);
+  assert.equal(parse({ ...base, mqtt }).mqtt.asyncPublish, true);
+  assert.equal(parse({ ...base, mqtt: { ...mqtt, qos: 0 } }).mqtt.publishTopics[0], 'line/temperature');
+  assert.equal(parse({ ...base, mqtt: { ...mqtt, qos: 1, asyncPublish: false } }).mqtt.asyncPublish, false);
+  for (const patch of [
+    { qos: 1 },
+    { qos: 2 },
+    { deviceIdentity: true },
+    { payloadFormat: 'sparkplug-b' },
+    { asyncPublish: 'true' },
+  ])
+    assert.equal(parse({ ...base, mqtt: { ...mqtt, ...patch } }), undefined);
+  assert.equal(parse({ ...base, role: 'server', endpoint: 'mqtt://managed', mqtt }), undefined);
+});
+
+test('OPC UA connection settings round-trip for clients and reject out-of-range or server overrides', () => {
+  const client = {
+    ...base,
+    protocol: 'opcua',
+    endpoint: 'opc.tcp://device:4840',
+    mqtt: undefined,
+    opcua: { securityMode: 'None', securityPolicy: 'None' },
+  };
+  for (const key of ['requestTimeoutMs', 'sessionTimeoutMs', 'readBatchSize']) {
+    for (const value of [0, 1, 0xffffffff]) {
+      assert.equal(parse({ ...client, opcua: { ...client.opcua, [key]: value } }).opcua[key], value);
+    }
+    for (const value of [-1, 1.5, 0x100000000, '10000']) {
+      assert.equal(parse({ ...client, opcua: { ...client.opcua, [key]: value } }), undefined);
+    }
+    assert.equal(
+      parse({ ...client, role: 'server', endpoint: 'opc.tcp://managed', opcua: { ...client.opcua, [key]: 1 } }),
+      undefined
+    );
+  }
+});
+
 test('managed MQTT/OPC UA Server contracts coexist without accepting an external server endpoint', () => {
   const mqtt = {
     ...base,
@@ -808,8 +838,6 @@ test('named credentials never invent saved values and replace only explicitly su
   const payload = credentialPayload(doc, { ...blank, namedSecrets: [{ name: 'signingKey', value: 'mock-key' }] });
   assert.deepEqual(JSON.parse(JSON.stringify(payload)), {
     kind: 'custom',
-    username: '',
-    secret: '',
     values: { signingKey: 'mock-key' },
   });
   assert.equal(
@@ -832,7 +860,7 @@ test('named credentials never invent saved values and replace only explicitly su
   assert.equal(credentialPayload(server, blank), undefined);
   assert.deepEqual(
     JSON.parse(JSON.stringify(credentialPayload(server, { ...blank, kind: 'bearer', secret: 'mock-token' }))),
-    { kind: 'custom', username: '', secret: '', values: { token: 'mock-token' } }
+    { kind: 'custom', values: { token: 'mock-token' } }
   );
   assert.equal(
     credentialPayload(doc, {
@@ -890,6 +918,24 @@ test('numeric historic Topic and UUID Metadata deep links use separate workspace
     'utf8'
   );
   assert.match(links, /Number\.isSafeInteger\(Number\(id\)\)/);
-  assert.match(links, /if \(numericId === undefined\) return/);
+  assert.match(links, /metaId: canonicalId/);
   assert.match(links, /namespaceId: numericId/);
+});
+
+test('Source protocol tuning preserves MQTT zero and validates client and device limits', () => {
+  for (const value of [0, 30, 65535]) {
+    assert.equal(parse({ ...base, mqtt: { ...base.mqtt, keepAliveSeconds: value } }).mqtt.keepAliveSeconds, value);
+    assert.equal(
+      parse({ ...base, role: 'server', endpoint: 'mqtt://managed', mqtt: { ...base.mqtt, keepAliveSeconds: value } }),
+      undefined
+    );
+  }
+  for (const value of [99, 10001, '100']) assert.equal(parse({ ...base, connectionCheckTimeoutMs: value }), undefined);
+  for (const value of [100, 10000])
+    assert.equal(parse({ ...base, connectionCheckTimeoutMs: value }).connectionCheckTimeoutMs, value);
+  const kafka = { ...base, protocol: 'kafka', mqtt: undefined, endpoint: 'kafka://broker:9092' };
+  for (const value of [0, 10, 30000])
+    assert.equal(parse({ ...kafka, kafka: { partitions: [], fetchMaxWaitMs: value } }).kafka.fetchMaxWaitMs, value);
+  for (const value of [1, 30001])
+    assert.equal(parse({ ...kafka, kafka: { partitions: [], fetchMaxWaitMs: value } }), undefined);
 });

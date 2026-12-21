@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"backend/internal/contextx"
 	"backend/internal/domain/common"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/repo"
+	"github.com/google/uuid"
 )
 
 // App identity comes exclusively from the authenticated key, never request JSON.
@@ -26,6 +29,13 @@ func appIdentity(ctx context.Context) string {
 // separate from Collection grants and never implies administrative access.
 func AppPlatformPermissions() []string {
 	return append([]string{"openapi.base", "platform.users.read", "platform.projects.members.read", "notifications.send", "notifications.read", "asset.file.upload", "asset.file.download", "asset.file.delete", "control.read", "control.execute", "control.write"}, AppStreamPermissions()...)
+}
+
+// CloudAppPlatformPermissions is the platform capability every Tier0 Cloud App
+// holds without configuration (share/appcapability there). Stream access is not
+// part of it: an Enterprise App obtains that through its Stream policy.
+func CloudAppPlatformPermissions() []string {
+	return []string{"openapi.base", "platform.users.read", "notifications.send", "asset.file.upload", "asset.file.download", "asset.file.delete"}
 }
 
 // CheckAppPlatformPermission checks the authenticated key/user intersection on
@@ -97,7 +107,7 @@ func appDefinitionFor(ctx context.Context, id string, credentials bool) (repo.Un
 	if reserved {
 		return repo.UnsMeta{}, AppData{}, problem("FORBIDDEN", "Project App identity requires a hosted policy")
 	}
-	row, err := meta(ctx, "app", id, false)
+	row, err := batchAppDefinitionRow(ctx, id, credentials)
 	var app AppData
 	if err != nil && !errors.Is(err, repo.ErrNotFound) {
 		return row, app, err
@@ -152,22 +162,69 @@ func grantResource(permission string) string {
 	return ""
 }
 
+type appWriteGrantSnapshotKey struct{}
+
+type appWriteGrantSnapshot struct {
+	appID string
+	load  func() (map[string]map[string]bool, error)
+}
+
+// Each batch validation pass can share one App grant read. Execution and
+// retries receive the original context and recheck the currently active grant.
+func withAppWriteGrantSnapshot(ctx context.Context, count int) context.Context {
+	appID := appIdentity(ctx)
+	if appID == "" || count < 2 {
+		return ctx
+	}
+	return context.WithValue(ctx, appWriteGrantSnapshotKey{}, appWriteGrantSnapshot{
+		appID: appID,
+		load: sync.OnceValues(func() (map[string]map[string]bool, error) {
+			_, app, err := appDefinition(ctx, appID)
+			if err != nil {
+				return nil, err
+			}
+			grants := make(map[string]map[string]bool, len(app.Collections))
+			for _, grant := range app.Collections {
+				allowed := grants[grant.CollectionID]
+				if allowed == nil {
+					allowed = make(map[string]bool, len(grant.Permissions))
+					grants[grant.CollectionID] = allowed
+				}
+				for _, permission := range grant.Permissions {
+					allowed[permission] = true
+				}
+			}
+			return grants, nil
+		}),
+	})
+}
+
 func appCollectionAccess(ctx context.Context, collectionID string, permissions ...string) error {
 	if subject, _ := contextx.SubjectFrom(ctx); subject.APIKeyUsageType == repo.APIKeyUsageAppData && subject.APIKeyAppID == "" {
 		return problem("FORBIDDEN", "App identity is required")
 	}
-	if appIdentity(ctx) == "" {
+	appID := appIdentity(ctx)
+	if appID == "" {
 		return nil
 	}
-	_, app, err := appDefinition(ctx, appIdentity(ctx))
-	if err != nil {
-		return err
-	}
-	allowed := map[string]bool{}
-	for _, grant := range app.Collections {
-		if grant.CollectionID == collectionID {
-			for _, permission := range grant.Permissions {
-				allowed[permission] = true
+	var allowed map[string]bool
+	if snapshot, ok := ctx.Value(appWriteGrantSnapshotKey{}).(appWriteGrantSnapshot); ok && snapshot.appID == appID {
+		grants, err := snapshot.load()
+		if err != nil {
+			return err
+		}
+		allowed = grants[collectionID]
+	} else {
+		_, app, err := appDefinition(ctx, appID)
+		if err != nil {
+			return err
+		}
+		allowed = map[string]bool{}
+		for _, grant := range app.Collections {
+			if grant.CollectionID == collectionID {
+				for _, permission := range grant.Permissions {
+					allowed[permission] = true
+				}
 			}
 		}
 	}
@@ -275,21 +332,57 @@ func (s *Service) appContext(ctx context.Context) (any, error) {
 		if len(permissions) == 0 {
 			continue
 		}
-		doc, err := readDefinition(ctx, grant.CollectionID)
+		collection, err := meta(ctx, "collection", grant.CollectionID, true)
 		if err != nil {
 			return nil, err
 		}
+		var doc unsmeta.Document
+		if err := decodeNumberJSON(collection.Data, &doc); err != nil {
+			return nil, err
+		}
+		if doc.PurgeJobID != "" {
+			return nil, unsmeta.ErrPurgeChanged
+		}
+		sampleRead := contains(permissions, "sample:read")
 		var sampleSchema *unsmeta.Schema
-		if contains(permissions, "sample:read") {
-			sampleSchema = doc.SampleSchema
+		var sampleSchemaMode string
+		if sampleRead {
+			sampleSchema, sampleSchemaMode = doc.SampleSchema, doc.SampleSchemaMode
 		}
 		indexes := []unsmeta.IndexSpec{}
 		for _, index := range doc.Indexes {
-			if index.TargetKind() == "records" || contains(permissions, "sample:read") {
+			if index.TargetKind() == "records" || sampleRead {
 				indexes = append(indexes, index)
 			}
 		}
-		collections = append(collections, AppCollectionContext{Alias: grant.Alias, CollectionID: grant.CollectionID, Permissions: permissions, RecordSchema: doc.RecordSchema, SampleSchema: sampleSchema, Indexes: indexes})
+		indexStatus := []unsmeta.IndexState{}
+		if len(indexes) > 0 && collection.DeletedAt == 0 {
+			states, err := unsmeta.QueryIndexStates(ctx, collection.ID, doc)
+			if err != nil {
+				return nil, err
+			}
+			for _, state := range unsmeta.IndexStates(states, doc) {
+				if state.Spec.TargetKind() == "records" || sampleRead {
+					indexStatus = append(indexStatus, state)
+				}
+			}
+		}
+		auto, err := s.collectionAutoIndexes(ctx, []string{grant.CollectionID}, appContextSlowShapes)
+		if err != nil {
+			return nil, err
+		}
+		directory, err := appCollectionDirectoryPath(ctx, doc.ParentID, row.ID)
+		if err != nil {
+			return nil, err
+		}
+		collections = append(collections, AppCollectionContext{
+			AutoIndexes: auto[grant.CollectionID].AutoIndexes, SlowShapes: auto[grant.CollectionID].SlowShapes,
+			Alias: grant.Alias, CollectionID: grant.CollectionID, Name: doc.Name, Description: doc.Description,
+			Permissions: permissions, RecordSchema: doc.RecordSchema, SampleSchema: sampleSchema,
+			SampleSchemaMode: sampleSchemaMode, Indexes: indexes, IndexStatus: indexStatus,
+			Revision: collection.Revision, archived: collection.DeletedAt != 0,
+			OwnerAppID: collection.NativeOwnerApp, DirectoryPath: directory, TTL: doc.TTL(),
+		})
 	}
 	platformPermissions := []string{}
 	for _, permission := range app.PlatformPermissions {
@@ -297,23 +390,65 @@ func (s *Service) appContext(ctx context.Context) (any, error) {
 			platformPermissions = append(platformPermissions, permission)
 		}
 	}
-	return AppContext{AppID: row.ID, Name: app.Name, Revision: row.Revision, Collections: collections, PlatformPermissions: platformPermissions}, nil
+	dataState := "ready"
+	if app.Status == "disabled" {
+		dataState = "uninitialized"
+	}
+	return AppContext{AppID: row.ID, Name: app.Name, Revision: row.Revision, DataState: dataState, Collections: collections, PlatformPermissions: platformPermissions, Limits: s.appDataLimits()}, nil
+}
+
+func appCollectionDirectoryPath(ctx context.Context, parentID, appID string) ([]string, error) {
+	names := []string{}
+	importRoot := uuid.NewSHA1(uuid.NameSpaceOID, []byte("native-cloud-import/"+appID+"/root-directory/")).String()
+	runtimeRoot := runtimeAppCollectionResourceID(appID, "root", "")
+	seen := map[string]bool{}
+	for parentID != "" && parentID != importRoot && parentID != runtimeRoot {
+		if seen[parentID] || len(names) == 128 {
+			return nil, problem("SCHEMA_CONFLICT", "Invalid Collection directory ancestry")
+		}
+		seen[parentID] = true
+		row, err := meta(ctx, "directory", parentID, true)
+		if err != nil {
+			return nil, err
+		}
+		var doc unsmeta.Document
+		if err := decodeNumberJSON(row.Data, &doc); err != nil {
+			return nil, err
+		}
+		names = append(names, doc.Name)
+		parentID = doc.ParentID
+	}
+	slices.Reverse(names)
+	return names, nil
 }
 
 type AppCollectionContext struct {
-	Alias        string              `json:"alias"`
-	CollectionID string              `json:"collectionId"`
-	Permissions  []string            `json:"permissions"`
-	RecordSchema *unsmeta.Schema     `json:"recordSchema"`
-	SampleSchema *unsmeta.Schema     `json:"sampleSchema,omitempty"`
-	Indexes      []unsmeta.IndexSpec `json:"indexes,omitempty"`
+	AutoIndexes      []AutoIndexView      `json:"autoIndexes"`
+	SlowShapes       []SlowQueryShapeView `json:"slowShapes"`
+	Alias            string               `json:"alias"`
+	CollectionID     string               `json:"collectionId"`
+	Name             string               `json:"name"`
+	Description      string               `json:"description,omitempty"`
+	Revision         int64                `json:"revision"`
+	Permissions      []string             `json:"permissions"`
+	RecordSchema     *unsmeta.Schema      `json:"recordSchema"`
+	SampleSchemaMode string               `json:"sampleSchemaMode,omitempty"`
+	SampleSchema     *unsmeta.Schema      `json:"sampleSchema,omitempty"`
+	Indexes          []unsmeta.IndexSpec  `json:"indexes,omitempty"`
+	IndexStatus      []unsmeta.IndexState `json:"indexStatus"`
+	TTL              *unsmeta.RecordTTL   `json:"ttl"`
+	OwnerAppID       string               `json:"ownerAppId,omitempty"`
+	DirectoryPath    []string             `json:"directoryPath"`
+	archived         bool
 }
 type AppContext struct {
 	AppID               string                 `json:"appId"`
 	Name                string                 `json:"name"`
 	Revision            int64                  `json:"revision"`
+	DataState           string                 `json:"dataState"`
 	Collections         []AppCollectionContext `json:"collections"`
 	PlatformPermissions []string               `json:"platformPermissions"`
+	Limits              AppDataLimits          `json:"limits"`
 }
 type AppKeyCreated struct {
 	KeyID        string   `json:"keyId"`
@@ -381,7 +516,7 @@ func (s *Service) appKey(ctx context.Context, operation string, request AppKeyRe
 	if err := require(ctx, "uns.app.manage", "uns.app.credentials"); err != nil {
 		return nil, err
 	}
-	_, app, err := appDefinitionFor(ctx, request.AppID, true)
+	row, app, err := appDefinitionFor(ctx, request.AppID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -400,6 +535,18 @@ func (s *Service) appKey(ctx context.Context, operation string, request AppKeyRe
 	}
 	if err := require(ctx, resources...); err != nil {
 		return nil, err
+	}
+	// Active local native Apps may provision and manage their own runtime
+	// Collections via appCollectionsEnsure/appCollectionsState even when
+	// installed with zero initial Collections. Cap the issued key strictly by
+	// the issuer's currently held permissions; per-Collection isolation remains
+	// enforced by appCollectionAccess and native_owner_app.
+	if row.MountID == nil && app.Status != "disabled" && IsNativeAppEntry(row.ID, app) && require(ctx, "uns.write") == nil {
+		for _, key := range []string{"uns.write", "uns.delete"} {
+			if require(ctx, key) == nil && !contains(resources, key) {
+				resources = append(resources, key)
+			}
+		}
 	}
 	for _, permission := range app.PlatformPermissions {
 		if !contains(AppPlatformPermissions(), permission) {

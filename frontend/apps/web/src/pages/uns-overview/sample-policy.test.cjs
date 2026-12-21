@@ -140,7 +140,7 @@ test('an aborted request is never converted to a history warning', async () => {
 
 test('table and history adapters send collection actions and preserve nested business data', async () => {
   const calls = [];
-  const sample = {id:'s1',collectionId:'c1',recordId:'r1',time:10,receivedAt:11,quality:'good',sourceId:null,data:{data:{value:42}}};
+  const sample = {collectionId:'c1',recordId:'r1',time:10,receivedAt:11,quality:'good',sourceId:null,data:{data:{value:42}}};
   const record = {id:'r1',collectionId:'c1',revision:1,createdAt:1,updatedAt:2,sourceId:null,sourceTime:null,data:{data:{value:42}}};
   const key=`__data_test_${crypto.randomUUID().replaceAll('-','')}`;
   globalThis[key] = {ApiWrapper: class {
@@ -157,7 +157,8 @@ test('table and history adapters send collection actions and preserve nested bus
     }
   }};
   const source=fs.readFileSync(path.join(__dirname,'../../apis/core-api/uns-v2.ts'),'utf8')
-    .replace("import { ApiWrapper } from '@/utils/request';",`const {ApiWrapper}=globalThis['${key}'];`)
+    .replace("import { v4 as uuidv4 } from 'uuid';", 'const uuidv4 = () => crypto.randomUUID();')
+    .replace("import { ApiWrapper, CustomAxiosConfigEnum } from '@/utils/request';", `const {ApiWrapper}=globalThis['${key}']; const CustomAxiosConfigEnum = {NoMessage:'noMessage'};`)
     .replace("import { message } from 'antd';",'')
     .replace("import { getIntl } from '@/stores/i18n-store';",'');
   try {
@@ -171,6 +172,7 @@ test('table and history adapters send collection actions and preserve nested bus
     assert.deepEqual(history.list,[sample]);
     assert.equal(history.total,25);
     assert.deepEqual(calls[2].body.recordIds,['r1']);
+    assert.deepEqual(calls[2].body.sort,[['_meta.time',-1]]);
     assert.equal(calls[2].body.from,1);
     assert.equal(calls[2].body.to,100);
     assert.ok(calls[2].route.endsWith('/collections/c1/samples:find'));

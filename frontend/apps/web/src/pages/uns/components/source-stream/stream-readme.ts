@@ -1,5 +1,5 @@
 import type { ProgramDocument, ProgramEntry, ProgramManifest } from '@/apis/core-api/source-stream';
-import { compileWorkflow, readWorkflow } from './program-workflow';
+import { matchesWorkflow, readWorkflow } from './program-workflow.ts';
 
 // 未校验草稿的 Go slice 可能是 null；只规范化展示，不修改保存的脚本或 manifest。
 export function readmeManifest(manifest?: ProgramManifest | null): ProgramManifest | undefined {
@@ -21,7 +21,7 @@ export function documentedWorkflow(document: ProgramDocument) {
   const workflow = readWorkflow(document);
   if (!workflow) return;
   try {
-    return compileWorkflow(workflow) === document.script ? workflow : undefined;
+    return matchesWorkflow(document, workflow) ? workflow : undefined;
   } catch {
     return;
   }

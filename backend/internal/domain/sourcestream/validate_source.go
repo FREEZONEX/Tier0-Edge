@@ -6,5 +6,8 @@ func (s *Service) ValidateSource(input any) error {
 	if err != nil {
 		return err
 	}
-	return def.Validate()
+	if err := def.Validate(); err != nil {
+		return err
+	}
+	return s.checkMQTTServer(def)
 }

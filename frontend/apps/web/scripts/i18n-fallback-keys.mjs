@@ -1,3 +1,8 @@
+export const languageFiles = ['en-US', 'zh-CN', 'ja-JP', 'ko-KR', 'th-TH', 'ru-RU'].map((code) => ({
+  backend: code.replace('-', '_') + '.json',
+  frontend: code + '.json',
+}));
+
 // Frontend locale files are a bounded startup fallback, not a copy of the backend language packs.
 // Add keys here only when they are required before the backend i18n API is available or are shared
 // UI primitives that should remain readable during a transient backend i18n failure.
@@ -47,6 +52,7 @@ export const fallbackKeyGroups = {
     'license.copySuccess',
     'license.deviceToken',
     'license.deviceTokenLabel',
+    'license.activationInfo',
     'license.disabledLicenseKey',
     'license.documentation',
     'license.enterLicenseKey',
@@ -64,9 +70,11 @@ export const fallbackKeyGroups = {
     'license.quotas',
     'license.redirecting',
     'license.total',
+    'license.trialDays',
+    'license.trialStatus',
     'license.users',
     'license.visitDocumentation',
-    'login.enUS',
+    'common.aiTranslated',
     'login.invalidCredentials',
     'login.language',
     'login.licenseExpiring',
@@ -86,6 +94,7 @@ export const fallbackKeyGroups = {
     'login.externalMfaNote',
     'login.externalMfaVerified',
     'login.externalPendingInvalid',
+    'login.externalRegistrationOff',
     'login.externalSignIn',
     'login.externalUsernameAvailable',
     'login.externalUsernameCheckFailed',
@@ -100,7 +109,6 @@ export const fallbackKeyGroups = {
     'login.title',
     'login.username',
     'login.usernameRequired',
-    'login.zhCN',
     'rule.password',
     'rule.required',
     'uns.agentPanel',

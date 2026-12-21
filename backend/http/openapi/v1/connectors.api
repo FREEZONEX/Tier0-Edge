@@ -1,0 +1,17 @@
+syntax = "v1"
+
+@server (
+    group: openapi/v1/connectors
+    prefix: /openapi/v1/connectors
+    middleware: ApiKeyAuth
+    maxBytes: 131072
+)
+service backend {
+    @doc(summary: "列出已启用的连接器（需要 system.connector.send）")
+    @handler OpenConnectorOptions
+    post /options returns (Envelope)
+
+    @doc(summary: "向固定目标异步投递，返回 deliveryId（需要 system.connector.send）")
+    @handler OpenConnectorSend
+    post /send (ConnectorSendReq) returns (Envelope)
+}

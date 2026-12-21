@@ -46,7 +46,6 @@ const initialState: TreeStoreState = {
   pasteNode: null,
   treeMap: false,
   currentTreeMapType: 'all',
-  walkHighlightKey: undefined,
 };
 
 // 根节点的特殊ID
@@ -662,7 +661,6 @@ export const createTreeStore = (initProps?: Partial<TreeStoreProps>) => {
               return expand ? [...new Set([...pre, ...ids])] : pre.filter((id: any) => !ids.includes(id));
             });
           },
-          setWalkHighlightKey: (walkHighlightKey) => set({ walkHighlightKey }),
         })),
         {
           name: APP_UNS_TREE,

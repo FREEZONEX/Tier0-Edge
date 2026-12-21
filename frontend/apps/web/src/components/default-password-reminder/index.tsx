@@ -5,8 +5,8 @@ import { userResetPwd } from '@/apis/core-api/user-manage';
 import { updateForUserInfo, useBaseStore } from '@/stores/base';
 import { useLocation } from 'react-router';
 import { isMiniAppRoutePath } from '@/utils/launchpad-site';
-import { getToken } from '@/utils/auth';
-import { passwordRegex } from '@/utils/pattern';
+import { getSessionHint } from '@/utils/auth';
+import { passwordLength, passwordRegex } from '@/utils/pattern';
 import { LOGIN_URL } from '@/common-types/constans';
 import { ForegroundDialogContext } from '@/contexts/foreground-dialog-context';
 
@@ -53,7 +53,7 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
   const [dismissedKey, setDismissedKey] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const { token: themeToken } = theme.useToken();
-  const token = getToken();
+  const token = getSessionHint();
   const storageKey = useMemo(() => suppressKey(currentUserInfo?.sub, token), [currentUserInfo?.sub, token]);
 
   // Derive this before child dialogs mount, rather than opening in a later effect.
@@ -110,7 +110,14 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
             name="oldPassword"
             rules={[{ required: true, message: formatMessage('rule.required') }]}
           >
-            <Input.Password placeholder={formatMessage('account.oldPassWord')} autoComplete="current-password" />
+            <Input.Password
+              placeholder={formatMessage(
+                'account.oldPasswordPlaceholder',
+                undefined,
+                formatMessage('account.oldPassWord')
+              )}
+              autoComplete="current-password"
+            />
           </Form.Item>
           <Form.Item
             label={formatMessage('account.newpassWord')}
@@ -118,13 +125,7 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
             dependencies={['oldPassword']}
             rules={[
               { required: true, message: formatMessage('rule.required') },
-              {
-                max: 10,
-                message: formatMessage('uns.labelMaxLength', {
-                  label: formatMessage('appGui.password'),
-                  length: 10,
-                }),
-              },
+              { ...passwordLength, message: formatMessage('rule.passwordLength', passwordLength) },
               { pattern: passwordRegex, message: formatMessage('rule.password') },
               ({ getFieldValue }) => ({
                 validator(_, value) {
@@ -136,7 +137,10 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
               }),
             ]}
           >
-            <Input.Password placeholder={formatMessage('appGui.password')} autoComplete="new-password" />
+            <Input.Password
+              placeholder={formatMessage('account.newPasswordPlaceholder', undefined, formatMessage('appGui.password'))}
+              autoComplete="new-password"
+            />
           </Form.Item>
           <Form.Item
             label={formatMessage('account.confirmpassWord')}
@@ -154,7 +158,14 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
               }),
             ]}
           >
-            <Input.Password placeholder={formatMessage('appGui.password')} autoComplete="new-password" />
+            <Input.Password
+              placeholder={formatMessage(
+                'account.confirmPasswordPlaceholder',
+                undefined,
+                formatMessage('appGui.password')
+              )}
+              autoComplete="new-password"
+            />
           </Form.Item>
         </Form>
       </Modal>

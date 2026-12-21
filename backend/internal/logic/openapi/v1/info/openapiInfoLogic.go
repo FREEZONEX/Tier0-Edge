@@ -30,7 +30,7 @@ func NewOpenapiInfoLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Opena
 }
 
 func (l *OpenapiInfoLogic) OpenapiInfo() (resp *types.Envelope, err error) {
-	return respx.Envelope(types.InfoResp{
+	data := types.InfoResp{
 		Name:    "edge-enterprise",
 		Version: openapiProductVersion(l.svcCtx),
 		Capabilities: []string{
@@ -39,10 +39,13 @@ func (l *OpenapiInfoLogic) OpenapiInfo() (resp *types.Envelope, err error) {
 			"flow.read",
 			"flow.manage",
 			"asset.read",
-			"mqtt",
 		},
-		MqttBroker: openapiMqttBrokerHost(l.svcCtx),
-	}), nil
+	}
+	if l.svcCtx != nil && l.svcCtx.Config.ManagedMQTTEnabled() {
+		data.MqttBroker = openapiMqttBrokerHost(l.svcCtx)
+		data.Capabilities = append(data.Capabilities, "mqtt")
+	}
+	return respx.Envelope(data), nil
 }
 
 func openapiProductVersion(svcCtx *svc.ServiceContext) string {

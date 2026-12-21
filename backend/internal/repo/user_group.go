@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 
@@ -188,12 +189,12 @@ func (r *UserGroupRepo) ReplaceMembers(ctx context.Context, groupID int64, userI
 		unique = append(unique, id)
 	}
 	return normalizeDBError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var groupCount int64
-		if err := tx.Model(&UserGroup{}).Where("id = ? AND deleted_time = 0", groupID).Count(&groupCount).Error; err != nil {
+		var group UserGroup
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_time = 0", groupID).Take(&group).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
 			return err
-		}
-		if groupCount == 0 {
-			return ErrNotFound
 		}
 		if len(unique) > 0 {
 			var userCount int64
@@ -204,12 +205,17 @@ func (r *UserGroupRepo) ReplaceMembers(ctx context.Context, groupID int64, userI
 				return ErrNotFound
 			}
 		}
-		if err := tx.Exec("DELETE FROM sys_user_group_member WHERE group_id = ?", groupID).Error; err != nil {
+		removed := tx.Where("group_id=?", groupID)
+		if len(unique) > 0 {
+			removed = removed.Where("user_id NOT IN ?", unique)
+		}
+		if err := removed.Delete(&UserGroupMember{}).Error; err != nil {
 			return err
 		}
 		now := repoNowMilli()
 		for _, id := range unique {
-			if err := tx.Create(&UserGroupMember{GroupID: groupID, UserID: id, CreatedBy: userID, CreatedTime: now}).Error; err != nil {
+			// Retained memberships keep the actual joining event and actor.
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&UserGroupMember{GroupID: groupID, UserID: id, CreatedBy: userID, CreatedTime: now}).Error; err != nil {
 				return err
 			}
 		}
@@ -224,7 +230,7 @@ func (r *UserGroupRepo) AddMember(ctx context.Context, groupID, memberUserID, ac
 	now := repoNowMilli()
 	return normalizeDBError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var group UserGroup
-		if err := tx.Where("id = ? AND deleted_time = 0", groupID).Take(&group).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_time = 0", groupID).Take(&group).Error; err != nil {
 			return err
 		}
 		if err := ensureProjectUserExists(tx, memberUserID); err != nil {

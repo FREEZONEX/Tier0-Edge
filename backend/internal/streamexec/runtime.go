@@ -29,12 +29,13 @@ type Log struct {
 	Message string `json:"message"`
 }
 type Result struct {
-	Data       json.RawMessage `json:"data,omitempty"`
-	Outputs    []TopicOutput   `json:"outputs"`
-	Drop       bool            `json:"drop"`
-	Logs       []Log           `json:"logs"`
-	DurationMs int64           `json:"durationMs"`
-	Error      string          `json:"error,omitempty"`
+	ScriptFailure *ScriptFailure  `json:"scriptFailure,omitempty"`
+	Data          json.RawMessage `json:"data,omitempty"`
+	Outputs       []TopicOutput   `json:"outputs"`
+	Drop          bool            `json:"drop"`
+	Logs          []Log           `json:"logs"`
+	DurationMs    int64           `json:"durationMs"`
+	Error         string          `json:"error,omitempty"`
 }
 
 type TopicOutput struct {
@@ -137,7 +138,7 @@ func executeWithSources(parent context.Context, request Request, host SourceHost
 	}
 	value, err = transform(goja.Undefined(), input, runContext)
 	if err != nil {
-		return result, executionError(ctx)
+		return result, exceptionFailure(ctx, err, "exception", "stream.js")
 	}
 	if promise, ok := value.Export().(*goja.Promise); ok {
 		if promise.State() != goja.PromiseStateFulfilled {
@@ -147,6 +148,9 @@ func executeWithSources(parent context.Context, request Request, host SourceHost
 						return result, failure
 					}
 				}
+			}
+			if promise.State() == goja.PromiseStateRejected {
+				return result, rejectedFailure(ctx, vm, promise, "rejection", "stream.js")
 			}
 			return result, executionError(ctx)
 		}

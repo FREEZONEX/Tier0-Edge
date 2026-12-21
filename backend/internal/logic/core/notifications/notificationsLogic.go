@@ -40,7 +40,7 @@ func NewLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Logic {
 type PageQuery struct {
 	PageNo     int      `form:"pageNo,optional"`
 	PageSize   int      `form:"pageSize,optional"`
-	ReadStatus string   `form:"readStatus,optional"` // all | unread
+	ReadStatus string   `form:"readStatus,optional"` // all | unread | read
 	SourceType string   `form:"sourceType,optional"` // platform | app
 	SourceID   string   `form:"sourceId,optional"`
 	SourceIds  []string `form:"sourceIds,optional"`
@@ -52,6 +52,7 @@ type PageQuery struct {
 func (q *PageQuery) toDomainQuery() domainnotify.UserMessageQuery {
 	return domainnotify.UserMessageQuery{
 		UnreadOnly: q.ReadStatus == "unread",
+		ReadOnly:   q.ReadStatus == "read",
 		SourceType: q.SourceType,
 		SourceID:   q.SourceID,
 		SourceIds:  q.SourceIds,
@@ -83,6 +84,9 @@ func subject(ctx context.Context) (contextx.Subject, error) {
 // Page GET /notifications：分页 + 筛选 + 来源聚合。
 func (l *Logic) Page(q *PageQuery) (*PageResp, error) {
 	userID := logicx.UserID(l.ctx)
+	if !validReadStatus(q.ReadStatus) {
+		return nil, logicx.Error(domainnotify.ErrInvalidRequest)
+	}
 	dq := q.toDomainQuery()
 	items, total, err := l.svcCtx.App.Notify.ListUserMessages(l.ctx, userID, dq, q.PageNo, q.PageSize)
 	if err != nil {
@@ -136,7 +140,7 @@ func (l *Logic) Detail(id string) (*NotificationEntry, error) {
 	userID := logicx.UserID(l.ctx)
 	linkID, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
 	if err != nil || linkID <= 0 {
-		return nil, domainnotify.ErrInvalidRequest
+		return nil, logicx.Error(domainnotify.ErrInvalidRequest)
 	}
 	item, err := l.svcCtx.App.Notify.GetUserMessageDetail(l.ctx, userID, linkID)
 	if err != nil {
@@ -154,7 +158,8 @@ func (l *Logic) UnreadCount() (int64, error) {
 // Read POST /notifications/read：按 id 批量已读。
 func (l *Logic) Read(ids []string) (int64, error) {
 	userID := logicx.UserID(l.ctx)
-	return l.svcCtx.App.Notify.MarkNotificationsRead(l.ctx, userID, ids)
+	affected, err := l.svcCtx.App.Notify.MarkNotificationsRead(l.ctx, userID, ids)
+	return affected, logicx.Error(err)
 }
 
 // ReadAllFilter POST /notifications/read-all 请求体（即筛选条件，全部可选）。
@@ -171,8 +176,12 @@ type ReadAllFilter struct {
 // ReadAll POST /notifications/read-all：按筛选全部已读，返回影响条数。
 func (l *Logic) ReadAll(f *ReadAllFilter) (int64, error) {
 	userID := logicx.UserID(l.ctx)
+	if !validReadStatus(f.ReadStatus) {
+		return 0, logicx.Error(domainnotify.ErrInvalidRequest)
+	}
 	dq := domainnotify.UserMessageQuery{
 		UnreadOnly: f.ReadStatus == "unread",
+		ReadOnly:   f.ReadStatus == "read",
 		SourceType: f.SourceType,
 		SourceID:   f.SourceID,
 		SourceIds:  f.SourceIds,
@@ -186,7 +195,7 @@ func (l *Logic) ReadAll(f *ReadAllFilter) (int64, error) {
 // Delete POST /notifications/delete。
 func (l *Logic) Delete(ids []string) error {
 	userID := logicx.UserID(l.ctx)
-	return l.svcCtx.App.Notify.DeleteNotifications(l.ctx, userID, ids)
+	return logicx.Error(l.svcCtx.App.Notify.DeleteNotifications(l.ctx, userID, ids))
 }
 
 func orDefault(v, def int) int {
@@ -194,4 +203,12 @@ func orDefault(v, def int) int {
 		return def
 	}
 	return v
+}
+
+func (l *Logic) Unread(ids []string) (int64, error) {
+	affected, err := l.svcCtx.App.Notify.MarkNotificationsUnread(l.ctx, logicx.UserID(l.ctx), ids)
+	return affected, logicx.Error(err)
+}
+func validReadStatus(value string) bool {
+	return value == "" || value == "all" || value == "read" || value == "unread"
 }

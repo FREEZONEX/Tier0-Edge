@@ -16,6 +16,7 @@ interface SqlQueryProps {
 const SqlQuery: FC<SqlQueryProps> = ({ instanceInfo, id }) => {
   const formatMessage = useTranslate();
   const dataBaseType = useBaseStore((state) => state.dataBaseType);
+  const managedMqttEnabled = useBaseStore((state) => state.systemInfo?.managedMqttEnabled);
   const [activeTab, setActiveTab] = useState('');
   const [list, setList] = useState<OptionTypes[]>([]);
   const reset = () => {
@@ -26,17 +27,18 @@ const SqlQuery: FC<SqlQueryProps> = ({ instanceInfo, id }) => {
       reset();
       getShowDiv(instanceInfo.dataType);
     }
-  }, [id, instanceInfo]);
+  }, [id, instanceInfo, managedMqttEnabled]);
 
   const getShowDiv = (type: number) => {
-    const list: OptionTypes[] = [{ label: formatMessage('uns.upload'), value: 'upload' }];
+    const list: OptionTypes[] = [];
+    if (managedMqttEnabled) list.push({ label: formatMessage('uns.upload'), value: 'upload' });
 
     if (type === 1 && dataBaseType?.includes('tdengine')) {
       list.push({ label: formatMessage('uns.dbInfo'), value: 'dbInfo' });
     }
 
     setList(list);
-    setActiveTab(list?.[0].value ?? '');
+    setActiveTab(list[0]?.value ?? '');
   };
 
   const handleSelectTab = (item: OptionTypes) => {

@@ -1,7 +1,8 @@
 // TASK-028 UserCreateLogic 单元测试：
-//   目标：覆盖用户创建（角色绑定、bcrypt 落库、审计记录、Envelope 响应）。
-//   正常路径：合法请求创建成功，sys_user_info 落库且密码为 bcrypt 哈希，审计 state 写入。
-//   异常情况：缺少用户名/密码/角色返回 400；用户名重复返回 409。
+//
+//	目标：覆盖用户创建（角色绑定、bcrypt 落库、审计记录、Envelope 响应）。
+//	正常路径：合法请求创建成功，sys_user_info 落库且密码为 bcrypt 哈希，审计 state 写入。
+//	异常情况：缺少用户名/密码/角色返回 400；用户名重复返回 409。
 package iam
 
 import (
@@ -101,7 +102,7 @@ func TestUserCreate_DisabledDefault(t *testing.T) {
 	roleID := adminRoleID(t, svcCtx)
 
 	l := NewUserCreateLogic(ctx, svcCtx)
-	resp, err := l.UserCreate(&types.UserSaveReq{Username: "bob", Password: "pw-123", RoleList: []types.UserRoleReq{{RoleId: roleID}}})
+	resp, err := l.UserCreate(&types.UserSaveReq{Username: "bob", Password: "pass-123", RoleList: []types.UserRoleReq{{RoleId: roleID}}})
 	require.NoError(t, err)
 	view := respData(t, resp)
 	require.Equal(t, int64(0), view["status"])
@@ -111,7 +112,7 @@ func TestUserCreate_MissingUsernameRejected(t *testing.T) {
 	svcCtx, ctx := newSvcEnv(t)
 	l := NewUserCreateLogic(ctx, svcCtx)
 
-	_, err := l.UserCreate(&types.UserSaveReq{Password: "pw-123", RoleList: []types.UserRoleReq{{RoleId: 1}}})
+	_, err := l.UserCreate(&types.UserSaveReq{Password: "pass-123", RoleList: []types.UserRoleReq{{RoleId: 1}}})
 	requireHTTPError(t, err, 400)
 }
 
@@ -127,7 +128,7 @@ func TestUserCreate_MissingRoleRejected(t *testing.T) {
 	svcCtx, ctx := newSvcEnv(t)
 	l := NewUserCreateLogic(ctx, svcCtx)
 
-	_, err := l.UserCreate(&types.UserSaveReq{Username: "carol", Password: "pw-123"})
+	_, err := l.UserCreate(&types.UserSaveReq{Username: "carol", Password: "pass-123"})
 	requireHTTPError(t, err, 400)
 }
 
@@ -137,6 +138,6 @@ func TestUserCreate_DuplicateUsernameRejected(t *testing.T) {
 	mustCreateUser(t, svcCtx, ctx, "dave", roleID)
 
 	l := NewUserCreateLogic(ctx, svcCtx)
-	_, err := l.UserCreate(&types.UserSaveReq{Username: "dave", Password: "pw-123", RoleList: []types.UserRoleReq{{RoleId: roleID}}})
+	_, err := l.UserCreate(&types.UserSaveReq{Username: "dave", Password: "pass-123", RoleList: []types.UserRoleReq{{RoleId: roleID}}})
 	requireHTTPError(t, err, 409)
 }

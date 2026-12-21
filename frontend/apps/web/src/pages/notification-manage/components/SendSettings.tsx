@@ -5,7 +5,7 @@ import ComButton from '@/components/com-button';
 import HelpTooltip from '@/components/help-tooltip';
 import { estimateUsers } from '@/apis/core-api/notify';
 import { useTranslate } from '@/hooks';
-import RecipientSelector, { resolveRecipientUserIds } from './RecipientSelector';
+import RecipientSelector, { resolveRecipientUserIds } from '@/components/notification-recipients';
 import type { SendFormValues } from '../notification-form';
 import styles from '../index.module.scss';
 

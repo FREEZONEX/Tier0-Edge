@@ -43,6 +43,25 @@ func (r *AsyncJobRepo) CreateNativeAppJob(ctx context.Context, request any, user
 	}
 	return existing, false, nil
 }
+
+// CountReservedNativeApps reads committed releases and in-flight jobs in one
+// snapshot so an install finishing during the count cannot disappear between
+// queries. An upgrade or another job for the same App consumes no extra slot.
+func (r *AsyncJobRepo) CountReservedNativeApps(ctx context.Context, targetAppID string) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT count(*) FROM (
+			SELECT app_id FROM native_app_installation
+			WHERE release_id <> '' AND stage <> 'uninstalled'
+			UNION
+			SELECT request_json->>'appId' FROM sys_async_job
+			WHERE job_type = ? AND status IN ?
+			  AND request_json->>'appId' <> ''
+			  AND request_json->>'appId' <> ?
+		) AS reserved`, NativeAppInstallJob, []string{AsyncJobStatusPending, AsyncJobStatusRunning}, targetAppID).Scan(&count).Error
+	return count, err
+}
+
 func (r *AsyncJobRepo) RecoverNativeAppJobs(ctx context.Context) error {
 	return r.db.WithContext(ctx).Model(&AsyncJob{}).Where("job_type=? AND status IN ?", NativeAppInstallJob, []string{AsyncJobStatusPending, AsyncJobStatusRunning}).Updates(map[string]any{"status": AsyncJobStatusFailed, "error_message": "App installation interrupted by service restart", "finished_time": time.Now().UnixMilli()}).Error
 }

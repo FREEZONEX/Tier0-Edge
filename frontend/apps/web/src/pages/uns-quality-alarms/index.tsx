@@ -1,6 +1,6 @@
 import { Renew } from '@carbon/icons-react';
 import { Alert, App, Empty, Select, Space, Tag, Typography } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import {
@@ -14,6 +14,7 @@ import {
   type PersistedDataQualityRuleCode,
 } from '@/apis/core-api/data-quality';
 import { getModelInfo } from '@/apis/core-api/uns';
+import ComFilterPopover from '@/components/com-filter-popover';
 import ComButton from '@/components/com-button';
 import ComContent from '@/components/com-layout/ComContent';
 import ComLayout from '@/components/com-layout';
@@ -48,6 +49,14 @@ const rules: Array<PersistedDataQualityRuleCode | ''> = [
   'staleSignal',
 ];
 const refreshIntervals = [15_000, 30_000, 60_000];
+
+interface QualityFilters {
+  unsId?: number;
+  severity: DataQualityIssue['severity'] | '';
+  ruleCode: PersistedDataQualityRuleCode | '';
+}
+
+const emptyFilters: QualityFilters = { severity: '', ruleCode: '' };
 
 interface NodeMetadata {
   nodeName?: string;
@@ -92,10 +101,14 @@ const DataQualityAlarmsPage = () => {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
-  const [filterUnsId, setFilterUnsId] = useState<number>();
+  const [filters, setFilters] = useState(emptyFilters);
+  const { unsId: filterUnsId, severity, ruleCode } = filters;
+  const applyFilters = (next: QualityFilters) => {
+    setFilters(next);
+    setPage(1);
+  };
+  const requestId = useRef<symbol | undefined>(undefined);
   const [state, setState] = useState<DataQualityIssueState>('');
-  const [severity, setSeverity] = useState<DataQualityIssue['severity'] | ''>('');
-  const [ruleCode, setRuleCode] = useState<PersistedDataQualityRuleCode | ''>('');
   const [selectedIssue, setSelectedIssue] = useState<DataQualityIssue>();
   const [refreshInterval, setRefreshInterval] = useState(30_000);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>();
@@ -113,6 +126,8 @@ const DataQualityAlarmsPage = () => {
 
   const load = useCallback(
     async (nextPage = page, nextSize = size, silent = false) => {
+      const id = Symbol();
+      requestId.current = id;
       if (!silent) setLoading(true);
       try {
         const [nextStatus, issuePage] = await Promise.all([
@@ -127,6 +142,7 @@ const DataQualityAlarmsPage = () => {
           }),
         ]);
 
+        if (id !== requestId.current) return;
         const rawNodes = nextStatus.items || [];
         const rawIssues = issuePage.list || [];
         const missingMetadataIds = Array.from(
@@ -150,6 +166,7 @@ const DataQualityAlarmsPage = () => {
           })
         );
 
+        if (id !== requestId.current) return;
         const nodes = rawNodes.map((node) => withNodeMetadata(node, metadata));
         const issues = rawIssues.map((issue) => withNodeMetadata(issue, metadata));
         const normalizedStatus: DataQualityStatus = {
@@ -169,10 +186,11 @@ const DataQualityAlarmsPage = () => {
         setLastUpdatedAt(new Date());
         setError(false);
       } catch {
+        if (id !== requestId.current) return;
         setError(true);
         if (!silent) message.error(t('dataQuality.alarmLoadFailed'));
       } finally {
-        if (!silent) setLoading(false);
+        if (id === requestId.current) setLoading(false);
       }
     },
     [filterUnsId, message, page, ruleCode, severity, size, state, t]
@@ -182,6 +200,7 @@ const DataQualityAlarmsPage = () => {
     const initial = window.setTimeout(() => void load(page, size), 0);
     const timer = window.setInterval(() => void load(page, size, true), refreshInterval);
     return () => {
+      requestId.current = undefined;
       window.clearTimeout(initial);
       window.clearInterval(timer);
     };
@@ -332,6 +351,22 @@ const DataQualityAlarmsPage = () => {
   );
 
   const nodeOptions = (status?.items || []).map((node) => ({ value: node.unsId, label: nodeLabel(node) }));
+  const activeTags = (
+    [
+      {
+        key: 'unsId',
+        label: t('dataQuality.dashboard.nodeName'),
+        value: nodeOptions.find((node) => node.value === filterUnsId)?.label ?? filterUnsId,
+      },
+      { key: 'severity', label: t('dataQuality.severity'), value: severity && t(`dataQuality.severity.${severity}`) },
+      {
+        key: 'ruleCode',
+        label: t('dataQuality.issueRule'),
+        value: ruleCode && t(`dataQuality.rule.${ruleCode}`, undefined, ruleCode),
+      },
+    ] as const
+  ).filter((tag) => tag.value !== undefined && tag.value !== '');
+
   const selectedIssueIndex = selectedIssue ? items.findIndex((issue) => issue.id === selectedIssue.id) : -1;
 
   return (
@@ -380,21 +415,9 @@ const DataQualityAlarmsPage = () => {
                   <p>{t('dataQuality.dashboard.alarmListDesc')}</p>
                 </div>
                 <Space wrap className={styles.filters}>
-                  <Select<number | undefined>
-                    className={styles['node-filter']}
-                    value={filterUnsId}
-                    allowClear
-                    showSearch
-                    optionFilterProp="label"
-                    placeholder={t('dataQuality.dashboard.allNodes')}
-                    options={nodeOptions}
-                    onChange={(value) => {
-                      setFilterUnsId(value);
-                      setPage(1);
-                    }}
-                  />
                   <Select<DataQualityIssueState>
                     className={styles.filter}
+                    aria-label={t('common.status')}
                     value={state}
                     options={issueStates.map((value) => ({
                       value,
@@ -405,35 +428,80 @@ const DataQualityAlarmsPage = () => {
                       setPage(1);
                     }}
                   />
-                  <Select<DataQualityIssue['severity'] | ''>
-                    className={styles.filter}
-                    value={severity}
-                    options={severities.map((value) => ({
-                      value,
-                      label: value ? t(`dataQuality.severity.${value}`) : t('dataQuality.allSeverities'),
-                    }))}
-                    onChange={(value) => {
-                      setSeverity(value);
-                      setPage(1);
-                    }}
-                  />
-                  <Select<PersistedDataQualityRuleCode | ''>
-                    className={styles['rule-filter']}
-                    value={ruleCode}
-                    showSearch
-                    optionFilterProp="label"
-                    options={rules.map((value) => ({
-                      value,
-                      label: value ? t(`dataQuality.rule.${value}`, undefined, value) : t('dataQuality.allRules'),
-                    }))}
-                    onChange={(value) => {
-                      setRuleCode(value);
-                      setPage(1);
-                    }}
-                  />
+                  <ComFilterPopover
+                    value={filters}
+                    emptyValue={emptyFilters}
+                    count={activeTags.length}
+                    onApply={applyFilters}
+                  >
+                    {(draft, setDraft) => (
+                      <>
+                        <label className={styles.filterField}>
+                          <span>{t('dataQuality.dashboard.nodeName')}</span>
+                          <Select<number | undefined>
+                            aria-label={t('dataQuality.dashboard.nodeName')}
+                            getPopupContainer={(trigger) => trigger.parentElement!}
+                            value={draft.unsId}
+                            allowClear
+                            showSearch
+                            optionFilterProp="label"
+                            placeholder={t('dataQuality.dashboard.allNodes')}
+                            options={nodeOptions}
+                            onChange={(value) => setDraft({ ...draft, unsId: value })}
+                          />
+                        </label>
+                        <label className={styles.filterField}>
+                          <span>{t('dataQuality.severity')}</span>
+                          <Select<DataQualityIssue['severity'] | ''>
+                            aria-label={t('dataQuality.severity')}
+                            getPopupContainer={(trigger) => trigger.parentElement!}
+                            value={draft.severity}
+                            options={severities.map((value) => ({
+                              value,
+                              label: value ? t(`dataQuality.severity.${value}`) : t('dataQuality.allSeverities'),
+                            }))}
+                            onChange={(value) => setDraft({ ...draft, severity: value })}
+                          />
+                        </label>
+                        <label className={styles.filterField}>
+                          <span>{t('dataQuality.issueRule')}</span>
+                          <Select<PersistedDataQualityRuleCode | ''>
+                            aria-label={t('dataQuality.issueRule')}
+                            getPopupContainer={(trigger) => trigger.parentElement!}
+                            value={draft.ruleCode}
+                            showSearch
+                            optionFilterProp="label"
+                            options={rules.map((value) => ({
+                              value,
+                              label: value
+                                ? t(`dataQuality.rule.${value}`, undefined, value)
+                                : t('dataQuality.allRules'),
+                            }))}
+                            onChange={(value) => setDraft({ ...draft, ruleCode: value })}
+                          />
+                        </label>
+                      </>
+                    )}
+                  </ComFilterPopover>
                 </Space>
               </div>
 
+              {activeTags.length > 0 && (
+                <Space wrap className={styles.filterTags}>
+                  {activeTags.map(({ key, label, value }) => (
+                    <Tag
+                      key={key}
+                      closable
+                      onClose={(event) => {
+                        event.preventDefault();
+                        applyFilters({ ...filters, [key]: key === 'unsId' ? undefined : '' });
+                      }}
+                    >
+                      {label}: {value}
+                    </Tag>
+                  ))}
+                </Space>
+              )}
               <ProTable
                 rowKey="id"
                 className={styles['issues-table']}

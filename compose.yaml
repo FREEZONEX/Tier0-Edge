@@ -1,0 +1,16 @@
+services:
+  edge:
+    image: "${TIER0_EDGE_REPOSITORY:-registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge}:3.0.1"
+    ports:
+      - "${TIER0_EDGE_BIND:-127.0.0.1}:${TIER0_EDGE_PORT:-18080}:18080"
+    volumes:
+      - edge-data:/var/lib/postgresql/data
+    init: true
+    stop_grace_period: 90s
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  edge-data:

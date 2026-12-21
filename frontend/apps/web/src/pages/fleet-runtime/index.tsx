@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { App, Button, Dropdown, Space, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Dropdown, Space, Tag, Tooltip, Typography } from 'antd';
 import type { MenuProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -21,13 +21,15 @@ import {
 } from '@/apis/core-api/fleet';
 import { useTranslate } from '@/hooks';
 import { FleetContainerLogsDrawer } from '@/pages/fleet-shared/FleetContainerLogsDrawer';
-import { FleetContainerTable, fleetContainerSorters } from '@/pages/fleet-shared/FleetContainerTable';
+import {
+  FleetContainerTable,
+  fleetContainerSorters,
+  fleetServiceStateLabel,
+} from '@/pages/fleet-shared/FleetContainerTable';
 import { useFleetContainerLogs } from '@/pages/fleet-shared/useFleetContainerLogs';
 import { hasPermission } from '@/utils/auth';
+import { useBaseStore } from '@/stores/base';
 import { FleetHAPanel } from './FleetHAPanel';
-import FleetCollaborationRegistration from '../fleet-management/FleetCollaborationRegistration';
-
-import FleetControlGrants from '../fleet-management/FleetControlGrants';
 import styles from './index.module.scss';
 
 const formatTimestamp = (value?: number) => (value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-');
@@ -55,7 +57,10 @@ const containerStateColor = (state?: string) => {
     case 'running':
       return 'success';
     case 'restarting':
+    case 'starting':
       return 'processing';
+    case 'dead':
+      return 'error';
     case 'stopped':
     case 'exited':
       return 'default';
@@ -68,11 +73,15 @@ const FleetRuntimePage = () => {
   const formatMessage = useTranslate();
   const navigate = useNavigate();
   const { message, modal } = App.useApp();
+  const k3sRuntime = useBaseStore((state) => state.systemInfo.runtimeMode === 'k3s');
   const [loading, setLoading] = useState(false);
   const [current, setCurrent] = useState<FleetCurrentNode>();
   const [snapshot, setSnapshot] = useState<FleetContainerSnapshot>();
   const [restartingID, setRestartingID] = useState('');
   const [logsDrawerHeight, setLogsDrawerHeight] = useState(0);
+  const runtimeUnavailable = snapshot?.errors?.some(({ code }) =>
+    ['RUNTIME_KUBERNETES_UNAVAILABLE', 'RUNTIME_KUBERNETES_UNSUPPORTED'].includes(code)
+  );
 
   const formatUptime = useCallback(
     (startedAt?: number) => {
@@ -115,7 +124,7 @@ const FleetRuntimePage = () => {
     try {
       const node = await getCurrentFleetNode();
       setCurrent(node);
-      if (node.agent.availability === 'available') {
+      if (k3sRuntime || node.agent.availability === 'available') {
         setSnapshot(await getCurrentFleetContainers());
       } else {
         setSnapshot(undefined);
@@ -125,7 +134,7 @@ const FleetRuntimePage = () => {
     } finally {
       setLoading(false);
     }
-  }, [formatMessage, message]);
+  }, [formatMessage, k3sRuntime, message]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadRuntime(), 0);
@@ -138,8 +147,8 @@ const FleetRuntimePage = () => {
     []
   );
   const handleLogsError = useCallback(
-    () => message.error(formatMessage('fleet.runtime.logsFailed')),
-    [formatMessage, message]
+    () => message.error(formatMessage(k3sRuntime ? 'fleet.runtime.serviceLogsFailed' : 'fleet.runtime.logsFailed')),
+    [formatMessage, k3sRuntime, message]
   );
   const {
     open: logsOpen,
@@ -170,7 +179,7 @@ const FleetRuntimePage = () => {
   const confirmRestart = useCallback(
     (container: FleetContainerSummary) => {
       openConfirmModal(modal, {
-        title: formatMessage('fleet.runtime.restartConfirmTitle'),
+        title: formatMessage(k3sRuntime ? 'fleet.runtime.serviceRestartTitle' : 'fleet.runtime.restartConfirmTitle'),
         content: formatMessage('fleet.runtime.restartConfirmContent', {
           name: container.displayName || container.serviceName,
         }),
@@ -180,23 +189,31 @@ const FleetRuntimePage = () => {
           setRestartingID(container.containerID);
           try {
             await restartCurrentFleetContainer(container.containerID);
-            message.success(formatMessage('fleet.runtime.restartSucceeded'));
+            message.success(
+              formatMessage(k3sRuntime ? 'fleet.runtime.serviceRestarted' : 'fleet.runtime.restartSucceeded')
+            );
             await loadRuntime();
           } catch {
-            message.error(formatMessage('fleet.runtime.restartFailed'));
+            message.error(
+              formatMessage(k3sRuntime ? 'fleet.runtime.serviceRestartFailed' : 'fleet.runtime.restartFailed')
+            );
           } finally {
             setRestartingID('');
           }
         },
       });
     },
-    [formatMessage, loadRuntime, message, modal]
+    [formatMessage, k3sRuntime, loadRuntime, message, modal]
   );
 
   const columns = useMemo<ColumnsType<FleetContainerSummary>>(
     () => [
       {
-        title: <span className={styles.tableHeaderSingle}>{formatMessage('fleet.runtime.service')}</span>,
+        title: (
+          <span className={styles.tableHeaderSingle}>
+            {formatMessage(k3sRuntime ? 'fleet.runtime.serviceName' : 'fleet.runtime.service')}
+          </span>
+        ),
         dataIndex: 'displayName',
         width: 168,
         ellipsis: true,
@@ -214,21 +231,50 @@ const FleetRuntimePage = () => {
         title: <span className={styles.tableHeaderSingle}>{formatMessage('common.status')}</span>,
         dataIndex: 'state',
         width: 156,
-        sorter: fleetContainerSorters.state,
+        sorter: k3sRuntime ? fleetContainerSorters.serviceState : fleetContainerSorters.state,
         onHeaderCell: () => ({ className: styles.tableHeaderCellSingle }),
         render: (value: string) => (
           <Tag className={styles.statusTag} color={containerStateColor(value)}>
-            {formatContainerState(value)}
+            {k3sRuntime ? formatMessage(fleetServiceStateLabel(value)) : formatContainerState(value)}
           </Tag>
         ),
       },
+      ...(k3sRuntime
+        ? [
+            {
+              title: <span className={styles.tableHeaderSingle}>{formatMessage('fleet.detail.health')}</span>,
+              dataIndex: 'healthStatus',
+              width: 112,
+              onHeaderCell: () => ({ className: styles.tableHeaderCellSingle }),
+              render: (value: string) =>
+                value === 'healthy' || value === 'unhealthy' || value === 'starting' ? (
+                  <Tag color={value === 'healthy' ? 'success' : value === 'unhealthy' ? 'error' : 'processing'}>
+                    {formatMessage(
+                      value === 'healthy'
+                        ? 'fleet.runtime.serviceHealthy'
+                        : value === 'unhealthy'
+                          ? 'fleet.runtime.serviceUnhealthy'
+                          : 'fleet.runtime.starting'
+                    )}
+                  </Tag>
+                ) : (
+                  '-'
+                ),
+            },
+          ]
+        : []),
       {
-        title: <span className={styles.tableHeaderSingle}>{formatMessage('fleet.runtime.uptime')}</span>,
+        title: (
+          <span className={styles.tableHeaderSingle}>
+            {formatMessage(k3sRuntime ? 'fleet.detail.operationStartedAt' : 'fleet.runtime.uptime')}
+          </span>
+        ),
         dataIndex: 'startedAt',
-        width: 148,
+        width: k3sRuntime ? 182 : 148,
         sorter: fleetContainerSorters.startedAt,
         onHeaderCell: () => ({ className: styles.tableHeaderCellSingle }),
-        render: (value: number, record) => (record.state === 'running' ? formatUptime(value) : '-'),
+        render: (value: number, record) =>
+          k3sRuntime ? formatTimestamp(value) : record.state === 'running' ? formatUptime(value) : '-',
       },
       {
         title: <span className={styles.tableHeaderSingle}>{formatMessage('fleet.runtime.restartCount')}</span>,
@@ -268,6 +314,7 @@ const FleetRuntimePage = () => {
               key: 'logs',
               label: formatMessage('fleet.runtime.logs'),
               icon: <Document size={16} />,
+              disabled: k3sRuntime && runtimeUnavailable,
               onClick: () => void openLogs(record),
             });
           }
@@ -277,8 +324,10 @@ const FleetRuntimePage = () => {
               label: formatMessage('fleet.runtime.restart'),
               icon: <Renew size={16} />,
               danger: true,
-              disabled: !record.restartable || Boolean(restartingID),
-              title: !record.restartable ? formatMessage('fleet.runtime.restartProtected') : undefined,
+              disabled: !record.restartable || Boolean(restartingID) || (k3sRuntime && runtimeUnavailable),
+              title: !record.restartable
+                ? formatMessage(k3sRuntime ? 'fleet.runtime.serviceProtected' : 'fleet.runtime.restartProtected')
+                : undefined,
               onClick: () => confirmRestart(record),
             });
           }
@@ -298,7 +347,16 @@ const FleetRuntimePage = () => {
         },
       },
     ],
-    [confirmRestart, formatContainerState, formatMessage, formatUptime, openLogs, restartingID]
+    [
+      confirmRestart,
+      formatContainerState,
+      formatMessage,
+      formatUptime,
+      k3sRuntime,
+      openLogs,
+      restartingID,
+      runtimeUnavailable,
+    ]
   );
 
   const agent = current?.agent;
@@ -321,8 +379,8 @@ const FleetRuntimePage = () => {
                 </Tag>
               </div>
               <div className={styles.meta}>
-                <span>{host?.hostname || '-'}</span>
-                <span>{host ? `${host.os} / ${host.arch}` : '-'}</span>
+                {(host?.hostname || !k3sRuntime) && <span>{host?.hostname || '-'}</span>}
+                {(host?.os || host?.arch || !k3sRuntime) && <span>{host ? `${host.os} / ${host.arch}` : '-'}</span>}
                 <span>
                   {formatMessage('fleet.runtime.collectedAt', { time: formatTimestamp(snapshot?.observedAt) })}
                 </span>
@@ -342,19 +400,24 @@ const FleetRuntimePage = () => {
         </div>
 
         <div className={styles.body}>
-          <FleetCollaborationRegistration local />
-          <FleetControlGrants />
-          {agent?.availability !== 'available' ? (
+          {!k3sRuntime && agent?.availability !== 'available' ? (
             <div className={styles.unavailable}>
               <ComEmpty description={formatMessage('fleet.runtime.agentUnavailable')} />
             </div>
           ) : (
             <Space className={styles.runtimeContent} direction="vertical" size={16}>
-              <FleetHAPanel ha={current?.ha} />
+              {!k3sRuntime && <FleetHAPanel ha={current?.ha} />}
+              {k3sRuntime && runtimeUnavailable && (
+                <Alert type="warning" showIcon message={formatMessage('fleet.detail.remoteServicesUnavailable')} />
+              )}
               <FleetContainerTable
                 columns={columns}
                 containers={snapshot?.containers}
-                emptyText={<ComEmpty description={formatMessage('fleet.runtime.empty')} />}
+                serviceMode={k3sRuntime}
+                scrollX={k3sRuntime ? 1090 : undefined}
+                emptyText={
+                  <ComEmpty description={formatMessage(k3sRuntime ? 'common.noData' : 'fleet.runtime.empty')} />
+                }
               />
             </Space>
           )}

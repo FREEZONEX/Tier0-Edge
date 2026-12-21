@@ -195,7 +195,7 @@ func preflightProgramFields(ctx context.Context, fields []FieldBinding) error {
 			body = db.Model(&repo.UnsRecord{}).Select("data").Where("collection_id=? AND id=? AND deleted_at IS NULL", field.CollectionID, field.RecordID).Limit(1)
 		case "sample":
 			body = db.Model(&repo.UnsSample{}).Select("data").Where("collection_id=? AND record_id=?", field.CollectionID, field.RecordID).
-				Order("time DESC, id DESC").Limit(1)
+				Order("time DESC").Limit(1)
 		default:
 			return ErrInvalid
 		}

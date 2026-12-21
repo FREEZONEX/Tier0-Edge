@@ -86,8 +86,7 @@
   font-size: 16px;
 }
 
-.accessIcon,
-.accessIconText {
+.accessIcon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -96,17 +95,6 @@
   border-radius: 4px;
   background: #bff14a;
   color: #1b1f26;
-}
-
-.accessIconText {
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.accessHint {
-  margin: 16px 0 8px;
-  color: var(--ui-text-color);
-  font-size: 13px;
 }
 
 .codeBox {
@@ -382,15 +370,10 @@
     color: var(--ui-text-color);
   }
 
-  .accessIcon,
-  .accessIconText {
+  .accessIcon {
     border: 1px solid var(--ui-icon-wrapper-border);
     background: var(--ui-primary-bg);
     color: var(--ui-theme-color);
-  }
-
-  .accessHint {
-    color: var(--ui-text-color);
   }
 
   .codeBox {

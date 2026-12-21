@@ -72,15 +72,18 @@ func (s *Service) ScopedBatch(ctx context.Context, operation string, batch Batch
 	if batch.DryRun && scope != "samples" {
 		return nil, invalid("dryRun", "use the matching batch/validate endpoint for previews")
 	}
-	if batch.IdempotencyKey == "" {
-		return s.Apply(ctx, batch)
+	syncLimit := SyncItems
+	if scope == "samples" {
+		syncLimit = SampleAppendSyncItems
 	}
-	key, err := scopedBatchKey(ctx, scope, batch.IdempotencyKey)
-	if err != nil {
-		return nil, err
+	if batch.IdempotencyKey != "" {
+		key, err := scopedBatchKey(ctx, scope, batch.IdempotencyKey)
+		if err != nil {
+			return nil, err
+		}
+		batch.IdempotencyKey = key
 	}
-	batch.IdempotencyKey = key
-	return s.Apply(ctx, batch)
+	return s.applyWithSyncLimit(ctx, batch, syncLimit)
 }
 
 type SampleAppendBatchInput struct {
@@ -93,7 +96,6 @@ type SampleAppendBatchInput struct {
 }
 
 type SampleBatchItem struct {
-	ID      string          `json:"id,omitempty"`
 	Time    int64           `json:"time"`
 	Quality string          `json:"quality,omitempty"`
 	Data    json.RawMessage `json:"data"`
@@ -128,7 +130,7 @@ func (s *Service) executeScopedBatch(ctx context.Context, operation string, raw 
 		}
 		batch := Batch{IdempotencyKey: input.IdempotencyKey, Mode: input.Mode, DryRun: *input.DryRun}
 		for i, sample := range input.Samples {
-			batch.Items = append(batch.Items, Change{OpID: fmt.Sprintf("sample-%d", i), Action: "sample.append", CollectionID: Identity{ID: input.CollectionID}, ID: Identity{ID: sample.ID}, RecordID: Identity{ID: input.RecordID}, Time: sample.Time, Quality: sample.Quality, Data: sample.Data})
+			batch.Items = append(batch.Items, Change{OpID: fmt.Sprintf("sample-%d", i), Action: "sample.append", CollectionID: Identity{ID: input.CollectionID}, RecordID: Identity{ID: input.RecordID}, Time: sample.Time, Quality: sample.Quality, Data: sample.Data})
 		}
 		return s.ScopedBatch(ctx, operation, batch)
 	}

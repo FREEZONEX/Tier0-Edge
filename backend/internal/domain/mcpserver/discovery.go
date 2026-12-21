@@ -139,7 +139,22 @@ func includeMutationOperations(names map[string]bool, kind, action string) {
 }
 
 func operationView(ctx context.Context, o operation) map[string]any {
+	if isStreamRequestOperation(o.Name) {
+		key := "stream.requests.read"
+		if o.Name == "streamRequestInvoke" {
+			key = "stream.requests.invoke"
+		}
+		return map[string]any{"name": o.Name, "operation": o.Name, "operationId": o.Handler, "method": "POST", "suffix": o.Suffix, "publicPath": "/openapi/v2" + o.Suffix, "internalPath": "/api/core/v2" + o.Suffix, "permissions": []string{key}, "mcpExecutable": streamRequestAllowed(ctx, o.Name), "mcpTools": []string{streamRequestToolName(o.Name)}, "status": "implemented", "boundary": "Published local Request authority, current permissions and OAuth consent; write contracts additionally require stream.requests.write"}
+	}
 	if resource, ok := unsv2.FindResourceOperation(o.Name); ok {
+		if o.Name == "sampleSubscribe" {
+			entry := map[string]any{"name": o.Name, "operation": o.Name, "operationId": o.Handler, "resource": resource.Resource, "method": "GET", "transport": "sse", "suffix": o.Suffix, "path": "/openapi/v2" + o.Suffix, "publicPath": "/openapi/v2" + o.Suffix, "internalPath": "/api/core/v2" + o.Suffix, "summary": resource.Summary, "permission": resource.Permission, "permissions": resource.Permission, "mcpExecutable": sampleSubscribeAllowed(ctx), "mcpTools": []string{}, "status": "implemented", "boundary": "HTTP SSE is for streaming clients; MCP uses bounded uns_sample_subscribe"}
+			if sampleSubscribeAllowed(ctx) {
+				entry["tool"] = sampleSubscribeToolName
+				entry["mcpTools"] = []string{sampleSubscribeToolName}
+			}
+			return entry
+		}
 		entry := map[string]any{"name": o.Name, "operation": o.Name, "operationId": o.Handler, "resource": resource.Resource, "method": "POST", "suffix": o.Suffix, "path": "/openapi/v2" + o.Suffix, "publicPath": "/openapi/v2" + o.Suffix, "internalPath": "/api/core/v2" + o.Suffix, "summary": resource.Summary, "permission": resource.Permission, "permissions": resource.Permission, "mcpExecutable": resourceExecutable(ctx, resource), "mcpTools": []string{}, "status": "implemented"}
 		if resourceExecutable(ctx, resource) {
 			entry["tool"] = resourceToolName(o.Name)

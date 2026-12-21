@@ -185,3 +185,26 @@
 .preview:hover .change-overlay {
   opacity: 1;
 }
+
+.responsive {
+  width: 100%;
+  flex-basis: auto;
+
+  .cover-field {
+    flex: 1;
+    min-width: 0;
+    max-width: 384px;
+    width: auto;
+  }
+
+  .cover-upload {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+
+    :global(.ant-upload-drag) {
+      width: 100%;
+      height: 100%;
+    }
+  }
+}

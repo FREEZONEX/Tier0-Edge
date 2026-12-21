@@ -45,19 +45,35 @@ export function applyDataContract(source, openapi) {
   const page = ref('UnsV2PipelinePage');
   const pipeline = {type: 'array', minItems: 0, maxItems: 32, items: ref('UnsV2PipelineStage')};
   add('sampleFind', 'find', 'sample', {recordIds: ids(20), ...timeRange, filter, sort, projection, limit, cursor: string, page}, ['from', 'to'], 'uns.read', '查询采样');
-  add('sampleAggregate', 'aggregate', 'sample', {recordIds: ids(20), ...timeRange, pipeline, limit, page}, ['from', 'to', 'pipeline'], 'uns.read', '聚合采样');
+  const sampleAggregate = add('sampleAggregate', 'aggregate', 'sample', {
+    recordIds: {type: 'array', items: id, minItems: 1, uniqueItems: true, description: 'rows 模式最多 20 个，省略表示授权集合。series 模式必填，按请求顺序分页。'},
+    ...timeRange, pipeline, limit, page,
+    resultFormat: {type: 'string', enum: ['rows', 'series'], default: 'rows', description: 'rows 返回聚合文档列表。series 按指定 Record ID 分页，每个外层项为 {recordId, items}，没有匹配样本时 items 为空。'},
+  }, ['from', 'to', 'pipeline'], 'uns.read', '聚合采样');
   for (const name of ['sampleFind', 'sampleAggregate']) {
     const shape = schemas[operation(name).request];
     shape.description = 'recordIds 支持多个记录；省略时查询当前授权集合。时间范围和记录范围独立于 filter/pipeline，不能被条件扩大。结果统一分页。';
     shape.allOf = [{not: {required: ['page', 'limit']}}, ...(name === 'sampleFind' ? [{not: {required: ['page', 'cursor']}}] : [])];
   }
+  const aggregateShape = schemas[sampleAggregate.request];
+  aggregateShape.allOf.push({oneOf: [
+    {required: ['resultFormat', 'recordIds'], properties: {resultFormat: {enum: ['series']}, page: {properties: {mode: {enum: ['offset']}}, not: {required: ['cursor']}}}},
+    {properties: {resultFormat: {enum: ['rows']}, recordIds: {maxItems: 20}}},
+  ]});
+  aggregateShape.description += ' series 只接受一个含 _id.recordId:"$_meta.recordId" 的 $group，可选 $match 和 $sort。limit 或 page.size 计点位数，单次响应仍受 8 MiB 预算约束。';
+  sampleAggregate.example = {collectionId: 'devices', recordIds: ['device-1', 'device-2'], from: 1792368000000, to: 1792454400000,
+    resultFormat: 'series', page: {size: 40}, pipeline: [
+      {$group: {_id: {recordId: '$_meta.recordId', hour: {$dateTrunc: {date: '$_meta.time', unit: 'hour'}}}, value: {$last: '$value'}}},
+      {$sort: [['_id.hour', 1]]},
+    ]};
   const latest = operation('sampleLatestValues');
   latest.suffix = prefix + 'samples:latest'; latest.pathParams = ['collectionId'];
   latest.summary = '读取每条记录的最新采样';
   const deletion = operation('sampleDeleteRange');
   deletion.summary = '删除指定记录在时间范围内的采样';
   schemas[deletion.request].description = '物理删除显式 recordIds 在 [from,to) 内的采样，需删除权限。dryRun 返回预计删除数量；不删除父 Record。';
-  schemas[latest.request].description = 'recordIds 必填，最多 20 个。每个记录返回最新一条真实采样；没有采样返回 null，不以 Record 数据替代。';
+  schemas[latest.request].properties.recordIds = {type: 'array', items: id, minItems: 1, uniqueItems: true};
+  schemas[latest.request].description = 'recordIds 必填，至少一个且不重复。按请求顺序为每个记录返回最新一条真实采样；没有采样返回 null。';
 
   const lock = object({id, token: {type: 'string', minLength: 1, maxLength: 256}}, ['id', 'token']);
   const locks = {...array(lock), minItems: 1};
@@ -71,11 +87,11 @@ export function applyDataContract(source, openapi) {
   schemas[unlock.request].oneOf = [{required: ['locks'], not: {required: ['ids']}, properties: {force: {enum: [false]}}}, {required: ['ids', 'force'], properties: {force: {enum: [true]}}, not: {required: ['locks']}}];
   schemas[unlock.request].description = '正常释放需持有者与令牌匹配；force=true 强制释放需要额外管理权限。';
   for (const name of ['recordRenew', 'recordUnlock']) operation(name).example = {collectionId: 'devices', locks: [{id: 'device-1', token: 'replace-with-returned-lease-token'}]};
-  const get = add('recordGet', 'get', 'record', {ids: ids(100), projection}, ['ids'], 'uns.read', '按 ID 读取记录');
-  schemas[get.request].description = '最多 100 个 ID；items 按请求顺序返回，missing 不区分不存在、已删除或无权读取。';
+  const get = add('recordGet', 'get', 'record', {ids: {type: 'array', items: id, minItems: 1, uniqueItems: true}, projection}, ['ids'], 'uns.read', '按 ID 读取记录');
+  schemas[get.request].description = '至少提供一个唯一 ID。items 按请求顺序返回，missing 不区分不存在、已删除或无权读取。';
   schemas[operation('recordCount').request].properties.maxCount = {type:'integer',minimum:1,maximum:100000,default:100000};
   schemas[operation('recordInsertOne').request].properties.returnDocument = {type:'string',enum:['after'],description:'在同一事务返回新增快照；需要读取权限，只适用于本地存储。'};
-  const restore = add('recordRestore', 'restore', 'record', {ids: ids(100), dryRun: bool, idempotencyKey: {type: 'string', minLength: 1, maxLength: 96}}, ['ids'], 'uns.write', '按 ID 批量恢复记录');
+  const restore = add('recordRestore', 'restore', 'record', {ids: ids(100), dryRun: bool, idempotencyKey: {type: 'string', minLength: 1, maxLength: 128}}, ['ids'], 'uns.write', '按 ID 批量恢复记录');
   schemas[restore.request].description = '最多 100 个 ID，整批原子恢复。重新校验当前 Schema 和有效记录唯一索引；冲突整批回滚。恢复递增 revision，不改写历史 Sample。';
   const lockValue = object({id, token: string, expiresAt: {type: 'integer'}, fence: {type: 'integer'}}, ['id', 'token', 'expiresAt', 'fence']);
   for (const name of ['recordLock', 'recordRenew']) schemas[operation(name).response] = envelope(object({locks: array(lockValue)}, ['locks']));
@@ -98,8 +114,26 @@ export function applyDataContract(source, openapi) {
   schemas[aggregate.request].properties.page = page;
   schemas[aggregate.request].allOf = [{not: {required: ['page', 'limit']}}];
   const explain = operation('recordExplain');
-  Object.assign(schemas[explain.request].properties, {op: {type: 'string', enum: ['find', 'updateMany', 'deleteMany'], default: 'find'}, limit: {type: 'integer', minimum: 1, maximum: 10000, default: 1000}});
-  schemas[explain.response] = envelope(object({op: string, writesCommitted: {type: 'boolean'}, executionGuaranteed: {type: 'boolean'}, matchedCount: count, capped: {type: 'boolean'}, sampleIds: array(id), plan: {type: 'object', additionalProperties: true}}, ['matchedCount', 'capped', 'sampleIds', 'plan']));
+  const explainRequest = schemas[explain.request];
+  const rangeOperations = ['find', 'updateMany', 'deleteMany'];
+  Object.assign(explainRequest.properties, {
+    op: {type: 'string', enum: [...rangeOperations, 'aggregate'], default: 'find'},
+    limit: {type: 'integer', minimum: 1, maximum: 10000, description: '范围评估默认 1000、最多 10000；aggregate 默认 20、最多 200。'},
+    pipeline: structuredClone(schemas[aggregate.request].properties.pipeline), page,
+  });
+  explainRequest.oneOf = [
+    {required: ['op', 'pipeline'], properties: {op: {enum: ['aggregate']}, limit: structuredClone(schemas[aggregate.request].properties.limit)},
+      not: {anyOf: [{required: ['filter']}, {required: ['sort']}, {required: ['page', 'limit']}]}},
+    {properties: {op: {enum: rangeOperations}}, not: {anyOf: [{required: ['pipeline']}, {required: ['page']}]}}
+  ];
+  const explainPlan = {type: 'object', additionalProperties: true};
+  const notExecuted = {type: 'boolean', enum: [false]};
+  schemas[explain.response] = envelope({oneOf: [
+    object({op: {type: 'string', enum: rangeOperations}, writesCommitted: {type: 'boolean'}, executionGuaranteed: {type: 'boolean'},
+      matchedCount: count, capped: {type: 'boolean'}, sampleIds: array(id), plan: explainPlan}, ['matchedCount', 'capped', 'sampleIds', 'plan']),
+    object({op: {type: 'string', enum: ['aggregate']}, writesCommitted: notExecuted, executionGuaranteed: notExecuted,
+      plan: explainPlan}, ['op', 'writesCommitted', 'executionGuaranteed', 'plan'])
+  ]});
   const transaction = operation('recordTransactionExecute');
   transaction.suffix = '/uns/records:transact'; transaction.summary = '执行跨集合业务事务';
   Object.assign(schemas[transaction.request].properties, {dryRun: bool, assertLocks});
@@ -128,7 +162,7 @@ export function applyDataContract(source, openapi) {
 }
 
 const summaries = {
-  recordFind: '查询业务记录', recordCount: '统计记录数量', recordDistinct: '查询字段去重值', recordAggregatePipeline: '聚合业务记录', recordExplain: '评估查询与写入范围',
+  recordFind: '查询业务记录', recordCount: '统计记录数量', recordDistinct: '查询字段去重值', recordAggregatePipeline: '聚合业务记录', recordExplain: '评估查询与写入范围。aggregate 使用实际聚合的 pipeline 与分页，只返回数据库计划，不执行聚合或写入。',
   recordInsertOne: '新增一条记录', recordInsertMany: '批量新增记录', recordUpdateOne: '更新一条记录', recordUpdateMany: '批量更新记录', recordReplaceOne: '替换一条记录', recordDeleteOne: '软删除一条记录', recordDeleteMany: '批量软删除记录', recordFindOneAndUpdate: '查找更新并返回记录', recordFindOneAndReplace: '查找替换并返回记录', recordFindOneAndDelete: '软删除并返回原记录', recordBulkWrite: '执行集合内混合写入',
   sampleAppend: '追加采样', sourceDelete: '删除数据源', streamProgramList: '列出处理流程序', streamProgramDelete: '删除处理流程序', streamRuntimeCapabilitiesGet: '读取运行能力', controlDiscover: '发现控制能力', controlDescribe: '读取控制定义', controlInvoke: '执行控制', sourceDocumentGet: '读取数据源文档', sourceDocumentCreate: '创建数据源文档', sourceDocumentUpdate: '更新数据源文档', sourceDocumentList: '列出数据源文档', streamDocumentGet: '读取处理流文档', streamDocumentCreate: '创建处理流文档', streamDocumentUpdate: '更新处理流文档', streamDocumentDisable: '停用处理流文档', streamDocumentValidate: '校验处理流文档', sourceImpact: '评估数据源变更影响', sourceHistory: '读取数据源变更历史', sourceObservationsGet: '读取数据源观测', streamObservationGet: '读取处理流观测', streamRunsList: '列出处理流运行记录', streamSampleTest: '测试处理流采样',
 };

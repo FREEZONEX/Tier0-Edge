@@ -426,12 +426,6 @@ const findNodeWithParent = (
   return null;
 };
 
-/** 树上行走：按 UNS namespace（node.path，见 agent/tree-adapter.ts 的 `namespace: node.path`）
- * 定位树节点；找不到（懒加载未展开到、路径不存在）返回 undefined，调用方静默跳过。 */
-
-/** 树上行走高亮维持时长：过后自动淡出（inline style 的 transition 接管，见 renderTitleStyle）。 */
-const WALK_HIGHLIGHT_VISIBLE_MS = 2000;
-
 const TopTreeCom = ({
   header,
   treeNodeExtra,
@@ -498,7 +492,6 @@ const TopTreeCom = ({
     handleExpandNode,
     setTreeData,
     setLoading,
-    walkHighlightKey,
   } = useTreeStore((state) => ({
     lazyTree: state.lazyTree,
     loadData: state.loadData,
@@ -526,7 +519,6 @@ const TopTreeCom = ({
     handleExpandNode: state.handleExpandNode,
     setTreeData: state.setTreeData,
     setLoading: state.setLoading,
-    walkHighlightKey: state.walkHighlightKey,
   }));
 
   //滚动到目标树节点
@@ -540,18 +532,6 @@ const TopTreeCom = ({
     setScrollTreeNode(scrollTreeNode);
   }, [scrollTreeNode]);
 
-  // 树上行走：描边高亮维持 WALK_HIGHLIGHT_VISIBLE_MS 后自动淡出（renderTitleStyle 依据
-  // highlightVisibleKey 决定是否套用高亮样式；淡出靠 inline style 的 transition 接管，见下方）。
-  const [highlightVisibleKey, setHighlightVisibleKey] = useState<Key | undefined>(undefined);
-  useEffect(() => {
-    if (walkHighlightKey == null) {
-      setHighlightVisibleKey(undefined);
-      return;
-    }
-    setHighlightVisibleKey(walkHighlightKey);
-    const timer = setTimeout(() => setHighlightVisibleKey(undefined), WALK_HIGHLIGHT_VISIBLE_MS);
-    return () => clearTimeout(timer);
-  }, [walkHighlightKey]);
 
   const onLoadData = async (node: any) => {
     const _node = { ...node };
@@ -1098,21 +1078,7 @@ const TopTreeCom = ({
                   color: highNode ? 'var(--ui-theme-color)' : getUnsTopicFolderTextColor(folderTopicType),
                 };
 
-          // 树上行走高亮：与选中态无关，纯视觉描边闪烁，WALK_HIGHLIGHT_VISIBLE_MS 后经 transition
-          // 自动淡出（品牌绿，描边色对齐 .ant-tree-treenode-selected 已在用的
-          // --ui-t-chartreuse-color-60）。非高亮态挂一条较慢的 transition，一旦 isWalking 变 false
-          // 就靠它把 highlight 态的背景/描边平滑淡回去。
-          const isWalking = highlightVisibleKey != null && String(dataNode.key) === String(highlightVisibleKey);
-          const walkStyle = isWalking
-            ? {
-                backgroundColor: 'var(--ui-t-chartreuse-color-20, #e5f9b4)',
-                boxShadow: 'inset 0 0 0 1.5px var(--ui-t-chartreuse-color-60, #b2ed1d)',
-                borderRadius: 3,
-                transition: 'background-color .12s ease-in, box-shadow .12s ease-in',
-              }
-            : { transition: 'background-color 1.6s ease-out, box-shadow 1.6s ease-out' };
-
-          return { ...baseStyle, ...walkStyle };
+          return baseStyle;
         }}
       />
     </>

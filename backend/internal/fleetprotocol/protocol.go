@@ -208,6 +208,7 @@ type EngineSummary struct {
 }
 
 type ContainerSnapshot struct {
+	RuntimeMode    string            `json:"runtimeMode,omitempty"`
 	SnapshotID     string            `json:"snapshotID"`
 	ObservedAt     int64             `json:"observedAt"`
 	InstallationID string            `json:"installationID"`
@@ -286,6 +287,7 @@ type AgentStatus struct {
 	ProtocolVersion    string       `json:"protocolVersion"`
 	StartedAt          int64        `json:"startedAt"`
 	Configured         bool         `json:"configured"`
+	DesiredConnected   *bool        `json:"desiredConnected,omitempty"`
 	ConnectionState    string       `json:"connectionState"`
 	FleetNodeID        string       `json:"fleetNodeID,omitempty"`
 	CenterURL          string       `json:"centerURL,omitempty"`

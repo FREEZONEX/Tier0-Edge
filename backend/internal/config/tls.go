@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+// ManagedFleetTLS also applies when the gateway holds the private key.
+// Registration and outgoing calls must still use the public HTTPS origin, CA and pin.
+func (c ClusterConf) ManagedFleetTLS() bool {
+	return c.IngressTLSKeyFile != "" || c.IngressProtocol == "http"
+}
+
 // ValidateHTTPSListener rejects ports that would collide with another listener
 // in the Backend process. Deployment scripts validate host-side mappings too,
 // but direct binary users need the same process-level protection.
@@ -29,7 +35,7 @@ func ValidateHTTPSListener(c Config) error {
 	if launchpadPort, err := strconv.Atoi(strings.TrimSpace(c.Gateway.LaunchpadPort)); err == nil && port == launchpadPort {
 		return fmt.Errorf("HTTPS listener port conflicts with Launchpad listener: %d", port)
 	}
-	if port >= c.AppGateway.PortRangeStart && port <= c.AppGateway.PortRangeEnd {
+	if c.AppGateway.IsPortModeEnabled() && port >= c.AppGateway.PortRangeStart && port <= c.AppGateway.PortRangeEnd {
 		return fmt.Errorf("HTTPS listener port conflicts with AppGateway range: %d", port)
 	}
 	return nil

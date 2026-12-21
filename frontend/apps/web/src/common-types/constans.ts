@@ -12,6 +12,7 @@ export const APP_USER_LAST_LOGIN_ENABLE = 'APP_USER_LAST_LOGIN_ENABLE'; // 上�
 export const APP_USER_TIPS_ENABLE = 'APP_USER_TIPS_ENABLE'; // tips是否需要展示
 // cookie里面的code
 export const APP_COMMUNITY_TOKEN = 'edge_session';
+export const APP_SESSION_HINT = 'edge_session_hint';
 export const SYS_COMMUNITY_TOKEN = 'sys_community_token';
 export const OMC_MODEL = 'omc_model';
 export const LOGIN_URL = '/tier0-login';

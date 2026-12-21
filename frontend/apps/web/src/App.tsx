@@ -9,19 +9,18 @@ import './App.css';
 import { userLogin } from '@/apis/chat2db';
 import { getSystemConfig } from '@/apis/core-api/system-config.ts';
 import { UnsTreeMapProvider } from '@/UnsTreeMapContext';
-import { APP_TITLE, LOGIN_URL, MENU_TARGET_PATH, OMC_MODEL, STORAGE_PATH, APP_LANG } from '@/common-types/constans.ts';
+import { APP_TITLE, LOGIN_URL, MENU_TARGET_PATH, OMC_MODEL, STORAGE_PATH } from '@/common-types/constans.ts';
 import LanguageProvider from './LanguageProvider.tsx';
 import { queryChat2dbCurUser } from '@/utils/chat2db.ts';
 import { checkImageExists, isInIframe } from '@/utils/url-util.ts';
-import { getToken, removeToken } from '@/utils/auth.ts';
+import { hasSession, removeToken } from '@/utils/auth.ts';
 import { fetchBaseStore, fetchLaunchpadBaseStore, useBaseStore } from '@/stores/base';
 import { restoreThemeRootFromStore, setThemeBySystem, ThemeType, useThemeStore } from '@/stores/theme-store.ts';
-import { cleanupI18nSubscriptions, defaultLanguage, I18nEnum, initI18n } from './stores/i18n-store.ts';
+import { resolveInitialLanguage, initI18n } from './stores/i18n-store.ts';
 import Cookies from 'js-cookie';
 import { useI18nStore } from '@/stores/i18n-store';
 import { CookiesProvider } from 'react-cookie';
 import { isPublicAccessPath } from '@/utils/public-access';
-import { storageOpt } from '@/utils/storage.ts';
 import DefaultPasswordReminder from '@/components/default-password-reminder';
 import GlobalLoading from '@/components/loading/global';
 import {
@@ -53,7 +52,7 @@ const PublicPageThemeBoundary = () => {
   const theme = useThemeStore((state) => state.theme);
 
   useLayoutEffect(() => {
-    if (!isPublicAccessPath(location.pathname) && getToken()) {
+    if (!isPublicAccessPath(location.pathname) && hasSession()) {
       return;
     }
     const restoreIsolatedTheme = isolatePublicPageTheme();
@@ -64,36 +63,6 @@ const PublicPageThemeBoundary = () => {
   }, [location.pathname, theme]);
 
   return null;
-};
-
-const normalizeSupportedLanguage = (language?: string | null) => {
-  const normalized = language?.trim().replace('_', '-').toLowerCase();
-  if (normalized === 'zh' || normalized === 'zh-cn') {
-    return I18nEnum.ZhCN;
-  }
-  if (normalized === 'en' || normalized === 'en-us') {
-    return I18nEnum.EnUS;
-  }
-  return undefined;
-};
-
-const resolvePublicBootstrapLanguage = async (preferredEnvLang?: string) => {
-  try {
-    const systemConfig = await getSystemConfig();
-    const systemLang = normalizeSupportedLanguage(systemConfig?.lang);
-    if (systemLang) {
-      return systemLang;
-    }
-  } catch (error) {
-    console.log(error);
-  }
-
-  const preferred = normalizeSupportedLanguage(preferredEnvLang);
-  if (preferred) {
-    return preferred;
-  }
-
-  return normalizeSupportedLanguage(storageOpt.getOrigin(APP_LANG)) || defaultLanguage;
 };
 
 function App() {
@@ -115,13 +84,7 @@ function App() {
     const isOmc = isInIframe([], 'webview');
     const skipBootstrap = isPublicAccessPath(currentPath);
     const shouldBootstrapBaseStore =
-      !skipBootstrap || ((currentPath === '/403' || currentPath === '/404') && !!getToken());
-    const preferredEnvLang =
-      import.meta.env.VITE_LANGUAGE ||
-      import.meta.env.VITE_OS_LANG ||
-      import.meta.env.VITE_APP_LANG ||
-      import.meta.env.REACT_APP_LOCAL_LANG ||
-      import.meta.env.REACT_APP_OS_LANG;
+      !skipBootstrap || ((currentPath === '/403' || currentPath === '/404') && !!hasSession());
     if (isOmc) {
       Cookies.set(OMC_MODEL, '1', {
         expires: 365,
@@ -141,12 +104,10 @@ function App() {
         return;
       }
       if (!shouldBootstrapBaseStore) {
-        const fallbackLang = await resolvePublicBootstrapLanguage(preferredEnvLang);
+        const config = await getSystemConfig().catch(() => undefined);
+        const fallbackLang = resolveInitialLanguage(config?.lang);
         try {
           document.title = APP_TITLE;
-          await initI18n(fallbackLang);
-        } catch (error) {
-          console.log(error);
           await initI18n(fallbackLang);
         } finally {
           useBaseStore.setState({
@@ -163,9 +124,6 @@ function App() {
     };
 
     init();
-    return () => {
-      cleanupI18nSubscriptions();
-    };
   }, []);
 
   useEffect(() => {

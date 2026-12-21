@@ -58,8 +58,6 @@ func TestStreamCheckpointOutputsRollbackAndResume(t *testing.T) {
 	created, err = s.CommitProgramCheckpoint(ctx, events, change)
 	require.NoError(t, err)
 	require.False(t, created)
-	require.NoError(t, store.UnsDB().Table("public.stream_event_outbox").Count(&count).Error)
-	require.Zero(t, count, "no notification queue")
 	require.Equal(t, 2, notifications, "replay does not republish notifications")
 	for _, node := range []repo.UnsNode{first, second} {
 		require.NoError(t, store.UnsDB().Table("public."+node.Alias).Count(&count).Error)

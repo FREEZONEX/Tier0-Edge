@@ -1,6 +1,6 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { type FC, useImperativeHandle, useState } from 'react';
-import { App, Divider, Flex } from 'antd';
+import { App, Divider, Flex, Segmented } from 'antd';
 import { useTranslate } from '@/hooks';
 import ProModal from '@/components/pro-modal';
 import { UnsTree } from '@/pages/uns/components/export-modal/uns-tree.tsx';
@@ -12,6 +12,7 @@ import { processedCheckedKeys } from '@/pages/uns/store/utils.ts';
 import { getParamsForArray } from '@/utils';
 import { exportExcelGlobal } from '@/apis/core-api';
 import { useDownloadNotification } from '@/hooks/useDownloadNotification';
+import TemplateExportDom from '@/pages/uns/components/export-modal/template-dom';
 
 interface ExportModalRef {
   setOpen: Dispatch<SetStateAction<boolean>>;
@@ -23,6 +24,7 @@ export interface ExportModalProps {
 
 const Content = ({ isFullscreen, open, onClose }: { isFullscreen?: boolean; open: boolean; onClose: () => void }) => {
   const formatMessage = useTranslate();
+  const [type, setType] = useState<'uns' | 'template'>('uns');
   const { checkedKeys, allChecked, treeData } = useTreeStore((state) => ({
     checkedKeys: state.checkedKeys,
     allChecked: state.allChecked,
@@ -65,37 +67,54 @@ const Content = ({ isFullscreen, open, onClose }: { isFullscreen?: boolean; open
       onClose();
     });
   };
-  const rootStyle = { height: isFullscreen ? '100%' : 600 };
+  const rootStyle = { height: isFullscreen ? '100%' : 'min(600px, calc(100dvh - 150px))' };
 
   return (
     <Flex style={rootStyle} vertical>
       {contextHolder}
-      <Flex gap={16} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-        <Flex vertical style={{ flex: 1, height: '100%', overflow: 'hidden' }}>
-          <Flex className={styles['export-label']}>
-            <span>{formatMessage('uns.importUnsTab')}</span>
-          </Flex>
-          <UnsTree open={open} />
-        </Flex>
-        <Flex vertical style={{ flex: 1, height: '100%', overflow: 'hidden' }}>
-          <Flex className={styles['export-label']}>
-            <span>{formatMessage('uns.exportJsonLabel')}</span>
-          </Flex>
-          <CodeDom />
-        </Flex>
+      <Flex style={{ marginBottom: 24 }}>
+        <Segmented<'uns' | 'template'>
+          className={styles.exportSegmented}
+          value={type}
+          options={[
+            { value: 'uns', label: formatMessage('uns.importUnsTab') },
+            { value: 'template', label: formatMessage('unsTemplate.tab') },
+          ]}
+          onChange={setType}
+        />
       </Flex>
+      {type === 'template' ? (
+        <TemplateExportDom onClose={onClose} />
+      ) : (
+        <>
+          <Flex gap={16} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            <Flex vertical style={{ flex: 1, height: '100%', overflow: 'hidden' }}>
+              <Flex className={styles['export-label']}>
+                <span>{formatMessage('uns.importUnsTab')}</span>
+              </Flex>
+              <UnsTree open={open} />
+            </Flex>
+            <Flex vertical style={{ flex: 1, height: '100%', overflow: 'hidden' }}>
+              <Flex className={styles['export-label']}>
+                <span>{formatMessage('uns.exportJsonLabel')}</span>
+              </Flex>
+              <CodeDom />
+            </Flex>
+          </Flex>
 
-      <div style={{ flexShrink: 0 }}>
-        <Divider className={styles.exportFooterDivider} />
-        <Flex align="center" gap={8} justify="flex-end">
-          <ComButton color="default" variant="filled" onClick={onClose}>
-            {formatMessage('common.cancel')}
-          </ComButton>
-          <ComButton type="primary" onClick={onExport}>
-            {formatMessage('common.export')}
-          </ComButton>
-        </Flex>
-      </div>
+          <div style={{ flexShrink: 0 }}>
+            <Divider className={styles.exportFooterDivider} />
+            <Flex align="center" gap={8} justify="flex-end">
+              <ComButton color="default" variant="filled" onClick={onClose}>
+                {formatMessage('common.cancel')}
+              </ComButton>
+              <ComButton type="primary" onClick={onExport}>
+                {formatMessage('common.export')}
+              </ComButton>
+            </Flex>
+          </div>
+        </>
+      )}
     </Flex>
   );
 };

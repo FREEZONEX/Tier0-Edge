@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"backend/internal/config"
+	"backend/internal/httpx"
 	"backend/internal/repo"
 	"backend/share/utils"
 
@@ -20,14 +21,18 @@ import (
 
 // Gateway 应用网关
 type Gateway struct {
-	conf       config.AppGatewayConfig
-	appConf    config.Config
-	router     *Router
-	auth       *Auth
-	proxy      *Proxy
-	tlsConfig  *tls.Config
-	listeners  map[int]net.Listener
-	listenerMu sync.Mutex
+	conf          config.AppGatewayConfig
+	appConf       config.Config
+	router        *Router
+	auth          *Auth
+	proxy         *Proxy
+	tlsConfig     *tls.Config
+	listeners     map[int]net.Listener
+	listenerMu    sync.Mutex
+	nativeHandler func(http.ResponseWriter, *http.Request, string)
+	nativeMu      sync.Mutex
+	nativePorts   map[int]string
+	nativeDomains map[string]string
 }
 
 const maxRouteListenRetries = 3
@@ -39,16 +44,33 @@ var (
 
 // applyDefaults 补充 YAML 中缺失的默认值，支持环境变量覆盖
 func applyDefaults(c config.AppGatewayConfig) config.AppGatewayConfig {
-	if c.PortRangeStart == 0 {
-		logx.Infof("[AppGateway] [WARN] PortRangeStart 未配置，使用默认值 30000")
-		c.PortRangeStart = 30000
+	portModeEnabled := c.IsPortModeEnabled()
+	if v := strings.TrimSpace(os.Getenv("APP_GATEWAY_PORT_MODE_ENABLED")); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "y", "on":
+			portModeEnabled = true
+		case "0", "false", "no", "n", "off":
+			portModeEnabled = false
+		}
 	}
-	if c.PortRangeEnd == 0 {
-		logx.Infof("[AppGateway] [WARN] PortRangeEnd 未配置，使用默认值 30099")
-		c.PortRangeEnd = 30099
+	c.PortModeEnabled = &portModeEnabled
+	if portModeEnabled {
+		if c.PortRangeStart == 0 {
+			logx.Infof("[AppGateway] [WARN] PortRangeStart 未配置，使用默认值 30000")
+			c.PortRangeStart = 30000
+		}
+		if c.PortRangeEnd == 0 {
+			logx.Infof("[AppGateway] [WARN] PortRangeEnd 未配置，使用默认值 30099")
+			c.PortRangeEnd = 30099
+		}
 	}
+	c.DefaultAccessMode = strings.ToLower(strings.TrimSpace(os.ExpandEnv(c.DefaultAccessMode)))
 	if c.DefaultAccessMode == "" {
-		c.DefaultAccessMode = "port"
+		if portModeEnabled {
+			c.DefaultAccessMode = "port"
+		} else {
+			c.DefaultAccessMode = "path"
+		}
 	}
 	c.Scheme = config.NormalizeAppGatewayScheme(c.Scheme)
 	if c.CertPath == "" {
@@ -90,21 +112,35 @@ func applyDefaults(c config.AppGatewayConfig) config.AppGatewayConfig {
 	return c
 }
 
+// NewGatewayInstance creates an independent Gateway instance without mutating
+// the process singleton. Useful for tests that exercise multiple configurations.
+func NewGatewayInstance(c config.Config) *Gateway {
+	conf := applyDefaults(c.AppGateway)
+	c.AppGateway = conf
+	g := &Gateway{
+		conf:          conf,
+		appConf:       c,
+		listeners:     make(map[int]net.Listener),
+		nativePorts:   make(map[int]string),
+		nativeDomains: make(map[string]string),
+	}
+	g.router = NewRouterWithSuffix(conf.SubdomainSuffix)
+	g.auth = NewAuth(c)
+	g.proxy = NewProxy(g.router, conf)
+	return g
+}
+
 // NewGateway 创建应用网关单例
 func NewGateway(c config.Config) *Gateway {
 	once.Do(func() {
-		conf := applyDefaults(c.AppGateway)
-		c.AppGateway = conf
-		instance = &Gateway{
-			conf:      conf,
-			appConf:   c,
-			listeners: make(map[int]net.Listener),
-		}
-		instance.router = NewRouterWithSuffix(conf.SubdomainSuffix)
-		instance.auth = NewAuth(c)
-		instance.proxy = NewProxy(instance.router, conf)
+		instance = NewGatewayInstance(c)
 	})
 	return instance
+}
+
+// PortModeEnabled reports whether dedicated port listeners are enabled for this deployment.
+func (g *Gateway) PortModeEnabled() bool {
+	return g != nil && g.conf.IsPortModeEnabled()
 }
 
 // ReloadRoutes reloads app gateway routes in the current backend process.
@@ -163,7 +199,9 @@ func (g *Gateway) Start() error {
 }
 
 func (g *Gateway) ensurePortTLSConfig() error {
-	if g.conf.ListenerScheme != "https" || len(g.router.PortRoutes()) == 0 || g.tlsConfig != nil {
+	g.listenerMu.Lock()
+	defer g.listenerMu.Unlock()
+	if !g.PortModeEnabled() || g.conf.ListenerScheme != "https" || len(g.router.PortRoutes()) == 0 || g.tlsConfig != nil {
 		return nil
 	}
 	tlsConf, err := LoadTLSConfig(g.conf.CertPath, g.conf.KeyPath)
@@ -177,6 +215,9 @@ func (g *Gateway) ensurePortTLSConfig() error {
 func (g *Gateway) reconcileGeneratedAppURLs(ctx context.Context) error {
 	projectRepo := repo.NewProjectRepo(ctx)
 	for _, route := range g.router.AllRoutes() {
+		if route.OwnerKind == "native" {
+			continue
+		}
 		var entryURL string
 		switch route.AccessMode {
 		case "port":
@@ -202,6 +243,9 @@ func (g *Gateway) reconcileGeneratedAppURLs(ctx context.Context) error {
 
 // startPortListeners 按路由懒监听端口；若端口被占用则自动重新分配并更新 DB
 func (g *Gateway) startPortListeners() error {
+	if !g.PortModeEnabled() {
+		return nil
+	}
 	for _, route := range g.router.PortRoutes() {
 		if err := g.ensureListenerForRoute(context.Background(), route); err != nil {
 			logx.Errorf("[AppGateway] 为应用 %s 启动监听失败: %v", route.AppID, err)
@@ -228,13 +272,16 @@ func (g *Gateway) ensureListenerForRoute(ctx context.Context, route *repo.AppGat
 			break
 		}
 
+		if route.OwnerKind == "native" {
+			return fmt.Errorf("App access port is already in use: %d", route.Port)
+		}
 		logx.Infof("[AppGateway] 端口 %d 被占用，尝试为应用 %s 重新分配端口 (第 %d/%d 次)", route.Port, route.AppID, i+1, maxRouteListenRetries)
 		newPort, allocErr := AllocatePort(ctx, g.appConf, nil)
 		if allocErr != nil {
 			return fmt.Errorf("端口 %d 被占用且无法重新分配: %w", route.Port, allocErr)
 		}
 
-		if updateErr := g.updateRoutePort(ctx, route.AppID, newPort); updateErr != nil {
+		if updateErr := g.updateRoutePort(ctx, route.ID, newPort); updateErr != nil {
 			return fmt.Errorf("更新路由端口失败: %w", updateErr)
 		}
 
@@ -251,9 +298,9 @@ func (g *Gateway) ensureListenerForRoute(ctx context.Context, route *repo.AppGat
 }
 
 // updateRoutePort 将应用路由的端口更新到 DB 与内存路由表
-func (g *Gateway) updateRoutePort(ctx context.Context, appID string, newPort int) error {
+func (g *Gateway) updateRoutePort(ctx context.Context, routeID int64, newPort int) error {
 	routeRepo := repo.NewAppGatewayRouteRepo(ctx)
-	existing, findErr := routeRepo.FindByAppID(ctx, appID)
+	existing, findErr := routeRepo.FindOneByFilter(ctx, repo.AppGatewayRouteFilter{ID: routeID})
 	if findErr != nil {
 		return fmt.Errorf("查询路由失败: %w", findErr)
 	}
@@ -264,16 +311,17 @@ func (g *Gateway) updateRoutePort(ctx context.Context, appID string, newPort int
 		return fmt.Errorf("写入新端口失败: %w", updateErr)
 	}
 
-	g.router.RemoveRoute(appID)
+	g.router.RemoveRoute(existing.AppID)
 	g.router.AddRoute(existing)
 
-	logx.Infof("[AppGateway] 应用 %s 端口从 %d 迁移到 %d", appID, oldPort, newPort)
+	logx.Infof("[AppGateway] 应用 %s 端口从 %d 迁移到 %d", existing.AppID, oldPort, newPort)
 	return nil
 }
 
 // serveListener 在指定端口启动 HTTP/HTTPS 服务
 func (g *Gateway) serveListener(ln net.Listener, port int) {
-	handler := http.HandlerFunc(g.handleRequest)
+	handler := httpx.WithHSTS(http.HandlerFunc(g.handleRequest), g.appConf.Gateway.HSTSDisabled, g.appConf.Gateway.TrustProxyHeaders)
+	handler = httpx.FilterProxyHeaders(handler, g.appConf.Gateway.TrustedProxyNetworks())
 	if g.conf.ListenerScheme == "https" {
 		tlsListener := tls.NewListener(ln, g.tlsConfig)
 		utils.Go(context.Background(), func() {
@@ -307,6 +355,9 @@ func (g *Gateway) stopListener(port int) {
 // restartPortListeners 热加载后对齐 listener 与路由表
 func (g *Gateway) restartPortListeners(ctx context.Context) {
 	desired := g.router.PortRoutes()
+	if !g.PortModeEnabled() {
+		desired = nil
+	}
 
 	g.listenerMu.Lock()
 	currentPorts := make(map[int]bool, len(g.listeners))
@@ -396,6 +447,18 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if route.OwnerKind == "native" {
+		if g.nativeHandler == nil {
+			http.Error(w, "Native App runtime is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		g.nativeHandler(w, r, route.AppID)
+		return
+	}
+	if route.OwnerKind != "" && route.OwnerKind != "project" {
+		http.NotFound(w, r)
+		return
+	}
 	// 2. 鉴权 + 项目角色注入
 	if !g.auth.Authenticate(w, r, route) {
 		return
@@ -407,12 +470,27 @@ func (g *Gateway) handleRequest(w http.ResponseWriter, r *http.Request) {
 
 // resolveRoute 根据请求解析路由
 func (g *Gateway) resolveRoute(r *http.Request) *repo.AppGatewayRoute {
+	// Native listeners bind identity to their actual local socket. A forged
+	// Host port on another listener cannot select a different App.
+	if address, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if _, localPort, e := net.SplitHostPort(address.String()); e == nil {
+			port, _ := strconv.Atoi(localPort)
+			if route := g.router.FindByPort(port); route != nil && route.OwnerKind == "native" {
+				if _, requested, e := net.SplitHostPort(r.Host); e == nil && requested != localPort {
+					return nil
+				}
+				return route
+			}
+		}
+	}
 	// 尝试从端口查路由
 	_, portStr, err := net.SplitHostPort(r.Host)
 	if err == nil && portStr != "" {
 		port, _ := strconv.Atoi(portStr)
 		if port >= g.conf.PortRangeStart && port <= g.conf.PortRangeEnd {
-			return g.router.FindByPort(port)
+			if route := g.router.FindByPort(port); route != nil && route.OwnerKind != "native" {
+				return route
+			}
 		}
 	}
 
@@ -421,5 +499,5 @@ func (g *Gateway) resolveRoute(r *http.Request) *repo.AppGatewayRoute {
 	if strings.Contains(host, ":") {
 		host, _, _ = net.SplitHostPort(host)
 	}
-	return g.router.FindByDomain(host)
+	return g.router.FindByDomain(strings.ToLower(host))
 }

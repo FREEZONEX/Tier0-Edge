@@ -11,6 +11,10 @@
   padding: 24px 8px 24px 16px;
   border-right: 1px solid var(--ui-home-border-color);
   overflow: auto;
+
+  .section-picker {
+    display: none;
+  }
 }
 
 .settings-page-standalone {
@@ -127,13 +131,6 @@
   padding: 24px clamp(24px, 3vw, 56px) 48px;
 }
 
-.settings-service-page {
-  height: 100%;
-  padding: 24px clamp(24px, 3vw, 56px) 48px;
-  box-sizing: border-box;
-  overflow: auto;
-}
-
 .settings-notifications-page {
   height: 100%;
   overflow: auto;
@@ -141,13 +138,23 @@
 
 @media (width <= 900px) {
   .settings-page {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .settings-nav {
-    min-height: auto;
+  .settings-page .settings-nav {
+    padding: 8px 20px;
     border-right: 0;
     border-bottom: 1px solid var(--ui-home-border-color);
+
+    .section-picker {
+      display: flex;
+      width: 100%;
+    }
+
+    .nav-group {
+      display: none;
+    }
   }
 
   .content-inner {
@@ -168,18 +175,5 @@
 
   .settings-account-page {
     padding: 20px;
-  }
-
-  .settings-service-page {
-    padding: 20px;
-  }
-
-  .settings-page-standalone {
-    grid-template-columns: 1fr;
-
-    .settings-nav {
-      padding: 20px;
-      border-right: 0;
-    }
   }
 }

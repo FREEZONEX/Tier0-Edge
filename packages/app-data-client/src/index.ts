@@ -30,7 +30,6 @@ export interface RecordRow<T> {
   lock?: {label: string; expiresAt: number; fence: number; since: number};
 }
 export interface SampleRow<T> {
-  id: string;
   collectionId: string;
   recordId: string;
   time: number;
@@ -41,6 +40,15 @@ export interface SampleRow<T> {
   streamId?: string;
   bindingId?: string;
 }
+export interface SampleSubscription { subscriptionId: string; collectionId?: string; recordIds: string[]; version: number; expiresAt: string }
+export interface SampleSubscriptionUpdate { subscriptionId: string; collectionId: string; recordIds: string[]; expectedVersion: number }
+export type SampleFreshness = 'fresh' | 'stale' | 'unknown';
+export type LiveSample<T> = {collectionId: string; recordId: string; data: T; time: number; receivedAt: number; quality: string; freshness?: SampleFreshness; streamEpoch: string; sequence: string};
+export type SampleStreamEvent<T> =
+  | {event: 'snapshot'; data: (LiveSample<T> & {state: 'present'}) | {collectionId: string; recordId: string; state: 'missing'; freshness?: SampleFreshness}}
+  | {event: 'change'; data: LiveSample<T>}
+  | {event: 'heartbeat'; data: {at: number}}
+  | {event: 'reset'; data: Record<string, unknown>};
 export interface Page<T> { list: T[]; total: number; page: number; size: number }
 export interface PlatformIdentity { userId: string; userName: string; authType: string; apiKeyId: string; appId?: string; capabilities: string[] }
 export interface PlatformInfo { name: string; version: string; apiVersion: 'v2'; capabilities: string[] }
@@ -217,7 +225,7 @@ export interface DataChange {
   release?: boolean;
 }
 export type RecordChange = Omit<DataChange, 'action' | 'recordId' | 'time' | 'quality'> & {action: Exclude<DataChange['action'], 'sample.append'>};
-export interface SampleAppendItem<S = unknown> {id?: string; time: number; quality?: string; data: S}
+export interface SampleAppendItem<S = unknown> {time: number; quality?: string; data: S}
 export interface RecordCreateItem<T> {id?: string; data: T}
 export type RecordUpdateItem = RecordUpdateOptions & {filter: DataFilter; operations: FieldOperation[]};
 export type RecordReplaceItem<T> = RecordUpdateOptions & {filter: DataFilter; data: T};
@@ -233,7 +241,8 @@ export interface ArrayWriteOptions extends WriteOptions {
   /** Independently commit items and return per-item errors. Defaults to false. */
   allowPartial?: boolean;
 }
-export interface ChangeResult { opId: string; id: string; collectionId?: string; revision?: number; action: string; status: string; data?: Record<string, unknown>; document?: RecordRow<Record<string, unknown>>; error?: DataFault; query?: {records: RecordRow<Record<string, unknown>>[]; total: number; hasMore: boolean} }
+export interface WriteDelivery {state: string; localCommitted: boolean; centerCommitted: boolean; pending: number; failed: number; eventIds?: string[]}
+export interface ChangeResult { opId: string; id?: string; collectionId?: string; recordId?: string; time?: number; revision?: number; action: string; status: string; delivery?: WriteDelivery; data?: Record<string, unknown>; document?: RecordRow<Record<string, unknown>>; error?: DataFault; query?: {records: RecordRow<Record<string, unknown>>[]; total: number; hasMore: boolean} }
 export interface FaultDetail { opId?: string; path?: string; conditionIndex?: number; [key: string]: unknown }
 export interface DataFault { code: string; retryable?: boolean; retryAdvice?: RetryAdvice; rolledBack?: boolean; opId?: string; path?: string; conditionIndex?: number; reason?: string; repair?: string; details?: FaultDetail[] }
 export interface OutcomeSummary {total: number; succeeded: number; failed: number; notExecuted: number; unknown: number}
@@ -443,7 +452,92 @@ export function createAppDataClient(config: {apiBase: string; apiKey: string; ti
     forceUnlock: (collectionId:string,ids:string[])=>resource<{unlockedCount:number}>(collectionId,'records','unlock',{ids,force:true}),
     transact,
   };
+  const sampleSubscriptions = {
+    create: () => post<SampleSubscription>('sample-subscriptions', {}),
+    get: (subscriptionId:string) => post<SampleSubscription>('sample-subscriptions:get', {subscriptionId}),
+    register: (input:SampleSubscriptionUpdate) => post<SampleSubscription>('sample-subscriptions:register', input),
+    unregister: (input:SampleSubscriptionUpdate) => post<SampleSubscription>('sample-subscriptions:unregister', input),
+    delete: (subscriptionId:string) => post<{deleted:boolean}>('sample-subscriptions:delete', {subscriptionId}),
+    async *subscribe<T=unknown>(target:string | {collectionId:string; recordIds:string[]}, options:{includeSnapshot?:boolean; freshnessMs?:number; signal?:AbortSignal} = {}): AsyncGenerator<SampleStreamEvent<T>> {
+      const url = new URL('uns/samples:subscribe', base);
+      if (typeof target === 'string') {
+        if (!target.trim()) throw new Error('subscriptionId is required');
+        url.searchParams.set('subscriptionId', target);
+      } else {
+        if (!target?.collectionId?.trim() || !Array.isArray(target.recordIds) || target.recordIds.length < 1 || target.recordIds.length > 200 || target.recordIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(target.recordIds).size !== target.recordIds.length) throw new Error('collectionId and 1 to 200 distinct recordIds are required');
+        url.searchParams.set('collectionId', target.collectionId);
+        for (const id of target.recordIds) url.searchParams.append('recordIds', id);
+      }
+      if (options.includeSnapshot !== undefined) url.searchParams.set('includeSnapshot', String(options.includeSnapshot));
+      if (options.freshnessMs !== undefined) {
+        if (!Number.isSafeInteger(options.freshnessMs) || options.freshnessMs < 1 || options.freshnessMs > 86_400_000) throw new Error('freshnessMs must be an integer between 1 and 86400000');
+        url.searchParams.set('freshnessMs', String(options.freshnessMs));
+      }
+      let response: Response;
+      try {
+        response = await transport(url, {method:'GET', redirect:'error', signal:options.signal, headers:{'Accept':'text/event-stream', 'X-API-Key':config.apiKey}});
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        throw new AppDataError('Sample stream is unavailable', 502, 'RESPONSE_UNAVAILABLE');
+      }
+      if (!response.ok) {
+        let fault: {msg?:string; requestId?:string; error?:DataFault} = {};
+        try { fault = await response.json(); } catch { /* Preserve HTTP status from non-JSON responses. */ }
+        throw new AppDataError(fault.msg ?? 'Sample subscription failed', response.status, fault.error?.code ?? 'HTTP_ERROR', fault.requestId, fault.error?.retryable === true, fault.error);
+      }
+      if (!response.body || !/^text\/event-stream(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) throw new AppDataError('Invalid Sample stream response', response.status, 'INVALID_RESPONSE');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '', event = '', data: string[] = [], frameLength = 0;
+      try {
+        while (true) {
+          const chunk = await reader.read();
+          buffer += decoder.decode(chunk.value, {stream: !chunk.done});
+          let newline: number;
+          while ((newline = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, newline).replace(/\r$/, '');
+            buffer = buffer.slice(newline + 1);
+            frameLength += line.length;
+            if (frameLength > 1_048_576) throw new AppDataError('Sample stream frame exceeds limit', 502, 'INVALID_RESPONSE');
+            if (line === '') {
+              if (event && data.length) {
+                if (!['snapshot', 'change', 'heartbeat', 'reset'].includes(event)) throw new AppDataError('Unknown Sample stream event', 502, 'INVALID_RESPONSE');
+                let parsed: unknown;
+                try { parsed = JSON.parse(data.join('\n')); } catch { throw new AppDataError('Invalid Sample stream event', 502, 'INVALID_RESPONSE'); }
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new AppDataError('Invalid Sample stream event', 502, 'INVALID_RESPONSE');
+                yield {event, data: parsed} as SampleStreamEvent<T>;
+              }
+              event = ''; data = []; frameLength = 0;
+            } else if (!line.startsWith(':')) {
+              const colon = line.indexOf(':');
+              const field = colon < 0 ? line : line.slice(0, colon);
+              let value = colon < 0 ? '' : line.slice(colon + 1);
+              if (value.startsWith(' ')) value = value.slice(1);
+              if (field === 'event') event = value;
+              if (field === 'data') data.push(value);
+            }
+          }
+          if (buffer.length + frameLength > 1_048_576) throw new AppDataError('Sample stream frame exceeds limit', 502, 'INVALID_RESPONSE');
+          if (chunk.done) break;
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    },
+  };
   const samples = {
+    async current<S=unknown>(collectionId:string, recordIds:string[], options:{freshnessMs?:number; signal?:AbortSignal} = {}): Promise<{series:{recordId:string; sample:(LiveSample<S> & {state:'present'}) | null}[]}> {
+      const snapshots = new Map<string, (LiveSample<S> & {state:'present'}) | null>();
+      for await (const event of sampleSubscriptions.subscribe<S>({collectionId, recordIds}, options)) {
+        if (event.event === 'reset') throw new AppDataError('Sample snapshot interrupted', 503, 'RESPONSE_UNAVAILABLE');
+        if (event.event !== 'snapshot') continue;
+        if (!recordIds.includes(event.data.recordId) || snapshots.has(event.data.recordId) || !['present', 'missing'].includes(event.data.state)) throw new AppDataError('Invalid Sample snapshot', 502, 'INVALID_RESPONSE');
+        snapshots.set(event.data.recordId, event.data.state === 'present' ? event.data : null);
+        if (snapshots.size === recordIds.length) return {series:recordIds.map(recordId=>({recordId, sample:snapshots.get(recordId) ?? null}))};
+      }
+      throw new AppDataError('Sample snapshot incomplete', 502, 'RESPONSE_UNAVAILABLE');
+    },
     find: <S=unknown>(collectionId:string,options:SampleFindOptions)=>resource<DataPage<SampleRow<S>>>(collectionId,'samples','find',options),
     aggregate: <T=Record<string,unknown>>(collectionId:string,pipeline:PipelineStage[],options:SampleAggregateOptions)=>resource<DataPage<T>>(collectionId,'samples','aggregate',{pipeline,...options}),
     latest: <S=unknown>(collectionId:string,recordIds:string[])=>resource<{series:{recordId:string;sample:SampleRow<S>|null}[]}>(collectionId,'samples','latest',{recordIds}),
@@ -518,5 +612,5 @@ export function createAppDataClient(config: {apiBase: string; apiKey: string; ti
       };
     },
   };
-  return {context, collection, records, samples, transact, jobs, discover, describeCollection, platform, users, notifications, files, controls, capabilities, streamRequests};
+  return {context, collection, records, samples, sampleSubscriptions, transact, jobs, discover, describeCollection, platform, users, notifications, files, controls, capabilities, streamRequests};
 }

@@ -7,17 +7,19 @@ export default function NamespaceGuide({
   onCreateData,
   onCreateFolder,
   onConnect,
+  createDisabled,
 }: {
   onCreateData?: () => void;
   onCreateFolder?: () => void;
   onConnect?: () => void;
+  createDisabled?: boolean;
 }) {
   const t = useTranslate();
   return (
     <section className={styles.guide} aria-labelledby="namespace-guide-title">
       <div className={styles.inner}>
         <span className={styles.heroIcon}>
-          <Network size={28} />
+          <Network size={22} />
         </span>
         <div className={styles.heading}>
           <h2 id="namespace-guide-title">{t('NamespaceGuide.title')}</h2>
@@ -32,51 +34,58 @@ export default function NamespaceGuide({
           ))}
         </ol>
         {(onCreateData || onCreateFolder) && (
-          <>
-            <h3>{t('NamespaceGuide.manual')}</h3>
-            <div className={styles.cards}>
-              {onCreateData && (
-                <div className={styles.row}>
-                  <span className={styles.icon}>
-                    <Table2 size={22} />
-                  </span>
-                  <div className={styles.copy}>
-                    <strong>{t('NamespaceGuide.step.dataset')}</strong>
-                    <p>{t('NamespaceGuide.records')}</p>
-                  </div>
-                  <ComButton icon={<Plus size={17} />} onClick={onCreateData}>
-                    {t('NamespaceGuide.newDataset')}
-                  </ComButton>
+          <div className={styles.cards}>
+            {onCreateData && (
+              <div className={styles.row}>
+                <span className={styles.icon}>
+                  <Table2 size={17} />
+                </span>
+                <div className={styles.copy}>
+                  <strong>{t('NamespaceGuide.step.dataset')}</strong>
+                  <p>{t('NamespaceGuide.records')}</p>
                 </div>
-              )}
-              {onCreateFolder && (
-                <div className={styles.row}>
-                  <span className={styles.icon}>
-                    <Folder size={22} />
-                  </span>
-                  <div className={styles.copy}>
-                    <strong>{t('NamespaceGuide.folders')}</strong>
-                    <p>{t('NamespaceGuide.foldersHint')}</p>
-                  </div>
-                  <ComButton icon={<FolderPlus size={17} />} onClick={onCreateFolder}>
-                    {t('UnsUi.createFolder')}
-                  </ComButton>
+                <ComButton size="small" disabled={createDisabled} icon={<Plus size={14} />} onClick={onCreateData}>
+                  {t('NamespaceGuide.newDataset')}
+                </ComButton>
+              </div>
+            )}
+            {onCreateFolder && (
+              <div className={styles.row}>
+                <span className={styles.icon}>
+                  <Folder size={17} />
+                </span>
+                <div className={styles.copy}>
+                  <strong>{t('NamespaceGuide.folders')}</strong>
+                  <p>{t('NamespaceGuide.foldersHint')}</p>
                 </div>
-              )}
-            </div>
-          </>
+                <ComButton
+                  size="small"
+                  disabled={createDisabled}
+                  icon={<FolderPlus size={14} />}
+                  onClick={onCreateFolder}
+                >
+                  {t('UnsUi.createFolder')}
+                </ComButton>
+              </div>
+            )}
+          </div>
         )}
         {onConnect && (
           <div className={styles.cards}>
             <div className={styles.row}>
               <span className={styles.icon}>
-                <Plug size={22} />
+                <Plug size={17} />
               </span>
               <div className={styles.copy}>
                 <strong>{t('UnsConnect.connect')}</strong>
                 <p>{t('NamespaceGuide.connectHint')}</p>
               </div>
-              <ComButton aria-label={t('UnsConnect.connect')} icon={<ChevronRight size={18} />} onClick={onConnect} />
+              <ComButton
+                size="small"
+                aria-label={t('UnsConnect.connect')}
+                icon={<ChevronRight size={15} />}
+                onClick={onConnect}
+              />
             </div>
           </div>
         )}

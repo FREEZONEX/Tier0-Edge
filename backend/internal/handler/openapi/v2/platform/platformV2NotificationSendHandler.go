@@ -5,7 +5,6 @@ import (
 	"backend/internal/httpx"
 	platform "backend/internal/logic/openapi/v2/platform"
 	"backend/internal/svc"
-	zerohttp "github.com/zeromicro/go-zero/rest/httpx"
 	"io"
 	"mime"
 	"net/http"
@@ -30,6 +29,6 @@ func PlatformV2NotificationSendHandler(svcCtx *svc.ServiceContext) http.HandlerF
 			platform.WriteError(w, r, err)
 			return
 		}
-		zerohttp.OkJson(w, resp)
+		platform.WriteNotificationSend(w, r, resp)
 	}
 }

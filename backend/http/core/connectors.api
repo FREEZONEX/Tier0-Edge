@@ -1,0 +1,72 @@
+syntax = "v1"
+
+type ConnectorConfig {
+    Url string `json:"url,optional"`
+    SigningSecret string `json:"signingSecret,optional"`
+    Host string `json:"host,optional"`
+    Port int `json:"port,optional"`
+    Username string `json:"username,optional"`
+    Password string `json:"password,optional"`
+    From string `json:"from,optional"`
+    To string `json:"to,optional"`
+}
+
+type ConnectorSaveReq {
+    Id string `json:"id,optional"`
+    Revision int64 `json:"revision,optional"`
+    Name string `json:"name"`
+    Kind string `json:"kind"`
+    Enabled bool `json:"enabled"`
+    Config ConnectorConfig `json:"config"`
+    ClearSigningSecret bool `json:"clearSigningSecret,optional"`
+    ClearPassword bool `json:"clearPassword,optional"`
+}
+
+type ConnectorRef {
+    Id string `json:"id"`
+    Revision int64 `json:"revision"`
+}
+
+type ConnectorSendReq {
+    Id string `json:"id"`
+    Revision int64 `json:"revision"`
+    Title string `json:"title"`
+    Content string `json:"content"`
+    IdempotencyKey string `json:"idempotencyKey"`
+}
+
+@server (
+    group: core/connectors
+    prefix: /api/core/connectors
+    middleware: SessionAuth, Permission
+    maxBytes: 131072
+)
+service backend {
+    @doc(summary: "列出连接器配置（不返回凭据）")
+    @handler ConnectorList
+    get /list returns (Envelope)
+
+    @doc(summary: "创建或更新连接器")
+    @handler ConnectorSave
+    post /save (ConnectorSaveReq) returns (Envelope)
+
+    @doc(summary: "删除连接器")
+    @handler ConnectorDelete
+    post /delete (ConnectorRef) returns (Envelope)
+
+    @doc(summary: "发送连接器测试消息")
+    @handler ConnectorTest
+    post /test (ConnectorRef) returns (Envelope)
+
+    @doc(summary: "最近的连接器投递记录")
+    @handler ConnectorHistory
+    get /history returns (Envelope)
+
+    @doc(summary: "列出可发送的目标")
+    @handler ConnectorOptions
+    get /options returns (Envelope)
+
+    @doc(summary: "向已配置目标投递消息")
+    @handler ConnectorSend
+    post /send (ConnectorSendReq) returns (Envelope)
+}

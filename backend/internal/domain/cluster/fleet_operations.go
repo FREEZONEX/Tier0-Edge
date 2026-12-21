@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/domain/unsv2"
+	"backend/internal/fleetlink"
 	"backend/internal/fleetprotocol"
 	"backend/internal/repo"
 
@@ -30,6 +32,14 @@ func (s *Service) FleetOperation(ctx context.Context, fleetNodeID, operationID s
 	}
 	if record.FleetNodeID != fleetNodeID {
 		return nil, repo.ErrNotFound
+	}
+	// A lookup sends a signed read-only receipt request. It never
+	// submits a second restart, including after a lost request.
+	if record.OperationType == fleetprotocol.OperationContainerRestart && record.Status == repo.FleetOperationStatusTimedOut && record.ErrorCode == repo.FleetOutcomeUnknown {
+		s.reconcileRestartReceipt(ctx, record)
+		if updated, err := s.fleetRepo.GetOperation(ctx, operationID); err == nil {
+			record = updated
+		}
 	}
 	return fleetOperationResponse(record), nil
 }
@@ -84,10 +94,10 @@ func (s *Service) executeFleetRestart(operation repo.FleetOperation) {
 	ctx, cancel := context.WithTimeout(context.Background(), fleetprotocol.CommandTimeout+5*time.Second)
 	defer cancel()
 	var err error
-	if s.hasFleetInfrastructure(ctx, operation.FleetNodeID) || s.fleetTunnelStatus(operation.FleetNodeID).Status == "online" {
+	if s.hasFleetInfrastructure(ctx, operation.FleetNodeID) {
 		var result fleetprotocol.ContainerRestartResult
-		err = s.callFleetInfrastructure(ctx, operation.FleetNodeID, fleetTunnelRequest{
-			Operation: fleetTunnelOperationRestart, ContainerID: operation.ContainerID,
+		err = s.callFleetInfrastructure(ctx, operation.FleetNodeID, fleetInfrastructureRequest{
+			Operation: fleetInfrastructureOperationRestart, ContainerID: operation.ContainerID,
 			OperationID: operation.OperationID,
 		}, &result)
 		if err == nil {
@@ -126,9 +136,39 @@ func (s *Service) executeFleetRestart(operation repo.FleetOperation) {
 	}
 }
 
+func (s *Service) reconcileRestartReceipt(ctx context.Context, op repo.FleetOperation) {
+	payload := fleetInfrastructureRequest{Operation: fleetInfrastructureOperationRestart, ContainerID: op.ContainerID, OperationID: op.OperationID}
+	raw, err := s.callFleetNode(ctx, op.FleetNodeID, "infrastructure.restart", op.ContainerID, payload, true)
+	if err != nil {
+		return
+	}
+	var response fleetInfrastructureResponse
+	if json.Unmarshal(raw, &response) != nil {
+		return
+	}
+	status, code := repo.FleetOperationStatusSucceeded, ""
+	if response.OK {
+		var result fleetprotocol.ContainerRestartResult
+		if json.Unmarshal(response.Payload, &result) != nil || result.OperationID != op.OperationID || result.ContainerID != op.ContainerID {
+			return
+		}
+	} else {
+		if response.ErrorCode == "" {
+			return
+		}
+		status, code = repo.FleetOperationStatusFailed, response.ErrorCode
+		response.Payload = json.RawMessage(`{}`)
+	}
+	_ = s.fleetRepo.ResolveManagementRestart(ctx, op, status, code, response.Payload, time.Now().UnixMilli())
+}
+
 func fleetOperationFailure(err error) (string, string) {
 	if err == nil {
 		return repo.FleetOperationStatusFailed, "FLEET_AGENT_COMMAND_FAILED"
+	}
+	var fault *unsv2.Fault
+	if errors.Is(err, fleetlink.ErrUnknown) || errors.As(err, &fault) && fault.Code == unsv2.RuntimeResultUnavailable {
+		return repo.FleetOperationStatusTimedOut, repo.FleetOutcomeUnknown
 	}
 	if errors.Is(err, context.Canceled) {
 		return repo.FleetOperationStatusCanceled, "FLEET_OPERATION_CANCELED"

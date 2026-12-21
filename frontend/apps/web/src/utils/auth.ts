@@ -1,14 +1,13 @@
 import Cookies from 'js-cookie';
 import { useBaseStore } from '@/stores/base';
-import { APP_COMMUNITY_TOKEN, LOGIN_URL, SYS_COMMUNITY_TOKEN } from '@/common-types/constans.ts';
+import { APP_COMMUNITY_TOKEN, APP_SESSION_HINT, LOGIN_URL, SYS_COMMUNITY_TOKEN } from '@/common-types/constans.ts';
 import { removeDevScopedToken, setDevScopedToken } from './auth-token';
 
-export { getToken, isDevScopedTokenEnabled } from './auth-token';
+export { acceptOIDCSession, getToken, getSessionHint, hasSession, isDevScopedTokenEnabled } from './auth-token';
 
-export function setToken(token: string, options?: any) {
+export function setToken(token: string) {
   setDevScopedToken(token);
   Cookies.remove(SYS_COMMUNITY_TOKEN, { path: '/' });
-  return Cookies.set(APP_COMMUNITY_TOKEN, token, { path: '/', ...(options || {}) });
 }
 
 const tokenCookiePaths = () => {
@@ -47,9 +46,19 @@ const removeTokenCookie = (name: string) => {
 };
 
 export function removeToken() {
+  // Never carry a failed private save (including its binding) into a new login.
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith('tier0:uns:')) sessionStorage.removeItem(key);
+    }
+  } catch {
+    /* Signing out still revokes cookies if browser storage is unavailable. */
+  }
   removeDevScopedToken();
   removeTokenCookie(SYS_COMMUNITY_TOKEN);
   removeTokenCookie(APP_COMMUNITY_TOKEN);
+  removeTokenCookie(APP_SESSION_HINT);
 }
 
 export function getCookie(key: any) {

@@ -13,7 +13,6 @@ import (
 
 	"backend/internal/contextx"
 	"backend/internal/domain/common"
-	domainlicense "backend/internal/domain/license"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/mcpaccess"
@@ -30,16 +29,22 @@ func require(ctx context.Context, keys ...string) error {
 		return problem("UNAUTHENTICATED", "authentication required")
 	}
 	for _, key := range keys {
-		if !domainlicense.Default().AllowResource(key) {
-			return problem("FORBIDDEN", "product, License or installation capability denied: "+key)
-		}
-		if !contextx.HasResource(subject, key) {
-			return problem("FORBIDDEN", "missing resource permission: "+key)
+		if !batchResourceAllowed(ctx, subject, key) {
+			return problem("FORBIDDEN", "resource permission or product capability denied: "+key)
 		}
 	}
 	return nil
 }
 func mutationPermissions(ctx context.Context, c Change) error {
+	if c.Kind == "stream" || c.Action == "stream.publish" {
+		id := c.ID.ID
+		if c.Action == "stream.publish" {
+			id = c.StreamID.ID
+		}
+		if err := requireStreamVisibility(ctx, id); err != nil {
+			return err
+		}
+	}
 	if c.Action == metadataDocumentAction {
 		return metadataDocumentPermissions(ctx, c)
 	}
@@ -126,7 +131,31 @@ func mutationPermissions(ctx context.Context, c Change) error {
 	}
 	return require(ctx, key)
 }
+func requireStreamVisibility(ctx context.Context, id string) error {
+	streamID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || streamID <= 0 {
+		return nil
+	}
+	return requireVisibleNativeStream(ctx, repo.FleetEngineerLocalNode, streamID)
+}
+
+func requireVisibleNativeStream(ctx context.Context, nodeID string, streamID int64) error {
+	allowed, err := repo.CallerCanAccessStream(ctx, nodeID, streamID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return problem("FORBIDDEN", "Stream access restricted")
+	}
+	return nil
+}
 func meta(ctx context.Context, kind, id string, archived bool) (repo.UnsMeta, error) {
+	if kind == "stream" {
+		if err := requireStreamVisibility(ctx, id); err != nil {
+			return repo.UnsMeta{}, err
+		}
+	}
+
 	if !unsmeta.ValidID(id) {
 		return repo.UnsMeta{}, invalid("id", "valid ID required")
 	}
@@ -557,9 +586,9 @@ func (s *Service) metadataChange(ctx context.Context, tx *gorm.DB, c Change) (Re
 			case "directory":
 				allowed = append(allowed, "parentId")
 			case "topic":
-				allowed = append(allowed, "parentId", "viewMode", "collectionId", "fields")
+				allowed = append(allowed, "parentId", "viewMode", "collectionId", "fields", "columns")
 			case "collection":
-				allowed = append(allowed, "parentId", "recordSchema", "sampleSchema", "indexes", "semantics")
+				allowed = append(allowed, "parentId", "recordSchema", "sampleSchema", "sampleSchemaMode", "samplePolicy", "indexes", "semantics")
 			}
 			var fields map[string]json.RawMessage
 			if err := decodeChangeData(c.Data, &fields); err != nil {
@@ -713,7 +742,7 @@ func (s *Service) metadataChange(ctx context.Context, tx *gorm.DB, c Change) (Re
 func (s *Service) dataChange(ctx context.Context, tx *gorm.DB, c Change) (Result, error) {
 	ctx = unsmeta.WithRecordLease(ctx, c.LockToken, c.Release)
 	result := Result{OpID: c.OpID, Action: c.Action, ID: c.ID.ID, CollectionID: c.CollectionID.ID, Status: "created"}
-	if !unsmeta.ValidID(c.CollectionID.ID) || !unsmeta.ValidID(c.ID.ID) {
+	if !unsmeta.ValidID(c.CollectionID.ID) || (c.Action != "sample.append" && !unsmeta.ValidID(c.ID.ID)) {
 		return result, invalid("id", "valid collection and data IDs required")
 	}
 	if (c.Action == "record.replace" || c.Action == "record.delete") && c.ExpectedRevision == 0 {
@@ -823,13 +852,22 @@ func (s *Service) dataChange(ctx context.Context, tx *gorm.DB, c Change) (Result
 		if err := decodeChangeData(c.Data, &data); err != nil {
 			return result, err
 		}
-		if doc, err := definition(ctx, c.CollectionID.ID); err == nil && doc.SampleSchema != nil {
+		if doc, err := definition(ctx, c.CollectionID.ID); err == nil && doc.SampleSchema != nil && doc.SampleSchemaMode != unsmeta.RecordSampleSchemaMode {
 			if path, reason := doc.SampleSchema.Explain(data); reason != "" {
 				return result, &Fault{Code: "SCHEMA_MISMATCH", Path: "data" + path, Reason: reason, Message: reason, Repair: RepairHint("SCHEMA_MISMATCH")}
 			}
 		}
-		_, err := s.metadata.AppendSamples(ctx, c.CollectionID.ID, []unsmeta.SampleInput{{ID: c.ID.ID, RecordID: c.RecordID.ID, Time: c.Time, Quality: c.Quality, Data: data}})
-		result.Status = "appended"
+		appended, err := s.metadata.AppendSamples(ctx, c.CollectionID.ID, []unsmeta.SampleInput{{RecordID: c.RecordID.ID, Time: c.Time, Quality: c.Quality, Data: data}})
+		if err != nil {
+			return result, err
+		}
+		result.RecordID, result.Time = c.RecordID.ID, c.Time
+		result.Status = "unchanged"
+		if appended["historyStored"] == false {
+			result.Status = "acceptedWithoutHistory"
+		} else if appended["inserted"] == 1 {
+			result.Status = "appended"
+		}
 		if p, e := repo.CollectionStorage(ctx, c.CollectionID.ID); e != nil {
 			return result, e
 		} else if p.Mode != "local" {
@@ -842,6 +880,10 @@ func (s *Service) dataChange(ctx context.Context, tx *gorm.DB, c Change) (Result
 }
 
 func classify(err error) error {
+	var quota *unsmeta.IndexQuotaError
+	if errors.As(err, &quota) {
+		return problem("INDEX_QUOTA_EXCEEDED", "The installation query index limit has been reached")
+	}
 	if err == nil {
 		return nil
 	}
@@ -883,22 +925,30 @@ func classify(err error) error {
 		return f
 	}
 	switch {
+	case errors.Is(err, unsmeta.ErrSampleHistoryDisabled):
+		return problem("UNSUPPORTED_OPERATION", "This Sample write path does not yet support Collections with history disabled")
 	case errors.Is(err, repo.ErrStorageOperation):
 		return problem("UNSUPPORTED_OPERATION", "Operation cannot preserve Collection storage semantics; use complete record writes and sample appends")
 	case errors.Is(err, repo.ErrStorageDefinitionPending):
 		return &Fault{Code: "TEMPORARILY_UNAVAILABLE", Message: "Collection definition must synchronize with center before remote writes", Retryable: true}
 	case errors.Is(err, repo.ErrStorageUnavailable):
 		return &Fault{Code: "TEMPORARILY_UNAVAILABLE", Message: "Center query failed; local history is not a fallback", Retryable: true}
+	case errors.Is(err, unsmeta.ErrCollectionStorageReplayUnverifiable):
+		return &Fault{Code: "CONDITION_FAILED", Reason: "COLLECTION_STORAGE_REPLAY_UNVERIFIABLE", Message: "Cannot verify an older compacted Collection delivery without its original proof", Repair: "Review the original delivery before deciding how to resolve this replay"}
 	case errors.Is(err, unsmeta.ErrRecordLocked):
 		return problem("LOCK_CONFLICT", "record lease is missing, expired or owned by another principal")
 	case errors.Is(err, repo.ErrMountedReadOnly):
 		return problem("FORBIDDEN", "mounted UNS resources and their data are read-only")
+	case errors.Is(err, repo.ErrReplicaDataReadOnly):
+		return problem("FORBIDDEN", err.Error())
 	case errors.Is(err, repo.ErrNotFound):
 		return problem("NOT_FOUND", "object not found")
 	case errors.Is(err, repo.ErrConflict):
 		return problem("VERSION_CONFLICT", "object identity or revision conflicts")
 	case errors.Is(err, repo.ErrDuplicate):
 		return problem("DUPLICATE", "object identity or name exists")
+	case errors.Is(err, unsmeta.ErrAppTrashed):
+		return &Fault{Code: "CONDITION_FAILED", Reason: "NAMESPACE_APP_TRASHED", Message: "Manage this object from the owning App in the recycle bin"}
 	case errors.Is(err, unsmeta.ErrTrashDirectory):
 		return &Fault{Code: "CONDITION_FAILED", Reason: "DIRECTORY_TRASH_ROOT_REQUIRED", Message: "restore the original directory before its descendants"}
 	case errors.Is(err, unsmeta.ErrPurgeChanged):

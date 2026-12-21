@@ -34,13 +34,13 @@ type appStreamPolicyView struct {
 
 func appStreamPolicyManager(ctx context.Context) error {
 	actor, ok := contextx.SubjectFrom(ctx)
-	if !ok || actor.UserID <= 0 || actor.MCPRestricted || actor.FleetTask != nil || actor.APIKeyUsageType == repo.APIKeyUsageAppData || actor.APIKeyAppID != "" {
+	if !ok || !contextx.HasIdentity(actor) || actor.MCPRestricted || actor.APIKeyUsageType == repo.APIKeyUsageAppData || actor.APIKeyAppID != "" {
 		return problem("FORBIDDEN", "App Stream policy requires a platform manager")
 	}
 	session := actor.AuthType == "session" && actor.APIKeyID == 0
-	key := actor.AuthType == "apiKey" && actor.APIKeyID > 0 && actor.APIKeyPermission == repo.APIKeyPermissionFull && (actor.KeyType == "personal" || actor.KeyType == "agent")
+	key := actor.AuthType == "apiKey" && actor.APIKeyID > 0 && actor.APIKeyPermission == repo.APIKeyPermissionFull && (actor.KeyType == "personal" || actor.KeyType == "agent" || actor.KeyType == "service")
 	if !session && !key {
-		return problem("FORBIDDEN", "App Stream policy requires a manager session or full_access personal/Agent key")
+		return problem("FORBIDDEN", "App Stream policy requires a manager session or full_access key")
 	}
 	return require(ctx, "uns.write", "stream.requests.manage")
 }

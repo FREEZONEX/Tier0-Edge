@@ -1,7 +1,7 @@
 import { getLaunchpadProjectByNameApi, recordLaunchpadAppViewApi } from '@/apis/core-api/launchpad';
 import ComDetailHeader from '@/components/com-detail-header';
 import { ComEmptyState } from '@/components';
-import { useActivate } from '@/contexts/tabs-lifecycle-context';
+import { useActivate, useTabLifecycle } from '@/contexts/tabs-lifecycle-context';
 import { useDebouncedRequest, useTranslate } from '@/hooks';
 import type { App, ProjectDetail } from '@/pages/launchpad/type';
 import { useLocationNavigate } from '@/routers';
@@ -51,6 +51,7 @@ const ProjectDetailPage: FC<ProjectDetailPageProps> = ({
   const navigate = useLocationNavigate();
   const routerNavigate = useNavigate();
   const routerLocation = useLocation();
+  const { isCurrent } = useTabLifecycle();
   const location = keepAliveLocation || routerLocation;
   const formatMessage = useTranslate('Launchpad');
   const formatCommon = useTranslate();
@@ -135,7 +136,7 @@ const ProjectDetailPage: FC<ProjectDetailPageProps> = ({
 
   useEffect(() => {
     const tabName = project?.displayName || project?.name || fallbackProjectName;
-    if (routerLocation.pathname !== location.pathname || routerLocation.search !== location.search) {
+    if (!isCurrent || routerLocation.pathname !== location.pathname || routerLocation.search !== location.search) {
       return;
     }
     if (!tabName || location.state?.tabName === tabName) {
@@ -149,6 +150,7 @@ const ProjectDetailPage: FC<ProjectDetailPageProps> = ({
       },
     });
   }, [
+    isCurrent,
     fallbackProjectName,
     project?.displayName,
     project?.name,

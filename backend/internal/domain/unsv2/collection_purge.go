@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const collectionPurgeLimit = 200
+const CollectionPurgeLimit = 200
 
 type collectionPurgeRequest struct {
 	Kind           string   `json:"kind"`
@@ -50,7 +50,7 @@ func (s *Service) purgeCollections(ctx context.Context, raw []byte) (any, error)
 	if err := Decode(raw, &request); err != nil {
 		return nil, purgeRejected(err)
 	}
-	if !metadataKind(request.Kind) || len(request.IDs) == 0 || len(request.IDs) > collectionPurgeLimit {
+	if !metadataKind(request.Kind) || len(request.IDs) == 0 || len(request.IDs) > CollectionPurgeLimit {
 		return nil, purgeRejected(invalid("ids", "1 to 200 explicit namespace IDs required"))
 	}
 	batch := Batch{}

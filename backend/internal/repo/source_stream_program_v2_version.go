@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"backend/internal/contextx"
 	"backend/internal/streamexec"
 
 	"gorm.io/gorm"
@@ -30,14 +32,16 @@ func programV2References(manifest streamexec.ProgramManifest) ([]int64, []int64,
 		return nil, nil, "", ErrInvalidArgument
 	}
 	encoded, err := json.Marshal(manifest)
-	if err != nil || len(encoded) > 1024*1024 || manifest.Sources == nil || manifest.Topics == nil || len(manifest.Sources) > 64 || len(manifest.Topics) > 1000 || len(manifest.Entries) < 1 || len(manifest.Entries) > streamexec.MaxProgramEntries {
+	if err != nil || len(encoded) > streamexec.MaxProgramDataBytes || manifest.Sources == nil || manifest.Topics == nil || len(manifest.Sources) > 64 || len(manifest.Topics) > 1000 || len(manifest.Entries) < 1 || len(manifest.Entries) > streamexec.MaxProgramEntries {
 		return nil, nil, "", ErrInvalidArgument
 	}
 	sourceIDs, topicIDs := []int64{}, []int64{}
 	sources, topics, entries := map[string]map[string]bool{}, map[string]bool{}, map[string]bool{}
+	physical := map[int64]bool{}
+	unaliased := map[int64]bool{}
 	for _, source := range manifest.Sources {
 		id, err := programStableID(source.ID)
-		if err != nil || sources[source.ID] != nil || source.Resources == nil || len(source.Resources) > 1000 {
+		if err != nil || sources[source.Key()] != nil || source.Alias != "" && !streamexec.ValidSourceAlias(source.Alias) || physical[id] && (source.Alias == "" || unaliased[id]) || source.Resources == nil || !streamexec.ValidResourceCount(source.Resources) {
 			return nil, nil, "", ErrInvalidArgument
 		}
 		refs := map[string]bool{}
@@ -47,8 +51,12 @@ func programV2References(manifest streamexec.ProgramManifest) ([]int64, []int64,
 			}
 			refs[ref] = true
 		}
-		sources[source.ID] = refs
-		sourceIDs = append(sourceIDs, id)
+		sources[source.Key()] = refs
+		if !physical[id] {
+			sourceIDs = append(sourceIDs, id)
+		}
+		physical[id] = true
+		unaliased[id] = source.Alias == ""
 	}
 	for _, topic := range manifest.Topics {
 		_, duplicate := topics[topic.Key()]
@@ -74,20 +82,20 @@ func programV2References(manifest streamexec.ProgramManifest) ([]int64, []int64,
 		}
 		switch entry.Kind {
 		case "http-request":
-			if _, ok := sources[entry.SourceID]; !ok || !streamexec.ValidateHTTPRoute(entry.Method, entry.Path) || entry.IntervalMs != 0 || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) > 0 || entry.QoS != 0 {
+			if _, ok := sources[entry.SourceKey()]; !ok || !streamexec.ValidateHTTPRoute(entry.Method, entry.Path) || entry.IntervalMs != 0 || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) > 0 || entry.QoS != 0 {
 				return nil, nil, "", ErrInvalidArgument
 			}
 		case "interval":
-			if entry.IntervalMs < 100 || entry.IntervalMs > 86400000 || entry.SourceID != "" || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) > 0 || entry.QoS != 0 {
+			if entry.IntervalMs < 100 || entry.IntervalMs > 86400000 || entry.SourceKey() != "" || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) > 0 || entry.QoS != 0 {
 				return nil, nil, "", ErrInvalidArgument
 			}
 		case "request":
-			if entry.IntervalMs != 0 || entry.SourceID != "" || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) > 0 || entry.QoS != 0 {
+			if entry.IntervalMs != 0 || entry.SourceKey() != "" || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) > 0 || entry.QoS != 0 {
 				return nil, nil, "", ErrInvalidArgument
 			}
 		case "source-event":
-			refs, ok := sources[entry.SourceID]
-			if !ok || entry.IntervalMs != 0 || len(entry.ResourceRefs) < 1 || len(entry.ResourceRefs) > 1000 || len(entry.TopicIDs) > 0 || entry.QoS < 0 || entry.QoS > 2 {
+			refs, ok := sources[entry.SourceKey()]
+			if !ok || entry.IntervalMs != 0 || len(entry.ResourceRefs) < 1 || len(entry.ResourceRefs) > len(refs) || len(entry.TopicIDs) > 0 || entry.QoS < 0 || entry.QoS > 2 {
 				return nil, nil, "", ErrInvalidArgument
 			}
 			seen := map[string]bool{}
@@ -98,7 +106,7 @@ func programV2References(manifest streamexec.ProgramManifest) ([]int64, []int64,
 				seen[ref] = true
 			}
 		case "uns-event":
-			if entry.IntervalMs != 0 || entry.SourceID != "" || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) < 1 || len(entry.TopicIDs) > 1000 || entry.QoS != 0 {
+			if entry.IntervalMs != 0 || entry.SourceKey() != "" || len(entry.ResourceRefs) > 0 || len(entry.TopicIDs) < 1 || len(entry.TopicIDs) > 1000 || entry.QoS != 0 {
 				return nil, nil, "", ErrInvalidArgument
 			}
 			seen := map[string]bool{}
@@ -115,9 +123,30 @@ func programV2References(manifest streamexec.ProgramManifest) ([]int64, []int64,
 	return sourceIDs, topicIDs, string(encoded), nil
 }
 
+const engineerAcquisitionField = "_engineerAcquisition"
+
+// This flag is server-owned, frozen under the publication lock, and kept out
+// of the editor document. It survives worker restarts and release replays.
+func (v StreamVersion) EngineerAcquisition() bool {
+	if !strings.Contains(v.ProgramManifest, `"`+engineerAcquisitionField+`"`) {
+		return false
+	}
+	var flags struct {
+		Restricted bool `json:"_engineerAcquisition"`
+	}
+	return json.Unmarshal([]byte(v.ProgramManifest), &flags) == nil && flags.Restricted
+}
+
 func (v StreamVersion) ProgramV2Manifest() (streamexec.ProgramManifest, error) {
+	if v.ID > 0 && v.StreamID > 0 && len(v.ProgramManifest) >= 64<<10 {
+		return cachedProgramV2Manifest(v)
+	}
+	return v.programV2ManifestUncached()
+}
+
+func (v StreamVersion) programV2ManifestUncached() (streamexec.ProgramManifest, error) {
 	var manifest streamexec.ProgramManifest
-	if len(v.ProgramManifest) > 1024*1024 {
+	if len(v.ProgramManifest) > streamexec.MaxProgramDataBytes {
 		return manifest, ErrInvalidArgument
 	}
 	// Publication and UNS snapshots are private persisted provenance, outside
@@ -129,13 +158,14 @@ func (v StreamVersion) ProgramV2Manifest() (streamexec.ProgramManifest, error) {
 	var plan ProgramExecutionPlan
 	if _, exists := fields[programExecutionPlanField]; exists {
 		var err error
-		if plan, err = validateProgramExecutionPlan(v, fields); err != nil {
+		if plan, err = validateProgramExecutionPlanCached(v, fields); err != nil {
 			return manifest, err
 		}
 		delete(fields, programExecutionPlanField)
 	}
 	policies, hasPolicies := fields[programRequestPoliciesField]
 	delete(fields, programRequestPoliciesField)
+	delete(fields, engineerAcquisitionField)
 	bindingsJSON := fields["_unsBindings"]
 	delete(fields, "_unsBindings")
 	raw, err := json.Marshal(fields)
@@ -182,7 +212,7 @@ func (s Stream) ProgramV2DraftManifest() (streamexec.ProgramManifest, error) {
 }
 
 func validProgramV2Document(document string) bool {
-	if len(document) > 1024*1024 || !json.Valid([]byte(document)) {
+	if len(document) > streamexec.MaxProgramDataBytes || !json.Valid([]byte(document)) {
 		return false
 	}
 	var doc struct {
@@ -224,6 +254,12 @@ func sameProgramDocument(left, right string) bool {
 // The dependency index is a deletion/impact guard, not runtime SDK authority.
 // Sources always lock in numeric order before the Stream row.
 func lockProgramV2Sources(tx *gorm.DB, streamID int64, ids []int64) ([]Source, error) {
+	return lockProgramV2SourceRows(tx, streamID, ids, "UPDATE")
+}
+
+// Execution only validates Sources. SHARE permits independent Streams to read
+// one Source concurrently while still fencing its mutation through commit.
+func lockProgramV2SourceRows(tx *gorm.DB, streamID int64, ids []int64, strength string) ([]Source, error) {
 	seen := map[int64]bool{}
 	for _, id := range ids {
 		seen[id] = true
@@ -247,14 +283,26 @@ func lockProgramV2Sources(tx *gorm.DB, streamID int64, ids []int64) ([]Source, e
 	items := make([]Source, 0, len(ordered))
 	for _, id := range ordered {
 		var source Source
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", id).Take(&source).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && source.DeletedAt != 0 {
+		q := tx.Clauses(clause.Locking{Strength: strength})
+		if strength == "SHARE" {
+			// Execution only needs the contract. Avoid expanding the same
+			// large resource catalog for unrelated health/status columns.
+			q = q.Select("id, protocol, document, config_revision, desired_state, resources, deleted_at")
+		}
+		err := q.Where("id=?", id).Take(&source).Error
+		if err == nil && source.DeletedAt != 0 {
+			if !seen[id] {
+				continue
+			}
+			return nil, errors.Join(ErrStreamDependencyDeleted, ErrNotFound)
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// Previous index entries only serialize changes; they cannot prevent
 			// replacing a removed dependency. New execution references stay strict.
 			if !seen[id] {
 				continue
 			}
-			return nil, ErrNotFound
+			return nil, errors.Join(ErrStreamDependencyDeleted, ErrNotFound)
 		}
 		if err != nil {
 			return nil, err
@@ -319,17 +367,15 @@ func validateProgramV2Snapshots(manifest streamexec.ProgramManifest, sources []S
 	if snapshots == nil || len(snapshots) != len(manifest.Sources) {
 		return ErrInvalidArgument
 	}
-	seen := map[int64]bool{}
 	for i, declared := range manifest.Sources {
 		id, err := programStableID(declared.ID)
 		if err != nil {
 			return err
 		}
 		frozen := snapshots[i]
-		if frozen.SourceID != id || frozen.Alias != declared.ID || frozen.ConfigRevision <= 0 || seen[id] || !reflect.DeepEqual(frozen.Resources, declared.Resources) {
+		if frozen.SourceID != id || frozen.Alias != declared.Key() || frozen.ConfigRevision <= 0 || !reflect.DeepEqual(frozen.Resources, declared.Resources) {
 			return ErrInvalidArgument
 		}
-		seen[id] = true
 	}
 	return checkProgramSnapshots(sources, snapshots, requireHealthy)
 }
@@ -413,7 +459,7 @@ func (r *SourceStreamRepo) stageProgramV2(ctx context.Context, id, revision, exi
 		return stream, version, err
 	}
 	snapshotJSON, err := json.Marshal(snapshots)
-	if err != nil || len(snapshotJSON) > 1024*1024 {
+	if err != nil || len(snapshotJSON) > streamexec.MaxProgramDataBytes {
 		return stream, version, ErrInvalidArgument
 	}
 	err = streamRuntimeTransaction(ctx, r.db, false, func(tx *gorm.DB) error {
@@ -424,35 +470,47 @@ func (r *SourceStreamRepo) stageProgramV2(ctx context.Context, id, revision, exi
 			return err
 		}
 		if err := ValidateProgramV2Bindings(WithUnsTransaction(ctx, tx), manifest, bindings); err != nil {
-			return err
+			return fmt.Errorf("stage bindings: %w", err)
 		}
 		if err := NewSourceStreamRepo(tx).CheckHTTPRouteConflicts(ctx, id, manifest); err != nil {
-			return err
+			return fmt.Errorf("stage http routes: %w", err)
 		}
 		sources, err := lockProgramV2Sources(tx, id, ids)
 		if err != nil {
-			return err
+			return fmt.Errorf("stage sources: %w", err)
 		}
 		if err := validateProgramV2Snapshots(manifest, sources, snapshots, true); err != nil {
-			return err
+			return fmt.Errorf("stage snapshots: %w", err)
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND deleted_at=0", id).Take(&stream).Error; err != nil {
-			return err
+			return fmt.Errorf("stage stream: %w", err)
 		}
 		if stream.SourceID != 0 || stream.Model != "program" || stream.Revision != revision {
-			return ErrConflict
+			return fmt.Errorf("stage stream revision/model conflict: %w", ErrConflict)
 		}
 		if existingVersionID == 0 {
 			if !sameProgramDocument(stream.Document, document) {
-				return ErrConflict
+				return fmt.Errorf("stage document conflict: %w", ErrConflict)
 			}
 			version = StreamVersion{StreamID: id, SourceManifest: string(snapshotJSON), ProgramManifest: encoded, Document: document, CreatedAt: time.Now().UnixMilli()}
+			if actor, ok := contextx.SubjectFrom(ctx); ok && actor.FleetTask != nil && actor.FleetTask.EngineerAction == "deploy" {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(encoded), &fields); err != nil {
+					return err
+				}
+				fields[engineerAcquisitionField] = json.RawMessage("true")
+				bytes, err := json.Marshal(fields)
+				if err != nil {
+					return err
+				}
+				version.ProgramManifest = string(bytes)
+			}
 			ensureID(&version.ID)
 			if err := freezeProgramExecutionPlan(ctx, &version, sources, build); err != nil {
-				return err
+				return fmt.Errorf("stage execution plan: %w", err)
 			}
 			if err := tx.Create(&version).Error; err != nil {
-				return err
+				return fmt.Errorf("stage version insert: %w", err)
 			}
 		} else {
 			if err := tx.Where("id=? AND stream_id=?", existingVersionID, id).Take(&version).Error; err != nil {
@@ -481,13 +539,22 @@ func (r *SourceStreamRepo) stageProgramV2(ctx context.Context, id, revision, exi
 		stream.Revision++
 		stream.UpdatedAt = time.Now().UnixMilli()
 		if err := tx.Save(&stream).Error; err != nil {
-			return err
+			return fmt.Errorf("stage stream save: %w", err)
+		}
+		if err := recordStreamReleaseStage(ctx, tx, stream); err != nil {
+			return fmt.Errorf("stage release intent: %w", err)
+		}
+		if err := recordStreamRolloutBinding(ctx, tx, stream, manifest, bindings); err != nil {
+			return fmt.Errorf("stage rollout binding: %w", err)
 		}
 		draft, err := stream.ProgramV2DraftManifest()
 		if err != nil {
 			return err
 		}
-		return replaceProgramV2References(tx, stream, draft)
+		if err := replaceProgramV2References(tx, stream, draft); err != nil {
+			return fmt.Errorf("stage references: %w", err)
+		}
+		return nil
 	})
 	return stream, version, normalizeDBError(err)
 }
@@ -496,72 +563,86 @@ func (r *SourceStreamRepo) ActivateStagedProgramV2(ctx context.Context, id, expe
 	var stream Stream
 	err := streamRuntimeTransaction(ctx, r.db, false, func(tx *gorm.DB) error {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(846031001)).Error; err != nil {
-			return err
+			return fmt.Errorf("activate publication lock: %w", err)
 		}
 		var version StreamVersion
 		if err := tx.Where("id=? AND stream_id=?", pendingVersionID, id).Take(&version).Error; err != nil {
-			return err
+			return fmt.Errorf("activate version lookup: %w", err)
 		}
 		manifest, err := version.ProgramV2Manifest()
 		if err != nil {
-			return err
+			return fmt.Errorf("activate version manifest: %w", err)
 		}
 		bindings, err := version.ProgramV2Bindings()
 		if err != nil {
-			return err
+			return fmt.Errorf("activate version bindings: %w", err)
 		}
 		if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(814206108)").Error; err != nil {
-			return err
+			return fmt.Errorf("activate metadata lock: %w", err)
 		}
 		if err := ValidateProgramV2Bindings(WithUnsTransaction(ctx, tx), manifest, bindings); err != nil {
-			return err
+			return fmt.Errorf("activate bindings: %w", err)
 		}
 		if err := NewSourceStreamRepo(tx).CheckHTTPRouteConflicts(ctx, id, manifest); err != nil {
-			return err
+			return fmt.Errorf("activate http routes: %w", err)
 		}
 		ids, _, _, err := programV2References(manifest)
 		if err != nil {
-			return err
+			return fmt.Errorf("activate manifest: %w", err)
 		}
 		sources, err := lockProgramV2Sources(tx, id, ids)
 		if err != nil {
-			return err
+			return fmt.Errorf("activate sources: %w", err)
 		}
 		snapshots, err := version.Sources()
 		if err != nil {
-			return err
+			return fmt.Errorf("activate source snapshots: %w", err)
 		}
 		if err := validateProgramV2Snapshots(manifest, sources, snapshots, true); err != nil {
-			return err
+			return fmt.Errorf("activate snapshots: %w", err)
 		}
 		if err := version.validateExecutionSources(sources); err != nil {
-			return err
+			return fmt.Errorf("activate source contract: %w", err)
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND deleted_at=0", id).Take(&stream).Error; err != nil {
-			return err
+			return fmt.Errorf("activate stream: %w", err)
 		}
 		if stream.SourceID != 0 || stream.Model != "program" || stream.Revision != expectedRevision || stream.PendingVersion != pendingVersionID || pendingVersionID <= 0 {
-			return ErrConflict
+			return fmt.Errorf("activate stream revision/model conflict: %w", ErrConflict)
 		}
+		activatedAt := time.Now()
 		stream.ActiveVersion, stream.PendingVersion, stream.Status = pendingVersionID, 0, "enabled"
 		if version.ActivatedAt == 0 {
-			if err := tx.Model(&StreamVersion{}).Where("id=? AND activated_at=0", version.ID).Update("activated_at", time.Now().UnixMilli()).Error; err != nil {
-				return err
+			if err := tx.Model(&StreamVersion{}).Where("id=? AND activated_at=0", version.ID).Update("activated_at", activatedAt.UnixMilli()).Error; err != nil {
+				return fmt.Errorf("activate version timestamp: %w", err)
 			}
+			version.ActivatedAt = activatedAt.UnixMilli()
 		}
 		stream.Revision++
-		stream.UpdatedAt = time.Now().UnixMilli()
+		stream.UpdatedAt = activatedAt.UnixMilli()
 		if err := tx.Save(&stream).Error; err != nil {
-			return err
+			return fmt.Errorf("activate stream save: %w", err)
+		}
+		if err := recordStreamReleaseActivation(tx, stream, expectedRevision, activatedAt); err != nil {
+			return fmt.Errorf("activate release intent: %w", err)
+		}
+		if err := activateStreamRolloutBinding(tx, stream, expectedRevision, activatedAt.UnixMilli()); err != nil {
+			return fmt.Errorf("activate rollout binding: %w", err)
 		}
 		draft, err := stream.ProgramV2DraftManifest()
 		if err != nil {
-			return err
+			return fmt.Errorf("activate draft manifest: %w", err)
 		}
 		if err := replaceProgramV2References(tx, stream, draft); err != nil {
-			return err
+			return fmt.Errorf("activate references: %w", err)
 		}
-		return replaceProgramOperations(tx, stream, manifest)
+		if err := replaceProgramDependencyProjection(tx, stream, version); err != nil {
+			return fmt.Errorf("activate dependency projection: %w", err)
+		}
+		if err := replaceProgramOperations(tx, stream, manifest); err != nil {
+			return fmt.Errorf("activate operations: %w", err)
+		}
+		return nil
 	})
 	return stream, normalizeDBError(err)
 }
@@ -583,7 +664,7 @@ func (r *SourceStreamRepo) PendingProgramV2Executions(ctx context.Context) ([]St
 			return nil, err
 		}
 		if _, err := r.ProgramVersionSources(ctx, version); err != nil {
-			if err == ErrConflict || IsSourceStreamMissing(err) {
+			if errors.Is(err, ErrConflict) || IsSourceStreamMissing(err) || errors.Is(err, ErrStreamDependencyDeleted) {
 				continue
 			}
 			return nil, err

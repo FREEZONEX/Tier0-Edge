@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"backend/internal/domain/license"
+	"backend/internal/fleetlink"
 	"backend/internal/fleetprotocol"
 	"backend/internal/infra/privatefs"
 	"backend/internal/repo"
@@ -89,7 +90,7 @@ func (s *Service) fleetIdentity() (fleetInstallationIdentity, error) {
 	return identity, nil
 }
 func (s *Service) CollaborationCurrent(ctx context.Context) (any, error) {
-	result, err := s.collaborationCurrentState()
+	result, conn, err := s.collaborationCurrentState()
 	if err == nil {
 		if agent, ok := s.localAgent.(localFleetNetwork); ok {
 			network, e := agent.NetworkStatus(ctx)
@@ -113,9 +114,48 @@ func (s *Service) CollaborationCurrent(ctx context.Context) (any, error) {
 		result["collectionScope"] = selection
 	}
 	if err == nil && !license.Default().IsHost() {
+		if result["registrationStatus"] == "registered" {
+			result["dataTransport"] = s.storageTransport(conn).name
+		}
 		if job, e := s.loadConnectionSwitch(); e == nil {
+			if job.ManagementTransport != "" && job.State != "cancelled" {
+				result["managementTransport"] = job.ManagementTransport
+				result["managementStatus"] = "offline"
+				result["reportTransport"] = job.Channels.Report
+				result["reportCarrier"] = s.reportCarrier(job.Channels)
+				result["reportStatus"] = "pending"
+				if conn.NodeID == job.NodeID && conn.CenterID == job.CenterID && s.managementReady(conn) {
+					result["managementStatus"] = "online"
+					if edge := s.management.edge.Load(); edge.Ready() {
+						sent, failed := edge.LastReport()
+						switch {
+						case failed:
+							result["reportStatus"] = "failed"
+						case sent > 0 && time.Since(time.UnixMilli(sent)) > fleetlink.ReportFreshness:
+							result["reportStatus"] = "stale"
+						case sent > 0:
+							result["reportStatus"] = "sent"
+							result["reportSentAt"] = sent
+						}
+					}
+				}
+			}
 			result["switch"] = map[string]any{"state": job.State, "networkMode": job.NetworkMode, "centerUrl": job.CenterURL, "nodeId": job.NodeID, "errorCode": job.ErrorCode, "causeCode": job.CauseCode, "updatedAt": job.UpdatedAt}
-			if job.State != "ready" && job.State != "cancelled" {
+			switch job.State {
+			case "cancelled":
+				// The persisted binding can be reused on reauthorization. It is
+				// no longer the active connection and must not be probed.
+				delete(result, "connection")
+				delete(result, "dataTransport")
+				result["tokenConfigured"] = false
+				result["registrationStatus"] = "unconfigured"
+				result["businessStatus"] = "unavailable"
+				return result, nil
+			case "ready":
+			default:
+				if conn.CenterID != job.CenterID || conn.NodeID != job.NodeID {
+					delete(result, "dataTransport")
+				}
 				result["tokenConfigured"] = true
 				result["registrationStatus"] = "pending"
 				result["businessStatus"] = "unavailable"
@@ -144,19 +184,11 @@ func (s *Service) CollaborationCurrent(ctx context.Context) (any, error) {
 	if err != nil || result["registrationStatus"] != "registered" || license.Default().IsHost() {
 		return result, err
 	}
-	connection := result["connection"].(map[string]any)
-	centerURL, _ := connection["centerUrl"].(string)
-	if endpoint, ok := connection["businessEndpoint"].(string); ok && endpoint != "" {
-		centerURL = endpoint
-	}
-	nodeID, _ := connection["nodeId"].(string)
-	// Registration and cached task tokens are not proof of a live connection.
-	// A fresh signed exchange includes TLS and the center's callback checks.
-	// Keep it bounded below the API's 20s budget without declaring a slower
-	// healthy connection offline after only three seconds.
+	// Check both fresh token issuance and the selected data path even if
+	// the independent management connection is already online.
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _, probeErr := s.exchangeFleetPeerToken(probeCtx, centerURL, nodeID, "storage.definition", "node", "", 0, false)
+	probeErr := s.probeStorageTransport(probeCtx, conn)
 	result["checkedAt"] = time.Now().UnixMilli()
 	result["businessStatus"] = "available"
 	if probeErr != nil {
@@ -165,19 +197,31 @@ func (s *Service) CollaborationCurrent(ctx context.Context) (any, error) {
 		if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
 			result["connectionReason"] = "FLEET_BUSINESS_CHECK_TIMEOUT"
 		}
+		var peer *fleetPeerError
+		if errors.As(probeErr, &peer) {
+			switch {
+			case peer.Status == http.StatusUnauthorized && peer.Code == "FLEET_UNAUTHORIZED":
+				result["connectionReason"] = "FLEET_AUTH_REVOKED"
+			case peer.Status >= http.StatusInternalServerError:
+				result["connectionReason"] = "FLEET_CLOUD_UNAVAILABLE"
+			}
+		}
 	}
 	return result, nil
 }
 
-func (s *Service) collaborationCurrentState() (map[string]any, error) {
+// Read the public view and the probe destination from the same registration.
+// A concurrent Center switch must never display another Center's probe result.
+func (s *Service) collaborationCurrentState() (map[string]any, storageConnection, error) {
+	var conn storageConnection
 	if !s.cfg.CollaborationEnabled {
-		return map[string]any{"enabled": false, "registrationStatus": "unconfigured"}, nil
+		return map[string]any{"enabled": false, "registrationStatus": "unconfigured"}, conn, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	identity, err := s.fleetIdentity()
 	if err != nil {
-		return nil, err
+		return nil, conn, err
 	}
 	key, _ := base64.RawURLEncoding.DecodeString(identity.PrivateKey)
 	public := ed25519.PrivateKey(key).Public().(ed25519.PublicKey)
@@ -185,15 +229,16 @@ func (s *Service) collaborationCurrentState() (map[string]any, error) {
 	raw, readErr := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "connection.json"))
 	if readErr == nil {
 		var connection map[string]any
-		if json.Unmarshal(raw, &connection) != nil {
-			return nil, ErrInvalid
+		if json.Unmarshal(raw, &connection) != nil || json.Unmarshal(raw, &conn) != nil {
+			return nil, conn, ErrInvalid
 		}
 		result["connection"] = connection
+		delete(connection, "channels")
 		result["registrationStatus"] = "registered"
 	} else if !os.IsNotExist(readErr) {
-		return nil, readErr
+		return nil, conn, readErr
 	}
-	return result, nil
+	return result, conn, nil
 }
 
 // Configure uses the standard OS route and TLS verification. It never executes
@@ -201,6 +246,9 @@ func (s *Service) collaborationCurrentState() (map[string]any, error) {
 func (s *Service) ConfigureCollaboration(ctx context.Context, centerURL, nodeID, code, networkNodeID string) (any, error) {
 	if license.Default().IsHost() {
 		return nil, ErrHostCannotConnect
+	}
+	if !s.legacyEnrollmentAllowed() {
+		return nil, ErrUnauthorized
 	}
 	center, err := url.Parse(centerURL)
 	if err != nil || center.Scheme != "https" || center.Hostname() == "" || center.User != nil || center.RawQuery != "" || center.Fragment != "" || (center.Path != "" && center.Path != "/") {
@@ -216,21 +264,30 @@ func (s *Service) ConfigureCollaboration(ctx context.Context, centerURL, nodeID,
 	if err != nil {
 		return nil, err
 	}
+	endpoint, pin, err := s.connectionEndpointForMode(ctx, fleetprotocol.NetworkModeDirect)
+	if err != nil {
+		return nil, err
+	}
+	var previous fleetCenterRegistration
 	if raw, readErr := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "connection.json")); readErr == nil {
-		var connection map[string]any
-		if json.Unmarshal(raw, &connection) != nil {
+		if json.Unmarshal(raw, &previous) != nil || previous.CenterID == "" || previous.CenterPublicKey == "" ||
+			previous.CenterURL != centerURL || previous.NodeID != nodeID {
 			return nil, ErrInvalid
 		}
-		if connection["centerUrl"] != centerURL || connection["nodeId"] != nodeID {
-			return nil, ErrInvalid
+		if previous.ManagementTransport != "" {
+			return nil, ErrUnauthorized
 		}
-		return connection, nil
+		if pin == "" || previous.LocalEnrollmentPin == pin || previous.NetworkMode == fleetprotocol.NetworkModeTailscale {
+			return previous, nil
+		}
+		// A fresh enrollment code repairs a legacy unpinned endpoint or renews a
+		// changed local key while retaining the registered installation identity.
 	} else if !os.IsNotExist(readErr) {
 		return nil, readErr
 	}
 	key, _ := base64.RawURLEncoding.DecodeString(identity.PrivateKey)
 	public := ed25519.PrivateKey(key).Public().(ed25519.PublicKey)
-	proof := FleetEnrollmentProof{InstallationID: identity.InstallationID, NodeID: nodeID, EnrollmentCode: code, PublicKey: base64.RawURLEncoding.EncodeToString(public), Endpoint: s.cfg.NodeAPIBaseURL, NetworkNodeID: networkNodeID, Timestamp: time.Now().UnixMilli(), Nonce: uuid.NewString()}
+	proof := FleetEnrollmentProof{TLSFingerprint: pin, InstallationID: identity.InstallationID, NodeID: nodeID, EnrollmentCode: code, PublicKey: base64.RawURLEncoding.EncodeToString(public), Endpoint: endpoint, NetworkNodeID: networkNodeID, Timestamp: time.Now().UnixMilli(), Nonce: uuid.NewString()}
 	pendingPath := filepath.Join(s.cfg.IdentityDir, "enrollment-pending.json")
 	if raw, readErr := os.ReadFile(pendingPath); readErr == nil {
 		var pending struct {
@@ -292,11 +349,14 @@ func (s *Service) ConfigureCollaboration(ctx context.Context, centerURL, nodeID,
 	}
 	var result struct {
 		Data struct {
-			CenterID           string `json:"centerId"`
-			CenterPublicKey    string `json:"centerPublicKey"`
-			NodeID             string `json:"nodeId"`
-			KeyID              string `json:"keyId"`
-			RegistrationStatus string `json:"registrationStatus"`
+			CenterID             string `json:"centerId"`
+			CenterPublicKey      string `json:"centerPublicKey"`
+			NodeID               string `json:"nodeId"`
+			KeyID                string `json:"keyId"`
+			RegistrationStatus   string `json:"registrationStatus"`
+			RegisteredAt         int64  `json:"registeredAt"`
+			BusinessEndpoint     string `json:"businessEndpoint,omitempty"`
+			CenterTLSFingerprint string `json:"centerTlsFingerprint,omitempty"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &result) != nil || result.Data.NodeID != nodeID || result.Data.KeyID != digest(public) || result.Data.RegistrationStatus != "registered" {
@@ -306,7 +366,32 @@ func (s *Service) ConfigureCollaboration(ctx context.Context, centerURL, nodeID,
 	if keyErr != nil || len(centerKey) != ed25519.PublicKeySize || result.Data.CenterID == "" {
 		return nil, ErrUnauthorized
 	}
-	if err := writeFleetState(s.cfg.IdentityDir, "connection.json", map[string]any{"centerId": result.Data.CenterID, "centerPublicKey": result.Data.CenterPublicKey, "centerUrl": centerURL, "nodeId": nodeID, "keyId": result.Data.KeyID, "registeredAt": time.Now().UnixMilli()}); err != nil {
+	if previous.CenterID != "" && (previous.CenterID != result.Data.CenterID || previous.CenterPublicKey != result.Data.CenterPublicKey) {
+		return nil, ErrUnauthorized
+	}
+	if (result.Data.BusinessEndpoint == "") != (result.Data.CenterTLSFingerprint == "") ||
+		(previous.CenterTLSFingerprint != "" && result.Data.CenterTLSFingerprint == "") {
+		return nil, ErrUnauthorized
+	}
+	if result.Data.BusinessEndpoint != "" {
+		if err = s.validateNetworkEndpoint(ctx, FleetEnrollmentProof{
+			Endpoint: result.Data.BusinessEndpoint, TLSFingerprint: result.Data.CenterTLSFingerprint,
+		}); err != nil {
+			return nil, ErrUnauthorized
+		}
+	}
+	registeredAt := result.Data.RegisteredAt
+	if registeredAt == 0 {
+		registeredAt = time.Now().UnixMilli()
+	}
+	registration := fleetCenterRegistration{
+		CenterType: "enterprise", NetworkMode: fleetprotocol.NetworkModeDirect,
+		CenterID: result.Data.CenterID, CenterPublicKey: result.Data.CenterPublicKey,
+		CenterURL: centerURL, NodeID: nodeID, KeyID: result.Data.KeyID, RegisteredAt: registeredAt,
+		BusinessEndpoint: result.Data.BusinessEndpoint, CenterTLSFingerprint: result.Data.CenterTLSFingerprint,
+		LocalEnrollmentPin: proof.TLSFingerprint,
+	}
+	if err := s.commitCenterConnection(ctx, registration); err != nil {
 		return nil, err
 	}
 	if err := os.Remove(pendingPath); err != nil {

@@ -1,0 +1,103 @@
+// Managed by Tier0 multi-protocol Tag Table acquisition editor.
+const PROTOCOL = {{protocol}};
+const TAGS = {{tags}};
+
+function readPath(obj, path) {
+  if (!path) return obj;
+  let cur = obj;
+  for (const seg of path.replace(/^\$\.?/, "").split(".").filter(Boolean)) {
+    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    if (!Object.prototype.hasOwnProperty.call(cur, seg)) return undefined;
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+function matchesResource(pattern, actual) {
+  if (pattern === actual) return true;
+  if (PROTOCOL !== "mqtt" || !pattern.startsWith("mqtt:") || !actual.startsWith("mqtt:")) return false;
+  const pParts = pattern.slice(5).split("/");
+  const aParts = actual.slice(5).split("/");
+  for (let i = 0; i < pParts.length; i++) {
+    if (pParts[i] === "#") return true;
+    if (i >= aParts.length) return false;
+    if (pParts[i] !== "+" && pParts[i] !== aParts[i]) return false;
+  }
+  return pParts.length === aParts.length;
+}
+
+function decodeModbusRegisters(encoding, regs, idx) {
+  const w0 = Number(regs[idx]) & 0xffff;
+  if (encoding === "int16") return (w0 << 16) >> 16;
+  if (regs.length <= idx + 1) return undefined;
+  const w1 = Number(regs[idx + 1]) & 0xffff;
+  const hi = encoding.endsWith("-le") ? w1 : w0;
+  const lo = encoding.endsWith("-le") ? w0 : w1;
+  const buf = new ArrayBuffer(4);
+  const view = new DataView(buf);
+  view.setUint16(0, hi, false);
+  view.setUint16(2, lo, false);
+  if (encoding.startsWith("float32")) return view.getFloat32(0, false);
+  if (encoding.startsWith("int32")) return view.getInt32(0, false);
+  return view.getUint32(0, false);
+}
+
+function extractRawValue(tag, payload) {
+  if (tag.jsonPath) return readPath(payload, tag.jsonPath);
+  const regs = Array.isArray(payload) ? payload : payload && typeof payload === "object" && Array.isArray(payload.values) ? payload.values : null;
+  if (regs) {
+    const idx = typeof tag.elementIndex === "number" ? tag.elementIndex : 0;
+    if (tag.modbusEncoding) return decodeModbusRegisters(tag.modbusEncoding, regs, idx);
+    return regs[idx];
+  }
+  if (payload && typeof payload === "object" && !Array.isArray(payload) && Object.prototype.hasOwnProperty.call(payload, "value")) {
+    return payload.value;
+  }
+  return payload;
+}
+
+function coerceAndScale(tag, raw) {
+  if (raw === null || raw === undefined) return undefined;
+  if (tag.dataType === "boolean") {
+    if (typeof raw === "boolean") return raw;
+    if (raw === 1 || raw === "true" || raw === "1") return true;
+    if (raw === 0 || raw === "false" || raw === "0") return false;
+    return undefined;
+  }
+  if (tag.dataType === "string") return String(raw);
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(num)) return undefined;
+  const scaled = num * (tag.scale ?? 1) + (tag.offset ?? 0);
+  if (tag.dataType === "integer") return Math.round(scaled);
+  return scaled;
+}
+
+module.exports = api => {
+  const source = api.sources.use("tags");
+{{outputs}}
+  api.stream.onMessage({ id: "collect", source, resourceRefs: {{resources}}{{qos}} }, async ctx => {
+    const ref = ctx.resourceRef || "";
+    const payload = ctx.input;
+    const ts = typeof ctx.receivedAt === "number" && ctx.receivedAt > 0 ? ctx.receivedAt : Date.now();
+    for (const tag of TAGS) {
+      if (!matchesResource(tag.resourceRef, ref)) continue;
+      const raw = extractRawValue(tag, payload);
+      const value = coerceAndScale(tag, raw);
+      if (value === undefined) continue;
+      const suffix = PROTOCOL === "mqtt" && (tag.resourceRef.includes("+") || tag.resourceRef.includes("#")) ? ref.slice(5).split("/").filter(Boolean).pop() : "";
+      const recordId = suffix ? `${tag.tagCode}_${suffix}`.replace(/[^A-Za-z0-9_.:-]+/g, "_").slice(0, 128) : tag.tagCode;
+      const sampleSchema = { type: "object", properties: { value: { type: tag.dataType } } };
+      const sample = { value };
+      const record = {
+        name: suffix ? `${tag.name} (${suffix})` : tag.name,
+        nodeId: ref,
+        address: tag.address,
+        dataType: tag.dataType,
+        unit: tag.unit || "",
+        writable: Boolean(tag.writable),
+        sampleSchema,
+      };
+{{writePrefix}}write({ recordId, mode: "upsert", record, unset: ["current","quality"], sample, time: ts, quality: "Good" });
+    }
+  });
+};

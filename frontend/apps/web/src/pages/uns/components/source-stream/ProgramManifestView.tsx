@@ -6,6 +6,9 @@ import { SourceLink, TopicLink } from './resource-links';
 import { programResourceKey } from './program-document';
 import styles from './index.module.scss';
 
+const manifestResourceKey = (target: ProgramManifest['topics'][number]) =>
+  (target.location === 'cloud' ? 'cloud:' : '') + programResourceKey(target);
+
 const ProgramManifestView: FC<{
   manifest?: ProgramManifest;
   label: string;
@@ -37,8 +40,9 @@ const ProgramManifestView: FC<{
               <h4>{t('SourceStream.sourceConnections')}</h4>
               {!manifest.sources.length && <span>{t('SourceStream.noDependencies')}</span>}
               {manifest.sources.map((source) => (
-                <div key={source.id} className={styles['manifest-resource']}>
-                  <SourceLink id={Number(source.id)} />
+                <div key={source.alias ? source.id + ":" + source.alias : source.id} className={styles['manifest-resource']}>
+                  <SourceLink id={source.id} />
+                  {source.alias && <code>{source.alias}</code>}
                   <code>{source.id}</code>
                   {source.resources.map((ref) => (
                     <code key={ref}>{ref}</code>
@@ -61,7 +65,7 @@ const ProgramManifestView: FC<{
               <h4>{t('SourceStream.unsData')}</h4>
               {!manifest.topics.length && <span>{t('SourceStream.noTopics')}</span>}
               {manifest.topics.map((resource) => (
-                <div key={programResourceKey(resource)} className={styles['manifest-resource']}>
+                <div key={manifestResourceKey(resource)} className={styles['manifest-resource']}>
                   <div className={styles['manifest-summary']}>
                     <strong>
                       {t(resource.collectionId ? 'SourceStream.dataCollection' : 'SourceStream.unsTopic')}
@@ -69,8 +73,10 @@ const ProgramManifestView: FC<{
                     <Tag>{t(`SourceStream.resourceAccess.${resource.access || 'unspecified'}`)}</Tag>
                   </div>
                   <TopicLink
-                    id={(resource.topicId || resource.collectionId)!}
-                    space={resource.collectionId ? 'metadata' : resource.space}
+                    id={resource.collectionId ?? resource.topicId!}
+                    space={resource.space ?? (resource.collectionId ? 'metadata' : undefined)}
+                    kind={resource.collectionId ? 'collection' : 'topic'}
+                    location={resource.location}
                   />
                   <code>{resource.topicId || resource.collectionId}</code>
                 </div>
@@ -126,14 +132,21 @@ const ProgramManifestView: FC<{
                           </code>
                         )}
                         {entry.intervalMs && <span>{entry.intervalMs} ms</span>}
-                        {entry.sourceId && <SourceLink id={Number(entry.sourceId)} />}
+                        {entry.sourceId && <SourceLink id={entry.sourceId} />}
+                        {entry.sourceAlias && <code>{entry.sourceAlias}</code>}
                         {entry.resourceRefs?.map((ref) => (
                           <span key={ref}>{ref}</span>
                         ))}
                         {entry.topicIds?.map((id) => {
-                          const reference = manifest.topics.find((item) => programResourceKey(item) === id);
+                          const reference = manifest.topics.find((item) => manifestResourceKey(item) === id);
                           return reference ? (
-                            <TopicLink key={id} id={reference.topicId!} space={reference.space} />
+                            <TopicLink
+                              key={id}
+                              id={reference.collectionId ?? reference.topicId!}
+                              space={reference.space ?? (reference.collectionId ? 'metadata' : undefined)}
+                              kind={reference.collectionId ? 'collection' : 'topic'}
+                              location={reference.location}
+                            />
                           ) : (
                             <span key={id}>
                               {t('SourceStream.referenceUnavailable')} · {id}

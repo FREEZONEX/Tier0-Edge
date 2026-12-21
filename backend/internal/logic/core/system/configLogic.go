@@ -11,6 +11,7 @@ import (
 
 	domainlicense "backend/internal/domain/license"
 	respx "backend/internal/httpx"
+	"backend/internal/i18n"
 	"backend/internal/runtimeenv"
 	"backend/internal/svc"
 	"backend/internal/types"
@@ -51,6 +52,14 @@ func (l *ConfigLogic) Config() (resp *types.Envelope, err error) {
 	lazyTree, activeNodeCount := l.unsTreeLoadingConfig()
 	productVersion := l.productVersion()
 	identity := runtimeenv.Identity()
+	managedMQTT := l.svcCtx != nil && l.svcCtx.App != nil && l.svcCtx.App.ManagedMQTTEnabled
+	var mqttTCP, mqttWS, mqttWSS, mqttURL string
+	if managedMQTT {
+		mqttTCP = configuredPort("OS_MQTT_TCP_PORT", systemMQTTTCPPort)
+		mqttWS = configuredPort("OS_MQTT_WEBSOCKET_PORT", systemMQTTWSPort)
+		mqttWSS = configuredPort("OS_MQTT_WEBSOCKET_TSL_PORT", systemMQTTWSSPort)
+		mqttURL = respx.ResolvePublicMQTTWebsocketURL(l.ctx)
+	}
 	return respx.Envelope(map[string]any{
 		"appTitle":                  runtimeenv.ProductName(),
 		"runtimeMode":               runtimeenv.Mode(),
@@ -66,7 +75,7 @@ func (l *ConfigLogic) Config() (resp *types.Envelope, err error) {
 		"loginPath":                 "/tier0-login",
 		"productVersion":            productVersion,
 		"version":                   productVersion,
-		"lang":                      configuredLanguage(),
+		"lang":                      i18n.ConfiguredLanguage(),
 		"lazyTree":                  lazyTree,
 		"unsTreeLoadMode":           unsTreeLoadMode,
 		"unsTreeAutoThreshold":      unsTreeAutoThreshold,
@@ -76,10 +85,11 @@ func (l *ConfigLogic) Config() (resp *types.Envelope, err error) {
 		"dataQualityEnabled":        l.dataQualityEnabled(),
 		"qualityName":               systemQualityField,
 		"timestampName":             systemTimestampField,
-		"mqttTcpPort":               configuredPort("OS_MQTT_TCP_PORT", systemMQTTTCPPort),
-		"mqttWebsocketPort":         configuredPort("OS_MQTT_WEBSOCKET_PORT", systemMQTTWSPort),
-		"mqttWebsocketTslPort":      configuredPort("OS_MQTT_WEBSOCKET_TSL_PORT", systemMQTTWSSPort),
-		"mqttWebsocketUrl":          respx.ResolvePublicMQTTWebsocketURL(l.ctx),
+		"managedMqttEnabled":        managedMQTT,
+		"mqttTcpPort":               mqttTCP,
+		"mqttWebsocketPort":         mqttWS,
+		"mqttWebsocketTslPort":      mqttWSS,
+		"mqttWebsocketUrl":          mqttURL,
 		"cluster":                   l.clusterRuntimeConfig(),
 		"containerMap":              systemContainerMap(),
 	}), nil
@@ -184,26 +194,6 @@ func resolveUnsTreeLazy(mode string, activeNodeCount int64) bool {
 	}
 }
 
-func configuredLanguage() string {
-	for _, key := range []string{"LANGUAGE", "OS_LANG"} {
-		if lang := normalizeLanguage(os.Getenv(key)); lang != "" {
-			return lang
-		}
-	}
-	return "en-US"
-}
-
-func normalizeLanguage(lang string) string {
-	switch strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-")) {
-	case "zh", "zh-cn":
-		return "zh-CN"
-	case "en", "en-us":
-		return "en-US"
-	default:
-		return ""
-	}
-}
-
 func systemContainerMap() map[string]any {
 	return map[string]any{
 		"sourceflow": map[string]any{
@@ -248,9 +238,13 @@ func systemContainerMap() map[string]any {
 }
 
 func (l *ConfigLogic) externalLoginProviders() []map[string]string {
-	providers := []map[string]string{}
-	if l.svcCtx != nil && l.svcCtx.Config.ExternalLogin.Enabled && l.svcCtx.App != nil && l.svcCtx.App.Auth != nil && l.svcCtx.App.Auth.MicrosoftSSOEnabled() {
-		providers = append(providers, map[string]string{"id": "microsoft", "name": "Microsoft"})
+	if l.svcCtx == nil || l.svcCtx.App == nil {
+		return []map[string]string{}
+	}
+	providers, err := l.svcCtx.App.OIDC.PublicIdentityProviders(l.ctx)
+	if err != nil {
+		l.Errorf("list external identity providers: %v", err)
+		return []map[string]string{}
 	}
 	return providers
 }

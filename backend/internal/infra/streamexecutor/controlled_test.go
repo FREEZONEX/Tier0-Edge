@@ -16,9 +16,7 @@ import (
 
 func TestControlledExecutorSubprocess(t *testing.T) {
 	dir, binary := subprocessPaths(t)
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor")
-	output, err := build.CombinedOutput()
-	require.NoError(t, err, string(output))
+	binary = buildSubprocess(t, binary)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	socket := filepath.Join(dir, "executor.sock")

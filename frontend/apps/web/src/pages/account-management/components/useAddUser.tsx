@@ -5,7 +5,8 @@ import { createUser, getRoleList, updateUser } from '@/apis/core-api/user-manage
 import styles from './RoleSetting.module.scss';
 import ComSelect from '@/components/com-select';
 import ProModal from '@/components/pro-modal';
-import { validNameRegex, passwordRegex, passwordStrengthRegex } from '@/utils/pattern';
+import { validNameRegex, passwordLength, passwordRegex, passwordStrengthRegex } from '@/utils/pattern';
+import { userDisplayNameRules } from '@/utils/user-display-name';
 import { useBaseStore } from '@/stores/base';
 import HomePageSelect from '@/components/home-page-select';
 import HelpTooltip from '@/components/help-tooltip';
@@ -152,7 +153,10 @@ const useAddUser = ({ onSaveBack }: any) => {
                     pattern: passwordRegex,
                     message: formatMessage('rule.password'),
                   },
-                  { pattern: passwordStrengthRegex, message: formatMessage('rule.passwordStrength') },
+                  {
+                    pattern: passwordStrengthRegex,
+                    message: formatMessage('rule.passwordStrength', passwordLength),
+                  },
                 ]}
               >
                 <Input.Password placeholder={formatMessage('appGui.password')} autoComplete="new-password" />
@@ -163,25 +167,7 @@ const useAddUser = ({ onSaveBack }: any) => {
             <Form.Item
               label={formatMessage('account.displayName')}
               name="firstName"
-              rules={
-                ldapEnable && !isLocalEditableUser
-                  ? []
-                  : [
-                      {
-                        type: 'string',
-                        min: 1,
-                        max: 60,
-                        message: formatMessage('uns.labelMaxLength', {
-                          label: formatMessage('account.displayName'),
-                          length: 60,
-                        }),
-                      },
-                      {
-                        pattern: validNameRegex,
-                        message: formatMessage('rule.invalidChars'),
-                      },
-                    ]
-              }
+              rules={ldapEnable && !isLocalEditableUser ? [] : userDisplayNameRules(formatMessage, false)}
             >
               <Input disabled={ldapEnable && !isLocalEditableUser} placeholder={formatMessage('account.displayName')} />
             </Form.Item>

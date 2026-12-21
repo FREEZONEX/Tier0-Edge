@@ -3,6 +3,8 @@ package cluster
 import (
 	"backend/internal/contextx"
 	"backend/internal/domain/license"
+	"backend/internal/fleetlink"
+	"backend/internal/fleetprotocol"
 	"backend/internal/repo"
 	"context"
 	"crypto/ed25519"
@@ -45,24 +47,14 @@ func (s *Service) CreateCollaborationEnrollment(ctx context.Context, nodeID stri
 
 // Enrollment proof signs these exact JSON fields in declaration order. It is
 // domain-separated from MQTT tokens, overlay keys and later task credentials.
-type FleetEnrollmentProof struct {
-	TLSFingerprint string `json:"tlsFingerprint,omitempty"`
-	InstallationID string `json:"installationId"`
-	NodeID         string `json:"nodeId"`
-	EnrollmentCode string `json:"enrollmentCode"`
-	PublicKey      string `json:"publicKey"`
-	Endpoint       string `json:"endpoint"`
-	NetworkNodeID  string `json:"networkNodeId"`
-	Timestamp      int64  `json:"timestamp"`
-	Nonce          string `json:"nonce"`
-}
+type FleetEnrollmentProof = fleetlink.EnrollmentProof
 type FleetEnrollRequest struct {
 	Proof     FleetEnrollmentProof `json:"proof"`
 	Signature string               `json:"signature"`
 }
 
 func (s *Service) EnrollCollaborationNode(ctx context.Context, req FleetEnrollRequest) (any, error) {
-	if !license.Default().IsHost() {
+	if !license.Default().IsHost() || !s.legacyEnrollmentAllowed() {
 		return nil, ErrUnauthorized
 	}
 	p := req.Proof
@@ -89,6 +81,13 @@ func (s *Service) EnrollCollaborationNode(ctx context.Context, req FleetEnrollRe
 	if !ed25519.Verify(ed25519.PublicKey(key), signed, signature) {
 		return nil, ErrUnauthorized
 	}
+	var businessEndpoint, centerPin string
+	if s.cfg.IngressPort != 0 {
+		businessEndpoint, centerPin, err = s.connectionEndpointForMode(ctx, fleetprotocol.NetworkModeDirect)
+		if err != nil {
+			return nil, err
+		}
+	}
 	node, err := s.fleetRepo.EnrollCollaborationNode(ctx, digest([]byte(p.EnrollmentCode)), digest(signed), repo.FleetCollaborationNode{InstallationID: p.InstallationID, NodeID: p.NodeID, PublicKey: p.PublicKey, KeyID: digest(key), Endpoint: strings.TrimRight(p.Endpoint, "/"), TLSFingerprint: p.TLSFingerprint, NetworkStatus: "direct", BusinessStatus: "unchecked"}, now, p.Timestamp)
 	if err != nil {
 		return nil, ErrUnauthorized
@@ -101,7 +100,12 @@ func (s *Service) EnrollCollaborationNode(ctx context.Context, req FleetEnrollRe
 	}
 	private, _ := base64.RawURLEncoding.DecodeString(identity.PrivateKey)
 	centerPublic := ed25519.PrivateKey(private).Public().(ed25519.PublicKey)
-	return map[string]any{"centerId": identity.InstallationID, "centerPublicKey": base64.RawURLEncoding.EncodeToString(centerPublic), "nodeId": node.NodeID, "keyId": node.KeyID, "registrationStatus": node.RegistrationStatus, "registeredAt": node.RegisteredAt}, nil
+	result := map[string]any{"centerId": identity.InstallationID, "centerPublicKey": base64.RawURLEncoding.EncodeToString(centerPublic), "nodeId": node.NodeID, "keyId": node.KeyID, "registrationStatus": node.RegistrationStatus, "registeredAt": node.RegisteredAt}
+	if businessEndpoint != "" {
+		result["businessEndpoint"] = businessEndpoint
+		result["centerTlsFingerprint"] = centerPin
+	}
+	return result, nil
 }
 
 func validateFleetEnrollmentEndpoint(endpoint string) error {

@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	domaincommon "backend/internal/domain/common"
+	"backend/internal/fleetlink"
 	"backend/internal/infra/cache"
 	"backend/internal/repo"
 	"backend/internal/secrets"
@@ -18,7 +20,16 @@ import (
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
+type FleetAccess interface {
+	AuthenticateFleetMQTT(string, string, string) bool
+	AuthorizeFleetMQTT(string, string, string, string) bool
+}
+
+func (s *Service) SetFleetAccess(access FleetAccess) { s.fleetAccess = access }
+
 type Service struct {
+	fleetAccess  FleetAccess
+	disabled     bool
 	clients      *repo.ConnectClientRepo
 	apiKeyAuth   apiKeyAuthenticator
 	cache        openSessionCache
@@ -53,17 +64,51 @@ type ClientCredential struct {
 	ClientIDRandomSuffixEnabled bool
 }
 
+var defaultTopicService atomic.Pointer[Service]
+
 func New(ctx context.Context, apiKeyAuth apiKeyAuthenticator, cacheClient *cache.Client, emqxURL string) *Service {
-	return &Service{
+	svc := &Service{
 		clients:    repo.NewConnectClientRepo(ctx),
 		apiKeyAuth: apiKeyAuth,
 		cache:      cacheClient,
 		emqxURL:    strings.TrimRight(strings.TrimSpace(emqxURL), "/"),
 		httpClient: &http.Client{Timeout: 3 * time.Second},
 	}
+	defaultTopicService.Store(svc)
+	return svc
+}
+
+func NewDisabled() *Service {
+	svc := &Service{disabled: true}
+	defaultTopicService.Store(svc)
+	return svc
+}
+
+type managedMQTTDisabled struct{}
+
+func (managedMQTTDisabled) Error() string   { return "mqttAuth.managedDisabled" }
+func (managedMQTTDisabled) HTTPStatus() int { return http.StatusServiceUnavailable }
+
+var ErrManagedDisabled error = managedMQTTDisabled{}
+
+func (s *Service) requireManagedMQTT() error {
+	if s == nil || s.disabled {
+		return ErrManagedDisabled
+	}
+	return nil
 }
 
 func (s *Service) Auth(ctx context.Context, username, password, clientID, peerHost string) (map[string]any, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(username, fleetlink.UserPrefix) || strings.HasPrefix(clientID, fleetlink.ClientPrefix) {
+		allow := s.fleetAccess != nil && s.fleetAccess.AuthenticateFleetMQTT(username, password, clientID)
+		return map[string]any{"allow": allow, "result": allowResult(allow), "superuser": false}, nil
+	}
+	if strings.HasPrefix(username, topicObserverPrefix) || strings.HasPrefix(username, streamPublisherPrefix) {
+		return s.authenticateTopicLease(ctx, username, password, clientID)
+	}
 	if strings.HasPrefix(username, "source:") {
 		allow := false
 		var err error
@@ -95,6 +140,17 @@ func (s *Service) Auth(ctx context.Context, username, password, clientID, peerHo
 }
 
 func (s *Service) ACL(ctx context.Context, username, clientID, topic, action string) (map[string]any, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(username, fleetlink.UserPrefix) || strings.HasPrefix(clientID, fleetlink.ClientPrefix) || reservedFleetTopic(topic) {
+		allow := s.fleetAccess != nil && s.fleetAccess.AuthorizeFleetMQTT(username, clientID, topic, action)
+		return map[string]any{"allow": allow, "result": allowResult(allow), "action": action}, nil
+	}
+	if strings.HasPrefix(username, topicObserverPrefix) || strings.HasPrefix(username, streamPublisherPrefix) {
+		allow, err := s.authorizeTopicLease(ctx, username, clientID, topic, action)
+		return map[string]any{"allow": allow, "result": allowResult(allow), "action": action}, err
+	}
 	if strings.HasPrefix(username, "source:") {
 		allow := false
 		var err error
@@ -138,6 +194,17 @@ func (s *Service) ACL(ctx context.Context, username, clientID, topic, action str
 	return map[string]any{"allow": allow, "result": allowResult(allow), "action": action}, nil
 }
 
+func reservedFleetTopic(topic string) bool {
+	if strings.HasPrefix(topic, "$share/") {
+		parts := strings.SplitN(topic, "/", 3)
+		if len(parts) == 3 {
+			topic = parts[2]
+		}
+	}
+	topic = strings.TrimPrefix(topic, "$queue/")
+	return topic == "$tier0-fleet" || strings.HasPrefix(topic, "$tier0-fleet/")
+}
+
 func reservedSourceTopic(topic string) bool {
 	if strings.HasPrefix(topic, "$share/") {
 		parts := strings.SplitN(topic, "/", 3)
@@ -178,6 +245,9 @@ func edgeNodeTopicAllowed(authID int64, topic, action string) bool {
 }
 
 func (s *Service) ListClients(ctx context.Context, clientType, keyword string) (map[string]any, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return nil, err
+	}
 	items, err := s.clients.ListConnectClients(ctx, repo.ConnectClientFilter{Type: clientTypeValue(clientType, true), Keyword: keyword})
 	if err != nil {
 		return nil, err
@@ -190,6 +260,9 @@ func (s *Service) ListClients(ctx context.Context, clientType, keyword string) (
 }
 
 func (s *Service) ExternalConnectedCount(ctx context.Context) (int64, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return 0, err
+	}
 	return s.clients.CountConnectedExternalClients(ctx)
 }
 
@@ -218,6 +291,9 @@ func (s *Service) GenerateDeviceClient(ctx context.Context, cmd ClientCommand) (
 }
 
 func (s *Service) createClient(ctx context.Context, cmd ClientCommand) (repo.ConnectClient, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return repo.ConnectClient{}, err
+	}
 	name := strings.TrimSpace(cmd.Name)
 	description := strings.TrimSpace(cmd.Description)
 	if name == "" ||
@@ -240,6 +316,9 @@ func (s *Service) createClient(ctx context.Context, cmd ClientCommand) (repo.Con
 }
 
 func (s *Service) ResetPassword(ctx context.Context, id, userID int64) (map[string]any, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return nil, err
+	}
 	item, err := s.clients.ResetConnectClientPassword(ctx, id, userID)
 	if err != nil {
 		return nil, normalizeNotFound(err)
@@ -248,6 +327,9 @@ func (s *Service) ResetPassword(ctx context.Context, id, userID int64) (map[stri
 }
 
 func (s *Service) SetAuth(ctx context.Context, id, userID int64, enabled bool) (map[string]any, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return nil, err
+	}
 	status := repo.AuthStatusDisabled
 	if enabled {
 		status = repo.AuthStatusActive
@@ -260,6 +342,9 @@ func (s *Service) SetAuth(ctx context.Context, id, userID int64, enabled bool) (
 }
 
 func (s *Service) DeleteClient(ctx context.Context, id, userID int64) (map[string]any, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return nil, err
+	}
 	if err := s.clients.DeleteConnectClient(ctx, id, userID); err != nil {
 		return nil, normalizeNotFound(err)
 	}
@@ -267,6 +352,9 @@ func (s *Service) DeleteClient(ctx context.Context, id, userID int64) (map[strin
 }
 
 func (s *Service) DeleteDeviceClient(ctx context.Context, id, userID int64) (bool, error) {
+	if err := s.requireManagedMQTT(); err != nil {
+		return false, err
+	}
 	if id <= 0 {
 		return false, ErrInvalid
 	}

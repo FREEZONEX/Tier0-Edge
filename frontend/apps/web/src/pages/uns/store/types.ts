@@ -53,9 +53,6 @@ export type TreeStoreState = {
   currentTreeMapType: TCurrentTreeMapType;
   // 跳转 Todo: 完善ts
   scrollTreeNode?: any;
-  // 树上行走高亮（agent 过程可视化，@tier0/uns-agent-ui 树上行走注入缝驱动）：agent 工具命中某
-  // UNS 节点时临时高亮对应树节点。与 selectedNode 完全独立——只做视觉高亮，不改变选中态。
-  walkHighlightKey?: Key;
 };
 
 export type TreeStoreActions = {
@@ -142,8 +139,6 @@ export type TreeStoreActions = {
   resetTreeData: () => void;
   // 展开\收起
   handleExpandNode: (expand: boolean, node: UnsTreeNode) => void;
-  // 设置树上行走高亮节点（与 selectedNode 完全独立）
-  setWalkHighlightKey: (value?: Key) => void;
 };
 
 export type TreeStoreProps = TreeStoreState & TreeStoreActions;

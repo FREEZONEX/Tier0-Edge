@@ -39,24 +39,32 @@ func (r *FleetRepo) CreateCollaborationNode(ctx context.Context, input CreateFle
 
 // FleetCollaborationNode stores registration independently of Agent sessions.
 type FleetCollaborationNode struct {
-	TLSFingerprint     string  `json:"-"`
-	InstallationID     string  `json:"installationId"`
-	NodeID             string  `gorm:"column:node_id;primaryKey" json:"nodeId"`
-	RegistrationStatus string  `json:"registrationStatus"`
-	PublicKey          string  `json:"-"`
-	KeyID              string  `json:"keyId"`
-	Endpoint           string  `json:"endpoint"`
-	NetworkNodeID      *string `json:"networkNodeId,omitempty"`
-	RegisteredAt       int64   `json:"registeredAt"`
-	CheckedAt          int64   `json:"checkedAt"`
-	LastConnectedAt    int64   `json:"lastConnectedAt"`
-	NetworkStatus      string  `json:"networkStatus"`
-	BusinessStatus     string  `json:"businessStatus"`
+	ManagementClientID  int64   `json:"-"`
+	ManagementTransport string  `json:"managementTransport,omitempty"`
+	TLSFingerprint      string  `json:"-"`
+	InstallationID      string  `json:"installationId"`
+	NodeID              string  `gorm:"column:node_id;primaryKey" json:"nodeId"`
+	RegistrationStatus  string  `json:"registrationStatus"`
+	PublicKey           string  `json:"-"`
+	KeyID               string  `json:"keyId"`
+	Endpoint            string  `json:"endpoint"`
+	NetworkNodeID       *string `json:"networkNodeId,omitempty"`
+	RegisteredAt        int64   `json:"registeredAt"`
+	CheckedAt           int64   `json:"checkedAt"`
+	LastConnectedAt     int64   `json:"lastConnectedAt"`
+	NetworkStatus       string  `json:"networkStatus"`
+	BusinessStatus      string  `json:"businessStatus"`
 }
 
 func (FleetCollaborationNode) TableName() string { return "fleet_collaboration_node" }
 
 type FleetCollaborationNodeView struct {
+	ReportCarrier     string         `gorm:"-" json:"reportCarrier,omitempty"`
+	ReportTransport   string         `gorm:"-" json:"reportTransport,omitempty"`
+	ReportStatus      string         `gorm:"-" json:"reportStatus,omitempty"`
+	DataTransport     string         `gorm:"-" json:"dataTransport,omitempty"`
+	ManagementStatus  string         `gorm:"-" json:"managementStatus,omitempty"`
+	ManagementSummary map[string]any `gorm:"-" json:"managementSummary,omitempty"`
 	FleetCollaborationNode
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -66,6 +74,23 @@ func (r *FleetRepo) CollaborationNode(ctx context.Context, id string) (FleetColl
 	var out FleetCollaborationNodeView
 	err := r.db.WithContext(ctx).Table("fleet_collaboration_node c").Select("c.*, n.name, n.description").Joins("JOIN fleet_node n ON n.fleet_node_id=c.node_id AND n.status <> ?", FleetNodeStatusDeleted).Where("c.node_id = ?", id).Take(&out).Error
 	return out, normalizeDBError(err)
+}
+
+// FleetStorageGrantAllowed checks the live node registration and exact service
+// grant in one database snapshot. No authority is cached between requests.
+func (r *FleetRepo) FleetStorageGrantAllowed(ctx context.Context, nodeID, grantID, scope, resourceID string, revision int64, installation string, registered int64) (bool, error) {
+	var allowed bool
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT EXISTS (
+			SELECT 1 FROM fleet_service_grant g
+			JOIN fleet_collaboration_node c ON c.node_id = g.node_id
+			JOIN fleet_node n ON n.fleet_node_id = c.node_id
+			WHERE g.grant_id = ? AND g.node_id = ? AND g.scope = ?
+				AND g.resource_id = ? AND g.revision = ? AND g.enabled
+				AND c.registration_status = 'registered' AND n.status <> ?
+				AND c.installation_id = ? AND c.registered_at = ?
+		)`, grantID, nodeID, scope, resourceID, revision, FleetNodeStatusDeleted, installation, registered).Scan(&allowed).Error
+	return allowed, err
 }
 func (r *FleetRepo) CollaborationNodes(ctx context.Context, page, size int) ([]FleetCollaborationNodeView, int64, error) {
 	var out []FleetCollaborationNodeView
@@ -91,7 +116,7 @@ func (FleetCollaborationEnrollment) TableName() string { return "fleet_collabora
 func (r *FleetRepo) CreateCollaborationEnrollment(ctx context.Context, row FleetCollaborationEnrollment) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var node FleetCollaborationNode
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_id = ? AND registration_status = ?", row.NodeID, "unregistered").Take(&node).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_id = ? AND registration_status IN ?", row.NodeID, []string{"unregistered", "registered"}).Take(&node).Error; err != nil {
 			return normalizeDBError(err)
 		}
 		// Minting a new code invalidates outstanding codes for this node.
@@ -108,6 +133,10 @@ func (r *FleetRepo) EnrollCollaborationNode(ctx context.Context, hash, proofHash
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("fleet_node_id = ? AND status <> ?", node.NodeID, FleetNodeStatusDeleted).Take(&active).Error; err != nil {
 			return normalizeDBError(err)
 		}
+		var current FleetCollaborationNode
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_id=?", node.NodeID).Take(&current).Error; err != nil {
+			return normalizeDBError(err)
+		}
 		var code FleetCollaborationEnrollment
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("code_hash = ? AND node_id = ?", hash, node.NodeID).Take(&code).Error; err != nil {
 			return normalizeDBError(err)
@@ -116,17 +145,41 @@ func (r *FleetRepo) EnrollCollaborationNode(ctx context.Context, hash, proofHash
 			if code.ProofHash != proofHash {
 				return ErrInvalidArgument
 			}
-			return tx.Where("node_id = ? AND registration_status = ?", node.NodeID, "registered").Take(&result).Error
+			if current.RegistrationStatus != "registered" {
+				return ErrInvalidArgument
+			}
+			result = current
+			return nil
 		}
 		// An already consumed, byte-identical signed proof is a read-only receipt.
 		// Only first consumption requires a fresh proof and unexpired code.
 		if code.ExpiresAt < now || (len(proofTimestamp) > 0 && proofTimestamp[0] < now-5*60*1000) {
 			return ErrInvalidArgument
 		}
+		switch current.RegistrationStatus {
+		case "registered":
+			if current.InstallationID != node.InstallationID || current.PublicKey != node.PublicKey || current.ManagementTransport != node.ManagementTransport ||
+				(current.TLSFingerprint != "" && node.TLSFingerprint == "") {
+				return ErrInvalidArgument
+			}
+		case "unregistered":
+			current.RegisteredAt = now
+		default:
+			return ErrInvalidArgument
+		}
+		if node.ManagementTransport != "" {
+			node.ManagementClientID = active.ConnectClientID
+		}
 		result = node
 		result.RegistrationStatus = "registered"
-		result.RegisteredAt = now
-		update := tx.Model(&FleetCollaborationNode{}).Where("node_id = ? AND registration_status = ?", node.NodeID, "unregistered").Updates(map[string]any{"tls_fingerprint": node.TLSFingerprint, "installation_id": node.InstallationID, "public_key": node.PublicKey, "key_id": node.KeyID, "endpoint": node.Endpoint, "network_node_id": node.NetworkNodeID, "registration_status": "registered", "registered_at": now})
+		result.RegisteredAt = current.RegisteredAt
+		result.BusinessStatus = "unchecked"
+		update := tx.Model(&FleetCollaborationNode{}).Where("node_id=?", node.NodeID).Updates(map[string]any{
+			"management_client_id": node.ManagementClientID, "management_transport": node.ManagementTransport, "tls_fingerprint": node.TLSFingerprint, "installation_id": node.InstallationID,
+			"public_key": node.PublicKey, "key_id": node.KeyID, "endpoint": node.Endpoint,
+			"network_node_id": node.NetworkNodeID, "registration_status": result.RegistrationStatus,
+			"registered_at": result.RegisteredAt, "business_status": result.BusinessStatus,
+		})
 		if update.Error != nil {
 			return update.Error
 		}
@@ -172,7 +225,7 @@ func (r *FleetRepo) EnsureFleetCollaborationNode(ctx context.Context, nodeID str
 // and matched the callback to this node's installation identity. Updating its
 // reachable address does not rotate business identity or expand grants.
 func (r *FleetRepo) RefreshCollaborationEndpoint(ctx context.Context, nodeID, publicKey, endpoint, pin string) error {
-	result := r.db.WithContext(ctx).Model(&FleetCollaborationNode{}).Where("node_id=? AND public_key=? AND registration_status='registered'", nodeID, publicKey).Updates(map[string]any{"endpoint": endpoint, "tls_fingerprint": pin, "business_status": "unchecked"})
+	result := r.db.WithContext(ctx).Model(&FleetCollaborationNode{}).Where("node_id=? AND public_key=? AND registration_status='registered' AND management_transport=''", nodeID, publicKey).Updates(map[string]any{"endpoint": endpoint, "tls_fingerprint": pin, "business_status": "unchecked"})
 	if result.Error != nil {
 		return normalizeDBError(result.Error)
 	}

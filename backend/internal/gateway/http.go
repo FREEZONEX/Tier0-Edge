@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,29 +19,30 @@ import (
 	"backend/internal/config"
 	"backend/internal/contextx"
 	"backend/internal/domain/auth"
-	"backend/internal/domain/fleettunnel"
+	"backend/internal/domain/mqtt"
+	"backend/internal/fleetlink"
 	"backend/internal/httpx"
+	"backend/internal/infra/cache"
+	"backend/internal/nativedesktop"
 	"backend/internal/permission"
 	"backend/internal/repo"
 	"backend/internal/secrets"
+
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type HTTPGateway struct {
 	nativeApps          NativeAppResolver
+	nativeEntryStore    *cache.Client
+	nativeEntryKey      string
+	nativeEntryConfig   config.AppGatewayConfig
 	config              config.GatewayConf
 	auth                *auth.Service
 	permission          *permission.Evaluator
 	routes              *repo.GatewayRepo
-	fleetTunnel         *fleettunnel.Service
 	s3Proxy             *S3Proxy
 	aiProxy             *AIProxy
 	legacyFlowsDisabled bool
-}
-
-func (g *HTTPGateway) BindFleetTunnel(tunnel *fleettunnel.Service) {
-	if g != nil {
-		g.fleetTunnel = tunnel
-	}
 }
 
 type runtimeConfig struct {
@@ -84,10 +87,13 @@ func (g *HTTPGateway) HandleLaunchpad(w http.ResponseWriter, r *http.Request) bo
 }
 
 func (g *HTTPGateway) handle(w http.ResponseWriter, r *http.Request, launchpadStandalone bool) bool {
+	if g.handleNativeEntryRequests(w, r) {
+		return true
+	}
 	if g.handleNativeApp(w, r) {
 		return true
 	}
-	if r.URL.Path == "/mcp-authorize" {
+	if strings.EqualFold(strings.TrimRight(r.URL.Path, "/"), "/mcp-authorize") {
 		// 用户授权页不允许嵌入 iframe，避免点击劫持；不影响其它平台页面。
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
@@ -98,15 +104,19 @@ func (g *HTTPGateway) handle(w http.ResponseWriter, r *http.Request, launchpadSt
 		http.Error(w, "This component has been retired", http.StatusGone)
 		return true
 	}
+	if g.config.ManagedMQTTDisabled() {
+		path := strings.ToLower(strings.TrimRight(r.URL.Path, "/"))
+		if path == mqttWebSocketPath || path == "/emqx" || strings.HasPrefix(path, "/emqx/") {
+			http.Error(w, mqtt.ErrManagedDisabled.Error(), http.StatusServiceUnavailable)
+			return true
+		}
+	}
 	if r.URL.Path == "/runtime-env.js" {
 		g.serveRuntimeEnv(w, r, launchpadStandalone)
 		return true
 	}
 	if r.Method == http.MethodGet && (r.URL.Path == "/api/health" || r.URL.Path == "/api/health/") {
 		g.serveHealth(w)
-		return true
-	}
-	if !launchpadStandalone && g.fleetTunnel != nil && g.fleetTunnel.TryHandleConnect(w, r) {
 		return true
 	}
 
@@ -161,6 +171,9 @@ func (g *HTTPGateway) serveRuntimeEnv(w http.ResponseWriter, r *http.Request, la
 }
 
 func (g *HTTPGateway) tryGatewayRoute(w http.ResponseWriter, r *http.Request) bool {
+	if g.routes == nil {
+		return false
+	}
 	routes, err := g.routes.ListGatewayRoutes(r.Context())
 	if err != nil {
 		http.Error(w, "gateway snapshot unavailable", http.StatusServiceUnavailable)
@@ -258,6 +271,12 @@ func (g *HTTPGateway) authorizeRoute(w http.ResponseWriter, r *http.Request, rou
 		}
 		return true
 	case "login":
+		scheme, host := httpx.Authority(r, g.config.TrustProxyHeaders)
+		originRequest := r.WithContext(httpx.WithAuthority(r.Context(), scheme, host))
+		if err := httpx.CheckBrowserSessionOrigin(originRequest); err != nil {
+			httpx.WriteError(w, err)
+			return false
+		}
 		subject, err := g.auth.AuthenticateRequest(r)
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -331,15 +350,18 @@ func (g *HTTPGateway) authorizeRoute(w http.ResponseWriter, r *http.Request, rou
 
 func (g *HTTPGateway) proxy(w http.ResponseWriter, r *http.Request, route repo.GatewayRoute) {
 	target, err := url.Parse(route.TargetUrl)
-	if err != nil || target.Scheme == "" || target.Host == "" {
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || strings.TrimSpace(target.Hostname()) == "" {
 		http.Error(w, "invalid upstream", http.StatusBadGateway)
 		return
 	}
-	if isDeniedTarget(target) {
+	if !route.SystemBuiltin && isDeniedTarget(target) {
 		http.Error(w, "upstream denied by ssrf policy", http.StatusForbidden)
 		return
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	if !route.SystemBuiltin {
+		proxy.Transport = newSafeProxyTransport()
+	}
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		originalDirector(req)
@@ -351,7 +373,12 @@ func (g *HTTPGateway) proxy(w http.ResponseWriter, r *http.Request, route repo.G
 		injectInternalProxyAuth(req, route)
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		if errors.Is(err, errSSRFBlocked) {
+			http.Error(w, "upstream denied by ssrf policy", http.StatusForbidden)
+			return
+		}
+		logx.WithContext(r.Context()).Errorf("gateway proxy upstream error route=%s path=%s: %v", route.RouteKey, r.URL.Path, err)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		rewriteProxyLocation(resp, route, target)
@@ -389,8 +416,8 @@ func rewriteProxyLocation(resp *http.Response, route repo.GatewayRoute, target *
 func relaxEmbeddedProxyHeaders(resp *http.Response, route repo.GatewayRoute) {
 	if strings.HasPrefix(route.PathPattern, "/marimo/") ||
 		strings.HasPrefix(route.PathPattern, "/emqx/") {
-		resp.Header.Del("Content-Security-Policy")
-		resp.Header.Del("X-Frame-Options")
+		resp.Header.Set("X-Frame-Options", "SAMEORIGIN")
+		resp.Header.Set("Content-Security-Policy", defaultFrameAncestorsCSP())
 	}
 }
 
@@ -463,6 +490,11 @@ func (g *HTTPGateway) serveSubApp(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (g *HTTPGateway) serveStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if g.serveSubApp(w, r) {
 		return
 	}
@@ -527,12 +559,16 @@ func (g *HTTPGateway) proxyDevUpstream(w http.ResponseWriter, r *http.Request, u
 		req.Header.Del("Cookie")
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		logx.WithContext(r.Context()).Errorf("dev proxy upstream error path=%s: %v", r.URL.Path, err)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
 	}
 	proxy.ServeHTTP(w, r)
 }
 
 func isInternalPath(path string) bool {
+	if path == nativedesktop.OpenPath || path == nativedesktop.CallbackPath || path == nativedesktop.ActionPath {
+		return true
+	}
 	// 原生 MCP/OAuth 交给 Backend 的协议鉴权，不能被 GET SPA fallback 当作 HTML。
 	if path == "/mcp" || strings.HasPrefix(path, "/mcp/oauth/") ||
 		path == "/.well-known/oauth-protected-resource" || path == "/.well-known/oauth-protected-resource/mcp" ||
@@ -542,6 +578,7 @@ func isInternalPath(path string) bool {
 	return strings.HasPrefix(path, "/api/core/") ||
 		strings.HasPrefix(path, "/api/fleet/") ||
 		strings.HasPrefix(path, "/api/node/v1/fleet/") ||
+		path == fleetlink.Path || path == fleetlink.DataPath ||
 		strings.HasPrefix(path, "/openapi/v1/") ||
 		strings.HasPrefix(path, "/openapi/v2/") ||
 		path == "/healthz" ||
@@ -621,16 +658,162 @@ func splitPathSegments(path string) []string {
 	return strings.Split(path, "/")
 }
 
-func isDeniedTarget(target *url.URL) bool {
-	host := strings.Split(target.Host, ":")[0]
-	if strings.EqualFold(host, "localhost") {
+var (
+	errSSRFBlocked = errors.New("upstream denied by ssrf policy")
+	cgnatPrefix    = netip.MustParsePrefix("100.64.0.0/10")
+	ec2MetaIPv6    = netip.MustParseAddr("fd00:ec2::254")
+	imdsIPv4       = netip.MustParseAddr("169.254.169.254")
+	alibabaMetaIP  = netip.MustParseAddr("100.100.100.200")
+)
+
+func isDeniedAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
 		return true
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
+	addr = addr.Unmap()
+	return addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsUnspecified() ||
+		addr.IsMulticast() ||
+		cgnatPrefix.Contains(addr) ||
+		addr == ec2MetaIPv6 ||
+		addr == imdsIPv4 ||
+		addr == alibabaMetaIP
+}
+
+func isDeniedTarget(target *url.URL) bool {
+	if target == nil {
+		return true
 	}
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate()
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(target.Hostname()), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return isDeniedAddr(addr)
+	}
+	return false
+}
+
+func newSafeProxyTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	transport.DialContext = func(ctx context.Context, network, endpoint string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if addr, parseErr := netip.ParseAddr(strings.TrimSpace(host)); parseErr == nil {
+			if isDeniedAddr(addr) {
+				return nil, errSSRFBlocked
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(addr.Unmap().String(), port))
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		var allowed []netip.Addr
+		for _, addr := range addrs {
+			if isDeniedAddr(addr) {
+				return nil, errSSRFBlocked
+			}
+			allowed = append(allowed, addr.Unmap())
+		}
+		if len(allowed) == 0 {
+			return nil, errSSRFBlocked
+		}
+		var lastErr error
+		for _, addr := range allowed {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+	return transport
+}
+
+func defaultFrameAncestorsCSP() string {
+	extra := strings.TrimSpace(os.Getenv("FRAME_ANCESTORS"))
+	if extra == "" || strings.ContainsAny(extra, "\r\n;") {
+		return "frame-ancestors 'self'"
+	}
+	return "frame-ancestors 'self' " + extra
+}
+
+func applyDefaultSecurityHeaders(h http.Header) {
+	if h.Get("X-Content-Type-Options") == "" {
+		h.Set("X-Content-Type-Options", "nosniff")
+	}
+	if h.Get("Referrer-Policy") == "" {
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	}
+	if h.Get("X-Frame-Options") == "" {
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+	}
+	if h.Get("Content-Security-Policy") == "" {
+		h.Set("Content-Security-Policy", defaultFrameAncestorsCSP())
+	}
+}
+
+type securityHeaderResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *securityHeaderResponseWriter) ensureHeaders() {
+	if !w.wroteHeader {
+		applyDefaultSecurityHeaders(w.Header())
+		w.wroteHeader = true
+	}
+}
+
+func (w *securityHeaderResponseWriter) WriteHeader(code int) {
+	w.ensureHeaders()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *securityHeaderResponseWriter) Write(p []byte) (int, error) {
+	w.ensureHeaders()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *securityHeaderResponseWriter) Flush() {
+	w.ensureHeaders()
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *securityHeaderResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, http.ErrNotSupported
+}
+
+func (w *securityHeaderResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func wrapSecurityHeaders(w http.ResponseWriter) *securityHeaderResponseWriter {
+	if existing, ok := w.(*securityHeaderResponseWriter); ok {
+		return existing
+	}
+	return &securityHeaderResponseWriter{ResponseWriter: w}
+}
+
+func SecurityHeadersMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sw := wrapSecurityHeaders(w)
+		next(sw, r)
+	}
 }
 
 // matchesLaunchpadDomain 判断请求 Host（剥端口后）是否等于 Launchpad 独立站点域名。
@@ -682,7 +865,7 @@ func WithHTTPGateway(gateway *HTTPGateway) func(*http.Server) {
 			return
 		}
 		next := svr.Handler
-		svr.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		svr.Handler = gateway.withEntranceHeaders(func(w http.ResponseWriter, r *http.Request) {
 			gateway.HandleDispatch(w, r, next)
 		})
 	}
@@ -694,13 +877,18 @@ func WithLaunchpadHTTPGateway(gateway *HTTPGateway) func(*http.Server) {
 			return
 		}
 		next := svr.Handler
-		svr.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		svr.Handler = gateway.withEntranceHeaders(func(w http.ResponseWriter, r *http.Request) {
 			if gateway.HandleLaunchpad(w, r) {
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func (g *HTTPGateway) withEntranceHeaders(next http.HandlerFunc) http.Handler {
+	headers := httpx.WithHSTS(SecurityHeadersMiddleware(next), g.config.HSTSDisabled, g.config.TrustProxyHeaders)
+	return httpx.FilterProxyHeaders(headers, g.config.TrustedProxyNetworks())
 }
 
 func WaitReady(ctx context.Context, app interface{ Ready(context.Context) error }, timeout time.Duration) error {

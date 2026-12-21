@@ -92,7 +92,9 @@ const WorkflowCanvas: FC<{
                         t(start ? `Workflow.runMode.${workflow!.trigger.kind}` : `Workflow.kind.${step.kind}`)}
                     </strong>
                     {'source' in step && step.source && (
-                      <span className={styles['muted-text']}>{step.source.name}</span>
+                      <span className={styles['muted-text']}>
+                        {[step.source.name, step.source.resource].filter(Boolean).join(' · ')}
+                      </span>
                     )}
                     {problem && <span className={styles['muted-text']}>{t('Workflow.needsSetup')}</span>}
                     {!!outputFields.length && (

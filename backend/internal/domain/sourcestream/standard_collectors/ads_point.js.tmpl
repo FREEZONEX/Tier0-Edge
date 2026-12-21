@@ -1,0 +1,16 @@
+const TAGS = {{tags}};
+module.exports = api => {
+  const source = api.sources.use("tags");
+  const output = {{output}};
+  api.stream.onMessage({ id: "collect", source, resourceRefs: {{resources}} }, async ctx => {
+    const point = ctx.input;
+    const recordId = point.recordId;
+    const tag = TAGS[recordId];
+    if (!tag || tag.tagCode !== recordId || tag.resourceRef !== ctx.resourceRef) return;
+    const good = point.quality === "good" && point.statusCode === "Good";
+    const sampleSchema = { type: "object", properties: { value: { type: tag.dataType } } };
+    const record = { name: tag.name, nodeId: tag.resourceRef, address: tag.address, dataType: tag.dataType, unit: tag.unit || "", writable: Boolean(tag.writable), sampleSchema };
+    const sample = good ? { value: point.value } : {};
+    await output.write({ recordId, mode: "upsert", record, unset: ["current","quality"], sample, time: point.sampleTime, quality: good ? "Good" : "Bad" });
+  });
+};

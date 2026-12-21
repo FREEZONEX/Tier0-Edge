@@ -1,42 +1,87 @@
+import { streamPointsOnly } from './scalar-fields.ts';
+import dayjs from 'dayjs';
+import { ChevronRight } from 'lucide-react';
+import OpcuaCheckDetails from './OpcuaCheckDetails';
+import { sourceCheckMessage, sourceCheckSuccess } from './source-check-message';
 import { useCapabilityReadiness, CapabilityReadinessNotice } from './useCapabilityReadiness';
+import SNMPPointPreview from './SNMPPointPreview';
 import { useSourceStreamApi, useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
-import { useEffect, useState, type FC } from 'react';
+import { useCallback, useEffect, useRef, useState, type FC } from 'react';
 import { isEqual, omit } from 'lodash-es';
-import { Alert, App, Collapse, Descriptions, Space, Dropdown, Input, Tag, type MenuProps } from 'antd';
-import { Add, ArrowLeft, TrashCan, Save, Settings, ChevronDown } from '@carbon/icons-react';
+import {
+  Alert,
+  App,
+  Collapse,
+  Descriptions,
+  Space,
+  Typography,
+  Pagination,
+  Dropdown,
+  Input,
+  Tag,
+  type MenuProps,
+} from 'antd';
+import {
+  Add,
+  ArrowLeft,
+  TrashCan,
+  Save,
+  Edit,
+  Flow,
+  OverflowMenuHorizontal,
+  Renew,
+  Chemistry,
+} from '@carbon/icons-react';
 import { ButtonPermission } from '@/common-types/button-permission';
+import { useBaseStore } from '@/stores/base';
 import { hasPermission } from '@/utils/auth';
 import ComButton from '@/components/com-button';
 import ComDrawer from '@/components/com-drawer';
 import ProTable from '@/components/pro-table';
-import HelpTooltip from '@/components/help-tooltip';
 import { openConfirmModal } from '@/components/confirm-modal';
 import { usePagination, useTranslate } from '@/hooks';
 import {
+  activateSourceCertificateCandidate,
   isProgramDocument,
+  probeSourceCertificateCandidate,
   type Source,
+  type SourceCertificateStatus,
   type SourceImpact,
-  type SourceTypeDefinition,
+  type SourceProtocolCatalog,
   type Stream,
 } from '@/apis/core-api/source-stream';
 import { authorizeSource } from './SourceOAuth';
+import ProtocolFieldHelp from './ProtocolFieldHelp';
+import { focusInvalidSourceField, sourceFieldIssues } from './source-field-validation';
 import SourceConfigEditor, { readSourceDocument } from './SourceConfigEditor';
+import SourceLineage from './SourceLineage';
+import { MqttBrokerFields } from '@/pages/mqtt-auth/MqttBroker';
+import SourceIngressAccess from './SourceIngressAccess';
+import detailStyles from './source-detail.module.scss';
+import { formatRegistryTime } from './registry-time';
 import TopicLinks from './TopicLinks';
 import { TopicLink } from './resource-links';
+import { programResourceKey } from './program-document';
 import SourceCredentialsFields, { type SourceCredentialsDraft } from './SourceCredentialsFields';
 import {
   credentialDraftEntered,
+  credentialDraftKeys,
   credentialKindForDocument,
   credentialPayload,
   namedSecretValues,
-  supportsTLSCredentials,
 } from './source-credentials';
 import SourceTLSFields from './SourceTLSFields';
 import { useIntegrationDirty, useIntegrationRoute } from './IntegrationTabs';
 import styles from './index.module.scss';
-import { sourceTypeLabelKey } from './source-types';
+import { influxDestination, sourceIntegrationLabelKey, missingVendorCredentials } from './source-types';
+import { configurationErrorMessage } from './configuration-error';
 
-const SourceStreams: FC<{ sourceId: number; httpServer?: boolean }> = ({ sourceId, httpServer = false }) => {
+const SourceStreams: FC<{ source: Source; listOnly?: boolean; onCreate?: () => void }> = ({
+  source,
+  listOnly = false,
+  onCreate,
+}) => {
+  const sourceId = source.id;
   const sourceStreamApi = useSourceStreamApi();
   const t = useTranslate();
   const { go } = useIntegrationRoute();
@@ -53,105 +98,117 @@ const SourceStreams: FC<{ sourceId: number; httpServer?: boolean }> = ({ sourceI
       }
     },
   });
+  const showList = listOnly;
+  const pager = (
+    <Pagination
+      size="small"
+      hideOnSinglePage
+      showSizeChanger={false}
+      current={pagination.page}
+      pageSize={pagination.pageSize}
+      total={pagination.total}
+      onChange={(page) => pagination.onChange(page)}
+    />
+  );
   return (
-    <div className={styles.section}>
+    <div className={detailStyles.streamsGroup}>
       {failed && <Alert type="error" message={t('SourceStream.loadFailed')} showIcon />}
-      <ProTable
-        rowKey="id"
-        loading={loading}
-        dataSource={data}
-        pagination={pagination}
-        columns={[
-          {
-            title: t('SourceStream.name'),
-            dataIndex: 'name',
-            width: 180,
-            render: (name: string, stream: Stream) => (
-              <ComButton
-                type="link"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  go({ view: 'stream', sourceId, streamId: stream.id });
-                }}
-              >
-                {name}
-              </ComButton>
-            ),
-          },
-          ...(httpServer
-            ? [
-                {
-                  title: t('SourceStream.httpRoutes'),
-                  key: 'routes',
-                  width: 300,
-                  render: (_: unknown, stream: Stream) => {
-                    const active = stream.manifest;
-                    const entries = (active ?? stream.draftManifest)?.entries.filter(
-                      (entry) => entry.kind === 'http-request' && entry.sourceId === String(sourceId)
-                    );
-                    return entries?.length ? (
-                      <div className={styles.section}>
-                        {!active && <Tag>{t('SourceStream.status.draft')}</Tag>}
-                        {entries.map((entry) => (
-                          <code key={entry.id}>
-                            {entry.method} {entry.path}
-                          </code>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className={styles.muted}>{t('SourceStream.noHTTPRoutes')}</span>
-                    );
-                  },
-                },
-              ]
-            : [
-                {
-                  title: t('SourceStream.topics'),
-                  key: 'topics',
-                  width: 240,
-                  render: (_: unknown, stream: Stream) => (
-                    <div onClick={(event) => event.stopPropagation()}>
-                      {isProgramDocument(stream.document) ? (
-                        (stream.manifest ?? stream.draftManifest)?.topics.map((topic) => (
-                          <TopicLink
-                            key={topic.topicId || topic.collectionId}
-                            id={(topic.topicId || topic.collectionId)!}
-                          />
-                        ))
-                      ) : (
-                        <TopicLinks
-                          ids={stream.document.topicIds}
-                          metadataId={stream.document.metadataTarget?.topicId}
-                        />
-                      )}
+      {!failed && !listOnly && (
+        <>
+          <SourceLineage
+            onCreate={onCreate}
+            source={source}
+            streams={data}
+            loading={loading}
+            onStream={(stream) => go({ view: 'stream', sourceId, streamId: stream.id })}
+            onTopic={(target) =>
+              go(
+                target.canonicalId
+                  ? { view: 'namespace', metaId: target.canonicalId }
+                  : { view: 'namespace', namespaceId: target.numericId }
+              )
+            }
+          />
+          {!showList && pager}
+        </>
+      )}
+      {showList && (
+        <section>
+          <h3>
+            {t('SourceStream.mappingRelations')} · {pagination.total}
+          </h3>
+          {!loading && !failed && !data.length ? (
+            <div className={detailStyles.empty}>{t('common.noData')}</div>
+          ) : (
+            <div className={detailStyles.usageList} aria-busy={loading}>
+              {data.map((stream) => {
+                const { document } = stream;
+                const manifest = stream.manifest ?? stream.draftManifest;
+                const programTopics = new Map(
+                  manifest?.topics.map((target) => [`${target.location ?? ''}:${programResourceKey(target)}`, target])
+                );
+                return (
+                  <div key={stream.id} className={detailStyles.usageRow}>
+                    <Flow size={18} className={detailStyles.usageIcon} />
+                    <div className={detailStyles.usageMain}>
+                      <ComButton
+                        type="link"
+                        className={detailStyles.streamLink}
+                        onClick={() => go({ view: 'stream', sourceId, streamId: stream.id })}
+                      >
+                        {stream.name}
+                      </ComButton>
+                      {document &&
+                        (isProgramDocument(document)
+                          ? programTopics.size > 0 && (
+                              <div className={detailStyles.usageTopics}>
+                                {Array.from(programTopics, ([key, target]) => {
+                                  const id = target.collectionId ?? target.topicId;
+                                  if (!id) return null;
+                                  return (
+                                    <TopicLink
+                                      key={key}
+                                      id={id}
+                                      kind={target.collectionId ? 'collection' : 'topic'}
+                                      space={target.collectionId ? 'metadata' : target.space}
+                                      location={target.location}
+                                    />
+                                  );
+                                })}
+                              </div>
+                            )
+                          : (document.topicIds.length > 0 || document.metadataTarget?.topicId) && (
+                              <div className={detailStyles.usageTopics}>
+                                <TopicLinks ids={document.topicIds} metadataId={document.metadataTarget?.topicId} />
+                              </div>
+                            ))}
                     </div>
-                  ),
-                },
-              ]),
-          {
-            title: t('SourceStream.status'),
-            dataIndex: 'status',
-            width: 120,
-            render: (s: string, stream: Stream) => (
-              <Tag>
-                {t(
-                  `SourceStream.${s === 'enabled' && stream.executionState ? 'execution.' + stream.executionState : 'status.' + s}`
-                )}
-              </Tag>
-            ),
-          },
-        ]}
-        onRow={(item: Stream) => ({ onClick: () => go({ view: 'stream', sourceId, streamId: item.id }) })}
-      />
+                    <Tag className={detailStyles.usageStatus}>
+                      {t(
+                        'SourceStream.' +
+                          (stream.status === 'enabled' && stream.executionState
+                            ? 'execution.' + stream.executionState
+                            : 'status.' + stream.status)
+                      )}
+                    </Tag>
+                  </div>
+                );
+              })}
+              {pager}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };
 
-const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; embedded?: boolean }> = ({
-  source,
-  onChanged,
-  embedded = false,
-}) => {
+const SourceDetail: FC<{
+  source: Source;
+  onChanged: (source?: Source) => void;
+  embedded?: boolean;
+  onCreateStream?: () => void;
+}> = ({ source, onChanged, embedded = false, onCreateStream }) => {
   const sourceStreamApi = useSourceStreamApi();
   const capability = useCapabilityReadiness('source');
   const remoteReadOnly = useSourceStreamScope().readOnly;
@@ -159,42 +216,68 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
   const t = useTranslate();
   const { modal, message } = App.useApp();
   const { tab, go } = useIntegrationRoute();
-  const [sourceTypes, setSourceTypes] = useState<SourceTypeDefinition[]>([]);
-  const [profileFailed, setProfileFailed] = useState(false);
+  const [catalogResult, setCatalogResult] = useState<{
+    api: typeof sourceStreamApi;
+    catalog?: SourceProtocolCatalog;
+  }>();
+  const configOpen = !source.builtin && ['connection', 'resources', 'health'].includes(tab);
+  const configRef = useRef<HTMLDivElement>(null);
+  const currentResult = catalogResult?.api === sourceStreamApi ? catalogResult : undefined;
+  const catalog = currentResult?.catalog;
   useEffect(() => {
-    if (!source.document.sourceType) return;
+    if (!configOpen || currentResult) return;
     let alive = true;
     sourceStreamApi
       .protocols()
-      .then((catalog) => {
-        if (alive) {
-          setSourceTypes(catalog.sourceTypes || []);
-          setProfileFailed(false);
-        }
+      .then((result) => {
+        if (alive) setCatalogResult({ api: sourceStreamApi, catalog: result });
       })
-      .catch(() => alive && setProfileFailed(true));
+      .catch(() => alive && setCatalogResult({ api: sourceStreamApi }));
     return () => {
       alive = false;
     };
-  }, [source.document.sourceType]);
-  const profile = sourceTypes.find((item) => item.id === source.document.sourceType);
+  }, [configOpen, sourceStreamApi, currentResult]);
   const [raw, setRaw] = useState(() => JSON.stringify(source.document, null, 2));
-  const [credentialsDraft, setCredentials] = useState<SourceCredentialsDraft>({
-    kind: credentialKindForDocument(source.document),
-    username: '',
-    secret: '',
-  });
+  const [credentialEntry, setCredentialEntry] = useState<{ key: string; value: SourceCredentialsDraft }>();
   const [savingSource, setSavingSource] = useState(false);
+  const [saveError, setSaveError] = useState<string>();
+  const [showValidation, setShowValidation] = useState(false);
   const [readingTLS, setReadingTLS] = useState(false);
+  const [certificateStatus, setCertificateStatus] = useState<SourceCertificateStatus>();
+  const [certificateStatusError, setCertificateStatusError] = useState<string>();
   const [credentialSaveFailed, setCredentialSaveFailed] = useState(false);
   const [managing, setManaging] = useState(false);
   const [parentResourceRef, setParentResourceRef] = useState('');
   const [discovering, setDiscovering] = useState(false);
-  const [parametersValid, setParametersValid] = useState(true);
+  const [{ valid: parametersValid, hasInvalidDraft, issue: configIssue }, setConfigValidity] = useState<{
+    valid: boolean;
+    hasInvalidDraft: boolean;
+    issue?: string;
+  }>({
+    valid: true,
+    hasInvalidDraft: false,
+  });
+  const onConfigValidityChange = useCallback((valid: boolean, hasInvalidDraft: boolean, issue?: string) => {
+    setConfigValidity({ valid, hasInvalidDraft, issue });
+  }, []);
   const document = readSourceDocument(raw);
+  const profile = catalog?.sourceTypes?.find((item) => item.id === document?.sourceType);
+  const { key: credentialKey } = credentialDraftKeys(document);
+  const credentialsDraft = credentialEntry?.key === credentialKey ? credentialEntry.value : undefined;
+  const setCredentials = (value?: SourceCredentialsDraft, key = credentialKey) =>
+    setCredentialEntry(value && { key, value });
+  const definition = catalog?.list.find((item) => item.id === source.protocol);
+  const fileScheme = document?.protocol === 'file-read' ? document.endpoint.split(':', 1)[0] : undefined;
+  const savedCredentialKind = credentialKindForDocument(source.document);
+  const credentialInput = credentialsDraft ?? { kind: savedCredentialKind, username: '', secret: '' };
   const credentials: SourceCredentialsDraft = {
-    ...credentialsDraft,
-    kind: document ? credentialKindForDocument(document, credentialsDraft.kind) : credentialsDraft.kind,
+    ...credentialInput,
+    kind:
+      (document?.protocol === 'file-read' || document?.protocol === 'mqtt') && credentialsDraft
+        ? credentialsDraft.kind
+        : document
+          ? credentialKindForDocument(document, credentialInput.kind)
+          : credentialInput.kind,
   };
   const httpAuthenticationDirty =
     Boolean(document?.http) &&
@@ -202,42 +285,79 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
       (source.document.http?.authentication ?? (source.document.role === 'server' ? 'bearer' : 'none'));
   const configDirty = raw !== JSON.stringify(source.document, null, 2);
   const hasCredentials = Boolean(source.document.credentialRef);
-  const canManageCredentials = !remoteReadOnly && hasPermission(ButtonPermission['uns.sourceCredentials']);
+  const canEdit = !source.builtin && !remoteReadOnly && hasPermission(ButtonPermission['uns.sourceManage']);
+  const canManageCredentials =
+    !source.builtin && !remoteReadOnly && hasPermission(ButtonPermission['uns.sourceCredentials']);
   const oauthConfigDirty =
     Boolean(document?.http?.oauth) &&
     (JSON.stringify(document?.http) !== JSON.stringify(source.document.http) ||
       document?.endpoint !== source.document.endpoint);
+  const influxToken = Boolean(document?.extensions?.influxdb2);
+  const needsInfluxToken = influxToken && !source.credentialKeys?.includes('token');
+  const credentialInputEntered = credentialDraftEntered(credentials);
   const credentialDirty =
-    credentialDraftEntered(credentials) ||
-    (credentials.kind !== 'none' && (!hasCredentials || oauthConfigDirty || httpAuthenticationDirty));
+    credentialInputEntered ||
+    (credentials.kind !== 'none' &&
+      (!hasCredentials || oauthConfigDirty || httpAuthenticationDirty || needsInfluxToken));
+  const missingKeys = missingVendorCredentials(profile, credentials);
   const credentialValid =
     Boolean(namedSecretValues(credentials)) &&
-    (!credentialDirty || Boolean(document && credentialPayload(document, credentials)));
+    (!credentialDirty || (!missingKeys.length && Boolean(document && credentialPayload(document, credentials))));
   const dirty = configDirty || credentialDirty || !parametersValid;
-  useIntegrationDirty(`source-${source.id}`, dirty);
-  const canEdit = !remoteReadOnly && hasPermission(ButtonPermission['uns.sourceManage']);
+  // 离开确认只跟踪用户输入。凭据是否可提交由保存流程校验。
+  const hasUnsavedChanges =
+    (canEdit && (configDirty || hasInvalidDraft)) ||
+    (canManageCredentials &&
+      (credentialInputEntered || (!!credentialsDraft && credentials.kind !== savedCredentialKind)));
+  const clearDraftGuard = useIntegrationDirty(`source-${source.id}`, hasUnsavedChanges);
+  const canReadCertificateStatus =
+    hasPermission(ButtonPermission['uns.sourceManage']) &&
+    source.protocol === 'opcua' &&
+    source.document.role !== 'server';
+  const certificateStatusRequest = `${source.id}:${source.revision}:${source.dataCheck?.checkedAt ?? 0}`;
+  const certificateStatusFailed = certificateStatusError === certificateStatusRequest;
+  useEffect(() => {
+    if (!canReadCertificateStatus) return;
+    const request = new AbortController();
+    sourceStreamApi
+      .certificateStatus(source.id, source.revision, request.signal)
+      .then((status) => {
+        if (!request.signal.aborted) {
+          setCertificateStatus(status);
+          setCertificateStatusError(undefined);
+        }
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setCertificateStatusError(certificateStatusRequest);
+      });
+    return () => request.abort();
+  }, [canReadCertificateStatus, source.id, source.revision, certificateStatusRequest, sourceStreamApi]);
   const discover = async () => {
     setDiscovering(true);
     try {
       await sourceStreamApi.discover(source.id, source.revision, parentResourceRef);
       onChanged(await sourceStreamApi.source(source.id));
+    } catch {
+      // 请求层显示浏览失败的原因。
     } finally {
       setDiscovering(false);
     }
   };
   useEffect(() => {
     setRaw(JSON.stringify(source.document, null, 2));
+    setSaveError(undefined);
+    setShowValidation(false);
   }, [source.id, source.revision]);
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (dirty) {
+      if (hasUnsavedChanges) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [hasUnsavedChanges]);
   const confirmImpact = (impact: SourceImpact, action: string): Promise<boolean> =>
     new Promise((resolve) => {
       openConfirmModal(modal, {
@@ -279,7 +399,15 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
       (credentialDirty && !canManageCredentials)
     )
       return;
+    setShowValidation(true);
+    const fieldIssue = configDirty && Object.values(sourceFieldIssues(document))[0];
+    if (fieldIssue) {
+      setSaveError(t('SourceStream.' + fieldIssue));
+      focusInvalidSourceField(configRef.current);
+      return;
+    }
     setSavingSource(true);
+    setSaveError(undefined);
     setCredentialSaveFailed(false);
     let saved = source;
     try {
@@ -298,20 +426,26 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
         const credentialInput = credentialPayload(document, credentials);
         if (!credentialInput) return;
         if (configDirty) impact = await sourceStreamApi.impact(source.id);
-        saved = await sourceStreamApi.credentials(source.id, {
-          ...credentialInput,
-          expectedRevision: saved.revision,
-          confirmedImpactRevision: impact?.impactRevision,
-        });
+        const mutation = { expectedRevision: saved.revision, confirmedImpactRevision: impact?.impactRevision };
+        if (
+          !sourceScope.nodeId &&
+          document.protocol === 'opcua' &&
+          document.role !== 'server' &&
+          document.opcua?.securityMode === 'SignAndEncrypt' &&
+          credentialInput.values?.clientCertificatePem
+        ) {
+          const probe = await probeSourceCertificateCandidate(source.id, saved.revision, credentialInput);
+          await activateSourceCertificateCandidate(source.id, mutation, credentialInput, probe.probeToken);
+          saved = await sourceStreamApi.source(source.id);
+        } else {
+          saved = await sourceStreamApi.credentials(source.id, { ...credentialInput, ...mutation });
+        }
       }
-      setCredentials({
-        kind: credentialKindForDocument(saved.document),
-        username: '',
-        secret: '',
-      });
+      setCredentials(undefined);
       onChanged(saved);
       message.success(t('SourceStream.saved'));
-    } catch {
+    } catch (error) {
+      setSaveError(configurationErrorMessage(error, t));
       if (saved.revision !== source.revision) {
         onChanged(saved);
         setCredentialSaveFailed(true);
@@ -324,8 +458,8 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
   const probe = async (mode: 'connection' | 'data' = 'connection') => {
     try {
       const result = await sourceStreamApi.probe(source.id, undefined, mode);
-      if(result.health === 'healthy') message.success(t(mode === 'data' ? 'SourceStream.dataVerified' : 'SourceStream.connectionVerified'));
-      else message.error(`${result.stage} · ${result.errorCode}: ${result.message}`);
+      if (result.health === 'healthy') message.success(sourceCheckSuccess(result, t));
+      else message.error(sourceCheckMessage(result, source.protocol, t));
     } catch {
       // The request layer presents the protocol/runtime failure. Refresh health
       // below without leaving a rejected click-handler promise in the page.
@@ -357,18 +491,32 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
       setManaging(false);
     }
   };
+  const subject = useBaseStore((state) => state.currentUserInfo.sub);
+  const canViewStreams = hasPermission(ButtonPermission['uns.streams']);
+  const canCreateStream = !remoteReadOnly && canViewStreams && hasPermission(ButtonPermission['uns.streamManage']);
+  const isIngress = source.document.role === 'server' && ['http-api', 'mqtt'].includes(source.protocol);
+  const pendingRefresh = useRef<symbol | undefined>(undefined);
+  useEffect(
+    () => () => {
+      pendingRefresh.current = undefined;
+    },
+    [source.id, sourceStreamApi, subject, canViewStreams]
+  );
+  const refreshSource = () =>
+    manageAction(async () => {
+      const request = Symbol();
+      pendingRefresh.current = request;
+      const updated = await sourceStreamApi.source(source.id);
+      if (pendingRefresh.current === request) onChanged(updated);
+    });
   const manageItems: MenuProps['items'] = [
-    ...(canEdit || canManageCredentials
-      ? [
-          {
-            key: 'edit',
-            label: t('SourceStream.connection'),
-            icon: <Settings />,
-            onClick: () => go({ view: 'source', sourceId: source.id, tab: 'connection' }),
-          },
-        ]
-      : []),
-    ...(!remoteReadOnly && hasPermission(ButtonPermission['uns.streamManage'])
+    {
+      key: 'refresh',
+      label: t('SourceStream.refresh'),
+      icon: <Renew />,
+      onClick: () => void refreshSource(),
+    },
+    ...(canCreateStream
       ? [
           {
             key: 'stream',
@@ -376,11 +524,13 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
             icon: <Add />,
             disabled: dirty,
             onClick: () =>
-              go({
-                view: 'stream',
-                sourceId: source.id,
-                create: source.protocol === 'oauth2' ? 'script' : 'stream',
-              }),
+              onCreateStream
+                ? onCreateStream()
+                : go({
+                    view: 'stream',
+                    sourceId: source.id,
+                    create: source.protocol === 'oauth2' ? 'script' : 'stream',
+                  }),
           },
         ]
       : []),
@@ -400,28 +550,49 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
         ]
       : []),
   ];
-  const time = (value: number) => (value ? new Date(value).toLocaleString() : t('SourceStream.never'));
+  const summary = [
+    [t('SourceStream.protocol'), t(sourceIntegrationLabelKey(source.document))],
+    ...(source.builtin ||
+    source.protocol === 'usb-hid' ||
+    (source.document.role === 'server' && ['http-api', 'mqtt'].includes(source.protocol))
+      ? []
+      : [[t('SourceStream.endpoint'), source.document.endpoint]]),
+    [
+      t('SourceStream.model'),
+      t(
+        source.document.role === 'server' || source.protocol === 'usb-hid'
+          ? 'Workflow.receiveData'
+          : source.protocol === 'mqtt'
+            ? 'common.subscribe'
+            : 'Workflow.kind.source'
+      ),
+    ],
+    [t('SourceRegistry.updatedAt'), formatRegistryTime(source.updatedAt)],
+  ];
+  const showHttpClientAccess =
+    source.protocol === 'http-api' && source.document.role !== 'server' && !influxDestination(source.document);
   const overview = (
-    <Descriptions
-      layout="vertical"
-      column={2}
-      items={[
-        ...(source.protocol === 'usb-hid'
-          ? []
-          : [{ key: 'endpoint', label: t('SourceStream.endpoint'), children: source.document.endpoint }]),
-        { key: 'protocol', label: t('SourceStream.protocol'), children: source.protocol.toUpperCase() },
-        {
-          key: 'health',
-          label: t('SourceStream.connectionState'),
-          children: t(`SourceStream.health.${source.health}`),
-        },
-        { key: 'checkedAt', label: t('SourceStream.checkedAt'), children: time(source.checkedAt) },
-      ]}
-    />
+    <dl className={detailStyles.summary}>
+      {source.builtin && !sourceScope.nodeId && <MqttBrokerFields />}
+      {summary.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd title={value}>
+            {label === t('SourceStream.endpoint') && value ? (
+              <Typography.Text ellipsis copyable={{ text: value }}>
+                {value}
+              </Typography.Text>
+            ) : (
+              value || '—'
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
   const closeConfig = () => {
     if (savingSource) return;
-    if (!dirty) go({ view: 'source', sourceId: source.id });
+    if (!hasUnsavedChanges) go({ view: 'source', sourceId: source.id });
     else
       openConfirmModal(modal, {
         title: t('SourceStream.unsaved'),
@@ -430,91 +601,95 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
         cancelText: t('common.cancel'),
         onOk: () => {
           setRaw(JSON.stringify(source.document, null, 2));
-          setCredentials({
-            kind: credentialKindForDocument(source.document),
-            username: '',
-            secret: '',
-          });
+          setCredentials(undefined);
+          setConfigValidity({ valid: true, hasInvalidDraft: false });
           setCredentialSaveFailed(false);
+          clearDraftGuard();
           go({ view: 'source', sourceId: source.id });
         },
       });
   };
-  const renderResources = (editable: boolean) => (
+  const deviceAccessCard = source.opcuaServer && (
+    <section className={styles.card}>
+      <h3>{t('SourceStream.deviceAccess')}</h3>
+      <Alert type="info" showIcon message={t('SourceStream.opcuaPrivateListener')} />
+      <pre className={styles.code}>{JSON.stringify(source.opcuaServer, null, 2)}</pre>
+    </section>
+  );
+  const resources = (
     <Collapse
       ghost
+      className={styles['config-advanced']}
+      expandIcon={({ isActive }) => (
+        <ChevronRight size={16} aria-hidden style={{ transform: isActive ? 'rotate(90deg)' : undefined }} />
+      )}
       items={[
         {
           key: 'resources',
-          label: t('SourceStream.nativeResources'),
+          label: (
+            <Space size={6}>
+              {t('SourceStream.nativeResources')}
+              <span className={styles.muted}>{source.resources?.length ?? 0}</span>
+            </Space>
+          ),
           children: (
-            <>
-              {(source.mqttServer || source.opcuaServer) && (
-                <section className={styles.card}>
-                  <h3>{t('SourceStream.deviceAccess')}</h3>
-                  <Alert
-                    type="info"
-                    showIcon
-                    message={t(
-                      source.mqttServer ? 'SourceStream.serverAccessHint' : 'SourceStream.opcuaPrivateListener'
-                    )}
-                  />
-                  <pre className={styles.code}>{JSON.stringify(source.mqttServer || source.opcuaServer, null, 2)}</pre>
-                </section>
-              )}
-              <section className={styles.card}>
-                <div className={styles.row}>
-                  <h3>
-                    {t('SourceStream.nativeResources')} · {source.resources?.length || 0}
-                  </h3>
-                  {editable && canEdit && (
-                    <Space>
-                      {source.protocol === 'opcua' && source.document.role !== 'server' && (
-                        <Input
-                          value={parentResourceRef}
-                          aria-label={t('SourceStream.parentNode')}
-                          placeholder={t('SourceStream.parentNode')}
-                          onChange={(event) => setParentResourceRef(event.target.value)}
-                        />
-                      )}
-                      <ComButton
-                        auth={ButtonPermission['uns.sourceManage']}
-                        loading={discovering}
-                        disabled={dirty || managing || capability.blocked('discover')}
-                        onClick={discover}
-                      >
-                        {t('SourceStream.discover')}
-                      </ComButton>
-                    </Space>
+            <div className={styles.section}>
+              {deviceAccessCard}
+              {canEdit && (
+                <Space.Compact block>
+                  {source.protocol === 'opcua' && source.document.role !== 'server' && (
+                    <Input
+                      value={parentResourceRef}
+                      aria-label={t('SourceStream.parentNode')}
+                      placeholder={t('SourceStream.parentNode')}
+                      onChange={(event) => setParentResourceRef(event.target.value)}
+                    />
                   )}
-                </div>
-                <ProTable
-                  rowKey="id"
-                  dataSource={source.resources || []}
-                  pagination={false}
-                  columns={[
-                    { title: t('SourceStream.name'), dataIndex: 'name' },
-                    { title: t('SourceStream.resourceId'), dataIndex: 'id', ellipsis: true },
-                    {
-                      title: t('SourceStream.model'),
-                      dataIndex: 'models',
-                      render: (models: string[]) =>
-                        models.map((model) => <Tag key={model}>{t(`SourceStream.model.${model}`)}</Tag>),
-                    },
-                  ]}
-                />
-              </section>
-            </>
+                  <ComButton
+                    auth={ButtonPermission['uns.sourceManage']}
+                    loading={discovering}
+                    disabled={dirty || managing || capability.blocked('discover')}
+                    onClick={discover}
+                  >
+                    {t('SourceStream.discover')}
+                  </ComButton>
+                </Space.Compact>
+              )}
+              <ProTable
+                rowKey="id"
+                dataSource={source.resources || []}
+                pagination={false}
+                columns={[
+                  { title: t('SourceStream.name'), dataIndex: 'name' },
+                  { title: t('SourceStream.resourceId'), dataIndex: 'id', ellipsis: true },
+                  {
+                    title: t('SourceStream.model'),
+                    dataIndex: 'models',
+                    render: (models: string[]) =>
+                      models.map((model) => <Tag key={model}>{t(`SourceStream.model.${model}`)}</Tag>),
+                  },
+                ]}
+              />
+            </div>
           ),
         },
       ]}
     />
   );
   const config = (
-    <div className={`${styles.section} ${styles['drawer-content']}`}>
-      {dirty && <Alert type="warning" showIcon message={t('SourceStream.unsaved')} />}
+    <div ref={configRef} className={`${styles.section} ${styles['drawer-content']}`}>
+      {hasUnsavedChanges && <Alert type="warning" showIcon message={t('SourceStream.unsaved')} />}
+      {saveError && <Alert type="error" showIcon message={saveError} />}
+      {configIssue && configDirty && <Alert type="error" showIcon message={t('SourceStream.' + configIssue)} />}
       {credentialSaveFailed && <Alert type="error" showIcon message={t('SourceStream.credentialSaveFailed')} />}
-      {profileFailed && <Alert type="error" showIcon message={t('SourceStream.vendorLoadFailed')} />}
+      {currentResult && !catalog && (
+        <Alert
+          type="error"
+          showIcon
+          message={t(source.document.sourceType ? 'SourceStream.vendorLoadFailed' : 'SourceStream.loadFailed')}
+          action={<ComButton onClick={() => setCatalogResult(undefined)}>{t('UnsMeta.retry')}</ComButton>}
+        />
+      )}
       {!remoteReadOnly &&
         ((source.document.http?.oauth && source.document.http.oauth.grantType !== 'client_credentials') ||
           source.document.sourceType === 'ngp') && (
@@ -537,33 +712,61 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
           </Space>
         )}
       <SourceConfigEditor
+        protocol={source.protocol}
+        definition={definition}
         profile={profile}
         sourceId={source.id}
         value={raw}
-        onChange={setRaw}
+        onChange={(value) => {
+          setRaw(value);
+          setSaveError(undefined);
+        }}
         readOnly={!canEdit || savingSource}
-        onValidityChange={setParametersValid}
+        showValidation={showValidation}
+        onValidityChange={onConfigValidityChange}
         connectionExtra={
-          source.protocol !== 'modbus-tcp' &&
-          source.protocol !== 'usb-hid' &&
-          document?.http?.oauth?.clientAuthentication !== 'none' && (
+          Boolean(definition?.credentialKinds.length) && (
             <SourceCredentialsFields
-              fixedKind={Boolean(source.document.sourceType)}
+              protocol={source.protocol === 'mqtt' || source.protocol === 'opcua' ? source.protocol : undefined}
+              snmp={source.protocol === 'snmp'}
+              influx={document && influxDestination(document)}
+              fixedKind={
+                Boolean(document?.sourceType) ||
+                document?.protocol === 'oauth2' ||
+                document?.protocol === 'opcda' ||
+                (!canEdit && document?.protocol === 'http-api')
+              }
+              allowOAuth={document?.protocol === 'oauth2'}
+              requireOAuthSecret={document?.http?.oauth?.clientAuthentication !== 'none'}
               allowBearer={document?.protocol === 'http-api'}
+              allowMQTTCertificates={
+                document?.protocol === 'mqtt' && document.role !== 'server' && document.endpoint.startsWith('mqtts://')
+              }
               allowAnonymous={document?.role !== 'server' || Boolean(document?.http?.anonymous)}
-              allowNamedSecrets={document?.protocol === 'http-api'}
-              allowTLS={!!document && supportsTLSCredentials(document)}
+              fileKinds={fileScheme ? definition?.credentialSchemes?.[fileScheme] : undefined}
+              vendorKeys={profile?.credentialKeys}
+              missingKeys={missingKeys}
+              credentialAnyOf={profile?.credentialAnyOf}
+              allowNamedSecrets={
+                document?.protocol === 'http-api' && (!document.sourceType || !!source.credentialKeys?.length)
+              }
               existingKeys={source.credentialKeys}
               serverBearer={document?.protocol === 'http-api' && document.role === 'server'}
               value={credentials}
               onChange={(value) => {
-                setCredentials(value);
-                if (document?.protocol === 'http-api')
-                  setRaw(
-                    JSON.stringify({ ...document, http: { ...document.http, authentication: value.kind } }, null, 2)
-                  );
+                setSaveError(undefined);
+                if (document?.protocol === 'http-api' && value.kind !== credentials.kind) {
+                  // OAuth uses a separate protocol, which is immutable after creation.
+                  if (!canEdit || value.kind === 'oauth2') return;
+                  const authentication =
+                    value.kind === savedCredentialKind ? source.document.http?.authentication : value.kind;
+                  const next = { ...document, http: { ...document.http, authentication } };
+                  setCredentials(value, credentialDraftKeys(next).key);
+                  setRaw(JSON.stringify(next, null, 2));
+                } else setCredentials(value);
               }}
               existing={hasCredentials}
+              showValidation={showValidation || credentialInputEntered}
               canManage={canManageCredentials}
               disabled={savingSource}
             />
@@ -572,14 +775,74 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
       />
       {document && (
         <SourceTLSFields
+          key={credentialKey}
           document={document}
+          onDocumentChange={canEdit && !savingSource ? (next) => setRaw(JSON.stringify(next, null, 2)) : undefined}
+          canManageCredentials={canManageCredentials}
           value={credentials}
           onReadingChange={setReadingTLS}
           disabled={savingSource || !canManageCredentials}
           onChange={setCredentials}
         />
       )}
-      {renderResources(true)}
+      {source.protocol === 'snmp' && <SNMPPointPreview source={source} />}
+      {canReadCertificateStatus && certificateStatusFailed && (
+        <Alert type="info" showIcon message={t('SourceStream.certificateStatusUnavailable')} />
+      )}
+      {canReadCertificateStatus &&
+        certificateStatus?.revision === source.revision &&
+        certificateStatus.sourceId === String(source.id) &&
+        !certificateStatusFailed && (
+          <section className={styles.card}>
+            <h3>{t('SourceStream.certificateStatus')}</h3>
+            <Space wrap>
+              {certificateStatus.securityMode && <Tag>{certificateStatus.securityMode}</Tag>}
+              {certificateStatus.policy && <Tag>{certificateStatus.policy}</Tag>}
+              <Tag>{t(`SourceStream.certificateCheck.${certificateStatus.lastCheck.outcome}`)}</Tag>
+              {certificateStatus.lastCheck.checkedAt > 0 && (
+                <span>{dayjs(certificateStatus.lastCheck.checkedAt).format('YYYY-MM-DD HH:mm:ss Z')}</span>
+              )}
+              {certificateStatus.lastCheck.reason && <span>{certificateStatus.lastCheck.reason}</span>}
+            </Space>
+            {certificateStatus.entries.map((entry) => (
+              <Descriptions
+                key={`${entry.usage}:${entry.fingerprint ?? ''}`}
+                size="small"
+                column={1}
+                title={t(`SourceStream.certificateUsage.${entry.usage}`)}
+              >
+                <Descriptions.Item label={t('SourceStream.status')}>
+                  <Tag
+                    color={
+                      entry.status === 'expired' || entry.status === 'notYetValid'
+                        ? 'error'
+                        : entry.status === 'expiring'
+                          ? 'warning'
+                          : 'default'
+                    }
+                  >
+                    {t(`SourceStream.certificateLife.${entry.status}`)}
+                  </Tag>
+                </Descriptions.Item>
+                {entry.fingerprint && (
+                  <>
+                    <Descriptions.Item label={t('SourceStream.certificateFingerprint')}>
+                      {entry.fingerprint}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('SourceStream.certificateIssuer')}>{entry.issuer}</Descriptions.Item>
+                    {entry.notBefore && entry.notAfter && (
+                      <Descriptions.Item label={t('SourceStream.certificateValidPeriod')}>
+                        {dayjs(entry.notBefore).format('YYYY-MM-DD HH:mm:ss Z')} –{' '}
+                        {dayjs(entry.notAfter).format('YYYY-MM-DD HH:mm:ss Z')}
+                      </Descriptions.Item>
+                    )}
+                  </>
+                )}
+              </Descriptions>
+            ))}
+          </section>
+        )}
+      {source.protocol !== 'modbus-tcp' && !streamPointsOnly(source.protocol) && resources}
     </div>
   );
   const configFooter = (
@@ -593,11 +856,21 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
           {t('SourceStream.testConnection')}
         </ComButton>
       )}
-      {!remoteReadOnly && <ComButton auth={ButtonPermission['uns.sourceManage']} onClick={() => probe('data')} disabled={dirty || savingSource || capability.blocked('test')}>{t('SourceStream.validateData')}</ComButton>}
-      <Space>
-        <ComButton onClick={closeConfig} disabled={savingSource}>
-          {t('common.cancel')}
+      {!remoteReadOnly && !streamPointsOnly(source.protocol) && (
+        <ComButton
+          auth={ButtonPermission['uns.sourceManage']}
+          onClick={() => probe('data')}
+          disabled={dirty || savingSource || capability.blocked('test')}
+        >
+          {t('SourceStream.validateData')}
         </ComButton>
+      )}
+      <Space>
+        {!embedded && (
+          <ComButton onClick={closeConfig} disabled={savingSource}>
+            {t('common.cancel')}
+          </ComButton>
+        )}
         {(canEdit || canManageCredentials) && (
           <ComButton
             className={styles['manage-button']}
@@ -622,111 +895,137 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
     </div>
   );
   const overviewPanel = (
-    <div className={styles.section}>
-      <div className={styles.row}>
-        <div>
-          <div className={styles.muted}>
-            {t('SourceStream.source')} / {t(sourceTypeLabelKey(source.document))}
-          </div>
-          {!embedded && <h2>{source.name}</h2>}
-          {source.protocol !== 'usb-hid' && <Tag>{t(`SourceStream.role.${source.document.role || 'client'}`)}</Tag>}
-        </div>
-        <Space>
-          {manageItems.length > 0 && (
-            <Dropdown menu={{ items: manageItems }} trigger={['click']} placement="bottomRight" disabled={managing}>
-              <ComButton className={styles['manage-button']} loading={managing}>
-                {t('SourceStream.manage')} <ChevronDown size={16} />
-              </ComButton>
-            </Dropdown>
-          )}
-        </Space>
-      </div>
-      <CapabilityReadinessNotice value={capability} />
-      {tab !== 'streams' && (
-        <>
-          {source.healthMessage && <Alert type="warning" showIcon message={source.connectionCheck ? `${source.connectionCheck.stage} · ${source.connectionCheck.errorCode}: ${source.connectionCheck.message}` : t(source.healthMessage)} />}
-          {source.dataCheck && <Alert type={source.dataCheck.health === 'healthy' ? 'success' : 'warning'} showIcon message={`${t('SourceStream.validateData')}: ${source.dataCheck.message}${source.dataCheck.errorCode ? ` (${source.dataCheck.stage} · ${source.dataCheck.errorCode})` : ''}`} />}
-          <section className={styles.card}>
-            <h3>{t('common.detail')}</h3>
-            {overview}
-            {source.document.description && <p className={styles.muted}>{source.document.description}</p>}
-          </section>
-          {source.protocol === 'http-api' && source.document.role !== 'server' && (
-            <section className={styles.card}>
-              <Space>
-                <h3>{t('SourceStream.httpClientAccess')}</h3>
-                <HelpTooltip title={t('SourceStream.httpClientAccessHint')} />
-              </Space>
-              <Descriptions
-                layout="vertical"
-                column={2}
-                items={[
-                  { key: 'url', label: t('SourceStream.endpoint'), children: source.document.endpoint },
-                  {
-                    key: 'parameters',
-                    label: t('SourceStream.publicParameters'),
-                    children: Object.keys(source.document.http?.parameters ?? {}).join(', ') || t('common.none'),
-                  },
-                  {
-                    key: 'secrets',
-                    label: t('SourceStream.namedSecrets'),
-                    children: source.credentialKeys?.join(', ') || t('common.none'),
-                  },
-                ]}
+    <div className={detailStyles.panel}>
+      <div className={detailStyles.body}>
+        {!embedded && <h2>{source.name}</h2>}
+        <CapabilityReadinessNotice value={capability} />
+        {tab !== 'streams' && (
+          <>
+            {isIngress && (
+              <SourceIngressAccess
+                source={source}
+                onRefresh={refreshSource}
+                onCredentials={
+                  canManageCredentials
+                    ? () => go({ view: 'source', sourceId: source.id, tab: 'connection' })
+                    : undefined
+                }
+                onStream={
+                  canViewStreams ? (streamId) => go({ view: 'stream', streamId, sourceId: source.id }) : undefined
+                }
+                onCreate={canCreateStream ? onCreateStream : undefined}
               />
-            </section>
-          )}
-          {source.protocol === 'http-api' && source.document.role === 'server' && (
-            <section className={styles.card}>
-              <div className={styles.row}>
-                <h3>{t('SourceStream.httpListener')}</h3>
-                <ComButton
-                  loading={managing}
-                  disabled={dirty}
-                  onClick={() => void manageAction(async () => onChanged(await sourceStreamApi.source(source.id)))}
-                >
-                  {t('SourceStream.refresh')}
-                </ComButton>
-              </div>
-              <Tag>{t(`SourceStream.httpState.${source.httpServer?.state ?? 'stopped'}`)}</Tag>
-              {source.httpServer?.port ? (
-                <p>
-                  {t('SourceStream.httpPort')} · {source.httpServer.port}
-                </p>
-              ) : null}
-              <p>{t('SourceStream.httpPublicURL')}</p>
-              <pre className={styles.code}>{source.httpServer?.url || t('SourceStream.httpURLUnconfigured')}</pre>
-              {source.httpServer?.message && <Alert type="warning" showIcon message={t(source.httpServer.message)} />}
-              {source.document.http?.anonymous && (
-                <Alert type="warning" showIcon message={t('SourceStream.httpAnonymousRisk')} />
-              )}
-              <HelpTooltip title={t('SourceStream.httpListenerHint')} />
-            </section>
-          )}
-          {renderResources(false)}
-        </>
-      )}
-      {hasPermission(ButtonPermission['uns.streams']) && (
-        <section className={styles.card}>
-          <h3>
-            {t(
-              source.protocol === 'http-api' && source.document.role === 'server'
-                ? 'SourceStream.httpRoutes'
-                : 'SourceStream.mappingRelations'
             )}
-          </h3>
+            {source.healthMessage && (
+              <Alert
+                type="warning"
+                showIcon
+                description={
+                  source.protocol === 'opcua' &&
+                  source.connectionCheck && <OpcuaCheckDetails source={source} check={source.connectionCheck} />
+                }
+                message={
+                  <span title={t('SourceStream.checkedAt') + ' · ' + formatRegistryTime(source.checkedAt)}>
+                    {source.connectionCheck
+                      ? sourceCheckMessage(source.connectionCheck, source.protocol, t)
+                      : t(source.healthMessage)}
+                  </span>
+                }
+              />
+            )}
+            {source.dataCheck && (
+              <Alert
+                type={source.dataCheck.health === 'healthy' ? 'success' : 'warning'}
+                showIcon
+                message={`${t('SourceStream.validateData')}: ${source.dataCheck.health === 'healthy' ? sourceCheckSuccess(source.dataCheck, t) : sourceCheckMessage(source.dataCheck, source.protocol, t)}`}
+                description={
+                  source.protocol === 'opcua' &&
+                  source.dataCheck.health !== 'healthy' && (
+                    <OpcuaCheckDetails source={source} check={source.dataCheck} />
+                  )
+                }
+              />
+            )}
+            <section className={detailStyles.overviewSection}>
+              {overview}
+              {source.document.description && <p className={detailStyles.description}>{source.document.description}</p>}
+            </section>
+            {showHttpClientAccess && (
+              <section className={detailStyles.httpSummary}>
+                <h3>
+                  <ProtocolFieldHelp
+                    label={t('SourceStream.catalogName.http-client')}
+                    hint={t('SourceStream.httpClientAccessHint')}
+                  />
+                </h3>
+                <dl className={detailStyles.httpSummaryFields}>
+                  {[
+                    {
+                      label: t('SourceStream.publicParameters'),
+                      keys: Object.keys(source.document.http?.parameters ?? {}),
+                    },
+                    { label: t('SourceStream.namedSecrets'), keys: source.credentialKeys ?? [] },
+                  ].map(({ label, keys }) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>
+                        {keys.length ? (
+                          keys.map((key) => (
+                            <span key={key} className={detailStyles.configKey}>
+                              {key}
+                            </span>
+                          ))
+                        ) : (
+                          <span className={detailStyles.configEmpty}>{t('common.none')}</span>
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
+            {deviceAccessCard}
+          </>
+        )}
+        {canViewStreams && (
           <SourceStreams
             key={source.revision}
-            sourceId={source.id}
-            httpServer={source.protocol === 'http-api' && source.document.role === 'server'}
+            source={source}
+            listOnly={tab === 'streams'}
+            onCreate={canCreateStream && !isIngress && !dirty && !managing ? onCreateStream : undefined}
           />
-        </section>
-      )}
+        )}
+      </div>
+      <footer className={detailStyles.footer}>
+        <Dropdown menu={{ items: manageItems }} placement="topRight" trigger={['click']}>
+          <ComButton disabled={managing} icon={<OverflowMenuHorizontal />} aria-label={t('SourceStream.manage')} />
+        </Dropdown>
+        {canEdit && (
+          <ComButton
+            disabled={dirty || managing || capability.blocked('test')}
+            icon={<Chemistry />}
+            onClick={() => void manageAction(() => probe('connection'))}
+          >
+            {t('SourceStream.testConnection')}
+          </ComButton>
+        )}
+        {(canEdit || canManageCredentials) && (
+          <ComButton
+            type="primary"
+            icon={<Edit />}
+            disabled={managing}
+            onClick={() => go({ view: 'source', sourceId: source.id, tab: 'connection' })}
+          >
+            {t('common.edit')}
+          </ComButton>
+        )}
+      </footer>
     </div>
   );
+  if (source.builtin) return overviewPanel;
   if (embedded) {
-    return ['connection', 'resources', 'health'].includes(tab) ? (
-      <div className={styles.section}>
+    return configOpen ? (
+      <div className={detailStyles.config}>
         <ComButton type="text" icon={<ArrowLeft />} onClick={closeConfig} disabled={savingSource}>
           {t('common.back')}
         </ComButton>
@@ -744,13 +1043,14 @@ const SourceDetail: FC<{ source: Source; onChanged: (source?: Source) => void; e
         closable={!savingSource}
         maskClosable={!savingSource}
         keyboard={!savingSource}
+        destroyOnHidden
         extra={null}
-        open={['connection', 'resources', 'health'].includes(tab)}
+        open={configOpen}
         title={
           <div>
             {t('SourceStream.connection')}
             <div className={styles['drawer-subtitle']}>
-              {source.name} · {source.protocol.toUpperCase()}
+              {source.name} · {t(sourceIntegrationLabelKey(source.document ?? source))}
             </div>
           </div>
         }

@@ -1,7 +1,7 @@
 import type { Dayjs } from 'dayjs';
 import { MAX_LENGTHS } from '@/utils/limits';
 import { isNotificationExternalLink, isNotificationTargetPath } from '@/apis/core-api/notifications';
-import type { RecipientSubjectValue } from './components/RecipientSelector';
+import type { RecipientSubjectValue } from '@/components/notification-recipients';
 
 export type SendFormValues = {
   audienceType: 1 | 2;

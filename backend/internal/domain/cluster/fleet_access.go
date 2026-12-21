@@ -5,6 +5,7 @@ import (
 	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsv2"
 	"backend/internal/infra/privatefs"
+	"backend/internal/runtimeenv"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,11 +34,10 @@ type FleetAccessRequest struct {
 }
 
 func (s *Service) readFleetAccess() (FleetAccess, error) {
-	// Keep legacy SSH/metadata defaults; remote Control remains denied for new
-	// installations and old configuration files that omit allowControl.
 	value := FleetAccess{AllowSSH: true, AllowMetadataWrite: true}
 	raw, err := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "remote-access.json"))
 	if os.IsNotExist(err) {
+		value.AllowControl = runtimeenv.IsEdge()
 		return value, nil
 	}
 	if err != nil {
@@ -45,6 +45,9 @@ func (s *Service) readFleetAccess() (FleetAccess, error) {
 	}
 	if err = json.Unmarshal(raw, &value); err != nil {
 		return FleetAccess{}, err
+	}
+	if runtimeenv.IsEdge() {
+		value.AllowSSH = true
 	}
 	return value, nil
 }
@@ -70,6 +73,9 @@ func (s *Service) SaveFleetAccess(ctx context.Context, req FleetAccessRequest) (
 		return old, &FleetRevisionConflict{CurrentRevision: old.Revision}
 	}
 	next := FleetAccess{AllowSSH: req.AllowSSH, AllowMetadataWrite: req.AllowMetadataWrite, AllowControl: old.AllowControl, Revision: old.Revision + 1}
+	if runtimeenv.IsEdge() {
+		next.AllowSSH = true
+	}
 	if req.AllowControl != nil {
 		next.AllowControl = *req.AllowControl
 	}
@@ -100,6 +106,16 @@ func (s *Service) SaveFleetAccess(ctx context.Context, req FleetAccessRequest) (
 	}
 	return next, nil
 }
+func (s *Service) CheckFleetRuntimeAccess(packet unsv2.FleetRuntimePacket) error {
+	if err := s.CheckFleetMetadataAccess(packet.Operation); err != nil {
+		return err
+	}
+	if packet.EngineerScope != nil && packet.Operation == "streamProgramInvoke" {
+		return s.CheckFleetControlAccess()
+	}
+	return nil
+}
+
 func (s *Service) CheckFleetMetadataAccess(operation string) error {
 	op, ok := unsv2.FindResourceOperation(operation)
 	if !ok {
@@ -122,6 +138,14 @@ func (s *Service) CheckFleetMetadataAccess(operation string) error {
 	return nil
 }
 func (s *Service) requireRemoteSSH(ctx context.Context, nodeID string) error {
+	node, err := s.fleetRepo.CollaborationNode(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	if node.ManagementTransport != "" || !s.legacyCallbackAllowed() {
+		closeNodeTerminals(nodeID)
+		return ErrFleetSSHNotAllowed
+	}
 	raw, err := s.CallFleetNode(ctx, nodeID, "capabilities.get", "node", struct{}{})
 	if err != nil {
 		return err

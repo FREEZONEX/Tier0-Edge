@@ -1,4 +1,5 @@
 .detail {
+  container: table-detail / inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -6,8 +7,28 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 4px 16px 16px;
+  padding: 8px 16px 16px;
   background: var(--ui-bg-color);
+}
+.path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--ui-description-card-color);
+  :global(.ant-breadcrumb),
+  > button {
+    font-size: 12px;
+    color: inherit;
+  }
+  :global(.ant-breadcrumb) button {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
 }
 .heading,
 .actions,
@@ -26,13 +47,14 @@
 .heading {
   flex-shrink: 0;
   align-items: flex-start;
+  min-height: 74px;
   padding-bottom: 12px;
   h2 {
     display: flex;
     align-items: center;
     gap: 8px;
     margin: 0;
-    font-size: 20px;
+    font-size: 22px;
     overflow-wrap: anywhere;
   }
   p {
@@ -82,21 +104,30 @@
   gap: 12px;
   padding-top: 20px;
 }
+.badValue {
+  color: var(--ant-color-error, #da1e28);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
 .query {
   flex-wrap: wrap;
   > :global(.ant-select):first-child {
-    width: 160px;
+    width: 116px;
   }
   > :global(.ant-select):nth-child(2) {
-    width: 76px;
+    min-width: 76px;
   }
   > :global(.ant-input),
   > :global(.ant-select):nth-child(3) {
-    width: 160px;
+    flex: 1 1 88px;
+    min-width: 88px;
+    max-width: 160px;
   }
-  > button:last-child {
-    margin-left: auto;
-  }
+}
+.recordActions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 .table {
   min-height: 160px;
@@ -176,4 +207,60 @@
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.sample-context,
+.sample-history > small {
+  display: block;
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--ui-description-card-color);
+}
+.sample-history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  > :global(.ant-pagination) {
+    align-self: flex-end;
+  }
+}
+
+.sample-toolbar {
+  display: flex;
+  gap: 8px;
+  > :global(.ant-picker) {
+    flex: 1;
+    min-width: 0;
+  }
+}
+.sample-column-list {
+  max-height: 320px;
+  overflow: auto;
+  > div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    > span {
+      flex: 1;
+      max-width: 240px;
+      overflow-wrap: anywhere;
+      margin-right: 16px;
+    }
+  }
+}
+
+@container table-detail (max-width: 480px) {
+  .tabs :global(.ant-tabs-nav) {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .tabs :global(.ant-tabs-nav-wrap) {
+    flex: 1 0 100%;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
+  .relationBar > :global(.ant-select) {
+    width: min(240px, calc(100% - 44px));
+  }
 }

@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 已提交业务数据但任务完成失败时，恢复必须复用冻结结果而非再次推进游标。
-func TestProgramV2CanonicalCommittedTaskFinalizationRecovery(t *testing.T) {
+// 任务完成与业务写入同事务回滚；恢复复用冻结结果，仅成功提交一次。
+func TestProgramV2CanonicalTaskCompletionAtomicRecovery(t *testing.T) {
 	for _, checkpoint := range []bool{false, true} {
 		name := "without-checkpoint"
 		if checkpoint {
@@ -50,24 +50,17 @@ func TestProgramV2CanonicalCommittedTaskFinalizationRecovery(t *testing.T) {
 			require.EqualValues(t, 1, total)
 			task, err := r.Task(ctx, runs[0].ID)
 			require.NoError(t, err)
-			require.Equal(t, "pending", task.Status)
+			require.Equal(t, "partial-failure", task.Status)
 			frozen := task.Output
-			record, err := repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "r")
-			require.NoError(t, err)
-			require.EqualValues(t, 1, record.Revision)
-			var samples, events int64
+			_, err = repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "r")
+			require.ErrorIs(t, err, repo.ErrNotFound, "failed completion rolls back its business transaction")
+			var samples int64
 			require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Where("collection_id=?", collectionID).Count(&samples).Error)
-			require.EqualValues(t, 1, samples)
-			require.NoError(t, store.UnsDB().Table("public.uns_metadata_event_outbox").Count(&events).Error)
-			require.Zero(t, events, "event Outbox is retired")
-			actualProgramOutboxCount(t, store, 2)
+			require.Zero(t, samples)
+			actualProgramOutboxCount(t, store, 0)
 			before, err := r.ProgramCheckpoint(ctx, id, "run")
 			require.NoError(t, err)
-			if checkpoint {
-				require.EqualValues(t, 1, before.Revision)
-			} else {
-				require.Zero(t, before.Revision)
-			}
+			require.Zero(t, before.Revision, "checkpoint rolls back with the rows and completion")
 			require.NoError(t, store.UnsDB().Exec(`DROP TRIGGER reject_program_finish ON public.uns_stream_task; DROP FUNCTION public.reject_program_finish()`).Error)
 			result, err := s.InvokeEntry(ctx, id, version, "run", "commit-before-finish", nil, 3000)
 			require.NoError(t, err)
@@ -82,12 +75,25 @@ func TestProgramV2CanonicalCommittedTaskFinalizationRecovery(t *testing.T) {
 			require.Equal(t, "succeeded", run.Status)
 			after, err := r.ProgramCheckpoint(ctx, id, "run")
 			require.NoError(t, err)
-			require.Equal(t, before, after)
+			if checkpoint {
+				require.EqualValues(t, 1, after.Revision)
+			} else {
+				require.Zero(t, after.Revision)
+			}
+			record, err := repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "r")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, record.Revision)
 			require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Where("collection_id=?", collectionID).Count(&samples).Error)
 			require.EqualValues(t, 1, samples)
-			var afterEvents int64
-			require.NoError(t, store.UnsDB().Table("public.uns_metadata_event_outbox").Count(&afterEvents).Error)
-			require.Equal(t, events, afterEvents)
+			actualProgramOutboxCount(t, store, 2)
+			_, err = s.InvokeEntry(ctx, id, version, "run", "commit-before-finish", nil, 3000)
+			require.NoError(t, err)
+			replayedCursor, err := r.ProgramCheckpoint(ctx, id, "run")
+			require.NoError(t, err)
+			require.Equal(t, after, replayedCursor, "another replay must not advance the checkpoint")
+			require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Where("collection_id=?", collectionID).Count(&samples).Error)
+			require.EqualValues(t, 1, samples)
+			actualProgramOutboxCount(t, store, 2)
 		})
 	}
 }

@@ -26,6 +26,28 @@ func TestRuntimeIdentityStringsPreservesProtocolParameters(t *testing.T) {
 	assert.Equal(t, json.Number("41"), value["modbus"].(map[string]any)["unitId"])
 }
 
+func TestRuntimeStateVocabulary(t *testing.T) {
+	for _, test := range []struct {
+		name, key, stored, exposed string
+	}{
+		{"sourceObservationsGet", "health", "unverified", "unknown"},
+		{"streamProgramList", "status", "enabled", "active"},
+		{"streamRunsList", "status", "succeeded", "completed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := map[string]any{test.key: test.stored}
+			item := map[string]any{test.key: test.stored, "document": document}
+			list := map[string]any{"items": []any{item}}
+			projectRuntimeState(test.name, list)
+			assert.Equal(t, test.exposed, item[test.key])
+			assert.Equal(t, test.stored, document[test.key])
+		})
+	}
+	assert.Equal(t, "succeeded", nativeRunStatus("completed"))
+	assert.Equal(t, "succeeded", nativeRunStatus("succeeded"))
+	assert.Equal(t, "failed", nativeRunStatus("failed"))
+}
+
 func TestSourceUnitIDStringCompatibility(t *testing.T) {
 	op, ok := FindResourceOperation("sourceDocumentCreate")
 	assert.True(t, ok)
@@ -127,6 +149,7 @@ func TestCloudStreamReceiptReplayNeverReadsCurrentHead(t *testing.T) {
 		assert.NoError(t, err)
 		encoded, err := json.Marshal(result)
 		assert.NoError(t, err)
+		value["revision"] = "2"
 		want, _ := json.Marshal(value)
 		assert.JSONEq(t, string(want), string(encoded))
 	}
@@ -151,7 +174,6 @@ func TestCloudStreamReceiptReplayNeverReadsCurrentHead(t *testing.T) {
 }
 
 func TestGraphQueryRelationsPermissionsAndRedaction(t *testing.T) {
-	nativeEdgeTestProduct(t)
 	store, _ := testkit.NewTestDB(t)
 	insert := func(kind, id string, data map[string]any, archived bool) {
 		t.Helper()
@@ -223,6 +245,135 @@ func TestGraphQueryRelationsPermissionsAndRedaction(t *testing.T) {
 	assert.EqualValues(t, 1, public["unloadedRelations"])
 }
 
+func TestRestrictedStreamHiddenInMetadataAndGraph(t *testing.T) {
+	nativeEdgeTestProduct(t)
+	store, _ := testkit.NewTestDB(t)
+	ctx := repo.WithHiddenStreams(graphContext("uns.read", "uns.stream", "uns.source"), []int64{5350})
+	source := repo.UnsMeta{Kind: "source", ID: "station", Revision: 1, Data: json.RawMessage(`{"config":{"streams":{"line":{"streamId":"5350","name":"Line A"},"open":{"streamId":"5351","name":"Line B"}}}}`)}
+	for _, row := range []repo.UnsMeta{
+		{Kind: "stream", ID: "5350", Revision: 1, Data: json.RawMessage(`{"name":"Line A"}`)},
+		{Kind: "stream", ID: "5351", Revision: 1, Data: json.RawMessage(`{"name":"Line B"}`)},
+		source,
+	} {
+		assert.NoError(t, store.UnsDB().Create(&row).Error)
+	}
+	service := &Service{}
+	q := Query{Kinds: []string{"stream"}, Pagination: Pagination{Size: 1}}
+	metadata, err := service.metadataQuery(ctx, "metadata", q)
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, metadata["total"])
+	graph, err := graphQuery(ctx, q)
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, graph["total"])
+	assert.Equal(t, "5351", graph["nodes"].([]map[string]any)[0]["id"])
+	q.Mode, q.Targets = "focus", []Target{{Kind: "stream", ID: "5350"}}
+	_, err = graphQuery(ctx, q)
+	var denied *Fault
+	assert.ErrorAs(t, err, &denied)
+	assert.Equal(t, "FORBIDDEN", denied.Code)
+	_, err = referencesQuery(ctx, q)
+	assert.ErrorAs(t, err, &denied)
+	assert.Equal(t, "FORBIDDEN", denied.Code)
+	projection, err := json.Marshal(CollectionProjection(ctx, source))
+	assert.NoError(t, err)
+	assert.NotContains(t, string(projection), "5350")
+	assert.Contains(t, string(projection), "5351")
+}
+
+func TestSourceBindingsRespectStreamVisibility(t *testing.T) {
+	nativeEdgeTestProduct(t)
+	store, _ := testkit.NewTestDB(t)
+	const source = `{"schemaVersion":1,"name":"Station","config":{"streams":{
+		"5350":{"name":"Key only","target":{"collectionId":"private-output"}},
+		"pressure":{"streamId":5350,"name":"Legacy number","topicId":"private-topic"},
+		"05350":{"streamId":"5351","name":"Hidden key and visible target","target":{"collectionId":"private-output"}},
+		"5352":{"streamId":"5350","name":"Visible key and hidden target","target":{"collectionId":"private-output"}},
+		"temp-5350":{"streamId":"5351","name":"Public alias","enabled":true,"target":{"collectionId":"public-output"}},
+		"non-numeric":{"streamId":"shared-transform","name":"Shared transform"}
+	}}}`
+	for _, row := range []repo.UnsMeta{
+		{Kind: "source", ID: "station", Data: json.RawMessage(source)},
+		{Kind: "source_state", ID: "station", Data: json.RawMessage(`{"health":"online","streams":{"pressure":{"status":"unhealthy"},"temp-5350":{"status":"running","revision":1}}}`)},
+		{Kind: "collection", ID: "private-output"}, {Kind: "collection", ID: "public-output"},
+		{Kind: "topic", ID: "private-topic"},
+	} {
+		row.Revision = 1
+		if len(row.Data) == 0 {
+			row.Data, _ = json.Marshal(map[string]string{"name": row.ID})
+		}
+		assert.NoError(t, store.UnsDB().Create(&row).Error)
+	}
+	service := &Service{}
+	authorized := graphContext("uns.read", "uns.source", "uns.stream")
+	user, err := repo.NewIAMRepo(authorized).CreateUser(authorized, repo.UserCreate{UserName: "graph-operator", Password: "test-password", RoleID: repo.SystemRoleOperatorID, Status: 1})
+	assert.NoError(t, err)
+	actor, _ := contextx.SubjectFrom(authorized)
+	actor.UserID, actor.AuthType = user["userId"].(int64), "session"
+	ctx := contextx.WithSubject(context.Background(), actor)
+	for _, nodeID := range []string{repo.FleetEngineerLocalNode, "edge"} {
+		policy := repo.StreamAccessPolicy{NodeID: nodeID, StreamID: "5350", Revision: 1, Principals: []repo.StreamPrincipal{{PrincipalType: "user", PrincipalID: "1"}}}
+		assert.NoError(t, store.CommonDB().Create(&policy).Error)
+	}
+	for _, target := range []string{"public-output", "private-output", "private-topic"} {
+		kind := "collection"
+		if target == "private-topic" {
+			kind = "topic"
+		}
+		q := Query{QueryID: target, Targets: []Target{{Kind: kind, ID: target}}}
+		out, err := service.Query(ctx, "references", Queries{Queries: []Query{q}})
+		assert.NoError(t, err)
+		view := out.(map[string]any)["results"].([]map[string]any)[0]["targets"].([]map[string]any)[0]["references"].(map[string]any)
+		if target != "public-output" {
+			assert.EqualValues(t, 0, view["total"], target)
+			continue
+		}
+		assert.EqualValues(t, 1, view["total"])
+		bindings := view["list"].([]map[string]any)[0]["data"].(map[string]any)["config"].(map[string]any)["streams"].(map[string]any)
+		assert.Len(t, bindings, 2)
+		assert.Contains(t, bindings, "temp-5350")
+		assert.Contains(t, bindings, "non-numeric")
+	}
+	q := Query{QueryID: "focused", Mode: "focus", Targets: []Target{{Kind: "source", ID: "station"}}, Pagination: Pagination{Size: 100}}
+	out, err := service.Query(ctx, "graph", Queries{Queries: []Query{q}})
+	assert.NoError(t, err)
+	result := out.(map[string]any)["results"].([]map[string]any)[0]
+	edges, err := json.Marshal(result["edges"])
+	assert.NoError(t, err)
+	assert.Contains(t, string(edges), "collection:public-output")
+	assert.NotContains(t, string(edges), "private-output")
+	assert.NotContains(t, string(edges), "private-topic")
+
+	const operation = "sourceRuntimeGet"
+	request := json.RawMessage(`{"id":"station"}`)
+	assertState := func(value any, expected int) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		assert.NoError(t, err)
+		var output struct {
+			State struct {
+				Streams map[string]acquisitionState `json:"streams"`
+			} `json:"state"`
+		}
+		assert.NoError(t, json.Unmarshal(raw, &output))
+		assert.Len(t, output.State.Streams, expected)
+		assert.Equal(t, "running", output.State.Streams["temp-5350"].Status)
+		assert.Contains(t, output.State.Streams, "non-numeric")
+	}
+	local, err := service.Execute(ctx, operation, request)
+	assert.NoError(t, err)
+	assertState(local, 2)
+	packet, err := PrepareFleetRuntime(ctx, FleetRuntimeRequest{NodeID: "edge", Operation: operation, Data: request})
+	assert.NoError(t, err)
+	assert.NoError(t, packet.BindStreamVisibility(ctx, "edge"))
+	assert.Equal(t, []int64{5350}, packet.HiddenStreamIDs)
+	remote, err := service.ExecuteFleetRuntime(context.Background(), "center", FleetRuntimeTarget(packet), packet)
+	assert.NoError(t, err)
+	assertState(remote, 2)
+	unrestricted, err := service.Execute(authorized, operation, request)
+	assert.NoError(t, err)
+	assertState(unrestricted, 6)
+}
+
 func TestGraphSchemaWhitelist(t *testing.T) {
 	row := repo.UnsMeta{Kind: "collection", ID: "safe", Data: json.RawMessage(`{"recordSchema":{"type":"object","default":{"password":"SECRET"},"properties":{"value":{"type":"number","description":"SECRET"}}}}`)}
 	encoded, err := json.Marshal(graphProjection(row))
@@ -232,7 +383,6 @@ func TestGraphSchemaWhitelist(t *testing.T) {
 }
 
 func TestGraphAllKindsFocusPaginationAndJobOwnership(t *testing.T) {
-	nativeEdgeTestProduct(t)
 	store, _ := testkit.NewTestDB(t)
 	assert.NoError(t, store.UnsDB().Create(&repo.UnsMeta{Kind: "task", ID: "private-request-grant", Data: json.RawMessage(`{"type":"streamRequestGrant","code":"private.operation"}`), Revision: 1}).Error)
 	for _, kind := range Kinds {

@@ -21,7 +21,11 @@ func TestFailureDisposition(t *testing.T) {
 		require.Equal(t, "permanent", class)
 		require.NotContains(t, reason, "private")
 	}
-	terminal, class, reason := failureDisposition(sourcestream.ErrUnknownResult)
+	terminal, class, reason := failureDisposition(fmt.Errorf("private details: %w", unsmeta.ErrCollectionStorageReplayUnverifiable))
+	require.True(t, terminal)
+	require.Equal(t, "unknown", class)
+	require.Equal(t, "collectionStorageReplayUnverifiable", reason)
+	terminal, class, reason = failureDisposition(sourcestream.ErrUnknownResult)
 	require.True(t, terminal)
 	require.Equal(t, "unknown", class)
 	require.Equal(t, "executionResultUnknown", reason)

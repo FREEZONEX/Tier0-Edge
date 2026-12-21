@@ -162,23 +162,6 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-
-      .react-resizable-line {
-        background-color: transparent;
-        position: absolute;
-        inset-inline-end: -3px;
-        top: 0;
-        z-index: 2;
-        width: 6px;
-        height: 100%;
-        cursor: col-resize;
-        transition: box-shadow 0.2s;
-
-        &:hover {
-          background-color: transparent;
-          box-shadow: inset -2px 0 0 var(--ui-theme-color);
-        }
-      }
     }
   }
 

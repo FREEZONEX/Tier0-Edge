@@ -33,6 +33,7 @@ func TestCompleteUserSyncLogInput(t *testing.T) {
 	assert.Equal(t, syncResultCodeUserApplied, input.ResultCode)
 	assert.Contains(t, input.Summary, "created=1")
 	assert.Contains(t, input.Details, "transport")
+	assert.Equal(t, "adminResetRequired", input.Details["passwordPolicy"])
 
 	completeUserSyncLogInput(input, repo.ClusterUserSyncApplyResult{}, context.DeadlineExceeded)
 	assert.Equal(t, repo.CloudSyncLogStatusFailed, input.Status)

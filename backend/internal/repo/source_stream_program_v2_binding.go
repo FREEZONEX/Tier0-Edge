@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"reflect"
+	"sort"
 
 	"backend/internal/streamexec"
 	"backend/internal/unsref"
@@ -16,9 +18,25 @@ import (
 // These are trusted deployment snapshots, not extra script-declared authority.
 // They live inside the existing immutable version payload, never the draft SDK manifest.
 type ProgramUNSBinding struct {
-	Reference        streamexec.ProgramTopic `json:"reference"`
-	CollectionID     string                  `json:"collectionId,omitempty"`
-	TopicBindingHash string                  `json:"topicBindingHash,omitempty"`
+	Reference              streamexec.ProgramTopic `json:"reference"`
+	CollectionID           string                  `json:"collectionId,omitempty"`
+	CollectionDependencies []string                `json:"collectionDependencies,omitempty"`
+	TopicBindingHash       string                  `json:"topicBindingHash,omitempty"`
+	CloudTarget            *ProgramCloudTarget     `json:"cloudTarget,omitempty"`
+}
+
+func programBindingMetadata(ctx context.Context, id, kind string) (UnsMeta, error) {
+	row, err := NewUnsMetaRepo(ctx).Get(ctx, id, true, kind)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return row, errors.Join(ErrStreamDependencyDeleted, err)
+		}
+		return row, err
+	}
+	if row.DeletedAt != 0 {
+		return row, errors.Join(ErrStreamDependencyDeleted, ErrNotFound)
+	}
+	return row, nil
 }
 
 func FreezeProgramV2Bindings(ctx context.Context, manifest streamexec.ProgramManifest) ([]ProgramUNSBinding, error) {
@@ -33,8 +51,12 @@ func FreezeProgramV2Bindings(ctx context.Context, manifest streamexec.ProgramMan
 			continue
 		}
 		item := ProgramUNSBinding{Reference: ref, CollectionID: ref.CollectionID}
+		if ref.Location == "cloud" {
+			bindings = append(bindings, item)
+			continue
+		}
 		if ref.TopicID != "" {
-			row, err := NewUnsMetaRepo(ctx).Get(ctx, ref.TopicID, false, "topic")
+			row, err := programBindingMetadata(ctx, ref.TopicID, "topic")
 			if err != nil {
 				return nil, err
 			}
@@ -66,6 +88,7 @@ func FreezeProgramV2Bindings(ctx context.Context, manifest streamexec.ProgramMan
 						}
 					}
 				}
+				dependencies := map[string]bool{}
 				for _, raw := range doc.Fields {
 					var field struct {
 						CollectionID string `json:"collectionId"`
@@ -73,10 +96,15 @@ func FreezeProgramV2Bindings(ctx context.Context, manifest streamexec.ProgramMan
 					if json.Unmarshal(raw, &field) != nil || !unsref.ValidMetadataID(field.CollectionID) {
 						return nil, ErrInvalidArgument
 					}
-					if _, err := NewUnsMetaRepo(ctx).Get(ctx, field.CollectionID, false, "collection"); err != nil {
+					if _, err := programBindingMetadata(ctx, field.CollectionID, "collection"); err != nil {
 						return nil, err
 					}
+					dependencies[field.CollectionID] = true
 				}
+				for id := range dependencies {
+					item.CollectionDependencies = append(item.CollectionDependencies, id)
+				}
+				sort.Strings(item.CollectionDependencies)
 			} else {
 				return nil, ErrInvalidArgument
 			}
@@ -85,7 +113,7 @@ func FreezeProgramV2Bindings(ctx context.Context, manifest streamexec.ProgramMan
 			item.TopicBindingHash = hex.EncodeToString(hash[:])
 		}
 		if item.CollectionID != "" {
-			if _, err := NewUnsMetaRepo(ctx).Get(ctx, item.CollectionID, false, "collection"); err != nil {
+			if _, err := programBindingMetadata(ctx, item.CollectionID, "collection"); err != nil {
 				return nil, err
 			}
 		}
@@ -95,8 +123,15 @@ func FreezeProgramV2Bindings(ctx context.Context, manifest streamexec.ProgramMan
 }
 
 func (v StreamVersion) ProgramV2Bindings() ([]ProgramUNSBinding, error) {
+	if v.ID > 0 && v.StreamID > 0 && len(v.ProgramManifest) >= 64<<10 {
+		return cachedProgramV2Bindings(v)
+	}
+	return v.programV2BindingsUncached()
+}
+
+func (v StreamVersion) programV2BindingsUncached() ([]ProgramUNSBinding, error) {
 	var object map[string]json.RawMessage
-	if len(v.ProgramManifest) > streamexec.MaxJSONBytes || json.Unmarshal([]byte(v.ProgramManifest), &object) != nil {
+	if len(v.ProgramManifest) > streamexec.MaxProgramDataBytes || json.Unmarshal([]byte(v.ProgramManifest), &object) != nil {
 		return nil, ErrInvalidArgument
 	}
 	items := []ProgramUNSBinding{}
@@ -126,8 +161,22 @@ func (v StreamVersion) ProgramV2Bindings() ([]ProgramUNSBinding, error) {
 			return nil, ErrInvalidArgument
 		}
 		delete(declared, ref.Key())
+		if ref.Location == "cloud" {
+			if item.CloudTarget == nil || !item.CloudTarget.Valid() || item.CloudTarget.CollectionID != ref.CollectionID {
+				return nil, ErrInvalidArgument
+			}
+		} else if item.CloudTarget != nil {
+			return nil, ErrInvalidArgument
+		}
+		seenCollections := map[string]bool{}
+		for _, id := range item.CollectionDependencies {
+			if !unsref.ValidMetadataID(id) || seenCollections[id] {
+				return nil, ErrInvalidArgument
+			}
+			seenCollections[id] = true
+		}
 		if ref.CollectionID != "" {
-			if item.CollectionID != ref.CollectionID || item.TopicBindingHash != "" {
+			if item.CollectionID != ref.CollectionID || item.TopicBindingHash != "" || len(item.CollectionDependencies) != 0 {
 				return nil, ErrInvalidArgument
 			}
 		} else {
@@ -145,7 +194,25 @@ func ValidateProgramV2Bindings(ctx context.Context, manifest streamexec.ProgramM
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(current, bindings) {
+	if len(current) != len(bindings) {
+		return ErrConflict
+	}
+	stored := append([]ProgramUNSBinding{}, bindings...)
+	for i := range current {
+		if current[i].Reference.Location == "cloud" {
+			if stored[i].CloudTarget == nil || !stored[i].CloudTarget.Valid() || stored[i].CloudTarget.CollectionID != current[i].CollectionID {
+				return ErrConflict
+			}
+			current[i].CloudTarget = stored[i].CloudTarget
+		}
+		// The dependency closure was added after immutable versions existed.
+		// Empty means a legacy snapshot; its TopicBindingHash still proves the
+		// frozen document while current metadata supplies the deletion guard.
+		if len(stored[i].CollectionDependencies) == 0 {
+			stored[i].CollectionDependencies = current[i].CollectionDependencies
+		}
+	}
+	if !reflect.DeepEqual(current, stored) {
 		return ErrConflict
 	}
 	return nil
@@ -165,7 +232,7 @@ func encodeProgramV2Bindings(manifest string, bindings []ProgramUNSBinding) (str
 	}
 	object["_unsBindings"] = raw
 	raw, err = json.Marshal(object)
-	if err != nil || len(raw) > streamexec.MaxJSONBytes {
+	if err != nil || len(raw) > streamexec.MaxProgramDataBytes {
 		return "", ErrInvalidArgument
 	}
 	return string(raw), nil

@@ -12,30 +12,49 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"backend/internal/appgateway"
 	"backend/internal/appruntime"
 	"backend/internal/infra/privatefs"
 	"backend/internal/repo"
 	"github.com/google/uuid"
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type Options struct {
-	Root       string
-	Tools      Tools
-	Repository *repo.AppInstallationRepo
+	AccessGateway         *appgateway.Gateway
+	Root                  string
+	ConfigurationKey      string
+	Docker                *DockerRuntime
+	ActivateConfiguration func(context.Context, string, *DeploymentConfiguration) (func() error, func() error, error)
+	Tools                 Tools
+	Repository            *repo.AppInstallationRepo
 	// Validate checks that the App is a local, live UNS v2 App. HTTP permission
 	// checks remain mandatory at the authenticated management boundary.
 	Validate    func(context.Context, string) error
 	Environment func(context.Context, string) (map[string]string, error)
 }
+type appRoute struct {
+	process        *appruntime.Process
+	port           int
+	staticPrefixes []string
+	publicFiles    []string
+	artifactMode   string
+	accessMode     string
+}
+
 type appState struct {
-	mu         sync.Mutex
-	process    *appruntime.Process
-	port       int
-	log        *os.File
-	generation uint64
-	restarts   []time.Time
+	route          atomic.Pointer[appRoute]
+	mu             sync.Mutex
+	process        *appruntime.Process
+	port           int
+	staticPrefixes []string
+	publicFiles    []string
+	log            *appLogWriter
+	generation     uint64
+	restarts       []time.Time
 }
 type Service struct {
 	options    Options
@@ -45,6 +64,12 @@ type Service struct {
 	states     map[string]*appState
 	closed     bool
 	operations sync.WaitGroup
+}
+
+func (s *Service) ContainerSupported() bool { return s.options.Docker != nil }
+
+func (s *Service) runtimeEnvironment() RuntimeEnvironment {
+	return detectRuntimeEnvironment(s.options.Docker != nil, s.options.Tools.Node)
 }
 
 func New(ctx context.Context, options Options) (*Service, error) {
@@ -92,6 +117,24 @@ func (s *Service) releasePath(id, release string) (string, error) {
 	}
 	return filepath.Join(s.options.Root, id, "releases", release), nil
 }
+func (s *Service) cleanupReleaseLogs(id string, keep ...string) {
+	if _, err := uuid.Parse(id); err != nil {
+		return
+	}
+	if err := cleanupAppLogs(filepath.Join(s.options.Root, id, "logs"), keep...); err != nil {
+		logx.Errorf("App %s old log cleanup failed: %v", id, err)
+	}
+}
+
+func (s *Service) relocateDir(id, release string) (string, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return "", errors.New("invalid App identity")
+	}
+	if _, err := uuid.Parse(release); err != nil {
+		return "", errors.New("invalid App release identity")
+	}
+	return filepath.Join(s.options.Root, id, "relocate", release), nil
+}
 func (s *Service) environment(ctx context.Context, id string) (map[string]string, error) {
 	if s.options.Environment == nil {
 		return map[string]string{}, nil
@@ -102,7 +145,7 @@ func (s *Service) Install(ctx context.Context, id, filename string) (repo.AppIns
 	return s.install(ctx, id, filename, nil)
 }
 
-func (s *Service) install(ctx context.Context, id, filename string, prepareCredentials func(context.Context, string) error) (result repo.AppInstallation, resultErr error) {
+func (s *Service) install(ctx context.Context, id, filename string, prepareCredentials func(context.Context, string) error, configurations ...*DeploymentConfiguration) (result repo.AppInstallation, resultErr error) {
 	state, leave, err := s.enter(id)
 	if err != nil {
 		return result, err
@@ -112,8 +155,10 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	defer state.mu.Unlock()
 	ctx, cancel := s.operationContext(ctx)
 	defer cancel()
-	if err = s.options.Validate(ctx, id); err != nil {
-		return result, err
+	if prepareCredentials == nil {
+		if err = s.options.Validate(ctx, id); err != nil {
+			return result, err
+		}
 	}
 	operation := uuid.NewString()
 	previous, err := s.options.Repository.Begin(ctx, id, operation)
@@ -143,6 +188,10 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	if err != nil {
 		return result, err
 	}
+	relocateDir, err := s.relocateDir(id, release)
+	if err != nil {
+		return result, err
+	}
 	if err = os.MkdirAll(filepath.Dir(candidate), 0700); err != nil {
 		return result, err
 	}
@@ -152,8 +201,11 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	committed := false
 	candidateCreated := false
 	defer func() {
-		if candidateCreated && !committed {
-			_ = os.RemoveAll(candidate)
+		if !committed {
+			if candidateCreated {
+				_ = os.RemoveAll(candidate)
+			}
+			_ = os.RemoveAll(relocateDir)
 		}
 	}()
 	bundle, err := ExtractBundle(ctx, filename, candidate)
@@ -161,6 +213,36 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 		return result, err
 	}
 	candidateCreated = true
+	if len(configurations) > 0 && configurations[0] != nil {
+		bundle.Configuration = configurations[0]
+		bundle.ConfigurationRef, err = s.saveConfiguration(id, configurations[0])
+		if err != nil {
+			return result, err
+		}
+	}
+	if err = s.loadConfiguration(&bundle, id); err != nil {
+		return result, err
+	}
+	access, err := s.prepareAccess(ctx, id, bundle.Configuration)
+	if err != nil {
+		return result, err
+	}
+	if access != nil {
+		defer access.Abort()
+	}
+	if bundle.ConfigurationRef != "" {
+		bundle.ConfigurationRef, err = s.saveConfiguration(id, bundle.Configuration)
+		if err != nil {
+			return result, err
+		}
+	}
+	if s.options.Docker != nil {
+		bundle.Runtime.Driver = "docker"
+		bundle.Runtime.Image = s.options.Docker.image
+	}
+	if err = ValidateRuntimeTarget(bundle.Runtime.Target, s.runtimeEnvironment()); err != nil {
+		return result, err
+	}
 	if previous.ReleaseID != "" {
 		var old Bundle
 		if json.Unmarshal(previous.Manifest, &old) != nil {
@@ -176,7 +258,7 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	if err = os.MkdirAll(logs, 0700); err != nil {
 		return result, err
 	}
-	log, err := os.OpenFile(filepath.Join(logs, release+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	log, err := newAppLogWriter(filepath.Join(logs, release+".log"))
 	if err != nil {
 		return result, err
 	}
@@ -186,17 +268,27 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 			log.Close()
 		}
 	}()
+	s.cleanupReleaseLogs(id, release, previous.ReleaseID)
 	if err = s.options.Repository.Stage(ctx, id, operation, "building"); err != nil {
 		return result, err
 	}
-	// 重装先登记安装操作，再准备凭据；已卸载但尚未重装的应用仍不能签发凭据。
+	if bundle.ConfigurationRef != "" {
+		if err = os.WriteFile(filepath.Join(logs, release+".configuration"), []byte(bundle.ConfigurationRef), 0600); err != nil {
+			return result, err
+		}
+	}
+	if err = s.prepareCandidate(ctx, candidate, bundle, id, log); err != nil {
+		return result, fmt.Errorf("App dependency/build phase failed: %w", err)
+	}
+	// Build without credentials. Only a successful candidate may initialize
+	// resources and obtain its workload identity before starting the server.
 	if prepareCredentials != nil {
 		if err = prepareCredentials(ctx, id); err != nil {
 			return result, err
 		}
 	}
-	if err = Prepare(ctx, s.options.Tools, candidate, bundle, id, log); err != nil {
-		return result, fmt.Errorf("App dependency/build phase failed: %w", err)
+	if err = s.options.Validate(ctx, id); err != nil {
+		return result, err
 	}
 	if err = s.options.Repository.Stage(ctx, id, operation, "starting"); err != nil {
 		return result, err
@@ -205,9 +297,17 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	if err != nil {
 		return result, err
 	}
+	publicFiles, err := resolvePublicFiles(candidate, bundle)
+	if err != nil {
+		return result, err
+	}
+	staticPrefixes, err := resolveStaticPrefixes(candidate, bundle)
+	if err != nil {
+		return result, err
+	}
 	healthCtx, healthCancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer healthCancel()
-	process, port, err := StartCandidate(healthCtx, s.options.Tools, candidate, bundle, id, environment, log)
+	process, port, err := s.startCandidate(healthCtx, candidate, bundle, id, environment, log)
 	if err != nil {
 		return result, err
 	}
@@ -217,27 +317,74 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 			_ = process.Stop()
 		}
 	}()
+	rollbackAlias, err := s.activateCandidate(ctx, process, state.process)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if !publish {
+			_ = rollbackAlias()
+		}
+	}()
+	completeConfiguration := func() error { return nil }
+	if s.options.ActivateConfiguration != nil {
+		var undo func() error
+		undo, completeConfiguration, err = s.options.ActivateConfiguration(ctx, id, bundle.Configuration)
+		if err != nil {
+			return result, err
+		}
+		defer func() {
+			if !committed {
+				if rollbackErr := undo(); rollbackErr != nil {
+					resultErr = errors.Join(resultErr, rollbackErr)
+				}
+			}
+		}()
+	}
 	manifest, err := json.Marshal(bundle)
 	if err != nil {
 		return result, err
 	}
-	if err = s.options.Repository.Commit(ctx, id, operation, previous.Revision, release, manifest, digest, bundle.Name, bundle.Version); err != nil {
+	if err = s.options.Repository.Commit(ctx, id, operation, previous.Revision, release, manifest, digest, bundle.Configuration.Name, bundle.Version, nativeAccessRoutes(access)); err != nil {
 		return result, err
 	}
 	committed = true
 	oldProcess, oldLog := state.process, state.log
 	state.process = process
 	state.port = port
+	state.staticPrefixes = append([]string(nil), staticPrefixes...)
+	state.publicFiles = append([]string(nil), publicFiles...)
 	state.log = log
+	state.route.Store(&appRoute{
+		process:        state.process,
+		port:           state.port,
+		staticPrefixes: state.staticPrefixes,
+		publicFiles:    state.publicFiles,
+		artifactMode:   bundle.Runtime.ArtifactMode,
+		accessMode:     bundleAccessMode(bundle),
+	})
 	state.generation++
 	state.restarts = nil
 	keepLog = true
 	publish = true
+	if access != nil {
+		access.Publish()
+	}
+	if cleanupErr := completeConfiguration(); cleanupErr != nil {
+		// The journal is retained for the next recovery; the committed App is live.
+		logx.Errorf("App %s activation journal cleanup failed: %v", id, cleanupErr)
+	}
 	if oldProcess != nil {
 		_ = oldProcess.Stop()
 	}
 	if oldLog != nil {
 		_ = oldLog.Close()
+	}
+	s.cleanupReleaseLogs(id, release)
+	if previous.ReleaseID != "" && previous.ReleaseID != release {
+		if oldRelocate, err := s.relocateDir(id, previous.ReleaseID); err == nil {
+			_ = os.RemoveAll(oldRelocate)
+		}
 	}
 	go s.observe(id, state, process)
 	result = previous
@@ -245,7 +392,7 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	result.AttemptReleaseID = release
 	result.Manifest = manifest
 	result.PackageSHA256 = digest
-	result.Name = bundle.Name
+	result.Name = bundle.Configuration.Name
 	result.Version = bundle.Version
 	result.Revision = previous.Revision + 1
 	result.Status = "running"
@@ -274,6 +421,7 @@ func (s *Service) observe(id string, state *appState, process *appruntime.Proces
 	}
 	state.process = nil
 	state.port = 0
+	state.route.Store(nil)
 	if state.log != nil {
 		state.log.Close()
 		state.log = nil
@@ -328,6 +476,14 @@ func (s *Service) observe(id string, state *appState, process *appruntime.Proces
 	}
 }
 func (s *Service) Start(ctx context.Context, id string) error {
+	return s.StartWithPrepare(ctx, id, nil)
+}
+
+// StartWithPrepare runs an optional pre-start hook (such as credential
+// self-healing) under the same per-app runtime lock as Start and automatic
+// restarts, strictly after confirming no process is already running and
+// immediately before loading environment variables for the new process.
+func (s *Service) StartWithPrepare(ctx context.Context, id string, prepare func(context.Context, string) error) error {
 	state, leave, err := s.enter(id)
 	if err != nil {
 		return err
@@ -349,6 +505,11 @@ func (s *Service) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if prepare != nil {
+		if err = prepare(ctx, id); err != nil {
+			return err
+		}
+	}
 	return s.startLocked(ctx, state, row)
 }
 func (s *Service) startLocked(ctx context.Context, state *appState, row repo.AppInstallation) (err error) {
@@ -356,7 +517,37 @@ func (s *Service) startLocked(ctx context.Context, state *appState, row repo.App
 	if json.Unmarshal(row.Manifest, &bundle) != nil {
 		return errors.New("invalid saved App manifest")
 	}
+	if err = s.loadConfiguration(&bundle, row.AppID); err != nil {
+		return err
+	}
+	access, err := s.prepareAccess(ctx, row.AppID, bundle.Configuration)
+	if err != nil {
+		return err
+	}
+	if access != nil {
+		defer access.Abort()
+	}
 	path, err := s.releasePath(row.AppID, row.ReleaseID)
+	if err != nil {
+		return err
+	}
+	if _, err = resolveSafeSourceRoot(path, bundle.Runtime.SourceDir); err != nil {
+		return err
+	}
+	if bundle.Runtime.isPrebuilt() {
+		relocateDir, err := s.relocateDir(row.AppID, row.ReleaseID)
+		if err != nil {
+			return err
+		}
+		if err = relocatePrebuiltBasePath(ctx, path, relocateDir, bundle, row.AppID); err != nil {
+			return err
+		}
+	}
+	publicFiles, err := resolvePublicFiles(path, bundle)
+	if err != nil {
+		return err
+	}
+	staticPrefixes, err := resolveStaticPrefixes(path, bundle)
 	if err != nil {
 		return err
 	}
@@ -364,30 +555,51 @@ func (s *Service) startLocked(ctx context.Context, state *appState, row repo.App
 	if err != nil {
 		return err
 	}
-	log, err := os.OpenFile(filepath.Join(s.options.Root, row.AppID, "logs", row.ReleaseID+".log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	log, err := newAppLogWriter(filepath.Join(s.options.Root, row.AppID, "logs", row.ReleaseID+".log"))
 	if err != nil {
 		return err
 	}
+	s.cleanupReleaseLogs(row.AppID, row.ReleaseID, row.AttemptReleaseID)
 	if err = s.options.Repository.SetState(ctx, row.AppID, "running", "starting", ""); err != nil {
 		log.Close()
 		return err
 	}
 	healthCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	p, port, err := StartCandidate(healthCtx, s.options.Tools, path, bundle, row.AppID, env, log)
+	p, port, err := s.startCandidate(healthCtx, path, bundle, row.AppID, env, log)
 	if err != nil {
 		log.Close()
 		_ = s.options.Repository.SetState(ctx, row.AppID, "running", "failed", err.Error())
 		return err
 	}
+	rollbackAlias, err := s.activateCandidate(ctx, p, nil)
+	if err != nil {
+		_ = p.Stop()
+		log.Close()
+		return err
+	}
 	if err = s.options.Repository.SetState(ctx, row.AppID, "running", "running", ""); err != nil {
+		_ = rollbackAlias()
 		p.Stop()
 		log.Close()
 		return err
 	}
 	state.process = p
 	state.port = port
+	state.staticPrefixes = append([]string(nil), staticPrefixes...)
+	state.publicFiles = append([]string(nil), publicFiles...)
 	state.log = log
+	state.route.Store(&appRoute{
+		process:        state.process,
+		port:           state.port,
+		staticPrefixes: state.staticPrefixes,
+		publicFiles:    state.publicFiles,
+		artifactMode:   bundle.Runtime.ArtifactMode,
+		accessMode:     bundleAccessMode(bundle),
+	})
+	if access != nil {
+		access.Publish()
+	}
 	state.generation++
 	go s.observe(row.AppID, state, p)
 	return nil
@@ -404,6 +616,7 @@ func (s *Service) Stop(ctx context.Context, id string) error {
 	if err = s.options.Repository.SetState(ctx, id, "stopped", "stopped", ""); err != nil {
 		return err
 	}
+	state.route.Store(nil)
 	if state.process != nil {
 		err = state.process.Stop()
 		state.process = nil
@@ -433,7 +646,17 @@ func (s *Service) Uninstall(ctx context.Context, id string) error {
 	if err = s.options.Repository.Uninstall(ctx, id); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(s.options.Root, id, "releases"))
+	if s.options.AccessGateway != nil {
+		access, err := s.options.AccessGateway.PrepareNative(ctx, id, "path", 0, nil)
+		if err != nil {
+			return err
+		}
+		access.Publish()
+	}
+	return errors.Join(
+		os.RemoveAll(filepath.Join(s.options.Root, id, "releases")),
+		os.RemoveAll(filepath.Join(s.options.Root, id, "relocate")),
+	)
 }
 
 // Resolve returns only live, process-owned loopback endpoints. Stored status or
@@ -444,23 +667,78 @@ func (s *Service) Resolve(id string) (int, error) {
 	if err := s.options.Validate(checkCtx, id); err != nil {
 		return 0, err
 	}
-	state, leave, err := s.enter(id)
-	if err != nil {
-		return 0, err
+	s.mu.Lock()
+	state := s.states[id]
+	s.mu.Unlock()
+	if state == nil {
+		return 0, errors.New("App is not running")
 	}
-	defer leave()
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.process == nil {
+	route := state.route.Load()
+	if route == nil {
 		return 0, errors.New("App is not running")
 	}
 	select {
-	case <-state.process.Done():
+	case <-route.process.Done():
 		return 0, errors.New("App is not running")
 	default:
-		return state.port, nil
+		return route.port, nil
 	}
+
 }
+
+// StaticPrefixes describes URL paths the installed service serves at its root.
+// The gateway calls this only after authenticating and resolving a live App.
+func (s *Service) StaticPrefixes(id string) []string {
+	s.mu.Lock()
+	state := s.states[id]
+	s.mu.Unlock()
+	if state == nil {
+		return nil
+	}
+	route := state.route.Load()
+	if route == nil {
+		return nil
+	}
+	return append([]string(nil), route.staticPrefixes...)
+}
+
+func (s *Service) PublicFiles(id string) []string {
+	s.mu.Lock()
+	state := s.states[id]
+	s.mu.Unlock()
+	if state == nil {
+		return nil
+	}
+	route := state.route.Load()
+	if route == nil {
+		return nil
+	}
+	return append([]string(nil), route.publicFiles...)
+}
+
+// ServesAtRoot reports whether the running App is a prebuilt bundle mounted at
+// "/" on a dedicated origin (subdomain or port mode) rather than "/apps/<id>".
+func (s *Service) ServesAtRoot(id string) bool {
+	s.mu.Lock()
+	state := s.states[id]
+	s.mu.Unlock()
+	if state == nil {
+		return false
+	}
+	route := state.route.Load()
+	if route == nil {
+		return false
+	}
+	return route.artifactMode == "prebuilt" && (route.accessMode == "subdomain" || route.accessMode == "port")
+}
+
+func bundleAccessMode(b Bundle) string {
+	if b.Configuration == nil || b.Configuration.AccessMode == "" {
+		return "path"
+	}
+	return b.Configuration.AccessMode
+}
+
 func (s *Service) Restore(ctx context.Context) error {
 	if err := s.options.Repository.Recover(ctx); err != nil {
 		return err
@@ -470,8 +748,17 @@ func (s *Service) Restore(ctx context.Context) error {
 		return err
 	}
 	for _, row := range rows {
+		if row.ReleaseID != "" || row.AttemptReleaseID != "" {
+			s.cleanupReleaseLogs(row.AppID, row.ReleaseID, row.AttemptReleaseID)
+		}
 		if row.ReleaseID == "" {
 			continue
+		}
+		if gateway := s.options.AccessGateway; gateway != nil {
+			if err = s.reconcileGeneratedAccess(ctx, row, gateway.NativeConfig().SubdomainSuffix); err != nil {
+				_ = s.options.Repository.SetState(ctx, row.AppID, "", "failed", err.Error())
+				continue
+			}
 		}
 		if row.DesiredState == "running" {
 			if err = s.Start(ctx, row.AppID); err != nil {
@@ -532,7 +819,7 @@ func (s *Service) Logs(ctx context.Context, id string) (string, error) {
 			text = strings.ReplaceAll(text, value, "[redacted]")
 		}
 	}
-	return text, nil
+	return s.redactConfigurationLogs(id, release, text), nil
 }
 func (s *Service) Close() {
 	s.mu.Lock()
@@ -554,6 +841,7 @@ func (s *Service) Close() {
 			_ = state.process.Stop()
 			state.process = nil
 			state.port = 0
+			state.route.Store(nil)
 		}
 		if state.log != nil {
 			state.log.Close()
@@ -561,4 +849,11 @@ func (s *Service) Close() {
 		}
 		state.mu.Unlock()
 	}
+}
+
+func nativeAccessRoutes(access *appgateway.NativeReservation) []repo.AppGatewayRoute {
+	if access == nil {
+		return nil
+	}
+	return access.Routes
 }

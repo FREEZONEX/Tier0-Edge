@@ -1,10 +1,13 @@
 package sourcestream
 
 import (
+	"backend/internal/infra/oracleread"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"net"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -22,29 +25,115 @@ const EdgeSQL Protocol = "edge-sql"
 var sqlDatabasePath = regexp.MustCompile(`^/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
 type SQLConnection struct {
-	Queries       map[string]string   `json:"queries,omitempty"`
-	TLSMode       string              `json:"tlsMode,omitempty"`
-	Query         string              `json:"query,omitempty"`
-	CACertificate string              `json:"caCertificate,omitempty"`
-	WMS           *edgesql.WMSMapping `json:"wms,omitempty"`
+	QueryTimeoutMs int                                `json:"queryTimeoutMs,omitempty"`
+	InsertTargets  map[string]oracleread.InsertTarget `json:"insertTargets,omitempty"`
+	Queries        map[string]string                  `json:"queries,omitempty"`
+	TLSMode        string                             `json:"tlsMode,omitempty"`
+	Query          string                             `json:"query,omitempty"`
+	CACertificate  string                             `json:"caCertificate,omitempty"`
+	WMS            *edgesql.WMSMapping                `json:"wms,omitempty"`
+}
+
+func (def SourceDefinition) connectionOnlySQL() bool {
+	return def.Protocol == EdgeSQL && def.SQL != nil && def.SQL.Query == "" && len(def.SQL.Queries) == 0
+}
+
+func validSQLQueries(queries map[string]string) bool {
+	if len(queries) > 64 {
+		return false
+	}
+	for name, query := range queries {
+		invalidName := name == "" || len(name) > 128 || strings.Contains(name, "://") || strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0
+		if invalidName || strings.TrimSpace(query) == "" || len(query) > 32768 || strings.ContainsRune(query, '\x00') {
+			return false
+		}
+	}
+	return true
+}
+
+func isDisallowedSQLIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return true
+	}
+	ip = ip.Unmap()
+	if ip.IsLoopback() {
+		// Explicitly allow loopback (127.0.0.1 / ::1) for local dev and testkit DBs.
+		return false
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip == netip.MustParseAddr("100.100.100.200") || ip == netip.MustParseAddr("fd00:ec2::254") {
+		return true
+	}
+	return false
+}
+
+// sqlEndpointTargetAllowed enforces SSRF boundaries for edge-sql targets:
+// rejects reserved Tier0/K3s internal service hostnames, cloud IMDS hosts/IPs,
+// link-local, multicast, and unspecified addresses while explicitly allowing
+// loopback (localhost/127.0.0.1/::1) and customer RFC1918 LAN databases.
+func sqlEndpointTargetAllowed(ctx context.Context, host string, resolve func(context.Context, string) ([]netip.Addr, error)) bool {
+	normalized := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if normalized == "" || normalized == "metadata.google.internal" || IsReservedPlatformHost(normalized) {
+		return false
+	}
+	if ip, err := netip.ParseAddr(normalized); err == nil {
+		return !isDisallowedSQLIP(ip)
+	}
+	if normalized == "localhost" || strings.HasSuffix(normalized, ".localhost") {
+		return true
+	}
+	if resolve == nil {
+		resolve = func(ctx context.Context, h string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lookupCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		lookupCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+	}
+	ips, err := resolve(lookupCtx, normalized)
+	if err != nil {
+		// Unresolvable hostnames (e.g. offline config validation or unit tests)
+		// are allowed through validation; connect-time resolution re-checks them.
+		return true
+	}
+	for _, ip := range ips {
+		if isDisallowedSQLIP(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateSQLConnection(def SourceDefinition, u *url.URL) error {
 	if def.SQL == nil || def.HTTP != nil || def.MQTT != nil || def.OPCUA != nil || def.Modbus != nil || def.ConnectionRole() != ClientRole {
 		return invalid("sql", "protocolConfigMismatch")
 	}
-	if len(def.SQL.Queries) > 0 {
-		if u.Scheme != "postgresql" && u.Scheme != "mysql" && u.Scheme != "sqlserver" {
+	if def.SQL.QueryTimeoutMs < 0 || def.SQL.QueryTimeoutMs > 45000 {
+		return invalid("sql.queryTimeoutMs", "outOfRange")
+	}
+	if !sqlEndpointTargetAllowed(context.Background(), u.Hostname(), nil) {
+		return invalid("endpoint", "notAllowed")
+	}
+	if err := oracleread.ValidateTargets(def.SQL.InsertTargets); err != nil || def.SQL.Query != "" && len(def.SQL.InsertTargets) > 0 {
+		return invalid("sql.insertTargets", "invalid")
+	}
+	if def.SQL.Query == "" || len(def.SQL.Queries) > 0 {
+		if u.Scheme != "postgresql" && u.Scheme != "mysql" && u.Scheme != "sqlserver" && u.Scheme != "oracle" {
 			return invalid("sql.queries", "unsupportedCapability")
 		}
-		if def.SQL.Query != "" || def.SQL.WMS != nil || len(def.SQL.Queries) > 64 || u.Port() == "" || !sqlDatabasePath.MatchString(u.EscapedPath()) {
+		if def.SQL.Query != "" || def.SQL.WMS != nil || u.Port() == "" || !sqlDatabasePath.MatchString(u.EscapedPath()) {
 			return invalid("sql.queries", "invalidOrConflicting")
 		}
-		for name, query := range def.SQL.Queries {
-			invalidName := name == "" || len(name) > 128 || strings.Contains(name, "://") || strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0
-			if invalidName || strings.TrimSpace(query) == "" || len(query) > 32768 || strings.ContainsRune(query, '\x00') {
-				return invalid("sql.queries", "invalid")
-			}
+		if !validSQLQueries(def.SQL.Queries) {
+			return invalid("sql.queries", "invalid")
 		}
 		if def.SQL.TLSMode != "" && def.SQL.TLSMode != "verify-full" && def.SQL.TLSMode != "disable" {
 			return invalid("sql.tlsMode", "invalid")
@@ -102,6 +191,9 @@ func edgeSQLResources(def SourceDefinition, revision int64) []edgeResource {
 		}
 		return resources
 	}
+	if def.SQL.Query == "" {
+		return []edgeResource{}
+	}
 	key, order := "id", "id"
 	incremental := def.SQL.Query == edgesql.Quality
 	if def.SQL.Query == edgesql.Quality {
@@ -129,7 +221,12 @@ func edgeSQLResources(def SourceDefinition, revision int64) []edgeResource {
 }
 
 func (s *Service) edgeSQLPage(ctx context.Context, row repo.Source, def SourceDefinition, ref, cursor string, limit, maxItems int, preview bool) (any, error) {
-	if def.SQL != nil && len(def.SQL.Queries) > 0 {
+	if def.SQL != nil && def.SQL.QueryTimeoutMs > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(def.SQL.QueryTimeoutMs)*time.Millisecond)
+		defer cancel()
+	}
+	if def.SQL != nil && def.SQL.Query == "" {
 		if !preview || cursor != "" || maxItems != 0 {
 			return nil, invalid("mode", "unsupportedCapability")
 		}
@@ -171,6 +268,9 @@ func (s *Service) edgeSQLPage(ctx context.Context, row repo.Source, def SourceDe
 	u, err := url.Parse(def.Endpoint)
 	if err != nil {
 		return nil, ErrVendorResponse
+	}
+	if !sqlEndpointTargetAllowed(ctx, u.Hostname(), nil) {
+		return nil, ErrForbidden
 	}
 	trust := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}
 	if source.tlsConfig != nil {

@@ -7,11 +7,29 @@ package mqtt
 // DB 路径（Auth/ACL/ListClients/GenerateClient 等）依赖 repo，见 service_db_test.go。
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"backend/internal/repo"
 )
+
+func TestManagedMQTTDisabledDoesNotIssueCredentialsOrContactBroker(t *testing.T) {
+	ctx := context.Background()
+	s := Service{disabled: true}
+	_, issueErr := s.GenerateClient(ctx, ClientCommand{Name: "Device"})
+	_, deviceErr := s.GenerateDeviceClient(ctx, ClientCommand{Name: "OpenAPI device"})
+	_, sessionsErr := s.ListSessions(ctx, 1, 10, "")
+	_, observerErr := s.CreateTopicObserver(ctx, []int64{1})
+	for name, err := range map[string]error{
+		"credentials": issueErr, "OpenAPI": deviceErr, "sessions": sessionsErr, "observer": observerErr,
+	} {
+		if !errors.Is(err, ErrManagedDisabled) {
+			t.Errorf("%s returned %v", name, err)
+		}
+	}
+}
 
 func TestAllowResult(t *testing.T) {
 	if allowResult(true) != "allow" || allowResult(false) != "deny" {

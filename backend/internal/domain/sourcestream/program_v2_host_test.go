@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 	"backend/internal/testkit"
+	"backend/internal/testkit/scripttest"
 
 	"github.com/simonvetter/modbus"
 	"github.com/stretchr/testify/require"
@@ -235,7 +237,14 @@ func TestProgramV2HostRealModbusJournalAndAuthorization(t *testing.T) {
 	renamed.Name, renamed.Description = "Renamed", "display only"
 	renamedJSON, err := json.Marshal(renamed)
 	require.NoError(t, err)
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=8101").Updates(map[string]any{"name": renamed.Name, "document": string(renamedJSON)}).Error)
+	// Change the projection without interrupting the admitted run so each
+	// call independently exercises the host's frozen-authority checks.
+	updateSource := func(fields map[string]any) {
+		t.Helper()
+		fields["revision"] = gorm.Expr("revision + 1")
+		require.NoError(t, store.UnsDB().Model(&repo.Source{}).Where("id=8101").Updates(fields).Error)
+	}
+	updateSource(map[string]any{"name": renamed.Name, "document": string(renamedJSON)})
 	data, err = host(context.Background(), write)
 	require.NoError(t, err)
 	// Invocation rights do not require source/stream management permission.
@@ -325,15 +334,26 @@ func TestProgramV2HostRealModbusJournalAndAuthorization(t *testing.T) {
 	manifest.Sources[0].Resources = append(manifest.Sources[0].Resources, "modbus:other")
 	_, err = host(context.Background(), bad)
 	require.ErrorIs(t, err, streamexec.ErrSourceDenied)
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=8101").Update("config_revision", 2).Error)
+	updateSource(map[string]any{"config_revision": 2})
 	_, err = host(context.Background(), write)
 	require.ErrorIs(t, err, repo.ErrConflict)
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=8101").Updates(map[string]any{"config_revision": 1, "desired_state": "disabled"}).Error)
+	updateSource(map[string]any{"config_revision": 1, "desired_state": "disabled"})
+	_, err = host(context.Background(), write)
+	require.ErrorContains(t, err, "sourceDisabled")
+	registers.mu.Lock()
+	require.Equal(t, 2, registers.writes, "a disabled Source cannot dispatch another effect")
+	registers.mu.Unlock()
+	// Re-enabling restores authority, but the completed call still replays its
+	// persisted receipt instead of repeating native I/O.
+	updateSource(map[string]any{"desired_state": "enabled"})
 	_, err = host(context.Background(), write)
 	require.NoError(t, err)
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=8101").Update("deleted_at", time.Now().UnixMilli()).Error)
+	registers.mu.Lock()
+	require.Equal(t, 2, registers.writes)
+	registers.mu.Unlock()
+	updateSource(map[string]any{"deleted_at": time.Now().UnixMilli()})
 	_, err = host(context.Background(), write)
-	require.ErrorIs(t, err, repo.ErrConflict)
+	require.ErrorIs(t, err, repo.ErrStreamDependencyDeleted, "a deleted dependency host call must surface the recognizable sentinel")
 	_, err = s.ProgramV2Host(context.Background(), manifest, snapshots, "missing", "tick", reader, false, nil, nil)
 	require.Error(t, err)
 }
@@ -406,6 +426,14 @@ func TestProgramV2HostPurePreviewPermissions(t *testing.T) {
 }
 
 func TestProgramV2HostScheduledNativePage(t *testing.T) {
+	for _, streamOwned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streamOwned=%t", streamOwned), func(t *testing.T) {
+			checkScheduledSQL(t, streamOwned)
+		})
+	}
+}
+
+func checkScheduledSQL(t *testing.T, streamOwned bool) {
 	store, dsn := testkit.NewTestDB(t)
 	dbURL, err := url.Parse(dsn)
 	require.NoError(t, err)
@@ -414,19 +442,53 @@ func TestProgramV2HostScheduledNativePage(t *testing.T) {
 	dbURL.User, dbURL.RawQuery = nil, ""
 	dbURL.Scheme = "postgresql"
 	published := programContext()
-	s := domain.New(nil, nil, base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	subject, _ := contextx.SubjectFrom(published)
+	subject.AuthType = "session"
+	published = contextx.WithSubject(published, subject)
+	s := domain.New(nil, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	defer s.Close()
+	s.SetAsyncReady(func() bool { return true })
 	def := domain.SourceDefinition{Name: "Native page", Protocol: domain.EdgeSQL, Endpoint: dbURL.String(), RuntimeLocation: "local", SQL: &domain.SQLConnection{TLSMode: "disable", Queries: map[string]string{"sample": "SELECT current_database() AS db"}}}
+	if streamOwned {
+		def.SQL.Queries = nil
+	}
 	created, err := s.CreateSource(published, def, 0)
 	require.NoError(t, err)
 	id := created["id"].(int64)
 	saved, err := s.SaveCredential(published, id, created["revision"].(int64), cred, "")
 	require.NoError(t, err)
 	idText := strconv.FormatInt(id, 10)
-	manifest, snapshots := hostManifest(idText, []string{"sql:sample"})
 	revision := saved["configRevision"].(int64)
-	snapshots[0].ConfigRevision = revision
-	hostAdmit(t, store, manifest, snapshots, "native-page")
+	_, err = s.Probe(published, id, nil, 3000)
+	require.NoError(t, err)
+	program := domain.StreamDefinition{Name: "Read a named SQL query", Model: domain.ProgramAccess, Script: domain.ScriptDefinition{TimeoutMs: 1000, Code: fmt.Sprintf(`module.exports=api=>{
+ const source=api.sources.use({id:%q,resources:["sql:sample"]});
+ api.stream.onTimer({id:"tick",intervalMs:5000},()=>source.read("sql:sample"));
+ };`, idText)}}
+	if streamOwned {
+		program.ProgramSourceBindings = []domain.ProgramSourceBinding{{SourceID: idText, ConfigRevision: revision,
+			Acquisition: map[string]json.RawMessage{"queries": json.RawMessage(`{"sample":"SELECT current_database() AS db"}`)}}}
+		_, err = s.SaveStream(published, 0, 0, program)
+		require.ErrorIs(t, err, domain.ErrForbidden)
+		subject.ResourceKeys["uns.source.manage"] = struct{}{}
+		published = contextx.WithSubject(published, subject)
+	}
+	view, err := s.SaveStream(published, 0, 0, program)
+	require.NoError(t, err)
+	streamID := view["id"].(int64)
+	view, err = s.Deploy(published, streamID, view["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	r := repo.NewSourceStreamRepo(store)
+	version, err := r.Version(published, streamID, view["activeVersion"].(int64))
+	require.NoError(t, err)
+	manifest, err := version.ProgramV2Manifest()
+	require.NoError(t, err)
+	snapshots, err := version.Sources()
+	require.NoError(t, err)
+	require.Equal(t, []string{"sql:sample"}, snapshots[0].DeclaredResources)
+	reserved, err := r.ReserveRun(published, repo.StreamRun{ID: "native-page", StreamID: streamID, VersionID: version.ID, EntryID: "tick", Model: "program", Status: "processing", Summary: "{}"})
+	require.NoError(t, err)
+	require.True(t, reserved)
 	worker := context.Background()
 	host, err := s.ProgramV2Host(worker, manifest, snapshots, "native-page", "tick", nil, false, nil, nil)
 	require.NoError(t, err)

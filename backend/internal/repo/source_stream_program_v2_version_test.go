@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"backend/internal/contextx"
@@ -80,6 +81,41 @@ func TestProgramV2ExecutionPlanFrozenIdentity(t *testing.T) {
 	storedPlan, err := stored.ProgramExecutionPlan()
 	require.NoError(t, err, "JSONB may change whitespace, object order and exponent notation")
 	require.Equal(t, plan, storedPlan)
+	large := stored
+	large.ProgramManifest += strings.Repeat(" ", 64<<10)
+	var concurrent sync.WaitGroup
+	results := make(chan error, 16)
+	for range 16 {
+		concurrent.Go(func() {
+			_, err := large.ProgramExecutionPlan()
+			results <- err
+		})
+	}
+	concurrent.Wait()
+	close(results)
+	for err := range results {
+		require.NoError(t, err)
+	}
+	copyManifest, err := large.ProgramV2Manifest()
+	require.NoError(t, err)
+	copyManifest.Entries[0].ID = "modified"
+	originalManifest, err := large.ProgramV2Manifest()
+	require.NoError(t, err)
+	require.Equal(t, "request", originalManifest.Entries[0].ID, "cached manifests must return independent copies")
+	copyPlan, err := large.ProgramExecutionPlan()
+	require.NoError(t, err)
+	copyPlan.Authority.ID++
+	original, err := large.ProgramExecutionPlan()
+	require.NoError(t, err)
+	require.Equal(t, plan.Authority, original.Authority)
+	changedLarge := large
+	changedLarge.Document = strings.Replace(changedLarge.Document, "publication fixture", "modified fixture", 1)
+	_, err = changedLarge.ProgramExecutionPlan()
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	changedLarge = large
+	changedLarge.ProgramManifest = strings.Replace(changedLarge.ProgramManifest, `"request"`, `"changed"`, 1)
+	_, err = changedLarge.ProgramExecutionPlan()
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
 	// The readiness worker must preserve the original publisher, not replace it.
 	stream, err = r.ActivateStagedProgramV2(context.Background(), stream.ID, stream.Revision, stored.ID)
 	require.NoError(t, err)
@@ -130,9 +166,35 @@ func TestProgramV2ExecutionPlanFrozenIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, repo.ProgramAuthorityRef{Kind: "api_key", ID: 88}, keyPlan.Authority, "a Key must not become its owner")
 	require.NotEqual(t, plan.Digest, keyPlan.Digest)
+	// 无人员服务 Key 仍以 Key 为发布主体，不能借此放行无人员个人 Key。
+	workload := contextx.Subject{AuthType: "apiKey", APIKeyID: 90, KeyType: "service"}
+	stream, next, err = r.StageProgramV2(contextx.WithSubject(context.Background(), workload), stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	workloadPlan, err := next.ProgramExecutionPlan()
+	require.NoError(t, err)
+	require.Equal(t, repo.ProgramAuthorityRef{Kind: "api_key", ID: 90}, workloadPlan.Authority)
+	workload.KeyType = "personal"
+	_, _, err = r.StageProgramV2(contextx.WithSubject(context.Background(), workload), stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	oauth := contextx.Subject{UserID: 1, AuthType: "mcpOAuth", MCPRestricted: true, MCPGrantID: "publication-consent", MCPScopes: []string{"uns.stream.manage", "uns.read"}}
+	stream, next, err = r.StageProgramV2(contextx.WithSubject(context.Background(), oauth), stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	oauthPlan, err := next.ProgramExecutionPlan()
+	require.NoError(t, err)
+	require.Equal(t, repo.ProgramAuthorityRef{Kind: "mcp_oauth", ID: 1, GrantID: oauth.MCPGrantID, Scopes: []string{"uns.read", "uns.stream.manage"}}, oauthPlan.Authority)
+	stream, err = r.ActivateStagedProgramV2(ctx, stream.ID, stream.Revision, next.ID)
+	require.NoError(t, err)
+	stream, rollback, err = r.StageProgramV2(keyCtx, stream.ID, stream.Revision, next.ID, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	restoredOAuth, err := rollback.ProgramExecutionPlan()
+	require.NoError(t, err)
+	require.Equal(t, oauthPlan, restoredOAuth, "a rollback never replaces scoped consent with an unscoped Key")
+	oauth.MCPScopes = nil
+	_, _, err = r.StageProgramV2(contextx.WithSubject(context.Background(), oauth), stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
 	for _, subject := range []contextx.Subject{
 		{}, // Historical repository callers have no authenticated authority.
-		{UserID: 1, AuthType: "mcpOAuth", MCPRestricted: true, MCPGrantID: "grant"},
+		{UserID: 1, AuthType: "session", MCPRestricted: true},
 		{AuthType: "fleetTask", FleetTask: &contextx.FleetTaskSubject{NodeID: "remote", GrantID: "grant"}},
 		{UserID: 1, AuthType: "apiKey", APIKeyID: 89, APIKeyUsageType: repo.APIKeyUsageAppData, APIKeyAppID: "app"},
 	} {
@@ -276,6 +338,12 @@ func TestProgramV2SourceCatalogFrozenAcrossPublication(t *testing.T) {
 			require.NoError(t, err)
 			plan, err := active.ProgramExecutionPlan()
 			require.NoError(t, err)
+			largeActive := active
+			largeActive.ProgramManifest += strings.Repeat(" ", 64<<10)
+			_, err = largeActive.ProgramExecutionPlan()
+			require.NoError(t, err)
+			_, err = largeActive.ProgramExecutionPlan()
+			require.NoError(t, err)
 			require.Len(t, plan.Sources, 1)
 			require.Len(t, plan.Sources[0].Resources, 1)
 			run := repo.StreamRun{ID: "frozen-catalog", StreamID: stream.ID, VersionID: active.ID, EntryID: "request", Model: "program", Status: "processing", Summary: `{}`}
@@ -291,6 +359,7 @@ func TestProgramV2SourceCatalogFrozenAcrossPublication(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, source.ConfigRevision, current.ConfigRevision, "discovery does not advance connection revision")
 			require.ErrorIs(t, active.ValidateProgramExecutionSource(current), repo.ErrConflict)
+			require.ErrorIs(t, largeActive.ValidateProgramExecutionSource(current), repo.ErrConflict, "cached frozen plans must still recheck live Source resources")
 			newRun := run
 			newRun.ID = "changed-catalog"
 			created, err = r.AdmitProgramV2Run(ctx, newRun, true)
@@ -405,4 +474,68 @@ func TestProgramV2DependencyUnionAndCandidateCancellation(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, dependencies)
 	}
+}
+
+func TestProgramV2ReleaseIntentFollowsExactStageAndActivation(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	r := repo.NewSourceStreamRepo(store)
+	ctx := context.Background()
+	firstKey, rollbackKey, discardedKey := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	digest := strings.Repeat("d", 64)
+	manifest := v2RequestManifest()
+	doc := `{"script":"first"}`
+	stream, err := r.SaveProgramV2(ctx, repo.Stream{Name: "capture-release", Model: "program", Document: doc}, 0, manifest)
+	require.NoError(t, err)
+
+	stage := repo.WithStreamReleaseIntent(ctx, firstKey, digest)
+	stream, first, err := r.StageProgramV2(stage, stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	status, err := r.StreamReleaseStatus(ctx, stream.ID, firstKey)
+	require.NoError(t, err)
+	require.Equal(t, "pending", status.State)
+	require.Equal(t, stream.Revision, status.StagedRevision)
+	require.Equal(t, first.ID, status.VersionID)
+	require.Zero(t, status.ActivatedAt)
+	require.Equal(t, digest, status.Digest)
+
+	// The background worker does not carry the original request context.
+	stream, err = r.ActivateStagedProgramV2(ctx, stream.ID, stream.Revision, first.ID)
+	require.NoError(t, err)
+	original, err := r.StreamReleaseStatus(ctx, stream.ID, firstKey)
+	require.NoError(t, err)
+	require.Equal(t, "activated", original.State)
+	require.Equal(t, stream.Revision, original.ActivatedRevision)
+	require.Positive(t, original.ActivatedAt)
+
+	stage = repo.WithStreamReleaseIntent(ctx, rollbackKey, digest)
+	stream, again, err := r.StageProgramV2(stage, stream.ID, stream.Revision, first.ID, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	require.Equal(t, first.ID, again.ID)
+	status, err = r.StreamReleaseStatus(ctx, stream.ID, rollbackKey)
+	require.NoError(t, err)
+	require.Equal(t, "pending", status.State, "a version's historical activation does not complete the new request")
+	stream, err = r.ActivateStagedProgramV2(ctx, stream.ID, stream.Revision, again.ID)
+	require.NoError(t, err)
+	status, err = r.StreamReleaseStatus(ctx, stream.ID, rollbackKey)
+	require.NoError(t, err)
+	require.Equal(t, "activated", status.State)
+	require.Equal(t, stream.Revision, status.ActivatedRevision)
+	require.Greater(t, status.ActivatedRevision, original.ActivatedRevision)
+	unchanged, err := r.StreamReleaseStatus(ctx, stream.ID, firstKey)
+	require.NoError(t, err)
+	require.Equal(t, original.ActivatedRevision, unchanged.ActivatedRevision)
+
+	stage = repo.WithStreamReleaseIntent(ctx, discardedKey, digest)
+	stream, discarded, err := r.StageProgramV2(stage, stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	stagedRevision := stream.Revision
+	stream.Document = `{"script":"superseding change"}`
+	stream, err = r.SaveProgramV2(ctx, stream, stream.Revision, manifest)
+	require.NoError(t, err)
+	_, err = r.ActivateStagedProgramV2(ctx, stream.ID, stagedRevision, discarded.ID)
+	require.ErrorIs(t, err, repo.ErrConflict)
+	status, err = r.StreamReleaseStatus(ctx, stream.ID, discardedKey)
+	require.NoError(t, err)
+	require.Equal(t, "superseded", status.State)
+	require.Zero(t, status.ActivatedRevision)
 }

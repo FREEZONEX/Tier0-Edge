@@ -14,9 +14,18 @@ import (
 )
 
 type Tools struct {
+	Run func(context.Context, appruntime.Spec) error
+
 	Node    string
 	NPMCLI  string
 	PNPMCLI string
+}
+
+func (t Tools) run(ctx context.Context, spec appruntime.Spec) error {
+	if t.Run != nil {
+		return t.Run(ctx, spec)
+	}
+	return appruntime.Run(ctx, spec)
 }
 
 func (t Tools) scriptArguments(manager, script string) ([]string, error) {
@@ -49,9 +58,38 @@ func Prepare(ctx context.Context, tools Tools, release string, b Bundle, appID s
 	if json.Unmarshal(raw, &pkg) != nil {
 		return errors.New("invalid App dependencies")
 	}
+	if b.Runtime.isPrebuilt() {
+		if err := ValidateRuntimeTarget(b.Runtime.Target, detectRuntimeEnvironment(b.Runtime.Driver == "docker", tools.Node)); err != nil {
+			return err
+		}
+		if len(pkg.Dependencies) > 0 {
+			info, err := os.Stat(filepath.Join(directory, "node_modules"))
+			if err != nil || !info.IsDir() {
+				return errors.New("prebuilt App requires node_modules in the App source directory")
+			}
+		}
+		if err := verifyExtractedPrebuiltPaths(directory, b); err != nil {
+			return err
+		}
+		if err := relocatePrebuiltBasePath(ctx, release, relocateMetaDirForRelease(release), b, appID); err != nil {
+			return err
+		}
+		if log != nil {
+			_, _ = io.WriteString(log, "Using prebuilt offline runtime bundle; install and build skipped.\n")
+		}
+		return nil
+	}
 	// Frontend frameworks also need the public prefix at build time. Build
 	// scripts receive routing identity only, never the App's OpenAPI credential.
-	spec := appruntime.Spec{Node: tools.Node, Directory: directory, Log: log, Environment: map[string]string{"NODE_ENV": "development", "npm_config_cache": filepath.Join(release, ".npm-cache"), "CI": "true", "APP_ID": appID, "APP_BASE_PATH": "/apps/" + appID}}
+	// Keep the integrity-checked npm cache across candidate releases of this
+	// App. Failed builds and reinstallations can reuse downloaded dependencies.
+	cache := filepath.Join(filepath.Dir(filepath.Dir(release)), ".npm-cache")
+	spec := appruntime.Spec{Node: tools.Node, Directory: directory, Log: log, Environment: map[string]string{"NODE_ENV": "development", "npm_config_cache": cache, "CI": "true", "APP_ID": appID, "APP_BASE_PATH": "/apps/" + appID}}
+	for key, value := range b.Configuration.EnvironmentValues("build") {
+		spec.Environment[key] = value
+	}
+	spec.Environment["VITE_BASE_PATH"] = "/apps/" + appID
+	spec.Environment["NEXT_PUBLIC_BASE_PATH"] = "/apps/" + appID
 	if b.Runtime.DependencyMode == "bundled" {
 		// Validate the supplied tree without installing, downloading or deleting it.
 		// Missing dependencies must fail closed; never fall back to online install.
@@ -66,7 +104,7 @@ func Prepare(ctx context.Context, tools Tools, release string, b Bundle, appID s
 				return err
 			}
 			spec.Arguments = []string{args[0], "ls", "--all", "--offline", "--include=dev"}
-			if err = appruntime.Run(ctx, spec); err != nil {
+			if err = tools.run(ctx, spec); err != nil {
 				return fmt.Errorf("bundled dependency tree is incomplete or incompatible: %w", err)
 			}
 		}
@@ -88,20 +126,62 @@ func Prepare(ctx context.Context, tools Tools, release string, b Bundle, appID s
 			}
 			spec.Arguments = []string{cli, action, "--no-audit", "--no-fund", "--include=dev"}
 		}
-		if err = appruntime.Run(ctx, spec); err != nil {
+		if err = tools.run(ctx, spec); err != nil {
 			return err
 		}
 	}
 	if b.Runtime.BuildScript != "" {
+		// Dev dependencies were installed explicitly above. Production bundles
+		// must use React's production JSX runtime, matching the serving process.
+		spec.Environment["NODE_ENV"] = "production"
 		spec.Arguments, err = tools.scriptArguments(b.Runtime.PackageManager, b.Runtime.BuildScript)
 		if err != nil {
 			return err
 		}
-		if err = appruntime.Run(ctx, spec); err != nil {
+		if err = tools.run(ctx, spec); err != nil {
+			return err
+		}
+	}
+	if b.Runtime.PruneProduction {
+		if b.Runtime.PackageManager == "pnpm" {
+			args, err := tools.scriptArguments("pnpm", "start")
+			if err != nil {
+				return err
+			}
+			spec.Arguments = []string{args[0], "prune", "--prod"}
+		} else {
+			args, err := tools.scriptArguments("npm", "start")
+			if err != nil {
+				return err
+			}
+			spec.Arguments = []string{args[0], "prune", "--omit=dev", "--no-audit", "--no-fund"}
+		}
+		if err := tools.run(ctx, spec); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func nativeStartEnvironment(b Bundle, appID string, port int, environment map[string]string) map[string]string {
+	env := b.Configuration.EnvironmentValues("runtime")
+	for k, v := range environment {
+		env[k] = v
+	}
+	basePath := effectiveBasePath(b, appID)
+	env["HOST"] = "127.0.0.1"
+	env["HOSTNAME"] = "127.0.0.1"
+	env["PORT"] = strconv.Itoa(port)
+	env["APP_BASE_PATH"] = basePath
+	env["VITE_BASE_PATH"] = basePath
+	env["NEXT_PUBLIC_BASE_PATH"] = basePath
+	env["APP_ID"] = appID
+	env["TIER0_APP_ID"] = appID
+	env["TIER0_RUNTIME"] = "deployed"
+	if b.Runtime.DependencyMode == "bundled" || b.Runtime.isPrebuilt() {
+		env["npm_config_offline"] = "true"
+	}
+	return env
 }
 
 func StartCandidate(ctx context.Context, tools Tools, release string, b Bundle, appID string, environment map[string]string, log io.Writer) (*appruntime.Process, int, error) {
@@ -109,17 +189,7 @@ func StartCandidate(ctx context.Context, tools Tools, release string, b Bundle, 
 	if err != nil {
 		return nil, 0, err
 	}
-	env := map[string]string{}
-	for k, v := range environment {
-		env[k] = v
-	}
-	env["HOST"] = "127.0.0.1"
-	env["PORT"] = strconv.Itoa(port)
-	env["APP_BASE_PATH"] = "/apps/" + appID
-	env["APP_ID"] = appID
-	if b.Runtime.DependencyMode == "bundled" {
-		env["npm_config_offline"] = "true"
-	}
+	env := nativeStartEnvironment(b, appID, port, environment)
 	spec := appruntime.Spec{Node: tools.Node, Directory: filepath.Join(release, filepath.FromSlash(b.Runtime.SourceDir)), Environment: env, Log: log}
 	if b.Runtime.Entry != "" {
 		spec.Arguments = []string{b.Runtime.Entry}

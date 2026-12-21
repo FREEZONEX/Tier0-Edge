@@ -26,6 +26,8 @@ type InboxReadAllReq {
 }
 
 // 消息列表和批量操作均由当前登录用户范围约束。
+// 个人收件箱为登录即用能力，不绑定管理端 Permission；领域层逐条限制本人归属。
+// readStatus 支持 all/unread/read；ids 为 1–1000 个正整数字符串，非法值整批拒绝。
 @server(
     prefix: /api/core
     group: core/notifications
@@ -47,6 +49,10 @@ service backend {
     @doc(summary: "标记当前用户消息已读")
     @handler Read
     post /notifications/read (InboxIDsReq) returns (Envelope)
+
+    @doc(summary: "标记当前用户消息未读")
+    @handler Unread
+    post /notifications/unread (InboxIDsReq) returns (Envelope)
 
     @doc(summary: "按筛选标记当前用户全部消息已读")
     @handler ReadAll

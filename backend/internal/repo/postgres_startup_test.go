@@ -108,7 +108,7 @@ func TestPostgresStartup_RedactsErrors(t *testing.T) {
 		require.NotContains(t, fmt.Sprintf("%+v", err), secret)
 		require.ErrorIs(t, err, cause)
 	}
-	_, err := openPostgres(context.Background(), "postgres://user:private-password-and-connection-url@invalid/%zz")
+	_, err := openPostgres(context.Background(), "postgres://user:private-password-and-connection-url@invalid/%zz", 10)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), secret)
 }

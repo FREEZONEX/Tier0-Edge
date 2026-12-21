@@ -1,6 +1,7 @@
+import { sourceHealthLabelKey } from './source-check-message';
 import { useEffect, useState, type FC } from 'react';
 import { Alert, Empty, Spin } from 'antd';
-import { ArrowLeft } from '@carbon/icons-react';
+import { ArrowLeft, Close, Maximize, Minimize } from '@carbon/icons-react';
 import ComLayout from '@/components/com-layout';
 import ComContent from '@/components/com-layout/ComContent';
 import ComButton from '@/components/com-button';
@@ -8,18 +9,24 @@ import ComDrawer from '@/components/com-drawer';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { hasPermission } from '@/utils/auth';
 import { useTranslate } from '@/hooks';
+import { sameRuntimeInt64 } from '@/apis/core-api/runtime-int64';
 import { sourceStreamApi, type Source, type Stream } from '@/apis/core-api/source-stream';
 import { metadataApi, type UnsMetadata } from '@/apis/core-api/uns-metadata';
 import { useBaseStore } from '@/stores/base';
 import { canReadUnsMetadata } from '../../metadata-permission';
 import IntegrationTabs, { useIntegrationRoute } from './IntegrationTabs';
 import SourceCreateDialog from './SourceCreateDialog';
+import SourceProtocolIcon, { protocolIconId } from './SourceProtocolIcon';
+import detailStyles from './source-detail.module.scss';
 import SourceDetail from './SourceDetail';
 import SourceRegistry from './SourceRegistry';
 import { ConnectHeaderProvider } from './ConnectHeaderActions';
 import StreamDetail from './StreamDetail';
+import { CreateStreamEditor } from './ProgramDraftModal';
+import pageStyles from './stream-authoring-page.module.scss';
 import styles from './index.module.scss';
 import StreamRegistry from './StreamRegistry';
+import ConnectTagRegistry from './ConnectTagRegistry';
 import ConnectWorkspace from './ConnectWorkspace';
 
 function topicSelection(topic: UnsMetadata, ancestors: UnsMetadata[]) {
@@ -43,6 +50,7 @@ const IntegrationWorkspace: FC = () => {
   const t = useTranslate();
   const route = useIntegrationRoute();
   const [source, setSource] = useState<Source>();
+  const [expanded, setExpanded] = useState(false);
   const [stream, setStream] = useState<Stream>();
   const [initialTopic, setInitialTopic] = useState<{ id: string; namespace: string }>();
   const [loading, setLoading] = useState(false);
@@ -51,11 +59,19 @@ const IntegrationWorkspace: FC = () => {
   // 权限变化须驱动重新渲染；不能只读取 getState 后保留旧对象上下文。
   const user = useBaseStore((state) => state.currentUserInfo);
   useBaseStore((state) => state.buttonList);
-  const authEnable = useBaseStore((state) => state.systemInfo?.authEnable);
-  const allowed = hasPermission(ButtonPermission[route.view === 'source' ? 'uns.sources' : 'uns.streams']);
+  const systemInfo = useBaseStore((state) => state.systemInfo);
   const sourceAllowed = hasPermission(ButtonPermission['uns.sources']);
   const streamAllowed = hasPermission(ButtonPermission['uns.streams']);
-  const metadataAllowed = canReadUnsMetadata(user, authEnable);
+  const allowed =
+    route.view === 'tags'
+      ? sourceAllowed || streamAllowed
+      : hasPermission(ButtonPermission[route.view === 'source' ? 'uns.sources' : 'uns.streams']);
+  const metadataAllowed = canReadUnsMetadata(user, systemInfo.authEnable);
+  const creatingStream = route.create === 'stream' && !route.streamId;
+  const editingProgram = route.view === 'stream' && route.edit === 'stream';
+  const requestedSourceId = route.sourceId || (creatingStream ? route.draftSourceId : 0);
+  const requestedSource = sourceAllowed && sameRuntimeInt64(source?.id, requestedSourceId) ? source : undefined;
+  const topicContextRequested = metadataAllowed && route.view === 'stream' && creatingStream && !!route.metaId;
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
@@ -63,7 +79,7 @@ const IntegrationWorkspace: FC = () => {
     setStream(undefined);
     setInitialTopic(undefined);
     setFailed(false);
-    if (!allowed || (!route.sourceId && !route.streamId && !route.metaId)) {
+    if (!allowed || (!requestedSourceId && !route.streamId && !route.metaId)) {
       setLoading(false);
       return;
     }
@@ -71,10 +87,8 @@ const IntegrationWorkspace: FC = () => {
     (async () => {
       const selectedStream =
         route.view === 'stream' && route.streamId ? await sourceStreamApi.stream(route.streamId) : undefined;
-      const ownerId = selectedStream ? selectedStream.sourceId : route.sourceId;
+      const ownerId = selectedStream ? selectedStream.sourceId : requestedSourceId;
       const selectedSource = ownerId && sourceAllowed ? await sourceStreamApi.source(ownerId) : undefined;
-      const topicContextRequested =
-        metadataAllowed && !selectedStream && route.view === 'stream' && route.create === 'stream' && route.metaId;
       const topic = topicContextRequested
         ? await metadataApi.find('topic', route.metaId!, false, controller.signal)
         : undefined;
@@ -102,10 +116,10 @@ const IntegrationWorkspace: FC = () => {
       controller.abort();
     };
   }, [
-    route.sourceId,
+    requestedSourceId,
     route.streamId,
     route.view,
-    route.create,
+    topicContextRequested,
     route.metaId,
     allowed,
     sourceAllowed,
@@ -154,13 +168,51 @@ const IntegrationWorkspace: FC = () => {
       }
     }
   };
+  const closeCreate = () =>
+    route.go(
+      route.view === 'source'
+        ? { view: 'source', sourceId: route.sourceId || undefined, layout: route.layout, tab: route.tab }
+        : { view: 'stream' }
+    );
+  const createPage = () => {
+    if (
+      !streamAllowed ||
+      !hasPermission(ButtonPermission['uns.streamManage']) ||
+      (requestedSourceId && !sourceAllowed)
+    ) {
+      return <Alert type="error" message={t('SourceStream.forbidden')} showIcon />;
+    }
+    if (
+      loading ||
+      (requestedSourceId && sourceAllowed && !requestedSource) ||
+      (topicContextRequested && !selectedTopic)
+    ) {
+      return <Spin />;
+    }
+    if (requestedSourceId && sourceAllowed && !requestedSource?.document) {
+      return <Alert type="error" message={t('SourceStream.forbidden')} showIcon />;
+    }
+    return (
+      <CreateStreamEditor
+        key={`${requestedSourceId}:${route.metaId}`}
+        initialSource={requestedSource}
+        initialTopic={selectedTopic ? `topic:${selectedTopic.id}` : undefined}
+        onClose={closeCreate}
+        onSaved={changedStream}
+      />
+    );
+  };
   const programEditor = route.view === 'stream';
   const detail = (
-    <div className={programEditor ? styles['stream-workspace-content'] : styles.content}>
+    <div
+      className={
+        editingProgram ? pageStyles.detailHost : programEditor ? styles['stream-workspace-content'] : detailStyles.pane
+      }
+    >
       <Spin spinning={loading}>
         {!allowed ? (
           <Alert type="error" message={t('SourceStream.forbidden')} showIcon />
-        ) : route.view === 'stream' && route.create === 'stream' && !route.streamId && !!route.topicId ? (
+        ) : creatingStream && !!route.topicId ? (
           <Alert
             type="warning"
             showIcon
@@ -171,6 +223,7 @@ const IntegrationWorkspace: FC = () => {
           />
         ) : failed ? (
           <Alert
+            className={detailStyles.loadError}
             type="error"
             showIcon
             message={t('SourceStream.loadFailed')}
@@ -185,14 +238,17 @@ const IntegrationWorkspace: FC = () => {
             onChanged={changedStream}
           />
         ) : source ? (
-          <SourceDetail key={source.id} source={source} onChanged={changedSource} embedded />
+          <SourceDetail
+            key={source.id}
+            source={source}
+            onChanged={changedSource}
+            embedded
+            onCreateStream={() =>
+              route.go({ view: 'source', sourceId: source.id, tab: route.tab, layout: route.layout, create: 'stream' })
+            }
+          />
         ) : (
-          !loading &&
-          (route.view === 'stream' && route.create === 'stream' && !route.streamId ? (
-            <StreamDetail onChanged={changedStream} />
-          ) : (
-            <Empty description={t('SourceStream.selectObject')} />
-          ))
+          !loading && <Empty description={t('SourceStream.selectObject')} />
         )}
       </Spin>
     </div>
@@ -202,14 +258,22 @@ const IntegrationWorkspace: FC = () => {
       <ComLayout className="unsContainer">
         <ComContent wrapperStyle={{ minWidth: 0 }} style={{ padding: 0, display: 'flex', minHeight: 0 }}>
           <section className={styles['public-workspace']}>
-            <div className={styles['registry-navigation']}>
-              <IntegrationTabs />
-            </div>
+            {!creatingStream && !editingProgram && (
+              <div className={styles['registry-navigation']}>
+                <IntegrationTabs />
+              </div>
+            )}
             {allowed ? (
               <div
-                className={`${styles['registry-workspace']} ${route.view === 'source' && route.layout === 'canvas' ? styles['connect-canvas-workspace'] : ''}`}
+                className={`${styles['registry-workspace']} ${creatingStream || editingProgram ? pageStyles.host : route.view === 'tags' || (route.view === 'source' && route.layout === 'canvas') ? styles['connect-canvas-workspace'] : ''}`}
               >
-                {route.view === 'source' ? (
+                {creatingStream ? (
+                  failed || route.topicId ? (
+                    detail
+                  ) : (
+                    createPage()
+                  )
+                ) : route.view === 'source' ? (
                   route.layout === 'canvas' ? (
                     <ConnectWorkspace
                       refreshKey={refresh}
@@ -221,6 +285,13 @@ const IntegrationWorkspace: FC = () => {
                   ) : (
                     <SourceRegistry key={user.sub} refreshKey={refresh} />
                   )
+                ) : route.view === 'tags' ? (
+                  <ConnectTagRegistry
+                    sourceAllowed={sourceAllowed}
+                    streamAllowed={streamAllowed}
+                    metadataAllowed={metadataAllowed}
+                    refreshKey={refresh}
+                  />
                 ) : route.streamId || route.create ? (
                   <>
                     {!programEditor && (
@@ -240,14 +311,52 @@ const IntegrationWorkspace: FC = () => {
                   <StreamRegistry key={refresh + ':' + route.topicId} />
                 )}
                 <ComDrawer
-                  open={route.view === 'source' && !!route.sourceId}
-                  title={<h2 style={{ margin: 0, fontSize: 'inherit' }}>{source?.name || t('SourceStream.source')}</h2>}
-                  width={800}
+                  open={!creatingStream && route.view === 'source' && !!route.sourceId}
+                  title={
+                    source?.document && sameRuntimeInt64(source.id, route.sourceId) ? (
+                      <div className={detailStyles.header}>
+                        <SourceProtocolIcon protocol={protocolIconId(source.document)} />
+                        <div className={detailStyles.heading}>
+                          <div>
+                            <strong title={source.name}>{source.name}</strong>
+                            <span className={detailStyles.status} data-health={source.health}>
+                              {t(sourceHealthLabelKey(source))}
+                            </span>
+                          </div>
+                          {!source.builtin && source.protocol !== 'usb-hid' && (
+                            <small title={source.document.endpoint}>{source.document.endpoint}</small>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      t('SourceStream.source')
+                    )
+                  }
+                  extra={
+                    <>
+                      <ComButton
+                        type="text"
+                        aria-label={t(expanded ? 'common.exitFullScreen' : 'common.fullScreen')}
+                        icon={expanded ? <Minimize /> : <Maximize />}
+                        onClick={() => setExpanded(!expanded)}
+                      />
+                      <ComButton
+                        type="text"
+                        aria-label={t('common.close')}
+                        icon={<Close />}
+                        onClick={() => route.go({ view: 'source', layout: route.layout })}
+                      />
+                    </>
+                  }
+                  width={expanded ? 'min(100vw, max(680px, 100vw - 48px))' : 'min(100vw, 680px)'}
+                  afterOpenChange={(open) => {
+                    if (!open) setExpanded(false);
+                  }}
                   destroyOnClose
                   onClose={() => route.go({ view: 'source', layout: route.layout === 'canvas' ? 'canvas' : 'list' })}
                   styles={{ body: { padding: 0 } }}
                 >
-                  {route.view === 'source' && detail}
+                  {!creatingStream && route.view === 'source' && detail}
                 </ComDrawer>
               </div>
             ) : (
@@ -263,9 +372,16 @@ const IntegrationWorkspace: FC = () => {
             hasPermission(ButtonPermission['uns.sourceManage'])
           }
           onClose={() => route.go({ view: 'source' })}
-          onCreated={() => {
+          onCreated={(created) => {
             setRefresh((v) => v + 1);
-            route.go({ view: 'source' }, true);
+            route.go(
+              {
+                view: 'source',
+                sourceId: created.id,
+                ...(created.protocol === 'mqtt' && created.document.role === 'server' ? { tab: 'connection' } : {}),
+              },
+              true
+            );
           }}
         />
       </ComLayout>

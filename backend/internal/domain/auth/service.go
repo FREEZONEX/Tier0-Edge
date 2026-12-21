@@ -2,17 +2,24 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"backend/internal/contextx"
 	domainlicense "backend/internal/domain/license"
+	"backend/internal/mcpaccess"
+	"backend/internal/product"
 	"backend/internal/repo"
+	"backend/internal/runtimeenv"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+	"github.com/zeromicro/go-zero/core/collection"
 	"github.com/zeromicro/go-zero/core/logx"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -31,7 +38,10 @@ type Service struct {
 	appAPIKeys     *repo.AppApiKeyRepo
 	systemSettings LoginSessionSettingSource
 	jwtSecret      []byte
-	microsoft      *microsoftOIDC
+	sessions       browserSessionStore
+	watchMu        sync.Mutex
+	watches        map[string]map[uint64]context.CancelFunc
+	nextWatch      uint64
 }
 
 type LoginResult struct {
@@ -51,6 +61,7 @@ func New(ctx context.Context, jwtSecret string) *Service {
 		appAPIKeys:     repo.NewAppApiKeyRepo(ctx),
 		systemSettings: repo.NewSystemSettingRepo(ctx),
 		jwtSecret:      []byte(jwtSecret),
+		sessions:       repo.NewBrowserSessionRepo(ctx),
 	}
 }
 
@@ -69,6 +80,15 @@ func (s *Service) Login(ctx context.Context, username, password string) (LoginRe
 		return LoginResult{}, errUnauthorized
 	}
 	return s.loginUser(ctx, user, UsesDefaultPassword(user))
+}
+
+// LoginNativeAdmin is used only after redeeming a local desktop launch ticket.
+func (s *Service) LoginNativeAdmin(ctx context.Context) (LoginResult, error) {
+	user, err := s.iam.GetUserByUsername(ctx, "tier0")
+	if err != nil {
+		return LoginResult{}, err
+	}
+	return s.loginUser(ctx, user, false)
 }
 
 func (s *Service) loginUser(ctx context.Context, user repo.User, forceChangePassword bool) (LoginResult, error) {
@@ -132,25 +152,17 @@ func (s *Service) loadUserAccess(ctx context.Context, userID int64) (repo.User, 
 }
 
 func (s *Service) AuthenticateRequest(r *http.Request) (contextx.Subject, error) {
-	token := bearerToken(r)
-	if token == "" {
-		if cookie, err := r.Cookie("edge_session"); err == nil {
-			token = cookie.Value
-		}
-	}
-	if token == "" {
-		token = r.URL.Query().Get("token")
-	}
+	token := requestSessionToken(r)
 	if token == "" {
 		return contextx.Subject{}, errUnauthorized
 	}
 	claims := jwt.MapClaims{}
 	parsed, err := jwt.ParseWithClaims(token, claims, func(token *jwt.Token) (interface{}, error) {
 		return s.jwtSecret, nil
-	})
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	if err != nil || !parsed.Valid {
 		if userID, oauthErr := s.oauth.ValidateOAuthAccessToken(r.Context(), token); oauthErr == nil {
-			user, keys, uiActions, _, currentErr := s.CurrentUser(r.Context(), userID)
+			user, keys, uiActions, currentErr := s.loadUserAccess(r.Context(), userID)
 			if currentErr != nil {
 				return contextx.Subject{}, errUnauthorized
 			}
@@ -170,7 +182,12 @@ func (s *Service) AuthenticateRequest(r *http.Request) (contextx.Subject, error)
 		return contextx.Subject{}, errUnauthorized
 	}
 	userID := int64(idFloat)
-	user, keys, uiActions, _, err := s.CurrentUser(r.Context(), userID)
+	if revoked, err := s.sessionRevoked(r.Context(), token); err != nil {
+		return contextx.Subject{}, err
+	} else if revoked {
+		return contextx.Subject{}, errUnauthorized
+	}
+	user, keys, uiActions, err := s.loadUserAccess(r.Context(), userID)
 	if err != nil {
 		return contextx.Subject{}, errUnauthorized
 	}
@@ -182,6 +199,34 @@ func (s *Service) AuthenticateRequest(r *http.Request) (contextx.Subject, error)
 		ResourceKeys: toSet(keys),
 		UIActions:    uiActions,
 	}, nil
+}
+
+func requestSessionToken(r *http.Request) string {
+	if token := bearerToken(r); token != "" {
+		return token
+	}
+	if cookie, err := r.Cookie("edge_session"); err == nil && cookie.Value != "" {
+		return cookie.Value
+	}
+	return r.URL.Query().Get("token")
+}
+
+// BrowserSession returns only a verified, expiring platform JWT. Callers must
+// first authenticate the current user; OAuth/API keys must not become cookies.
+func (s *Service) BrowserSession(r *http.Request) (string, time.Time, bool) {
+	raw := requestSessionToken(r)
+	claims := jwt.MapClaims{}
+	token, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (interface{}, error) {
+		return s.jwtSecret, nil
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
+	if err != nil || !token.Valid {
+		return "", time.Time{}, false
+	}
+	expires, err := claims.GetExpirationTime()
+	if err != nil || expires == nil {
+		return "", time.Time{}, false
+	}
+	return raw, expires.Time, true
 }
 
 func (s *Service) AuthenticateAPIKey(ctx context.Context, raw string) (contextx.Subject, error) {
@@ -196,15 +241,21 @@ func (s *Service) AuthenticateAPIKey(ctx context.Context, raw string) (contextx.
 }
 
 func (s *Service) apiKeySubject(ctx context.Context, key repo.APIKeyValidation) (contextx.Subject, error) {
-	user, ownerKeys, uiActions, err := s.loadUserAccess(ctx, key.OwnerID)
-	if err != nil {
-		return contextx.Subject{}, err
+	// 旧 App 凭证由既有 App 策略约束，不在本次修改其签发语义。
+	if key.UsageType != repo.APIKeyUsageAppData {
+		filtered := make([]string, 0, len(key.ResourceKeys))
+		for _, resource := range key.ResourceKeys {
+			if contextx.KeyAllowsResource(key.Permission, resource) {
+				filtered = append(filtered, resource)
+			}
+		}
+		key.ResourceKeys = filtered
 	}
-	effective := intersect(ownerKeys, key.ResourceKeys)
-	return contextx.Subject{
-		UserID:           user.ID,
-		UserName:         user.UserName,
-		Email:            user.Email,
+	if key.UsageType == repo.APIKeyUsageAppData && !product.ProfileFor(runtimeenv.Edition()).AllowsCapability("appCatalog") {
+		return contextx.Subject{}, errUnauthorized
+	}
+	subject := contextx.Subject{
+		UserID:           key.OwnerID,
 		AuthType:         "apiKey",
 		APIKeyID:         key.ID,
 		APIKeyName:       key.Name,
@@ -213,18 +264,43 @@ func (s *Service) apiKeySubject(ctx context.Context, key repo.APIKeyValidation) 
 		APIKeyUsageType:  key.UsageType,
 		KeyType:          key.KeyType,
 		APIKeyPermission: key.Permission,
-		ResourceKeys:     toSet(effective),
-		UIActions:        uiActions,
-	}, nil
+	}
+	if key.OwnerID == 0 {
+		// 平台已签发的无人员工作负载只使用本 Key 的当前范围；不改变历史人员委托 Key。
+		if !contextx.HasIdentity(subject) {
+			return contextx.Subject{}, errUnauthorized
+		}
+		available, err := s.iam.ResourceMapByKeys(ctx, key.ResourceKeys)
+		if err != nil {
+			return contextx.Subject{}, err
+		}
+		keys := make([]string, 0, len(available))
+		for _, key := range key.ResourceKeys {
+			if _, ok := available[key]; ok {
+				keys = append(keys, key)
+			}
+		}
+		subject.ResourceKeys = toSet(filterLicenseResourceKeys(keys))
+		return subject, nil
+	}
+	user, ownerKeys, uiActions, err := s.loadUserAccess(ctx, key.OwnerID)
+	if err != nil {
+		return contextx.Subject{}, err
+	}
+	subject.UserName, subject.Email = user.UserName, user.Email
+	subject.ResourceKeys, subject.UIActions = toSet(intersect(ownerKeys, key.ResourceKeys)), uiActions
+	return subject, nil
 }
 
-// ResolveProgramAuthority reloads publication provenance without credentials or
-// caller privileges. An API key remains the principal, not its owner's session.
+// ResolveProgramAuthority reloads current user or API Key authority without
+// credentials. An API key remains the principal, not its owner's session.
 func (s *Service) ResolveProgramAuthority(ctx context.Context, ref repo.ProgramAuthorityRef) (contextx.Subject, error) {
 	if ref.ID <= 0 {
 		return contextx.Subject{}, errUnauthorized
 	}
 	switch ref.Kind {
+	case "mcp_oauth":
+		return s.resolveProgramOAuthAuthority(ctx, ref)
 	case "user":
 		user, keys, actions, err := s.loadUserAccess(ctx, ref.ID)
 		if err != nil {
@@ -270,23 +346,37 @@ func programAuthorityError(err error) error {
 
 // RefreshSubject rechecks queued work without persisting a session token/API key.
 func (s *Service) RefreshSubject(ctx context.Context, previous contextx.Subject) (contextx.Subject, error) {
-	user, keys, actions, err := s.loadUserAccess(ctx, previous.UserID)
-	if err != nil {
+	if !contextx.HasIdentity(previous) {
 		return contextx.Subject{}, errUnauthorized
 	}
 	if previous.APIKeyID > 0 {
 		key, err := s.apiKeys.ValidateAPIKeyByIDDetail(ctx, previous.APIKeyID)
-		if err != nil || key.OwnerID != previous.UserID || key.UsageType == repo.APIKeyUsageAppData && strings.TrimSpace(key.AppID) == "" {
+		if err != nil || key.OwnerID != previous.UserID || key.AppID != previous.APIKeyAppID ||
+			previous.KeyType != "" && key.KeyType != previous.KeyType ||
+			previous.APIKeyUsageType != "" && key.UsageType != previous.APIKeyUsageType ||
+			key.UsageType == repo.APIKeyUsageAppData && strings.TrimSpace(key.AppID) == "" {
 			return contextx.Subject{}, errUnauthorized
 		}
-		keys = intersect(keys, key.ResourceKeys)
-		previous.APIKeyPermission = key.Permission
-		previous.APIKeyAppID = key.AppID
-		previous.APIKeyUsageType = key.UsageType
+		current, err := s.apiKeySubject(ctx, key)
+		if err != nil {
+			return contextx.Subject{}, errUnauthorized
+		}
+		if previous.MCPRestricted {
+			current = mcpaccess.Constrain(current, previous.MCPScopes)
+			current.MCPGrantID = previous.MCPGrantID
+		}
+		return current, nil
 	}
-	previous.UserName = user.UserName
+	user, keys, actions, err := s.loadUserAccess(ctx, previous.UserID)
+	if err != nil {
+		return contextx.Subject{}, errUnauthorized
+	}
+	previous.UserName, previous.Email = user.UserName, user.Email
 	previous.ResourceKeys = toSet(keys)
 	previous.UIActions = actions
+	if previous.MCPRestricted {
+		previous = mcpaccess.Constrain(previous, previous.MCPScopes)
+	}
 	return previous, nil
 }
 
@@ -300,6 +390,9 @@ func (s *Service) AuthenticateMQTTAPIKey(ctx context.Context, raw string) (conte
 	key, err := s.apiKeys.ValidateAPIKeyDetail(ctx, raw)
 	if err != nil || key.UsageType == repo.APIKeyUsageAppData {
 		return contextx.Subject{}, errUnauthorized
+	}
+	if key.OwnerID == 0 {
+		return s.apiKeySubject(ctx, key)
 	}
 	user, err := s.iam.GetUserByID(ctx, key.OwnerID)
 	if err != nil || user.Status != 1 {
@@ -333,6 +426,13 @@ func (s *Service) RevalidateMQTTAPIKey(ctx context.Context, keyID int64) (contex
 	}
 	if key.UsageType == repo.APIKeyUsageAppData {
 		return contextx.Subject{}, false, nil
+	}
+	if key.OwnerID == 0 {
+		subject, err := s.apiKeySubject(ctx, key)
+		if errors.Is(err, errUnauthorized) {
+			return contextx.Subject{}, false, nil
+		}
+		return subject, err == nil, err
 	}
 	user, err := s.iam.GetUserByID(ctx, key.OwnerID)
 	if err != nil {
@@ -372,6 +472,16 @@ func (s *Service) AuthenticateLegacyMQTTAPIKey(ctx context.Context, raw string) 
 	return s.AuthenticateMQTTAPIKey(ctx, raw)
 }
 
+// Only memoize the presentation hint for an exact stored password hash.
+// Account status, initial-password flags, permissions and session revocation stay live.
+var defaultPasswordHints = sync.OnceValue(func() *collection.Cache {
+	cache, err := collection.NewCache(24*time.Hour, collection.WithLimit(1024), collection.WithName("default-password-hints"))
+	if err != nil {
+		panic(err)
+	}
+	return cache
+})
+
 func UsesDefaultPassword(user repo.User) bool {
 	if user.IsRandomPwd {
 		return true
@@ -379,7 +489,11 @@ func UsesDefaultPassword(user repo.User) bool {
 	if strings.TrimSpace(user.Password) == "" {
 		return false
 	}
-	return bcrypt.CompareHashAndPassword([]byte(user.Password), []byte("tier0")) == nil
+	fingerprint := sha256.Sum256([]byte(user.Password))
+	hint, _ := defaultPasswordHints().Take(string(fingerprint[:]), func() (any, error) {
+		return bcrypt.CompareHashAndPassword([]byte(user.Password), []byte("tier0")) == nil, nil
+	})
+	return hint.(bool)
 }
 
 // issueToken signs a login session JWT whose lifetime comes from the stored
@@ -391,6 +505,7 @@ func (s *Service) issueToken(ctx context.Context, user repo.User) (string, time.
 		"sub": strconv.FormatInt(user.ID, 10),
 		"exp": expireAt.Unix(),
 		"iat": time.Now().Unix(),
+		"jti": uuid.NewString(),
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.jwtSecret)
 	return token, expireAt, err

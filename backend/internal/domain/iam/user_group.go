@@ -288,18 +288,19 @@ func (s *Service) ImportUsersWorkbook(ctx context.Context, fileName string, raw 
 			incrementImportCount(result, "users", "failed")
 			continue
 		} else {
-			password := strings.TrimSpace(row.InitialPassword)
-			if password == "" {
-				password = "tier0"
-			}
-			created, createErr := s.CreateUser(ctx, UserSaveCommand{
-				Username: row.Username, Password: password, FirstName: row.DisplayName,
+			// Only an omitted import password uses the existing bootstrap default.
+			created, createErr := s.createUser(ctx, UserSaveCommand{
+				Username: row.Username, Password: row.InitialPassword, FirstName: row.DisplayName,
 				Email: row.Email, Phone: row.Phone, Enabled: row.Enabled,
 				RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleOperatorID, RoleName: repo.BuiltinRoleOperator}},
 				UserID:   actorID, IsRandomPwd: true,
-			})
+			}, "tier0")
 			if createErr != nil {
-				issues = append(issues, importIssue{Sheet: "Users", Row: row.Row, Values: row.Values, Field: "username", Reason: createErr.Error()})
+				field := "username"
+				if errors.Is(createErr, ErrInvalidPassword) {
+					field = "initialPassword"
+				}
+				issues = append(issues, importIssue{Sheet: "Users", Row: row.Row, Values: row.Values, Field: field, Reason: createErr.Error()})
 				incrementImportCount(result, "users", "failed")
 				continue
 			}

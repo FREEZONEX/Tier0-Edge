@@ -8,18 +8,23 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
+
+func publishRestoredData(staging, destination string) error {
+	return unix.Renameat2(unix.AT_FDCWD, staging, unix.AT_FDCWD, destination, unix.RENAME_NOREPLACE)
+}
 
 type processJob int
 
 const nativeProductVersion = "linux-native-edge"
-const nativeHTTPListenHost = "0.0.0.0"
 
 func binaryName(s string) string { return s }
 func terminationSignals() []os.Signal {
 	return []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
 }
-func opcuaSocket(dir, id string) string { return filepath.Join(dir, "o.sock") }
+func runtimeSocket(dir, id string) string { return filepath.Join(dir, "p.sock") }
 func configureCommand(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
 }

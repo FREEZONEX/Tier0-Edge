@@ -1,8 +1,8 @@
 import { useEffect, useState, type FC } from 'react';
-import { Alert, Button, Input, Segmented, Space } from 'antd';
-import { json } from '@codemirror/lang-json';
-import ProCodemirror from '@/components/pro-codemirror';
-import HelpTooltip from '@/components/help-tooltip';
+import { Alert, Button, Input, Segmented } from 'antd';
+import { Braces, List, Plus, Trash2 } from 'lucide-react';
+import SourceJsonCode from './SourceJsonCode';
+import ProtocolFieldHelp from './ProtocolFieldHelp';
 import { useTranslate } from '@/hooks';
 import type { JsonObject } from '@/apis/core-api/source-stream';
 import styles from './index.module.scss';
@@ -37,33 +37,52 @@ const HTTPParameters: FC<{
       onValidityChange?.(false);
     }
   };
+  const parameters = Object.entries(value);
+  const addParameter = (
+    <Button
+      className={styles.formAddButton}
+      icon={<Plus size={16} aria-hidden />}
+      disabled={readOnly}
+      onClick={() => {
+        let key = 'parameter';
+        let index = 1;
+        while (key in value) key = `parameter${index++}`;
+        onChange({ ...value, [key]: '' });
+      }}
+    >
+      {t('SourceStream.addParameter')}
+    </Button>
+  );
   return (
     <div className={styles.section}>
-      <Space>
+      <div className={styles.parameterMode}>
         <Segmented
+          aria-label={t('SourceStream.publicParameters')}
           value={mode}
           onChange={(next) => setMode(String(next))}
           options={[
-            { value: 'json', label: t('SourceStream.jsonConfig') },
-            { value: 'kv', label: t('SourceStream.parameterPairs'), disabled: !valid },
+            { value: 'json', label: t('SourceStream.jsonConfig'), icon: <Braces size={14} aria-hidden /> },
+            {
+              value: 'kv',
+              label: t('SourceStream.parameterPairs'),
+              icon: <List size={14} aria-hidden />,
+              disabled: !valid,
+            },
           ]}
         />
-        <HelpTooltip title={t('SourceStream.parametersHint')} />
-      </Space>
+        <ProtocolFieldHelp
+          label={t('SourceStream.publicParameters')}
+          hint={t('SourceStream.parametersHint')}
+          showLabel={false}
+        />
+      </div>
       {!valid && <Alert type="error" showIcon message={t('SourceStream.invalidParameters')} />}
       {mode === 'json' ? (
-        <ProCodemirror
-          value={raw}
-          onChange={update}
-          readOnly={readOnly}
-          extensions={[json()]}
-          height="140px"
-          showHint={false}
-        />
+        <SourceJsonCode value={raw} onChange={update} readOnly={readOnly} />
       ) : (
-        <>
-          {Object.entries(value).map(([key, item]) => (
-            <div key={key} className={styles.editor}>
+        <div className={styles.configGroupList}>
+          {parameters.map(([key, item]) => (
+            <div key={key} className={styles.httpHeaderRow}>
               <Input aria-label={t('SourceStream.parameterName')} value={key} readOnly />
               <Input
                 aria-label={t('SourceStream.parameterValue')}
@@ -80,30 +99,19 @@ const HTTPParameters: FC<{
                 }}
               />
               <Button
+                aria-label={t('common.delete')}
+                icon={<Trash2 size={16} aria-hidden />}
                 disabled={readOnly}
                 onClick={() => {
                   const next = { ...value };
                   delete next[key];
                   onChange(next);
                 }}
-              >
-                {t('common.delete')}
-              </Button>
+              />
             </div>
           ))}
-          <Button
-            disabled={readOnly}
-            onClick={() => {
-              let key = 'parameter';
-              let index = 1;
-              while (key in value) key = `parameter${index++}`;
-              onChange({ ...value, [key]: '' });
-              setMode('json');
-            }}
-          >
-            {t('SourceStream.addParameter')}
-          </Button>
-        </>
+          {addParameter}
+        </div>
       )}
     </div>
   );

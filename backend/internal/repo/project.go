@@ -324,6 +324,18 @@ func (r *ProjectRepo) CountProjectApps(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+func (r *ProjectRepo) CountLicensedApps(ctx context.Context) (int64, error) {
+	projectApps, err := r.CountProjectApps(ctx)
+	if err != nil {
+		return 0, err
+	}
+	nativeApps, err := NewAppInstallationRepo(r.db).CountInstalled(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return projectApps + nativeApps, nil
+}
+
 func (r *ProjectRepo) UpdateProjectApp(ctx context.Context, id int64, item ProjectApp) (ProjectApp, error) {
 	now := repoNowMilli()
 	if len(item.ManifestJSON) == 0 {

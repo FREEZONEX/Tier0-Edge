@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -62,22 +63,28 @@ type Window struct {
 	taskbarCreated uint32
 	tray           *notifyIconData
 	OnCommand      func(int)
+	OnChange       func(int)
 	OnTick         func()
 	OnClose        func()
 	OnTray         func(uint32)
 	OnContextMenu  func()
 	OnActivate     func()
+	OnDeactivate   func()
 	OnDestroy      func()
 	theme          *managerTheme
+	lifecycle      *lifecycleFrame
+	modal          bool
+	defaultButton  Control
 }
 type Control struct {
 	Handle uintptr
 	text   string
 }
 type MenuItem struct {
-	ID                  int
-	Text                string
-	Disabled, Separator bool
+	ID                           int
+	Text                         string
+	Disabled, Separator, Checked bool
+	Children                     []MenuItem
 }
 
 func textPointer(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
@@ -85,6 +92,11 @@ func (w *Window) px(n int) uintptr { return uintptr(n * w.Scale / 96) }
 
 // Lock the caller's OS thread before creating windows and keep it locked through Loop.
 func NewWindow(title, className, iconPath string, width, height int) (*Window, error) {
+	const frame = 0x00c00000 | 0x00080000 | 0x00020000 // caption, system menu, minimize
+	return newWindow(title, className, iconPath, width, height, frame, 0)
+}
+
+func newWindow(title, className, iconPath string, width, height int, style, extendedStyle uintptr) (*Window, error) {
 	user32.NewProc("SetProcessDPIAware").Call()
 	dpi := uintptr(96)
 	if p := user32.NewProc("GetDpiForSystem"); p.Find() == nil {
@@ -94,22 +106,27 @@ func NewWindow(title, className, iconPath string, width, height int) (*Window, e
 	}
 	instance, _, _ := kernel32.NewProc("GetModuleHandleW").Call(0)
 	cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
-	icon, _, _ := user32.NewProc("LoadImageW").Call(0, uintptr(unsafe.Pointer(textPointer(iconPath))), 1, 0, 0, 0x10|0x40)
+	// Use the same bundled Tier0 icon as Explorer, even when viewing an
+	// uninstalled data directory or running the installer's temporary copy.
+	icon, _, _ := user32.NewProc("LoadImageW").Call(instance, 1, 1, 0, 0, 0x40|0x8000)
+	if icon == 0 {
+		icon, _, _ = user32.NewProc("LoadImageW").Call(0, uintptr(unsafe.Pointer(textPointer(iconPath))), 1, 0, 0, 0x10|0x40)
+	}
 	if icon == 0 {
 		icon, _, _ = user32.NewProc("LoadIconW").Call(0, 32512)
 	}
-	cls := windowClass{Style: 3, Procedure: windowCallback, Instance: instance, Icon: icon, SmallIcon: icon, Cursor: cursor, Background: 16, Name: textPointer(className)}
+	cls := windowClass{Style: 3 | 8, Procedure: windowCallback, Instance: instance, Icon: icon, SmallIcon: icon, Cursor: cursor, Background: 16, Name: textPointer(className)}
 	cls.Size = uint32(unsafe.Sizeof(cls))
-	if atom, _, err := user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&cls))); atom == 0 {
+	const classAlreadyExists = syscall.Errno(1410)
+	if atom, _, err := user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&cls))); atom == 0 && !errors.Is(err, classAlreadyExists) {
 		return nil, fmt.Errorf("register window: %w", err)
 	}
-	style := uintptr(0x00c00000 | 0x00080000 | 0x00020000) // caption, system menu, minimize
 	area := rect{Right: int32(width * int(dpi) / 96), Bottom: int32(height * int(dpi) / 96)}
-	user32.NewProc("AdjustWindowRectEx").Call(uintptr(unsafe.Pointer(&area)), style, 0, 0)
+	user32.NewProc("AdjustWindowRectEx").Call(uintptr(unsafe.Pointer(&area)), style, 0, extendedStyle)
 	screenW, _, _ := user32.NewProc("GetSystemMetrics").Call(0)
 	screenH, _, _ := user32.NewProc("GetSystemMetrics").Call(1)
 	realW, realH := uintptr(area.Right-area.Left), uintptr(area.Bottom-area.Top)
-	hwnd, _, err := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(cls.Name)), uintptr(unsafe.Pointer(textPointer(title))), style, (screenW-realW)/2, (screenH-realH)/2, realW, realH, 0, 0, instance, 0)
+	hwnd, _, err := user32.NewProc("CreateWindowExW").Call(extendedStyle, uintptr(unsafe.Pointer(cls.Name)), uintptr(unsafe.Pointer(textPointer(title))), style, (screenW-realW)/2, (screenH-realH)/2, realW, realH, 0, 0, instance, 0)
 	if hwnd == 0 {
 		return nil, fmt.Errorf("create window: %w", err)
 	}
@@ -123,10 +140,17 @@ func NewWindow(title, className, iconPath string, width, height int) (*Window, e
 func dispatch(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 	w := windowsByHandle[hwnd]
 	if w != nil {
+		if result, handled := w.lifecycleMessage(message, wp, lp); handled {
+			return result
+		}
 		if result, handled := w.themeMessage(message, wp, lp); handled {
 			return result
 		}
 		switch message {
+		case 6: // WM_ACTIVATE: dismiss a tray flyout when focus moves elsewhere.
+			if wp&0xffff == 0 && w.OnDeactivate != nil {
+				w.OnDeactivate()
+			}
 		case ActivateMessage:
 			if w.OnActivate != nil {
 				w.OnActivate()
@@ -135,8 +159,14 @@ func dispatch(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 			}
 			return 0
 		case 0x111:
-			if w.OnCommand != nil && (wp>>16) == 0 {
+			code := wp >> 16
+			if code == 0 && w.lifecycleCommand(int(wp&0xffff)) {
+				return 0
+			}
+			if w.OnCommand != nil && code == 0 {
 				w.OnCommand(int(wp & 0xffff))
+			} else if w.OnChange != nil && (code == 1 || code == 0x300) {
+				w.OnChange(int(wp & 0xffff))
 			}
 			return 0
 		case 0x113, WakeMessage:
@@ -170,7 +200,11 @@ func dispatch(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 				gdi32.NewProc("DeleteObject").Call(w.font)
 			}
 			delete(windowsByHandle, hwnd)
-			user32.NewProc("PostQuitMessage").Call(0)
+			if w.modal {
+				w.Handle = 0
+			} else {
+				user32.NewProc("PostQuitMessage").Call(0)
+			}
 			return 0
 		}
 		if message == w.taskbarCreated && w.tray != nil {
@@ -183,8 +217,17 @@ func dispatch(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 	return value
 }
 func (w *Window) child(class, text string, style uintptr, id, x, y, width, height int) Control {
-	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(textPointer(class))), uintptr(unsafe.Pointer(textPointer(text))), 0x40000000|0x10000000|style, w.px(x), w.px(y), w.px(width), w.px(height), w.Handle, uintptr(id), 0, 0)
+	origin := point{X: int32(w.px(x)), Y: int32(w.px(y))}
+	location := origin
+	if w.lifecycle != nil && !isFrameButton(id) {
+		location.X += w.lifecycle.origin.X
+		location.Y += w.lifecycle.origin.Y
+	}
+	hwnd, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(textPointer(class))), uintptr(unsafe.Pointer(textPointer(text))), 0x40000000|0x10000000|style, uintptr(location.X), uintptr(location.Y), w.px(width), w.px(height), w.Handle, uintptr(id), 0, 0)
 	user32.NewProc("SendMessageW").Call(hwnd, 0x30, w.font, 1)
+	if w.lifecycle != nil && !isFrameButton(id) {
+		w.lifecycle.children[hwnd] = origin
+	}
 	return Control{Handle: hwnd, text: text}
 }
 func (w *Window) Label(text string, x, y, width, height int) Control {
@@ -193,18 +236,44 @@ func (w *Window) Label(text string, x, y, width, height int) Control {
 func (w *Window) Edit(text string, id, x, y, width, height int) Control {
 	return w.child("EDIT", text, 0x00800000|0x10000|0x80, id, x, y, width, height)
 }
+func (w *Window) Select(items []string, id, x, y, width int) Control {
+	const dropdownList = 3
+	c := w.child("COMBOBOX", "", 0x10000|0x00200000|dropdownList, id, x, y, width, 180)
+	for _, item := range items {
+		user32.NewProc("SendMessageW").Call(c.Handle, 0x143, 0, uintptr(unsafe.Pointer(textPointer(item))))
+	}
+	return c
+}
+func (c Control) Selection() int {
+	value, _, _ := user32.NewProc("SendMessageW").Call(c.Handle, 0x147, 0, 0)
+	return int(value)
+}
+func (c Control) SetSelection(index int) {
+	user32.NewProc("SendMessageW").Call(c.Handle, 0x14e, uintptr(index), 0)
+}
 func (w *Window) TextArea(text string, id, x, y, width, height int) Control {
 	return w.child("EDIT", text, 0x00800000|0x00200000|4|0x40|0x800, id, x, y, width, height)
 }
 func (w *Window) Button(text string, id, x, y, width, height int) Control {
 	return w.child("BUTTON", text, 0x10000, id, x, y, width, height)
 }
-func (w *Window) Progress(x, y, width, height int) Control {
-	syscall.NewLazyDLL("comctl32.dll").NewProc("InitCommonControls").Call()
-	c := w.child("msctls_progress32", "", 0, 0, x, y, width, height)
-	user32.NewProc("SendMessageW").Call(c.Handle, 0x406, 0, 1000)
-	return c
+func (w *Window) Checkbox(text string, id, x, y, width, height int) Control {
+	const autoCheckbox = 0x0003
+	return w.child("BUTTON", text, 0x10000|autoCheckbox, id, x, y, width, height)
 }
+func (c Control) Checked() bool {
+	const getCheck = 0x00f0
+	state, _, _ := user32.NewProc("SendMessageW").Call(c.Handle, getCheck, 0, 0)
+	return state == 1
+}
+func (c Control) SetChecked(checked bool) {
+	value := uintptr(0)
+	if checked {
+		value = 1
+	}
+	user32.NewProc("SendMessageW").Call(c.Handle, 0x00f1, value, 0)
+}
+
 func (c *Control) SetText(text string) {
 	if text == c.text && c.Text() == text {
 		return
@@ -225,6 +294,20 @@ func (c Control) Enable(enabled bool) {
 	}
 	user32.NewProc("EnableWindow").Call(c.Handle, v)
 }
+func (c Control) Visible(visible bool) {
+	action := uintptr(0)
+	if visible {
+		action = 5
+	}
+	user32.NewProc("ShowWindow").Call(c.Handle, action)
+}
+func (c Control) ReadOnly(readOnly bool) {
+	value := uintptr(0)
+	if readOnly {
+		value = 1
+	}
+	user32.NewProc("SendMessageW").Call(c.Handle, 0xcf, value, 0)
+}
 func (c Control) Position(value int) {
 	if value < 0 {
 		value = 0
@@ -239,34 +322,69 @@ func (w *Window) Show() {
 	user32.NewProc("SetForegroundWindow").Call(w.Handle)
 	user32.NewProc("UpdateWindow").Call(w.Handle)
 }
+func (w *Window) SetTitle(title string) {
+	user32.NewProc("SetWindowTextW").Call(w.Handle, uintptr(unsafe.Pointer(textPointer(title))))
+	if w.lifecycle != nil {
+		w.lifecycle.title = title
+		user32.NewProc("InvalidateRect").Call(w.Handle, 0, 0)
+	}
+}
 func (w *Window) Hide()    { user32.NewProc("ShowWindow").Call(w.Handle, 0) }
 func (w *Window) Destroy() { user32.NewProc("DestroyWindow").Call(w.Handle) }
 func (w *Window) Wake()    { user32.NewProc("PostMessageW").Call(w.Handle, WakeMessage, 0, 0) }
+func (w *Window) Dialog(parent *Window) error {
+	w.modal = true
+	user32.NewProc("SetWindowLongPtrW").Call(w.Handle, ^uintptr(7), parent.Handle)
+	owner := Control{Handle: parent.Handle}
+	owner.Enable(false)
+	defer owner.Enable(true)
+	w.Show()
+	return w.Loop()
+}
 func (w *Window) Loop() error {
 	var m msg
-	for {
+	for !w.modal || w.Handle != 0 {
 		result, _, err := user32.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(result) == -1 {
 			return err
 		}
 		if result == 0 {
+			if w.modal {
+				user32.NewProc("PostQuitMessage").Call(m.WParam)
+			}
 			return nil
 		}
 		// 控件 ID 2 在本界面不是 IDCANCEL；显式处理 Esc，避免系统对话框导航误触浏览按钮。
+		root, _, _ := user32.NewProc("GetAncestor").Call(m.HWND, 2)
+		navigation := windowsByHandle[root]
+		if navigation == nil {
+			navigation = w
+		}
 		if m.Message == 0x100 && m.WParam == 27 {
-			if w.OnClose != nil {
-				w.OnClose()
+			if navigation.OnClose != nil {
+				navigation.OnClose()
 			} else {
-				w.Destroy()
+				navigation.Destroy()
 			}
 			continue
 		}
-		handled, _, _ := user32.NewProc("IsDialogMessageW").Call(w.Handle, uintptr(unsafe.Pointer(&m)))
+		if m.Message == 0x100 && m.WParam == 13 && navigation.defaultButton.Handle != 0 {
+			focused, _, _ := user32.NewProc("GetFocus").Call()
+			code, _, _ := user32.NewProc("SendMessageW").Call(focused, 0x87, 0, 0) // WM_GETDLGCODE
+			target := navigation.defaultButton.Handle
+			if code&0x2000 != 0 { // DLGC_BUTTON: Enter activates the focused button.
+				target = focused
+			}
+			user32.NewProc("SendMessageW").Call(target, 0xf5, 0, 0) // BM_CLICK
+			continue
+		}
+		handled, _, _ := user32.NewProc("IsDialogMessageW").Call(navigation.Handle, uintptr(unsafe.Pointer(&m)))
 		if handled == 0 {
 			user32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&m)))
 			user32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&m)))
 		}
 	}
+	return nil
 }
 func (w *Window) AddTray(identity, tip string) error {
 	sum := sha256.Sum256([]byte(identity))
@@ -306,12 +424,11 @@ func putUTF16(dst []uint16, s string) {
 	}
 	copy(dst, chars)
 }
-func (w *Window) Popup(items []MenuItem) int {
+func buildPopupMenu(items []MenuItem) uintptr {
 	menu, _, _ := user32.NewProc("CreatePopupMenu").Call()
 	if menu == 0 {
 		return 0
 	}
-	defer user32.NewProc("DestroyMenu").Call(menu)
 	for _, item := range items {
 		flags := uintptr(0)
 		if item.Disabled {
@@ -320,8 +437,32 @@ func (w *Window) Popup(items []MenuItem) int {
 		if item.Separator {
 			flags |= 0x800
 		}
-		user32.NewProc("AppendMenuW").Call(menu, flags, uintptr(item.ID), uintptr(unsafe.Pointer(textPointer(item.Text))))
+		if item.Checked {
+			flags |= 0x8
+		}
+		value := uintptr(item.ID)
+		if len(item.Children) != 0 {
+			value = buildPopupMenu(item.Children)
+			if value == 0 {
+				continue
+			}
+			flags |= 0x10 // MF_POPUP transfers submenu ownership to the parent.
+		}
+		label := strings.ReplaceAll(item.Text, "&", "&&")
+		ok, _, _ := user32.NewProc("AppendMenuW").Call(menu, flags, value, uintptr(unsafe.Pointer(textPointer(label))))
+		if ok == 0 && len(item.Children) != 0 {
+			user32.NewProc("DestroyMenu").Call(value)
+		}
 	}
+	return menu
+}
+
+func (w *Window) Popup(items []MenuItem) int {
+	menu := buildPopupMenu(items)
+	if menu == 0 {
+		return 0
+	}
+	defer user32.NewProc("DestroyMenu").Call(menu)
 	var p point
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
 	user32.NewProc("SetForegroundWindow").Call(w.Handle)
@@ -334,8 +475,8 @@ func ActivateWindow(className string) bool {
 	if h == 0 {
 		return false
 	}
-	user32.NewProc("PostMessageW").Call(h, ActivateMessage, 0, 0)
 	user32.NewProc("SetForegroundWindow").Call(h)
+	user32.NewProc("PostMessageW").Call(h, ActivateMessage, 0, 0)
 	return true
 }
 func Open(path string) error {
@@ -345,15 +486,11 @@ func Open(path string) error {
 	}
 	return nil
 }
-func (w *Window) Ask(title, message string) bool {
-	r, _, _ := user32.NewProc("MessageBoxW").Call(w.Handle, uintptr(unsafe.Pointer(textPointer(message))), uintptr(unsafe.Pointer(textPointer(title))), 0x4|0x20|0x100)
-	return r == 6
-}
 func Error(title, message string) {
-	user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(textPointer(message))), uintptr(unsafe.Pointer(textPointer(title))), 0x10)
+	showDefaultNotice(title, message, true)
 }
 func Info(title, message string) {
-	user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(textPointer(message))), uintptr(unsafe.Pointer(textPointer(title))), 0x40)
+	showDefaultNotice(title, message, false)
 }
 
 func ChooseFolder(owner uintptr, initial string) (string, error) {

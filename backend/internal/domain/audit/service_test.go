@@ -66,6 +66,16 @@ func TestShouldAutoAudit(t *testing.T) {
 		{"auth login skipped", http.MethodPost, "/api/core/auth/login", false},
 		{"mini entry exchange skipped", http.MethodPost, "/api/core/auth/mini-entry-exchange", false},
 		{"mini entry issue skipped", http.MethodPost, "/api/core/auth/mini-entry-ticket", false},
+		// UNS v2 只读 POST 查询不应写入审计日志，真实写操作照常审计。
+		{"uns v2 metadata find skipped", http.MethodPost, "/api/core/v2/uns/metadata:find", false},
+		{"uns v2 records aggregate skipped", http.MethodPost, "/api/core/v2/uns/collections/c1/records:aggregate", false},
+		{"uns v2 samples find skipped", http.MethodPost, "/api/core/v2/uns/collections/c1/samples:find", false},
+		{"uns v2 revisions list skipped", http.MethodPost, "/api/core/v2/uns/metadata/revisions/list", false},
+		{"uns v2 revisions diff skipped", http.MethodPost, "/api/core/v2/uns/metadata/revisions/diff", false},
+		{"uns v2 references query skipped", http.MethodPost, "/api/core/v2/uns/references/query", false},
+		{"uns v2 metadata create audited", http.MethodPost, "/api/core/v2/uns/metadata", true},
+		{"uns v2 metadata update audited", http.MethodPost, "/api/core/v2/uns/metadata:updateOne", true},
+		{"uns v2 metadata rollback audited", http.MethodPost, "/api/core/v2/uns/metadata/revisions/rollback", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -74,6 +84,23 @@ func TestShouldAutoAudit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAutoRecordUnsV2Classification(t *testing.T) {
+	rec := autoRecord(req(t, http.MethodPost, "/api/core/v2/uns/metadata:updateOne"))
+	require.NotNil(t, rec)
+	require.Equal(t, ResTypeUNS, rec.ResType)
+	require.Equal(t, BizUpdate, rec.BusinessType)
+
+	rb := autoRecord(req(t, http.MethodPost, "/api/core/v2/uns/metadata/revisions/rollback"))
+	require.NotNil(t, rb)
+	require.Equal(t, ResTypeUNS, rb.ResType)
+	require.Equal(t, BizRollback, rb.BusinessType)
+
+	del := autoRecord(req(t, http.MethodPost, "/api/core/v2/uns/metadata:deleteOne"))
+	require.NotNil(t, del)
+	require.Equal(t, ResTypeUNS, del.ResType)
+	require.Equal(t, BizDelete, del.BusinessType)
 }
 
 func TestAuditTrustedProxyClientIP(t *testing.T) {

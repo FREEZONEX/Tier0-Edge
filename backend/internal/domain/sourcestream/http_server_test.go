@@ -150,3 +150,29 @@ func TestHTTPServerUnprovisionedSourceDoesNotBlockRenewal(t *testing.T) {
 	s.httpServers.mu.Unlock()
 	require.Equal(t, 1, count, "unprovisioned Source must not receive a listener")
 }
+
+func TestHTTPServerIngressViewHidesRestrictedStreams(t *testing.T) {
+	m := NewHTTPServerManager()
+	t.Cleanup(m.Close)
+	m.listeners[1] = &httpSourceListener{port: 31000, snapshot: httpSourceSnapshot{
+		source: repo.Source{ID: 1}, definition: SourceDefinition{HTTP: &HTTPConnection{Port: 31000}},
+		renewed: time.Now(),
+		routes: []httpRoute{
+			{stream: repo.Stream{ID: 71, Name: "Private Stream"}, entry: streamexec.ProgramEntry{Method: "POST", Path: "/private"}},
+			{stream: repo.Stream{ID: 72, Name: "Shared Stream"}, entry: streamexec.ProgramEntry{Method: "POST", Path: "/shared"}},
+		},
+	}}
+	ctx := repo.WithHiddenStreams(context.Background(), []int64{71})
+	view := m.ingressView(ctx, 1, 31000, true, true)
+	routes, ok := view["routes"].([]httpIngressRoute)
+	require.True(t, ok)
+	require.Len(t, routes, 1)
+	require.Equal(t, int64(72), routes[0].StreamID)
+	require.Equal(t, "/shared", routes[0].Path)
+
+	unrestricted := m.ingressView(context.Background(), 1, 31000, true, true)
+	allRoutes, ok := unrestricted["routes"].([]httpIngressRoute)
+	require.True(t, ok)
+	require.Len(t, allRoutes, 2)
+	delete(m.listeners, 1)
+}

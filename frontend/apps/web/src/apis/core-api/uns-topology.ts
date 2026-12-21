@@ -1,3 +1,4 @@
+import { type RuntimeInt64, hasRuntimeID } from './runtime-int64.ts';
 import { ApiWrapper } from '@/utils/request';
 import type { MetaSchema, Page, UnsRecord, UnsSample } from './uns-metadata';
 import type { ProgramManifest } from './source-stream';
@@ -7,10 +8,10 @@ export type TopologyKind = 'directory' | 'topic' | 'collection' | 'source' | 'st
 export interface TopologyMeta {
   id: string;
   kind: TopologyKind;
-  revision: number;
+  revision: RuntimeInt64;
   launch?: { status: string; url?: string };
   published?: {
-    version: number;
+    version: RuntimeInt64;
     manifest: { sources: Pick<ProgramManifest['sources'][number], 'id'>[]; topics: ProgramManifest['topics'] };
   };
   data: {
@@ -23,7 +24,7 @@ export interface TopologyMeta {
     recordSchema?: MetaSchema;
     sampleSchema?: MetaSchema;
     adapter?: string;
-    activeVersion?: number;
+    activeVersion?: RuntimeInt64;
     config?: {
       streams?: Record<
         string,
@@ -122,7 +123,7 @@ async function publishedPrograms(signal: AbortSignal) {
     const result = await sourceStreamApi.streams({ model: 'program', page, size: 100 }, { signal, _noMessage: true });
     for (const stream of result.list) {
       // manifest 由后端从 activeVersion 读取；草稿和 pendingManifest 不参与已发布拓扑。
-      if (stream.activeVersion > 0 && stream.manifest) {
+      if (hasRuntimeID(stream.activeVersion) && stream.manifest) {
         programs.set(String(stream.id), {
           version: stream.activeVersion,
           manifest: {

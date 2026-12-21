@@ -26,8 +26,8 @@ func newPlan(batch Batch) (planned *plan, planError error) {
 			planError = itemFault(currentIndex, batch.Items[currentIndex], planError)
 		}
 	}()
-	if len(batch.Items) < 1 || len(batch.Items) > MaxItems {
-		return nil, invalid("items", "1 to 10000 operations required")
+	if len(batch.Items) < 1 || len(batch.Items) > batchItemLimit(batch) {
+		return nil, invalid("items", fmt.Sprintf("1 to %d operations required", batchItemLimit(batch)))
 	}
 	if batch.Atomic != nil && !*batch.Atomic {
 		return nil, invalid("atomic", "partial batches are not supported")
@@ -62,7 +62,11 @@ func newPlan(batch Batch) (planned *plan, planError error) {
 			return nil, invalid("opId", "duplicate opId")
 		}
 		byOp[item.OpID] = i
-		if item.Action == "meta.create" || item.Action == "record.create" || item.Action == "sample.append" {
+		if item.Action == "sample.append" {
+			// Ignore the old optional ID in already persisted batch jobs.
+			item.ID = Identity{}
+		}
+		if item.Action == "meta.create" || item.Action == "record.create" {
 			if item.ID.Ref != "" {
 				return nil, invalid("id", "creation id cannot be a ref")
 			}
@@ -134,6 +138,9 @@ func newPlan(batch Batch) (planned *plan, planError error) {
 			}
 			if strings.HasPrefix(binding.ResultPath, "query.") && p.Items[j].Action != "record.query" {
 				return nil, invalid("bindings/resultPath", "query results require record.query")
+			}
+			if binding.ResultPath == "transactionTime" && !contains([]string{"record.check", "record.read"}, p.Items[j].Action) {
+				return nil, invalid("bindings/resultPath", "transactionTime requires an authorized record.check or record.read")
 			}
 			if binding.Path == "id" && (p.Items[j].CollectionID.Ref != "" || item.CollectionID.Ref != "" || p.Items[j].CollectionID.ID != item.CollectionID.ID) {
 				return nil, invalid("bindings/path", "dynamic target must remain in the queried Collection")
@@ -322,7 +329,8 @@ func newPlan(batch Batch) (planned *plan, planError error) {
 			identity = "record/" + item.CollectionID.ID + "/" + item.ID.ID
 		}
 		if item.Action == "sample.append" {
-			identity = "sample/" + item.CollectionID.ID + "/" + item.RecordID.ID + "/" + item.ID.ID
+			// The write path treats repeated Sample keys as idempotent.
+			continue
 		}
 		if item.Action == "stream.publish" {
 			identity = "stream/" + item.StreamID.ID

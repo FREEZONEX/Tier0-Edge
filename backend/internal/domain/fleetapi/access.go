@@ -6,6 +6,24 @@ import (
 	"strings"
 )
 
+func operationIdentityAllowed(op string, subject contextx.Subject) bool {
+	if !contextx.HasIdentity(subject) || subject.APIKeyAppID != "" {
+		return false
+	}
+	if subject.UserID > 0 {
+		return true
+	}
+	return op == "nodesList" || op == "nodesGet" || op == "runtimeExecute"
+}
+
+// OperationAllowed is the shared Fleet admission check for MCP discovery and
+// execution. Individual operations still validate the requested target.
+func OperationAllowed(op string, subject contextx.Subject) bool {
+	permission, scope := OperationAccess(op, subject)
+	return operationIdentityAllowed(op, subject) && contextx.HasResource(subject, permission) &&
+		(!subject.MCPRestricted || mcpaccess.Has(subject, scope))
+}
+
 // OperationAccess is shared by HTTP/MCP execution and tool discovery. Detailed
 // domain permissions are additionally checked by the operation itself.
 func OperationAccess(op string, subject contextx.Subject) (permission, scope string) {
@@ -16,16 +34,13 @@ func OperationAccess(op string, subject contextx.Subject) (permission, scope str
 	if op == "connectionUsers" {
 		permission = "iam.user.view"
 	}
-	if strings.HasPrefix(op, "localStorage") || strings.HasPrefix(op, "controlGrants") || op == "connectionConfigure" || strings.HasPrefix(op, "connectionAccess") || op == "connectionCollectionsSave" {
+	if strings.HasPrefix(op, "controlGrants") || op == "connectionConfigure" || strings.HasPrefix(op, "connectionAccess") || op == "connectionCollectionsSave" {
 		permission = "fleet.connection.manage"
 	} else if op == "currentGet" {
 		permission = "fleet.container.view"
 	}
-	if strings.HasPrefix(op, "localStorage") {
+	if op == "localStorageGet" {
 		permission = "uns.read"
-		if op == "localStorageSave" {
-			permission = "uns.write"
-		}
 	}
 	scope = "fleet.manage"
 	if permission != "cluster.edge.manage" {

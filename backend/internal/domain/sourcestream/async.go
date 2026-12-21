@@ -7,23 +7,63 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"backend/internal/contextx"
 	"backend/internal/domain/dataingest"
 	"backend/internal/domain/unsmeta"
+	"backend/internal/infra/loglimit"
+	"backend/internal/kafkaread"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
+var (
+	collectionWatchHealthLog = loglimit.New("source_stream.collection_watch_health")
+	watchReadinessHealthLog  = loglimit.New("source_stream.watch_readiness_health")
+)
+
 type SourceInput struct {
-	ResourceRef string `json:"resourceRef"`
-	Data        any    `json:"data"`
-	ReceivedAt  int64  `json:"receivedAt"`
+	// Device timestamp for point outputs. ReceivedAt remains the local delivery clock.
+	PointSampleTime int64 `json:"-"`
+	// PointStatus is consumed by the point output policy before RAW serialization.
+	PointStatus string `json:"-"`
+	// DeliveryID is private transport identity for durable replay deduplication.
+	DeliveryID      string          `json:"deliveryId,omitempty"`
+	ResourceRef     string          `json:"resourceRef"`
+	Data            any             `json:"data"`
+	ReceivedAt      int64           `json:"receivedAt"`
+	DeliveryContext context.Context `json:"-"`
+	// DeferMQTTAcceptance schedules durable acceptance in MQTT delivery order.
+	// A Source watch may call it once after preparing a message without effects.
+	DeferMQTTAcceptance func(func(context.Context) error) `json:"-"`
+	// DeferOrderedMQTTAcceptance pipelines independent publish round trips while
+	// preserving the order in which the broker can acknowledge this delivery.
+	DeferOrderedMQTTAcceptance func(OrderedMQTTAcceptance) `json:"-"`
+	// SynchronizeMQTTAcceptance drains preceding work before synchronous fan-out.
+	SynchronizeMQTTAcceptance func() error `json:"-"`
+}
+
+// OrderedMQTTAcceptance starts a durable write conditional on its predecessor.
+type OrderedMQTTAcceptance struct {
+	ID      string
+	Persist func(context.Context) error
+	Start   func(context.Context, string) (await func(context.Context) error, err error)
+}
+
+type deferredMQTTAcceptanceKey struct{}
+
+func WithDeferredMQTTAcceptance(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deferredMQTTAcceptanceKey{}, true)
+}
+
+func DeferredMQTTAcceptanceEnabled(ctx context.Context) bool {
+	enabled, _ := ctx.Value(deferredMQTTAcceptanceKey{}).(bool)
+	return enabled
 }
 
 type ExecutionRef struct {
@@ -33,14 +73,22 @@ type ExecutionRef struct {
 	VersionID int64  `json:"versionId"`
 	// Pins the connection configuration, not the Source editing revision.
 	SourceRevision int64 `json:"sourceRevision"`
+	// Frozen before an input is queued so a same-version rollback cannot
+	// assign a pending RAW envelope to the latest release.
+	RolloutBindingIdentity string `json:"rolloutBindingIdentity,omitempty"`
+	// Frozen per durable delivery. Redelivery writes only, even if the MQTT
+	// enqueue was rejected or the worker has since restarted.
+	DetachedPointMQTT bool `json:"detachedPointMqtt,omitempty"`
 }
 
 type ExecutionPlan struct {
 	ExecutionRef
-	Definition StreamDefinition
-	Manifest   *streamexec.ProgramManifest
-	Entry      *streamexec.ProgramEntry
-	Candidate  bool
+	Definition    StreamDefinition
+	Manifest      *streamexec.ProgramManifest
+	Entry         *streamexec.ProgramEntry
+	Candidate     bool
+	resourceIndex *sourceResourceIndex
+	pointMQTT     *pointMQTTSubscription
 }
 
 type RawInput struct {
@@ -66,6 +114,10 @@ func (s *Service) Plans(ctx context.Context) ([]ExecutionPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	bindings, err := repo.NewSourceStreamRepo(ctx).ActiveStreamRolloutBindings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]ExecutionPlan, 0, len(items))
 	for _, item := range items {
 		if item.Stream.Model != string(ProgramAccess) {
@@ -78,31 +130,62 @@ func (s *Service) Plans(ctx context.Context) ([]ExecutionPlan, error) {
 		if err != nil {
 			return nil, err
 		}
+		if binding, ok := bindings[item.Stream.ID]; ok && binding.VersionID == item.Version.ID {
+			for i := range plans {
+				if plans[i].SourceID == binding.SourceID && plans[i].EntryID == binding.EntryID {
+					plans[i].RolloutBindingIdentity = binding.Identity
+				}
+			}
+		}
+		// Reuse the live sources already read by ActiveExecutions. Only
+		// keep the published plan, never credentials or a permission grant.
+		for i := range plans {
+			plan := &plans[i]
+			if program := plan.compilePointMQTT(); program != nil &&
+				len(deferredMQTTBatchCandidateUsingDefinition(item.Version, plan.SourceID, item.ProgramSources, &plan.Definition, nil)) == 1 &&
+				item.Version.ValidateProgramExecutionSources(item.ProgramSources) == nil {
+				pin, err := repo.NewSourceStreamRepo(ctx).PinCollectorDeployment(ctx, plan.SourceID, plan.StreamID, plan.VersionID)
+				if err != nil {
+					return nil, err
+				}
+				plan.pointMQTT = &pointMQTTSubscription{program: program, partitioned: CanPartitionCollectorPlan(*plan), openedAt: time.Now().UnixMilli(),
+					pin: pin, version: item.Version, definition: plan.Definition, manifest: plan.Manifest,
+					stream: repo.Stream{ID: item.Stream.ID, Model: item.Stream.Model, Status: item.Stream.Status, ActiveVersion: item.Stream.ActiveVersion}}
+			}
+		}
 		result = append(result, plans...)
 	}
+	s.indexActiveSourcePlans(result)
 	return result, nil
 }
 
 func (s *Service) loadPlan(ctx context.Context, ref ExecutionRef) (StreamDefinition, error) {
+	definition, _, err := s.loadPlanVersion(ctx, ref)
+	return definition, err
+}
+
+func (s *Service) loadPlanVersion(ctx context.Context, ref ExecutionRef) (StreamDefinition, repo.StreamVersion, error) {
 	r := repo.NewSourceStreamRepo(ctx)
 	stream, err := r.Stream(ctx, ref.StreamID)
 	if err != nil {
-		return StreamDefinition{}, err
+		return StreamDefinition{}, repo.StreamVersion{}, err
 	}
 	if stream.Model != string(ProgramAccess) || stream.SourceID != 0 {
-		return StreamDefinition{}, errInactivePlan
+		return StreamDefinition{}, repo.StreamVersion{}, errInactivePlan
 	}
 	version, err := r.Version(ctx, ref.StreamID, ref.VersionID)
 	if err != nil {
-		return StreamDefinition{}, err
+		return StreamDefinition{}, repo.StreamVersion{}, err
 	}
-	return s.loadProgramV2Plan(ctx, stream, version, ref)
+	definition, err := s.loadProgramV2Plan(ctx, stream, version, ref)
+	return definition, version, err
 }
 
 func (s *Service) WatchMappedInputs(ctx context.Context, id, revision int64, plans []ExecutionPlan, emit func(SourceInput) error) error {
 	if len(plans) == 0 {
 		return invalid("collection", "required")
 	}
+	ctx = context.WithValue(ctx, watchConfigRevisionKey{}, revision)
 	runtime, ok := s.runtime.(interface {
 		Watch(context.Context, int64, RuntimeSource, Credential, func(SourceInput) error) error
 	})
@@ -115,6 +198,15 @@ func (s *Service) WatchMappedInputs(ctx context.Context, id, revision int64, pla
 	}
 	if source.ConfigRevision != revision {
 		return repo.ErrConflict
+	}
+	targets := make([]ExecutionRef, 0, len(plans))
+	for _, plan := range plans {
+		targets = append(targets, plan.ExecutionRef)
+	}
+	if source.Protocol == string(CenterEdgeSource) {
+		return s.runObservedWatch(ctx, id, targets, emit, func(observe func(SourceInput) error) error {
+			return s.watchCenterSource(ctx, source, plans, observe)
+		})
 	}
 	def, credential, actual, err := s.connection(ctx, id, nil)
 	if err != nil {
@@ -143,18 +235,26 @@ func (s *Service) WatchMappedInputs(ctx context.Context, id, revision int64, pla
 			}
 		}
 	}
+	if assembled.WatchDiscovery != nil {
+		ctx = context.WithValue(ctx, discoveryKey{}, discoveryScope{s, targets})
+	}
+	ctx, stopDiagnostics := recordOPCUAWatch(ctx, id, revision, assembled, targets)
+	defer stopDiagnostics()
 	observedCtx := WithWatchObserver(ctx, func(ready bool) {
 		ReportWatchReady(ctx, ready)
 		if ready {
+			s.observeAlarmWatch(id, true, "")
 			observeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 			if err := repo.NewSourceStreamRepo(observeCtx).ObserveSourceWatch(observeCtx, id, revision); err != nil {
 				ReportWatchReady(ctx, false)
-				logx.WithContext(observeCtx).Error("SourceStream collection watch health observation failed")
+				collectionWatchHealthLog.Errorf(observeCtx, "SourceStream collection watch health observation failed")
 			}
 		}
 	})
-	err = runtime.Watch(observedCtx, id, assembled, credential, emit)
+	err = s.runObservedWatch(ctx, id, targets, emit, func(observe func(SourceInput) error) error {
+		return runtime.Watch(observedCtx, id, assembled, credential, observe)
+	})
 	if err != nil && ctx.Err() == nil {
 		observeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
@@ -164,30 +264,34 @@ func (s *Service) WatchMappedInputs(ctx context.Context, id, revision int64, pla
 }
 
 func discardReference(ctx context.Context, messageID string, ref ExecutionRef, model AccessModel) error {
+	return repo.NewSourceStreamRepo(ctx).DiscardQueuedExecution(ctx, droppedReference(messageID, ref, model))
+}
+
+func droppedReference(messageID string, ref ExecutionRef, model AccessModel) repo.StreamRun {
 	id := taskIdentity(messageID, ref)
 	if ref.EntryID != "" {
 		id, model = repo.ProgramRunIdentity(messageID, ref.StreamID, ref.VersionID, ref.EntryID), ProgramAccess
 	}
-	return repo.NewSourceStreamRepo(ctx).DiscardQueuedExecution(ctx, repo.StreamRun{
+	return repo.StreamRun{
 		ID: id, EntryID: ref.EntryID, SourceID: ref.SourceID, StreamID: ref.StreamID,
 		VersionID: ref.VersionID, Model: string(model), Status: "dropped", MessageID: messageID,
 		Summary:   `{"phase":"reference-validation","reason":"inactiveReference","usesNATS":true,"operationRepeated":false}`,
 		CreatedAt: time.Now().UnixMilli(),
-	})
+	}
 }
 
 func (s *Service) Watch(ctx context.Context, id, revision int64, emit func(SourceInput) error) error {
-	return s.watchInputs(ctx, id, revision, nil, 0, nil, emit)
+	return s.watchInputs(ctx, id, revision, nil, 0, nil, emit, true)
 }
 
-func (s *Service) WatchInputs(ctx context.Context, id, revision int64, refs []string, qos int, emit func(SourceInput) error) error {
-	if len(refs) == 0 || !uniqueResourceRefs(refs) || qos < 0 || qos > 2 {
+func (s *Service) WatchInputs(ctx context.Context, id, revision int64, refs []string, qos int, emit func(SourceInput) error, targets ...ExecutionRef) error {
+	if len(refs) == 0 || !streamexec.ValidResourceCount(refs) || !distinctResourceRefs(refs) || qos < 0 || qos > 2 {
 		return repo.ErrInvalidArgument
 	}
-	return s.watchInputs(ctx, id, revision, refs, qos, nil, emit)
+	return s.watchInputs(ctx, id, revision, refs, qos, nil, emit, true, targets...)
 }
 
-func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []string, qos int, collection *CollectionDefinition, emit func(SourceInput) error) error {
+func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []string, qos int, collection *CollectionDefinition, emit func(SourceInput) error, observeHealth bool, targets ...ExecutionRef) error {
 	ctx = context.WithValue(ctx, watchConfigRevisionKey{}, revision)
 	runtime, ok := s.runtime.(interface {
 		Watch(context.Context, int64, RuntimeSource, Credential, func(SourceInput) error) error
@@ -222,10 +326,34 @@ func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []st
 			}
 		}
 	}
-	if len(refs) > 0 {
+	if len(refs) > 0 && def.usesIndustrialDriver() {
+		// Source-owned industrial points are configured on the Source. Only
+		// the selected, declared resources may reach the shared protocol watch.
+		def, err = filterIndustrialWatchPoints(def, refs)
+		if err != nil {
+			return repo.ErrInvalidArgument
+		}
+	} else if len(refs) > 0 {
 		switch def.Protocol {
+		case Kafka:
+			if def.Kafka == nil {
+				return repo.ErrInvalidArgument
+			}
+			reader, err := kafkaread.New(def.Endpoint, *def.Kafka)
+			if err != nil {
+				return err
+			}
+			selected, err := reader.Select(refs)
+			if err != nil {
+				return err
+			}
+			def.Kafka = &selected.Options
 		case USBHID:
 			if len(refs) != 1 || refs[0] != HIDTextResource {
+				return repo.ErrInvalidArgument
+			}
+		case TCP:
+			if len(refs) != 1 || refs[0] != TCPFramesResource {
 				return repo.ErrInvalidArgument
 			}
 		case MQTT:
@@ -245,6 +373,11 @@ func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []st
 				}
 				def.OPCUA.NodeIDs = append(def.OPCUA.NodeIDs, strings.TrimPrefix(ref, "opcua:"))
 			}
+		case SNMP, OPCDA:
+			def, err = programAcquiredSource(def, refs, nil)
+			if err != nil {
+				return err
+			}
 		case ModbusTCP:
 			ranges := []ModbusRange{}
 			for _, item := range def.Modbus.Ranges {
@@ -259,6 +392,57 @@ func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []st
 				return repo.ErrInvalidArgument
 			}
 			def.Modbus.Ranges = ranges
+		case S7:
+			if def.S7 == nil {
+				return repo.ErrInvalidArgument
+			}
+			selected := []S7Point{}
+			for _, item := range def.S7.Points {
+				for _, ref := range refs {
+					if ref == "s7:"+item.ID {
+						selected = append(selected, item)
+						break
+					}
+				}
+			}
+			if len(selected) != len(refs) {
+				return repo.ErrInvalidArgument
+			}
+			def.S7.Points = selected
+		case KNXnet:
+			if def.KNX == nil {
+				return repo.ErrInvalidArgument
+			}
+			selected := []KNXPoint{}
+			for _, item := range def.KNX.Points {
+				for _, ref := range refs {
+					if ref == "knx:"+item.ID {
+						selected = append(selected, item)
+						break
+					}
+				}
+			}
+			if len(selected) != len(refs) {
+				return repo.ErrInvalidArgument
+			}
+			def.KNX.Points = selected
+		case BACnet:
+			if def.BACnet == nil {
+				return repo.ErrInvalidArgument
+			}
+			selected := []BACnetPoint{}
+			for _, item := range def.BACnet.Points {
+				for _, ref := range refs {
+					if ref == "bacnet:"+item.ID {
+						selected = append(selected, item)
+						break
+					}
+				}
+			}
+			if len(selected) != len(refs) {
+				return repo.ErrInvalidArgument
+			}
+			def.BACnet.Points = selected
 		default:
 			return repo.ErrInvalidArgument
 		}
@@ -269,28 +453,46 @@ func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []st
 			return err
 		}
 	}
+	if observeHealth {
+		var stopDiagnostics func()
+		ctx, stopDiagnostics = recordOPCUAWatch(ctx, id, revision, def, targets)
+		defer stopDiagnostics()
+	}
 	observedCtx := WithWatchObserver(ctx, func(ready bool) {
 		// Publish the protocol observation before the DB health write, so a
 		// concurrent disconnect cannot be overwritten by a delayed ready update.
 		ReportWatchReady(ctx, ready)
-		if ready {
+		if ready && observeHealth {
+			if len(refs) > 0 {
+				s.observeAlarmWatch(id, true, "")
+			}
 			observeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 			if err := repo.NewSourceStreamRepo(observeCtx).ObserveSourceWatch(observeCtx, id, revision); err != nil {
-				ReportWatchReady(ctx, false)
-				logx.WithContext(observeCtx).Error("SourceStream watch readiness health observation failed")
-				return
+				staleConfig := errors.Is(err, repo.ErrConflict)
+				// Keep the protocol observation while this configuration and watch remain valid.
+				if staleConfig || ctx.Err() != nil {
+					ReportWatchReady(ctx, false)
+				}
+				timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(observeCtx.Err(), context.DeadlineExceeded)
+				watchReadinessHealthLog.Errorf(observeCtx, "SourceStream watch readiness health observation failed: sourceId=%d configRevision=%d staleConfig=%t timedOut=%t", id, revision, staleConfig, timedOut)
 			}
 		}
 	})
-	if scoped, ok := s.runtime.(interface {
-		WatchWithKnownSubscriptions(context.Context, int64, SourceDefinition, Credential, []string, func(SourceInput) error) error
-	}); ok && def.Protocol == MQTT {
-		err = scoped.WatchWithKnownSubscriptions(observedCtx, id, def, credential, knownMQTTFilters, emit)
-	} else {
-		err = runtime.Watch(observedCtx, id, def, credential, emit)
+	watch := func(observe func(SourceInput) error) error {
+		if scoped, ok := s.runtime.(interface {
+			WatchWithKnownSubscriptions(context.Context, int64, SourceDefinition, Credential, []string, func(SourceInput) error) error
+		}); ok && def.Protocol == MQTT {
+			return scoped.WatchWithKnownSubscriptions(observedCtx, id, def, credential, knownMQTTFilters, observe)
+		}
+		return runtime.Watch(observedCtx, id, def, credential, observe)
 	}
-	if err != nil && ctx.Err() == nil {
+	if observeHealth && len(refs) > 0 {
+		err = s.runObservedWatch(ctx, id, targets, emit, watch)
+	} else {
+		err = watch(emit)
+	}
+	if err != nil && ctx.Err() == nil && observeHealth {
 		observeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		_ = repo.NewSourceStreamRepo(observeCtx).ObserveSource(observeCtx, id, actual, "unhealthy", "SourceStream.protocolFailed", nil)
@@ -334,7 +536,9 @@ func (s *Service) prepareTask(ctx context.Context, messageID string, ref Executi
 		_, err = def.OutputTargets(result)
 	}
 	if err != nil {
-		summary, _ := json.Marshal(map[string]any{"phase": "transform", "input": dataSummary(raw), "error": "SourceStream.executionFailed", "usesNATS": true})
+		fields := map[string]any{"phase": "transform", "input": dataSummary(raw), "usesNATS": true}
+		recordExecutionFailure(fields, err)
+		summary, _ := json.Marshal(fields)
 		_, recordErr := r.ReserveRun(ctx, repo.StreamRun{ID: id, SourceID: ref.SourceID, StreamID: ref.StreamID, VersionID: ref.VersionID, Model: string(def.Model), Status: "failed", MessageID: messageID, Summary: string(summary), CreatedAt: time.Now().UnixMilli()})
 		return repo.StreamTask{}, errors.Join(err, recordErr)
 	}
@@ -354,143 +558,209 @@ func (s *Service) prepareTask(ctx context.Context, messageID string, ref Executi
 // Each reference is frozen at RAW ingress. Paths/targets complete independently;
 // successful target receipts survive a retry of the remaining failed target.
 func (s *Service) ProcessRaw(ctx context.Context, raw RawInput, sink StreamSink) error {
+	if deadline := repo.StreamRawExpiry(raw.MessageID); deadline > 0 && time.Now().UnixMilli() >= deadline {
+		return nil
+	}
+	ctx, samples := collectRawSourceSamples(ctx, raw, false)
+	err := s.processRaw(ctx, raw, sink, samples)
+	return errors.Join(err, samples.flush(ctx, s))
+}
+
+func (s *Service) processRaw(ctx context.Context, raw RawInput, sink StreamSink, samples *rawSourceSamples) error {
+	if err := validateRaw(raw, sink); err != nil {
+		return err
+	}
+	prepared := samples.prepare(ctx, raw)
+	return dispatchRawStreams(ctx, raw.Plans, s.rawExecutionSlots(), func(ref ExecutionRef) error {
+		return s.processRawRef(ctx, raw, sink, samples, prepared, ref)
+	})
+}
+
+func validateRaw(raw RawInput, sink StreamSink) error {
 	if sink == nil || raw.MessageID == "" || raw.SourceID < 0 || len(raw.Plans) > 1000 || len(raw.Lineage) >= dataingest.MaxStreamLineage {
 		return repo.ErrInvalidArgument
 	}
+	return nil
+}
+
+func (s *Service) rawExecutionSlots() int {
+	if executor, ok := s.executor.(interface{ ExecutionSlots() int }); ok {
+		return executor.ExecutionSlots()
+	}
+	return 1
+}
+
+func (s *Service) processRawRef(ctx context.Context, raw RawInput, sink StreamSink, samples *rawSourceSamples, prepared map[ExecutionRef]rawSourcePreparation, ref ExecutionRef) error {
 	var failures []error
-	for _, ref := range raw.Plans {
-		if ref.SourceID != raw.SourceID {
-			failures = append(failures, repo.ErrInvalidArgument)
-			continue
+	if ref.SourceID != raw.SourceID {
+		failures = append(failures, repo.ErrInvalidArgument)
+		return errors.Join(failures...)
+	}
+	ready, frozen := prepared[ref]
+	if frozen {
+		if ready.stored.Committed || ready.stored.Err != nil {
+			return ready.stored.Err
 		}
-		def, err := s.loadPlan(ctx, ref)
-		if errors.Is(err, errInactivePlan) {
-			if err := discardReference(ctx, raw.MessageID, ref, Publish); err != nil {
-				failures = append(failures, err)
-			}
-			continue
+		ctx = context.WithValue(ctx, rawSourcePreparationKey{}, ready)
+	} else if ref.EntryID != "" && raw.SourceID > 0 && (raw.Trigger == "" || raw.Trigger == SourceTrigger) {
+		_, fingerprint, err := programSourceFingerprint(raw, ref)
+		if err != nil {
+			return err
 		}
-		if err == nil && def.Model == ScriptMode {
-			sub, e := parseSubscription(def.Script.Code)
-			if e == nil && sub != nil {
-				watch, _ := sub.acquisition(def)
-				if ref.SourceID != raw.SourceID || !watch.MatchesResource(raw.Input.ResourceRef) {
-					e = repo.ErrInvalidArgument
-				} else {
-					r := repo.NewSourceStreamRepo(ctx)
-					stream, se := r.Stream(ctx, ref.StreamID)
-					version, ve := r.Version(ctx, ref.StreamID, ref.VersionID)
-					e = errors.Join(se, ve)
-					if e == nil {
-						runCtx := contextx.WithSubject(ctx, contextx.Subject{ResourceKeys: map[string]struct{}{"uns.source": {}}})
-						_, e = s.runScript(runCtx, stream, version, taskIdentity(raw.MessageID, ref), raw.Input.Data, def.Script.TimeoutMs, &raw.Input, ref.SourceID)
-					}
-				}
-			} else if e == nil {
+		runID := repo.ProgramRunIdentity(raw.MessageID, ref.StreamID, ref.VersionID, ref.EntryID)
+		if committed, err := repo.ProgramSourceCommitted(ctx, runID, fingerprint); err != nil || committed {
+			return err
+		}
+	}
+	var def StreamDefinition
+	var version repo.StreamVersion
+	var err error
+	if frozen {
+		execution := ready.stored.Execution
+		version = execution.Version
+		if ready.plan != nil {
+			def = ready.plan.definition
+		} else {
+			def, err = resolveFrozenProgramV2Plan(execution.Stream, version, ref)
+		}
+	} else {
+		if samples != nil && samples.probeOnly {
+			return errRawSampleProbe
+		}
+		def, version, err = s.loadPlanVersion(ctx, ref)
+	}
+	if samples != nil && samples.probeOnly {
+		if err != nil || !def.IsCompleteProgram() {
+			return errRawSampleProbe
+		}
+		return s.processProgramV2Raw(ctx, raw, ref, sink, version)
+	}
+	if errors.Is(err, errInactivePlan) {
+		if err := discardReference(ctx, raw.MessageID, ref, Publish); err != nil {
+			failures = append(failures, err)
+		}
+		return errors.Join(failures...)
+	}
+	if err == nil && def.Model == ScriptMode {
+		sub, e := parseSubscription(def.Script.Code)
+		if e == nil && sub != nil {
+			watch, _ := sub.acquisition(def)
+			if ref.SourceID != raw.SourceID || !watch.MatchesResource(raw.Input.ResourceRef) {
 				e = repo.ErrInvalidArgument
-			}
-			if e != nil {
-				failures = append(failures, e)
-			}
-			continue
-		}
-		if err == nil && def.IsCompleteProgram() {
-			if err := s.processProgramV2Raw(ctx, raw, ref, sink); err != nil {
-				failures = append(failures, err)
-			}
-			continue
-		}
-		if err == nil {
-			matched := def.Model == Publish && def.MatchesResource(raw.Input.ResourceRef)
-			if def.Program != nil {
-				matched = false
-				switch def.Program.Trigger.Kind {
-				case IntervalTrigger:
-					matched = raw.Trigger == IntervalTrigger && raw.SourceID == 0 && raw.Input.ResourceRef == "interval"
-				case SourceTrigger:
-					matched = (raw.Trigger == SourceTrigger || raw.Trigger == "") && def.Program.MatchesInput(raw.SourceID, raw.Input.ResourceRef)
-				case UNSTrigger:
-					for _, id := range def.Program.Trigger.TopicIDs {
-						matched = matched || (raw.Trigger == UNSTrigger && raw.SourceID == 0 && raw.TopicID == id)
-					}
+			} else {
+				r := repo.NewSourceStreamRepo(ctx)
+				stream, se := r.Stream(ctx, ref.StreamID)
+				version, ve := r.Version(ctx, ref.StreamID, ref.VersionID)
+				e = errors.Join(se, ve)
+				if e == nil {
+					runCtx := contextx.WithSubject(ctx, contextx.Subject{ResourceKeys: map[string]struct{}{"uns.source": {}}})
+					_, e = s.runScript(runCtx, stream, version, taskIdentity(raw.MessageID, ref), raw.Input.Data, def.Script.TimeoutMs, &raw.Input, ref.SourceID)
 				}
 			}
-			if !matched {
-				err = repo.ErrInvalidArgument
-			}
+		} else if e == nil {
+			e = repo.ErrInvalidArgument
 		}
-		if err != nil {
+		if e != nil {
+			failures = append(failures, e)
+		}
+		return errors.Join(failures...)
+	}
+	if err == nil && def.IsCompleteProgram() {
+		if err := s.processProgramV2Raw(ctx, raw, ref, sink, version); err != nil {
 			failures = append(failures, err)
-			continue
 		}
-		loop := false
-		for _, id := range raw.Lineage {
-			loop = loop || id == ref.StreamID
-		}
-		if loop {
-			continue
-		}
-		task, err := s.prepareTask(ctx, raw.MessageID, ref, def, raw.Input.Data, raw.Input.ReceivedAt, raw.Input.ResourceRef, raw.TopicID)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if task.Status == "succeeded" || task.Status == "dropped" {
-			continue
-		}
-		var output ScriptResult
-		if json.Unmarshal([]byte(task.Output), &output) != nil {
-			failures = append(failures, repo.ErrInvalidArgument)
-			continue
-		}
-		targets, err := def.OutputTargets(output)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		started := time.Now()
-		results := []map[string]any{}
-		failed := false
-		if def.MetadataTarget != nil && !output.Drop {
-			targetErr := unsmeta.CommitMapped(ctx, task.ID, *def.MetadataTarget, output.Data, task.ReceivedAt, task)
-			status := "succeeded"
-			if targetErr != nil {
-				status = "failed"
-				failed = true
-				failures = append(failures, targetErr)
+		return errors.Join(failures...)
+	}
+	if err == nil {
+		matched := def.Model == Publish && def.MatchesResource(raw.Input.ResourceRef)
+		if def.Program != nil {
+			matched = false
+			switch def.Program.Trigger.Kind {
+			case IntervalTrigger:
+				matched = raw.Trigger == IntervalTrigger && raw.SourceID == 0 && raw.Input.ResourceRef == "interval"
+			case SourceTrigger:
+				matched = (raw.Trigger == SourceTrigger || raw.Trigger == "") && def.Program.MatchesInput(raw.SourceID, raw.Input.ResourceRef)
+			case UNSTrigger:
+				for _, id := range def.Program.Trigger.TopicIDs {
+					matched = matched || (raw.Trigger == UNSTrigger && raw.SourceID == 0 && raw.TopicID == id)
+				}
 			}
-			results = append(results, map[string]any{"topicId": def.MetadataTarget.TopicID, "collectionId": def.MetadataTarget.CollectionID, "status": status})
 		}
-		for _, target := range targets {
-			topicID := target.TopicID
-			node, targetErr := repo.NewUnsRepo(ctx).GetUnsNode(ctx, topicID, false)
-			if targetErr == nil {
-				lineage := append(append([]int64{}, raw.Lineage...), ref.StreamID)
-				event := dataingest.StreamEvent{MessageID: fmt.Sprintf("%s:%d", task.ID, topicID), SourceID: ref.SourceID, StreamID: ref.StreamID, VersionID: ref.VersionID, TopicID: topicID, ReceivedAt: time.UnixMilli(task.ReceivedAt), Data: target.Data, Drop: output.Drop, Lineage: lineage}
-				_, targetErr = sink.CommitStreamEvent(ctx, node, event)
-			}
-			status := "succeeded"
-			if output.Drop {
-				status = "dropped"
-			}
-			if targetErr != nil {
-				status = "failed"
-				failed = true
-				failures = append(failures, targetErr)
-			}
-			results = append(results, map[string]any{"topicId": topicID, "status": status})
+		if !matched {
+			err = repo.ErrInvalidArgument
+		}
+	}
+	if err != nil {
+		failures = append(failures, err)
+		return errors.Join(failures...)
+	}
+	loop := false
+	for _, id := range raw.Lineage {
+		loop = loop || id == ref.StreamID
+	}
+	if loop {
+		return errors.Join(failures...)
+	}
+	task, err := s.prepareTask(ctx, raw.MessageID, ref, def, raw.Input.Data, raw.Input.ReceivedAt, raw.Input.ResourceRef, raw.TopicID)
+	if err != nil {
+		failures = append(failures, err)
+		return errors.Join(failures...)
+	}
+	if task.Status == "succeeded" || task.Status == "dropped" {
+		return errors.Join(failures...)
+	}
+	var output ScriptResult
+	if json.Unmarshal([]byte(task.Output), &output) != nil {
+		failures = append(failures, repo.ErrInvalidArgument)
+		return errors.Join(failures...)
+	}
+	targets, err := def.OutputTargets(output)
+	if err != nil {
+		failures = append(failures, err)
+		return errors.Join(failures...)
+	}
+	started := time.Now()
+	results := []map[string]any{}
+	failed := false
+	if def.MetadataTarget != nil && !output.Drop {
+		targetErr := unsmeta.CommitMapped(ctx, task.ID, *def.MetadataTarget, output.Data, task.ReceivedAt, task)
+		status := "succeeded"
+		if targetErr != nil {
+			status = "failed"
+			failed = true
+			failures = append(failures, targetErr)
+		}
+		results = append(results, map[string]any{"topicId": def.MetadataTarget.TopicID, "collectionId": def.MetadataTarget.CollectionID, "status": status})
+	}
+	for _, target := range targets {
+		topicID := target.TopicID
+		node, targetErr := repo.NewUnsRepo(ctx).GetUnsNode(ctx, topicID, false)
+		if targetErr == nil {
+			lineage := append(append([]int64{}, raw.Lineage...), ref.StreamID)
+			event := dataingest.StreamEvent{MessageID: fmt.Sprintf("%s:%d", task.ID, topicID), SourceID: ref.SourceID, StreamID: ref.StreamID, VersionID: ref.VersionID, TopicID: topicID, ReceivedAt: time.UnixMilli(task.ReceivedAt), Data: target.Data, Drop: output.Drop, Lineage: lineage}
+			_, targetErr = sink.CommitStreamEvent(ctx, node, event)
 		}
 		status := "succeeded"
-		if output.Drop || (len(targets) == 0 && def.MetadataTarget == nil) {
+		if output.Drop {
 			status = "dropped"
 		}
-		if failed {
-			status = "partial-failure"
+		if targetErr != nil {
+			status = "failed"
+			failed = true
+			failures = append(failures, targetErr)
 		}
-		summary, _ := json.Marshal(map[string]any{"phase": "uns-commit", "targets": results, "usesNATS": true, "versionId": ref.VersionID})
-		if err := repo.NewSourceStreamRepo(ctx).FinishTask(ctx, task.ID, status, string(summary), time.Since(started).Milliseconds()); err != nil {
-			failures = append(failures, err)
-		}
+		results = append(results, map[string]any{"topicId": topicID, "status": status})
+	}
+	status := "succeeded"
+	if output.Drop || (len(targets) == 0 && def.MetadataTarget == nil) {
+		status = "dropped"
+	}
+	if failed {
+		status = "partial-failure"
+	}
+	summary, _ := json.Marshal(map[string]any{"phase": "uns-commit", "targets": results, "usesNATS": true, "versionId": ref.VersionID})
+	if err := repo.NewSourceStreamRepo(ctx).FinishTask(ctx, task.ID, status, string(summary), time.Since(started).Milliseconds()); err != nil {
+		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }
@@ -626,7 +896,23 @@ func (s *Service) Deliver(ctx context.Context, id string) error {
 	summary := map[string]any{"phase": "native-operation", "deviceExecuted": false, "usesNATS": true}
 	if invokeErr != nil {
 		status = "failed"
-		summary["error"] = "SourceStream.protocolFailed"
+		summary["error"], summary["errorCode"] = "SourceStream.protocolFailed", "NATIVE_OPERATION_FAILED"
+		diag := SourceReadDiagnostic(invokeErr)
+		var native interface{ SourceError() (string, string) }
+		if errors.As(invokeErr, &native) {
+			code, message := native.SourceError()
+			if message != "" {
+				if code == "" {
+					code = "SOURCE_ERROR"
+				}
+				diag = &RunError{Code: code, Stage: "source_operation", Message: message}
+			}
+		}
+		if diag != nil {
+			diag.Operation = "source.invoke"
+			diag.SourceID = strconv.FormatInt(task.SourceID, 10)
+			summary["hostError"] = diag
+		}
 		if errors.Is(invokeErr, ErrUnknownResult) || opCtx.Err() != nil {
 			status = "result-unknown"
 			invokeErr = ErrUnknownResult

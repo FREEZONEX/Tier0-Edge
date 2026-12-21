@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
 
 ARG VERSION=dev
 ARG GOPROXY=https://proxy.golang.org,direct
@@ -10,12 +10,15 @@ WORKDIR /src
 ENV GO111MODULE=on
 ENV GOPROXY=${GOPROXY}
 
-COPY go.mod go.sum ./
+# Build context is the repository root: go.mod replaces gopcua into
+# ../third_party/gopcua/opcua, which must be inside the context.
+COPY third_party /third_party
+COPY backend/go.mod backend/go.sum ./
 RUN --mount=type=cache,id=enterprise-go-mod,target=/go/pkg/mod go mod download
-COPY fleet-agent ./fleet-agent
-COPY internal ./internal
-COPY share ./share
-COPY http ./http
+COPY backend/fleet-agent ./fleet-agent
+COPY backend/internal ./internal
+COPY backend/share ./share
+COPY backend/http ./http
 
 RUN --mount=type=cache,id=enterprise-go-mod,target=/go/pkg/mod \
     --mount=type=cache,id=enterprise-fleet-go-build,target=/root/.cache/go-build \

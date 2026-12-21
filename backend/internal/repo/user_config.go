@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,6 +82,21 @@ type UserHomePageUpdate struct {
 type UserConfigRepo struct{ db *gorm.DB }
 
 func NewUserConfigRepo(in any) *UserConfigRepo { return &UserConfigRepo{db: GetCommonConn(in)} }
+
+// MainLanguages returns only stored preferences. Callers apply the platform default for missing rows.
+func (r *UserConfigRepo) MainLanguages(ctx context.Context, ids []int64) (map[int64]string, error) {
+	result := make(map[int64]string)
+	for batch := range slices.Chunk(ids, 1000) {
+		var rows []UserConfig
+		if err := r.db.WithContext(ctx).Select("user_id", "main_language").Where("user_id IN ?", batch).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			result[row.UserID] = row.MainLanguage
+		}
+	}
+	return result, nil
+}
 
 func (r *UserConfigRepo) GetUserConfig(ctx context.Context, userID int64) (UserConfig, error) {
 	var item UserConfig

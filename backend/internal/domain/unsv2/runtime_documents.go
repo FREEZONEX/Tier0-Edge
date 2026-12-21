@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,7 @@ import (
 
 func nativeDocumentOperation(name string) bool {
 	switch name {
-	case "streamRunGet", "sourceNativeCredentialsUpdate", "sourceNativeOAuthStart", "sourceNativeOAuthComplete", "sourceDocumentGet", "sourceDocumentList", "sourceDocumentCreate", "sourceDocumentUpdate", "sourceDocumentDelete", "sourceDocumentStateUpdate", "sourceImpact", "sourceObservationsGet", "streamDocumentGet", "streamDocumentCreate", "streamDocumentUpdate", "streamDocumentValidate", "streamDocumentDisable", "streamProgramList", "streamProgramDelete", "streamObservationGet", "streamRunsList":
+	case "streamDiagnosticRecords", "streamRunGet", "sourceCertificateStatus", "sourceCertificateProbeCandidate", "sourceCertificateActivate", "sourceNativeCredentialsUpdate", "sourceNativeOAuthStart", "sourceNativeOAuthComplete", "sourceDocumentGet", "sourceDocumentList", "sourceDocumentCreate", "sourceDocumentUpdate", "sourceDocumentDelete", "sourceDocumentStateUpdate", "sourceImpact", "sourceObservationsGet", "streamDocumentGet", "streamDocumentCreate", "streamDocumentUpdate", "streamDocumentValidate", "streamDocumentDisable", "streamProgramList", "streamProgramDelete", "streamObservationGet", "streamRunsList":
 		return true
 	}
 	return false
@@ -33,11 +34,52 @@ func fullRuntimeDocument(ctx context.Context, kind string) error {
 	}
 	return nil
 }
+
+// Only public catalog identifiers may cross the redacted summary boundary.
+func catalogIdentity(protocol, role, preset, endpoint string) string {
+	switch protocol {
+	case "mqtt":
+		if role != "server" && (preset == "azure-iot-hub" || preset == "aws-iot-core" || preset == "telegraf") {
+			return preset
+		}
+	case "opcua":
+		if role != "server" && preset == "sinumerik" {
+			return preset
+		}
+	case "sql", "edge-sql":
+		scheme, _, ok := strings.Cut(endpoint, "://")
+		if ok {
+			switch strings.ToLower(scheme) {
+			case "postgres", "postgresql":
+				return "postgresql"
+			case "mysql", "sqlserver", "oracle":
+				return strings.ToLower(scheme)
+			}
+		}
+	}
+	return ""
+}
+
 func runtimeSummary(view map[string]any) map[string]any {
 	out := map[string]any{}
-	for _, key := range []string{"id", "name", "description", "protocol", "sourceId", "model", "revision", "configRevision", "desiredState", "runtimeState", "health", "healthMessage", "connectionCheck", "dataCheck", "lastDataAt", "checkedAt", "activeVersion", "activeRelease", "pendingVersion", "status", "executionState", "deploymentState", "createdAt", "updatedAt"} {
+	for _, key := range []string{"id", "name", "description", "protocol", "sourceId", "model", "revision", "configRevision", "desiredState", "runtimeState", "health", "healthMessage", "connectionCheck", "dataCheck", "lastDataAt", "checkedAt", "activeVersion", "activeRelease", "pendingVersion", "status", "executionState", "deploymentState", "createdAt", "updatedAt", "window", "diagnostics", "activity", "recentSummary", "collectionFlow"} {
 		if value, ok := view[key]; ok {
 			out[key] = value
+		}
+	}
+	if doc, ok := view["document"].(map[string]any); ok {
+		protocol, _ := doc["protocol"].(string)
+		if protocol == "http-api" || protocol == "oauth2" {
+			if sourceType, ok := doc["sourceType"].(string); ok && sourceType != "" {
+				out["sourceType"] = sourceType
+			}
+		}
+		role, _ := doc["role"].(string)
+		extensions, _ := doc["extensions"].(map[string]any)
+		preset, _ := extensions["catalogPreset"].(string)
+		endpoint, _ := doc["endpoint"].(string)
+		if id := catalogIdentity(protocol, role, preset, endpoint); id != "" {
+			out["catalogId"] = id
 		}
 	}
 	return out
@@ -57,7 +99,23 @@ func nativeRevision(fields map[string]json.RawMessage) int64 {
 
 var previewRuntimeRollback = errors.New("rollback runtime configuration preview")
 
-func (s *Service) runtimeDocument(ctx context.Context, op ResourceOperation, fields map[string]json.RawMessage) (any, error) {
+func sourceCreateCredentialIntent(fields map[string]json.RawMessage) bool {
+	if len(fields["credentials"]) > 0 {
+		return true
+	}
+	if len(fields["items"]) > 0 {
+		var items []map[string]json.RawMessage
+		_ = json.Unmarshal(fields["items"], &items)
+		for _, item := range items {
+			if len(item["credentials"]) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) runtimeDocument(ctx context.Context, op ResourceOperation, fields map[string]json.RawMessage, lockCredentialedCreate bool) (any, error) {
 	if s.sourceRuntime == nil {
 		return nil, problem("UNAVAILABLE", "Source runtime unavailable")
 	}
@@ -68,6 +126,11 @@ func (s *Service) runtimeDocument(ctx context.Context, op ResourceOperation, fie
 		deferred, refresh := r.DeferSourceRefresh(ctx)
 		var result any
 		err := repo.GetUnsConn(ctx).Transaction(func(tx *gorm.DB) error {
+			if lockCredentialedCreate {
+				if err := repo.LockStreamRuntimeMetadata(tx, true); err != nil {
+					return err
+				}
+			}
 			nested := repo.WithUnsTransaction(deferred, tx)
 			var e error
 			result, e = s.executeRuntimeDocument(nested, op, fields)
@@ -131,9 +194,26 @@ func (s *Service) executeRuntimeDocument(ctx context.Context, op ResourceOperati
 		return nil, err
 	}
 	var document any
-	_ = json.Unmarshal(fields["document"], &document)
-	if document == nil {
-		_ = json.Unmarshal(fields["program"], &document)
+	if op.Name == "streamDocumentCreate" || op.Name == "streamDocumentUpdate" || op.Name == "streamDocumentValidate" {
+		input := fields["document"]
+		if len(input) == 0 {
+			input = fields["program"]
+		}
+		document, err = nativeStreamDocument(input)
+		if err != nil {
+			return nil, err
+		}
+		ctx = sourcestream.WithPortableProgramAuthoring(ctx)
+	} else if op.Resource == "source" && len(fields["document"]) > 0 {
+		document, err = nativeIndustrialDocument(fields["document"])
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		_ = json.Unmarshal(fields["document"], &document)
+		if document == nil {
+			_ = json.Unmarshal(fields["program"], &document)
+		}
 	}
 	var sourceRevision int64
 	_ = json.Unmarshal(fields["expectedSourceRevision"], &sourceRevision)
@@ -168,7 +248,11 @@ func (s *Service) executeRuntimeDocument(ctx context.Context, op ResourceOperati
 		}
 		var value map[string]any
 		if op.Resource == "source" {
-			value, err = r.Sources(ctx, repo.SourceFilter{Page: page, Size: size, Search: resourceString(fields, "search"), Protocol: resourceString(fields, "protocol"), Health: resourceString(fields, "health"), DesiredState: resourceString(fields, "desiredState")})
+			health := resourceString(fields, "health")
+			if health == "unknown" {
+				health = "unverified"
+			}
+			value, err = r.Sources(ctx, repo.SourceFilter{Page: page, Size: size, Search: resourceString(fields, "search"), Protocol: resourceString(fields, "protocol"), Health: health, DesiredState: resourceString(fields, "desiredState")})
 		} else {
 			var sourceID int64
 			if len(fields["sourceId"]) > 0 {
@@ -177,7 +261,15 @@ func (s *Service) executeRuntimeDocument(ctx context.Context, op ResourceOperati
 					return nil, err
 				}
 			}
-			value, err = r.Streams(ctx, repo.StreamFilter{Page: page, Size: size, Search: resourceString(fields, "search"), SourceID: sourceID, Model: resourceString(fields, "model"), Status: resourceString(fields, "status")})
+			status := resourceString(fields, "status")
+			if status == "active" {
+				status = "enabled"
+			}
+			filter := repo.StreamFilter{Page: page, Size: size, Search: resourceString(fields, "search"), SourceID: sourceID, Model: resourceString(fields, "model"), Status: status}
+			if scope, _ := ctx.Value(fleetEngineerScopeKey{}).(*FleetEngineerScope); scope != nil && !scope.All {
+				filter.AllowedIDs = scope.StreamIDs
+			}
+			value, err = r.Streams(ctx, filter)
 		}
 		if err != nil {
 			return nil, err
@@ -190,6 +282,21 @@ func (s *Service) executeRuntimeDocument(ctx context.Context, op ResourceOperati
 			value["list"] = rows
 		}
 		return value, nil
+	case "sourceCertificateStatus":
+		if err := fullRuntimeDocument(ctx, "source"); err != nil {
+			return nil, err
+		}
+		status, err := r.CertificateStatus(ctx, id, revision)
+		if err != nil {
+			return nil, err
+		}
+		subject, _ := contextx.SubjectFrom(ctx)
+		if subject.AuthType == "session" && subject.UserID > 0 && subject.FleetTask == nil && !subject.MCPRestricted {
+			status.ClientCertificatePEM = r.PublicOPCUAClientCertificate(ctx, id, revision)
+		}
+		return status, nil
+	case "sourceCertificateProbeCandidate", "sourceCertificateActivate":
+		return s.sourceCertificateRotation(ctx, op.Name, id, revision, fields)
 	case "sourceNativeCredentialsUpdate", "sourceNativeOAuthStart", "sourceNativeOAuthComplete":
 		if err := require(ctx, "uns.source.manage", "uns.source.credentials"); err != nil {
 			return nil, err
@@ -317,15 +424,50 @@ func (s *Service) executeRuntimeDocument(ctx context.Context, op ResourceOperati
 			}
 		}
 		return r.Disable(ctx, id, revision, op.Name == "streamProgramDelete")
+	case "streamDiagnosticRecords":
+		versionID, err := nativeID(fields, "versionId")
+		if err != nil {
+			return nil, err
+		}
+		var filter repo.StreamDiagnosticFilter
+		if err := json.Unmarshal(raw, &filter); err != nil {
+			return nil, invalid("bucket", "invalid diagnostic filter")
+		}
+		if filter.Bucket <= 0 || filter.Bucket%60000 != 0 || (filter.Group != nil && filter.Scope != "minute") {
+			return nil, invalid("bucket", "a minute-aligned diagnostic window is required")
+		}
+		return r.DiagnosticRecords(ctx, id, versionID, filter, page, size)
 	case "streamObservationGet":
-		value, e := r.Stream(ctx, id)
+		value, e := r.Observation(ctx, id)
 		if e != nil {
 			return nil, e
 		}
-		return runtimeSummary(value), nil
+		view := runtimeSummary(value)
+		if observed := value["opcuaAcquisition"]; observed != nil {
+			view["opcuaAcquisition"] = observed
+		}
+		return view, nil
 	case "streamRunGet":
-		return r.Run(ctx, resourceString(fields, "runId"))
+		run, err := r.Run(ctx, resourceString(fields, "runId"))
+		if err != nil {
+			return nil, err
+		}
+		if grant, ok := ctx.Value(fleetEngineerScopeKey{}).(*FleetEngineerScope); ok && !grant.All &&
+			!slices.Contains(grant.StreamIDs, strconv.FormatInt(int64Number(run["streamId"]), 10)) {
+			return nil, gorm.ErrRecordNotFound
+		}
+		if fullRuntimeDocument(ctx, "stream") == nil {
+			sourcestream.AddRunSourceDiagnostics(ctx, run)
+		}
+		return run, nil
 	case "streamRunsList":
+		cursor := resourceString(fields, "cursor")
+		if cursor != "" {
+			if _, supplied := fields["page"]; supplied {
+				return nil, invalid("page/cursor", "page cannot accompany a nonempty cursor")
+			}
+			page = 0
+		}
 		var sourceID, topicID int64
 		if len(fields["sourceId"]) > 0 {
 			sourceID, err = nativeID(fields, "sourceId")
@@ -339,7 +481,42 @@ func (s *Service) executeRuntimeDocument(ctx context.Context, op ResourceOperati
 				return nil, err
 			}
 		}
-		return r.Runs(ctx, repo.StreamRunFilter{StreamID: id, SourceID: sourceID, TopicID: topicID, Page: page, Size: size, Status: resourceString(fields, "status"), Model: resourceString(fields, "model")})
+		return r.Runs(ctx, repo.StreamRunFilter{
+			StreamID: id, SourceID: sourceID, TopicID: topicID, Page: page, Size: size, Cursor: cursor,
+			Status: nativeRunStatus(resourceString(fields, "status")), Model: resourceString(fields, "model"),
+			EntryID: resourceString(fields, "entryId"), RunID: resourceString(fields, "runId"),
+		})
 	}
 	return nil, invalid("operation", "unsupported native document operation: "+strings.TrimSpace(op.Name))
+}
+
+// Normalize the shared wire envelope before passing it to the native script
+// compiler. The compiled program remains the authority for Enterprise entries.
+func nativeStreamDocument(input json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(input, &fields) != nil || fields == nil {
+		return nil, invalid("document", "object required")
+	}
+	if model, exists := fields["model"]; exists {
+		var name string
+		if json.Unmarshal(model, &name) != nil || name != "program" {
+			return nil, invalid("document.model", "only the program model is supported")
+		}
+		delete(fields, "model")
+	}
+	for _, field := range []string{"entries", "messages"} {
+		raw, exists := fields[field]
+		if !exists {
+			continue
+		}
+		var declarations []json.RawMessage
+		if json.Unmarshal(raw, &declarations) != nil || declarations == nil {
+			return nil, invalid("document."+field, "array required")
+		}
+		if len(declarations) > 0 {
+			return nil, problem("UNSUPPORTED_CAPABILITY", "Enterprise derives entries from the script and does not import Cloud "+field+" declarations")
+		}
+		delete(fields, field)
+	}
+	return json.Marshal(fields)
 }

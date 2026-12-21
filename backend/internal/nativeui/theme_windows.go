@@ -1,7 +1,6 @@
 package nativeui
 
 import (
-	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -10,14 +9,22 @@ type managerTheme struct {
 	styles  map[uintptr]controlStyle
 	brushes map[uint32]uintptr
 	fonts   []uintptr
+	artwork map[string]uintptr
 }
 type controlStyle struct {
 	foreground, background uint32
 	font                   uintptr
 	button                 bool
-	selected               bool
-	serviceColor           uint32
-	service                bool
+	corner                 int
+	image                  uintptr
+	canvas                 uint32
+	checkboxFill           uint32
+	progressFill           uint32
+	caption                bool
+	link                   bool
+	indicator              bool
+	glyph                  string
+	tray                   *trayButtonStyle
 }
 type drawItem struct {
 	Kind, ID, ItemID, Action, State uint32
@@ -26,18 +33,57 @@ type drawItem struct {
 	Data                            uintptr
 }
 
+const windowsUIFont = "Segoe UI"
+
 const (
-	Ink      uint32 = 0x24201c
-	Muted    uint32 = 0x80756a
+	Ink      uint32 = 0x18120d
+	Muted    uint32 = 0x666c64
 	White    uint32 = 0xffffff
-	Surface  uint32 = 0xf8f7f5
-	LimeTint uint32 = 0xe1f8ee
-	Green    uint32 = 0x338349
+	Surface  uint32 = 0xf3f6f5
+	Border   uint32 = 0xe1e6e1
+	Lime     uint32 = 0x27eab5
+	LimeTint uint32 = 0xddf6eb
+	Green    uint32 = 0x287536
+	Red      uint32 = 0x2b33b3
 )
+
+func (w *Window) drawBISButtonBackground(d *drawItem, s controlStyle, fill uint32) {
+	user32.NewProc("FillRect").Call(d.DC, uintptr(unsafe.Pointer(&d.Bounds)), w.brush(s.canvas))
+	outline := fill
+	if d.State&4 != 0 {
+		outline = 0xf6f6f6
+	} else if fill == White || fill == BISSurface {
+		outline = BISBorder
+	}
+
+	bounds := d.Bounds
+	diameter := int32(w.px(s.corner))
+	w.fillRoundedRect(d.DC, bounds, diameter, outline)
+	if outline != fill {
+		border := int32(w.px(1))
+		bounds.Left += border
+		bounds.Top += border
+		bounds.Right -= border
+		bounds.Bottom -= border
+		w.fillRoundedRect(d.DC, bounds, diameter-2*border, fill)
+	}
+}
+
+func (w *Window) fillRoundedRect(dc uintptr, bounds rect, diameter int32, color uint32) {
+	const nullPen = 8
+	pen, _, _ := gdi32.NewProc("GetStockObject").Call(nullPen)
+	oldPen, _, _ := gdi32.NewProc("SelectObject").Call(dc, pen)
+	oldBrush, _, _ := gdi32.NewProc("SelectObject").Call(dc, w.brush(color))
+	ellipseWidth := min(diameter, bounds.Right-bounds.Left)
+	gdi32.NewProc("RoundRect").Call(dc,
+		uintptr(bounds.Left), uintptr(bounds.Top), uintptr(bounds.Right), uintptr(bounds.Bottom), uintptr(ellipseWidth), uintptr(diameter))
+	gdi32.NewProc("SelectObject").Call(dc, oldBrush)
+	gdi32.NewProc("SelectObject").Call(dc, oldPen)
+}
 
 func (w *Window) ManagerTheme() {
 	w.theme = &managerTheme{styles: map[uintptr]controlStyle{}, brushes: map[uint32]uintptr{}}
-	// A white application surface, scoped to the service manager only.
+	// The same light surface is used by the desktop lifecycle windows.
 	user32.NewProc("SetClassLongPtrW").Call(w.Handle, ^uintptr(9), w.brush(White))
 }
 func (w *Window) brush(color uint32) uintptr {
@@ -48,16 +94,26 @@ func (w *Window) brush(color uint32) uintptr {
 	w.theme.brushes[color] = b
 	return b
 }
+func (w *Window) createFont(size, weight int, family string) uintptr {
+	font, _, _ := gdi32.NewProc("CreateFontW").Call(
+		uintptr(int64(-size*w.Scale/96)), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0,
+		uintptr(unsafe.Pointer(textPointer(family))))
+	return font
+}
+
 func (w *Window) Style(c Control, size int, bold bool, foreground, background uint32, family ...string) {
 	weight := 400
-	if bold {
+	switch {
+	case bold && w.lifecycle != nil:
+		weight = 500
+	case bold:
 		weight = 600
 	}
-	fontName := "Segoe UI"
+	fontName := windowsUIFont
 	if len(family) > 0 {
 		fontName = family[0]
 	}
-	f, _, _ := gdi32.NewProc("CreateFontW").Call(uintptr(int64(-size*w.Scale/96)), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(textPointer(fontName))))
+	f := w.createFont(size, weight, fontName)
 	w.theme.fonts = append(w.theme.fonts, f)
 	s := w.theme.styles[c.Handle]
 	s.foreground = foreground
@@ -73,44 +129,65 @@ func (w *Window) ManagerLabel(text string, x, y, width, height, size int, bold b
 }
 func (w *Window) ManagerButton(text string, id, x, y, width, height int, primary bool) Control {
 	c := w.child("BUTTON", text, 0x10000|0xb, id, x, y, width, height)
-	fg, bg := Ink, Surface
+	bg := White
 	if primary {
-		fg, bg = White, Ink
+		bg = Lime
 	}
-	w.Style(c, 15, true, fg, bg)
+	w.Style(c, 15, true, Ink, bg)
 	s := w.theme.styles[c.Handle]
 	s.button = true
 	w.theme.styles[c.Handle] = s
 	return c
 }
-func (w *Window) SelectButton(c Control, selected bool) {
+func (w *Window) DangerButton(text string, id, x, y, width, height int) Control {
+	c := w.ManagerButton(text, id, x, y, width, height, false)
 	s := w.theme.styles[c.Handle]
-	if s.selected == selected {
-		return
-	}
-	s.selected = selected
+	s.foreground, s.background = White, Red
 	w.theme.styles[c.Handle] = s
-	user32.NewProc("InvalidateRect").Call(c.Handle, 0, 1)
+	return c
 }
-func (w *Window) ServiceState(c Control, state string) {
+func (w *Window) LinkButton(text string, id, x, y, width, height int) Control {
+	c := w.child("BUTTON", text, 0x10000|0xb, id, x, y, width, height)
+	w.Style(c, 16, false, Green, White)
 	s := w.theme.styles[c.Handle]
-	color := Muted
-	if state == "ready" || state == "running" {
-		color = 0x32b58a
-	}
-	if state == "failed" {
-		color = 0x4545ca
-	}
-	if state == "starting" {
-		color = 0x36a3da
-	}
-	if s.service && s.serviceColor == color {
-		return
-	}
-	s.service = true
-	s.serviceColor = color
+	s.button, s.link = true, true
 	w.theme.styles[c.Handle] = s
-	user32.NewProc("InvalidateRect").Call(c.Handle, 0, 1)
+	return c
+}
+func (w *Window) PasswordToggle(id, x, y int) Control {
+	c := w.child("BUTTON", "", 0x10000|0xb, id, x, y, 36, 30)
+	w.Style(c, 16, false, Ink, White, "Segoe MDL2 Assets")
+	s := w.theme.styles[c.Handle]
+	s.button = true
+	w.theme.styles[c.Handle] = s
+	w.SetPasswordVisible(&c, false)
+	return c
+}
+func (w *Window) SetPasswordVisible(c *Control, visible bool) {
+	s := w.theme.styles[c.Handle]
+	glyph, title := "\ue890", "显示密码"
+	if visible {
+		glyph, title = "\ued1a", "隐藏密码"
+	}
+	s.glyph = glyph
+	w.theme.styles[c.Handle] = s
+	c.SetText(title)
+}
+func (w *Window) Divider(x, y, width int) {
+	c := w.Label("", x, y, width, 1)
+	w.theme.styles[c.Handle] = controlStyle{background: Border}
+}
+func ServiceColor(state string) uint32 {
+	switch state {
+	case "ready", "running":
+		return Green
+	case "failed":
+		return Red
+	case "starting":
+		return 0x36a3da
+	default:
+		return Muted
+	}
 }
 func (w *Window) Tint(c Control, color uint32) {
 	s := w.theme.styles[c.Handle]
@@ -121,16 +198,16 @@ func (w *Window) Tint(c Control, color uint32) {
 	w.theme.styles[c.Handle] = s
 	user32.NewProc("InvalidateRect").Call(c.Handle, 0, 1)
 }
-func (c *Control) TailText(text string) {
-	if c.text == text {
+func (w *Window) SetIndicator(c Control, visible bool) {
+	s := w.theme.styles[c.Handle]
+	if s.indicator == visible {
 		return
 	}
-	c.SetText(text)
-	n, _, _ := user32.NewProc("GetWindowTextLengthW").Call(c.Handle)
-	user32.NewProc("SendMessageW").Call(c.Handle, 0xb1, n, n)
-	user32.NewProc("SendMessageW").Call(c.Handle, 0xb7, 0, 0)
+	s.indicator = visible
+	w.theme.styles[c.Handle] = s
+	user32.NewProc("InvalidateRect").Call(c.Handle, 0, 1)
 }
-func (w *Window) ManagerIcon(x, y, size int) {
+func (w *Window) ManagerIcon(x, y, size int) Control {
 	c := w.child("STATIC", "", 3, 0, x, y, size, size)
 	icon, _, _ := user32.NewProc("CopyImage").Call(w.icon, 1, w.px(size), w.px(size), 0)
 	user32.NewProc("SendMessageW").Call(c.Handle, 0x170, icon, 0)
@@ -138,13 +215,29 @@ func (w *Window) ManagerIcon(x, y, size int) {
 	if w.OnDestroy == nil {
 		w.OnDestroy = func() { user32.NewProc("DestroyIcon").Call(icon) }
 	}
+	return c
+}
+func (w *Window) CenteredLabel(text string, x, y, width, height, size int, fg, bg uint32) Control {
+	const centerSingleLine = 0x201
+	c := w.child("STATIC", text, centerSingleLine, 0, x, y, width, height)
+	w.Style(c, size, true, fg, bg)
+	return c
 }
 func (w *Window) themeMessage(message uint32, wp, lp uintptr) (uintptr, bool) {
 	if w.theme == nil {
 		return 0, false
 	}
 	switch message {
-	case 0x138, 0x133:
+	case 0x20: // WM_SETCURSOR is forwarded by child buttons to their parent.
+		if s, ok := w.theme.styles[wp]; ok && s.tray != nil && lp&0xffff == 1 {
+			enabled, _, _ := user32.NewProc("IsWindowEnabled").Call(wp)
+			if enabled != 0 {
+				cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32649) // IDC_HAND
+				user32.NewProc("SetCursor").Call(cursor)
+				return 1, true
+			}
+		}
+	case 0x138, 0x133, 0x135:
 		s, ok := w.theme.styles[lp]
 		if !ok {
 			return 0, false
@@ -155,41 +248,72 @@ func (w *Window) themeMessage(message uint32, wp, lp uintptr) (uintptr, bool) {
 	case 0x2b:
 		d := (*drawItem)(unsafe.Pointer(lp))
 		s, ok := w.theme.styles[d.Window]
-		if !ok || !s.button {
+		if !ok {
 			return 0, false
 		}
+		if s.caption {
+			w.drawLifecycleButton(d, s)
+			return 1, true
+		}
+		if !s.button {
+			return 0, false
+		}
+		if s.tray != nil {
+			w.drawTrayButton(d, s)
+			return 1, true
+		}
 		bg, fg := s.background, s.foreground
-		if s.selected {
-			bg = LimeTint
-			fg = Ink
-		}
 		if d.State&4 != 0 {
-			fg = Muted
+			fg, bg = Muted, Surface
 		}
-		if d.State&1 != 0 {
-			bg = 0xe6e9e8
+		if d.State&1 != 0 && s.corner == 0 {
+			fg, bg = Ink, LimeTint
 		}
-		user32.NewProc("FillRect").Call(d.DC, uintptr(unsafe.Pointer(&d.Bounds)), w.brush(bg))
+		if s.corner != 0 && d.State&4 != 0 {
+			fg, bg = 0x979896, White
+		}
+		if s.link {
+			user32.NewProc("FillRect").Call(d.DC, uintptr(unsafe.Pointer(&d.Bounds)), w.brush(bg))
+		} else if s.corner != 0 {
+			w.drawBISButtonBackground(d, s, bg)
+		} else {
+			user32.NewProc("FillRect").Call(d.DC, uintptr(unsafe.Pointer(&d.Bounds)), w.brush(White))
+			outline := bg
+			if bg == White || bg == Surface {
+				outline = Border
+			}
+			pen, _, _ := gdi32.NewProc("CreatePen").Call(0, 1, uintptr(outline))
+			oldPen, _, _ := gdi32.NewProc("SelectObject").Call(d.DC, pen)
+			oldBrush, _, _ := gdi32.NewProc("SelectObject").Call(d.DC, w.brush(bg))
+			gdi32.NewProc("RoundRect").Call(d.DC, uintptr(d.Bounds.Left), uintptr(d.Bounds.Top), uintptr(d.Bounds.Right), uintptr(d.Bounds.Bottom), w.px(12), w.px(12))
+			gdi32.NewProc("SelectObject").Call(d.DC, oldBrush)
+			gdi32.NewProc("SelectObject").Call(d.DC, oldPen)
+			gdi32.NewProc("DeleteObject").Call(pen)
+		}
 		gdi32.NewProc("SetBkMode").Call(d.DC, 1)
 		gdi32.NewProc("SetTextColor").Call(d.DC, uintptr(fg))
 		old, _, _ := gdi32.NewProc("SelectObject").Call(d.DC, s.font)
 		text := (Control{Handle: d.Window}).Text()
 		r := d.Bounds
 		flags := uintptr(0x1 | 0x4 | 0x20)
-		if s.service {
-			text, _, _ = strings.Cut(text, "  ·  ")
-			r.Left += int32(w.px(36))
+		if s.glyph != "" {
+			text = s.glyph
+		}
+		if s.link {
 			flags = 0x4 | 0x20
-			brush, _, _ := gdi32.NewProc("SelectObject").Call(d.DC, w.brush(s.serviceColor))
-			pen, _, _ := gdi32.NewProc("GetStockObject").Call(8)
-			oldPen, _, _ := gdi32.NewProc("SelectObject").Call(d.DC, pen)
-			cy := uintptr((d.Bounds.Bottom - d.Bounds.Top) / 2)
-			gdi32.NewProc("Ellipse").Call(d.DC, w.px(16), cy-w.px(4), w.px(24), cy+w.px(4))
-			gdi32.NewProc("SelectObject").Call(d.DC, brush)
-			gdi32.NewProc("SelectObject").Call(d.DC, oldPen)
 		}
 		user32.NewProc("DrawTextW").Call(d.DC, uintptr(unsafe.Pointer(textPointer(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags)
 		gdi32.NewProc("SelectObject").Call(d.DC, old)
+		if s.indicator {
+			right, top, size := d.Bounds.Right-int32(w.px(8)), d.Bounds.Top+int32(w.px(6)), int32(w.px(7))
+			const nullPen = 8
+			pen, _, _ := gdi32.NewProc("GetStockObject").Call(nullPen)
+			oldPen, _, _ := gdi32.NewProc("SelectObject").Call(d.DC, pen)
+			oldBrush, _, _ := gdi32.NewProc("SelectObject").Call(d.DC, w.brush(Red))
+			gdi32.NewProc("Ellipse").Call(d.DC, uintptr(right-size), uintptr(top), uintptr(right), uintptr(top+size))
+			gdi32.NewProc("SelectObject").Call(d.DC, oldBrush)
+			gdi32.NewProc("SelectObject").Call(d.DC, oldPen)
+		}
 		if d.State&0x10 != 0 {
 			r := d.Bounds
 			r.Left += 3
@@ -200,8 +324,18 @@ func (w *Window) themeMessage(message uint32, wp, lp uintptr) (uintptr, bool) {
 		}
 		return 1, true
 	case 2:
+		for _, s := range w.theme.styles {
+			if s.image != 0 {
+				user32.NewProc("DestroyIcon").Call(s.image)
+			}
+		}
 		for _, f := range w.theme.fonts {
 			gdi32.NewProc("DeleteObject").Call(f)
+		}
+		for _, icon := range w.theme.artwork {
+			if icon != 0 {
+				user32.NewProc("DestroyIcon").Call(icon)
+			}
 		}
 		// Class brush stays valid until the class is unregistered/process exits.
 	}

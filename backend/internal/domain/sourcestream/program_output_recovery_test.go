@@ -20,7 +20,7 @@ import (
 )
 
 func TestProgramOutputRecoveryActualFrozenResultWithoutCallerReplay(t *testing.T) {
-	for _, mode := range []string{"live-owner-before-commit", "restart-before-commit", "restart-after-commit", "restart-publisher-revoked", "restart-write-revoked", "restart-authority-unavailable", "restart-caller-identity-missing"} {
+	for _, mode := range []string{"live-owner-before-commit", "restart-before-commit", "restart-after-commit", "restart-caller-revoked", "restart-write-revoked", "restart-authority-unavailable", "restart-caller-identity-missing"} {
 		t.Run(mode, func(t *testing.T) {
 			s, store, sink, ctx := actualUnstartedProgramService(t)
 			publisher, _ := contextx.SubjectFrom(ctx)
@@ -82,7 +82,7 @@ func TestProgramOutputRecoveryActualFrozenResultWithoutCallerReplay(t *testing.T
 				resumer := domain.New(nil, nil, "")
 				resumer.SetProgramUNS(nil, sink)
 				resumer.SetProgramAuthorityResolver(func(context.Context, repo.ProgramAuthorityRef) (contextx.Subject, error) {
-					if mode == "restart-publisher-revoked" {
+					if mode == "restart-caller-revoked" {
 						return contextx.Subject{}, domain.ErrForbidden
 					}
 					if mode == "restart-authority-unavailable" && !authorityRestored.Load() {
@@ -113,7 +113,7 @@ func TestProgramOutputRecoveryActualFrozenResultWithoutCallerReplay(t *testing.T
 				require.Zero(t, checkpoint.Revision)
 				authorityRestored.Store(true)
 			}
-			if mode == "restart-publisher-revoked" || mode == "restart-write-revoked" || mode == "restart-caller-identity-missing" {
+			if mode == "restart-caller-revoked" || mode == "restart-write-revoked" || mode == "restart-caller-identity-missing" {
 				require.Eventually(t, func() bool {
 					var state string
 					return store.UnsDB().Table("public.uns_stream_run_owner").Where("run_id=?", task.ID).Pluck("recovery_state", &state).Error == nil && state == "quarantined"
@@ -138,11 +138,9 @@ func TestProgramOutputRecoveryActualFrozenResultWithoutCallerReplay(t *testing.T
 			require.NoError(t, err)
 			require.EqualValues(t, 1, record.Revision)
 			require.JSONEq(t, `{"value":7}`, string(record.Data))
-			var samples, events int64
+			var samples int64
 			require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Where("collection_id=?", collection).Count(&samples).Error)
 			require.EqualValues(t, 1, samples)
-			require.NoError(t, store.UnsDB().Table("public.uns_metadata_event_outbox").Count(&events).Error)
-			require.Zero(t, events, "no notification queue")
 			actualProgramOutboxCount(t, store, 1)
 			checkpoint, err := r.ProgramCheckpoint(ctx, id, "run")
 			require.NoError(t, err)

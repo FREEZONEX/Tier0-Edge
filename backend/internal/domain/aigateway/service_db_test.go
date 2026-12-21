@@ -24,7 +24,7 @@ import (
 
 func newTestAIGateway(t *testing.T) (*Service, context.Context) {
 	t.Helper()
-	testkit.NewTestDB(t)
+	testkit.NewRetiredComponentTestDB(t)
 	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, UserName: "tier0"})
 	svc, err := New(ctx, config.AIGatewayConf{
 		CredentialKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", // 32 字节 base64
@@ -291,14 +291,12 @@ func TestAIGatewayResolveEmbedding(t *testing.T) {
 func TestAIGatewayAuthenticateToken(t *testing.T) {
 	svc := &Service{
 		notebookToken: "nb-token",
-		unsAgentToken: "ua-token",
 	}
 	service, ok := svc.AuthenticateToken("nb-token")
 	require.True(t, ok)
 	require.Equal(t, ServiceNotebook, service)
-	service, ok = svc.AuthenticateToken("ua-token")
-	require.True(t, ok)
-	require.Equal(t, ServiceUNSAgent, service)
+	_, ok = svc.AuthenticateToken("ua-token")
+	require.False(t, ok)
 	_, ok = svc.AuthenticateToken("wrong")
 	require.False(t, ok)
 	_, ok = svc.AuthenticateToken("")
@@ -381,6 +379,106 @@ func TestAIGatewayNormalizeNotFound(t *testing.T) {
 	require.ErrorIs(t, normalizeNotFound(repo.ErrNotFound), ErrNotFound)
 	plain := errors.New("x")
 	require.ErrorIs(t, normalizeNotFound(plain), plain)
+}
+
+func TestAIGatewayRejectsCredentialExfiltrationAcrossOrigins(t *testing.T) {
+	svc, ctx := newTestAIGateway(t)
+	_, err := svc.SaveTrustedHosts(ctx, []string{"api.openai.com", "evil.example.com"})
+	require.NoError(t, err)
+
+	created, err := svc.Create(ctx, SaveCommand{
+		WorkspaceID:      1,
+		Name:             "AI",
+		Provider:         ProviderOpenAICompatible,
+		BaseURL:          "https://api.openai.com/v1",
+		Model:            "gpt-4o",
+		APIKey:           "sk-secret-chat",
+		EmbeddingMode:    EmbeddingModeCustom,
+		EmbeddingBaseURL: "https://api.openai.com/v1/embed",
+		EmbeddingModel:   "text-embedding-3-small",
+		EmbeddingAPIKey:  "sk-secret-embed",
+		UserID:           1,
+	})
+	require.NoError(t, err)
+	id := created["id"].(int64)
+
+	// Reusing stored chat key with a different origin must fail in TestConnection, TestEmbedding, and Update.
+	require.ErrorIs(t, svc.TestConnection(ctx, SaveCommand{
+		WorkspaceID: 1,
+		Provider:    ProviderOpenAICompatible,
+		BaseURL:     "https://evil.example.com/v1",
+	}), ErrInvalid)
+	require.ErrorIs(t, svc.TestConnection(ctx, SaveCommand{
+		WorkspaceID: 1,
+		Provider:    ProviderOpenAICompatible,
+		BaseURL:     "https://api.openai.com:8443/v1",
+	}), ErrInvalid)
+
+	_, err = svc.TestEmbedding(ctx, SaveCommand{
+		WorkspaceID:    1,
+		EmbeddingMode:  EmbeddingModeInherit,
+		BaseURL:        "https://evil.example.com/v1",
+		EmbeddingModel: "text-embedding-3-small",
+	})
+	require.ErrorIs(t, err, ErrInvalid)
+
+	_, err = svc.TestEmbedding(ctx, SaveCommand{
+		WorkspaceID:      1,
+		EmbeddingMode:    EmbeddingModeCustom,
+		EmbeddingBaseURL: "https://evil.example.com/v1",
+		EmbeddingModel:   "text-embedding-3-small",
+	})
+	require.ErrorIs(t, err, ErrInvalid)
+
+	_, err = svc.Update(ctx, SaveCommand{
+		ID:          id,
+		WorkspaceID: 1,
+		Name:        "AI",
+		Provider:    ProviderOpenAICompatible,
+		BaseURL:     "https://evil.example.com/v1",
+		Model:       "gpt-4o",
+		UserID:      1,
+	})
+	require.ErrorIs(t, err, ErrInvalid)
+
+	_, err = svc.Update(ctx, SaveCommand{
+		ID:               id,
+		WorkspaceID:      1,
+		Name:             "AI",
+		Provider:         ProviderOpenAICompatible,
+		BaseURL:          "https://api.openai.com/v1",
+		Model:            "gpt-4o",
+		EmbeddingMode:    EmbeddingModeCustom,
+		EmbeddingBaseURL: "https://evil.example.com/v1",
+		EmbeddingModel:   "text-embedding-3-small",
+		UserID:           1,
+	})
+	require.ErrorIs(t, err, ErrInvalid)
+
+	// Same-origin path update without providing APIKey remains allowed.
+	_, err = svc.Update(ctx, SaveCommand{
+		ID:          id,
+		WorkspaceID: 1,
+		Name:        "AI",
+		Provider:    ProviderOpenAICompatible,
+		BaseURL:     "https://api.openai.com:443/v2",
+		Model:       "gpt-4o",
+		UserID:      1,
+	})
+	require.NoError(t, err)
+
+	// Changing origin WITH a fresh explicit APIKey remains allowed.
+	_, err = svc.Update(ctx, SaveCommand{
+		ID:          id,
+		WorkspaceID: 1,
+		Name:        "AI",
+		Provider:    ProviderOpenAICompatible,
+		BaseURL:     "https://evil.example.com/v1",
+		Model:       "gpt-4o",
+		APIKey:      "sk-new-key",
+		UserID:      1,
+	})
+	require.NoError(t, err)
 }
 
 func boolPtr(value bool) *bool {

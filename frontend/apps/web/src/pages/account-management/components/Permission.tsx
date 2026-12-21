@@ -8,6 +8,26 @@ import { MenuLucideIcon } from '@/components/lucide-icon';
 import type { ResourceProps } from '@/stores/types';
 import { formatShowName } from '@/utils';
 
+const connectActionLabels: Record<string, string> = {
+  'resource:uns.source': 'NamespaceView.sources',
+  'resource:uns.stream': 'NamespaceView.streams',
+  'resource:control': 'account.connect.deviceControls',
+  'resource:stream.requests': 'account.connect.streamRequests',
+  'resource:stream.messages': 'account.connect.streamMessages',
+};
+
+function groupConnectActions(actions: PermissionNode[]) {
+  const groups = new Map<string, PermissionNode[]>();
+  for (const action of actions) {
+    const prefix = Object.keys(connectActionLabels).find((key) => action.id === key || action.id.startsWith(key + '.'));
+    const label = prefix ? connectActionLabels[prefix] : 'sidebar.other';
+    const group = groups.get(label);
+    if (group) group.push(action);
+    else groups.set(label, [action]);
+  }
+  return groups;
+}
+
 interface PermissionProps {
   onChange?: (permissionData: PermissionNode[]) => void;
   value?: PermissionNode[];
@@ -290,6 +310,17 @@ const Permission = forwardRef<PermissionRefProps, PermissionProps>(
       [enforceLockedNodes, updateNodeAndChildren, checkAndUpdateGroupState]
     );
 
+    const renderAction = (button: PermissionNode) => (
+      <ComCheckbox
+        key={button.id}
+        disabled={disabled || button.locked}
+        rootStyle={{ '--custom-border-color': 'var(--ui-table-tr-color)' }}
+        label={formatShowName({ code: button.code, formatMessage, showName: button.showName })}
+        checked={button.checked}
+        onChange={(event) => handleButtonCheckChange(button.id, event.target.checked)}
+      />
+    );
+
     return (
       <div className={styles['permission']} style={style}>
         {permissionData?.map((item: PermissionNode) => {
@@ -417,30 +448,21 @@ const Permission = forwardRef<PermissionRefProps, PermissionProps>(
                       wrap
                       gap={8}
                     >
-                      {menu?.children?.length ? (
-                        menu?.children?.map((button) => {
-                          return (
-                            <Flex key={button.id}>
-                              {/*控制自己的cheked*/}
-                              <ComCheckbox
-                                disabled={disabled || button.locked}
-                                rootStyle={{
-                                  '--custom-border-color': 'var(--ui-table-tr-color)',
-                                }}
-                                label={formatShowName({
-                                  code: button.code,
-                                  formatMessage: formatMessage,
-                                  showName: button.showName,
-                                })}
-                                checked={button.checked}
-                                onChange={(e) => handleButtonCheckChange(button.id, e.target.checked)}
-                              />
-                            </Flex>
-                          );
-                        })
-                      ) : (
-                        <div></div>
-                      )}
+                      {menu.id === 'resource:uns.connect.page'
+                        ? Array.from(groupConnectActions(menu.children || []), ([label, actions]) => (
+                            <div
+                              key={label}
+                              className={styles['connect-action-group']}
+                              role="group"
+                              aria-label={formatMessage(label)}
+                            >
+                              <div className={styles['connect-action-title']}>{formatMessage(label)}</div>
+                              <Flex wrap gap={8}>
+                                {actions.map(renderAction)}
+                              </Flex>
+                            </div>
+                          ))
+                        : menu.children?.map(renderAction)}
                     </Flex>
                   </Flex>
                 );

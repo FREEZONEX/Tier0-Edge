@@ -56,8 +56,9 @@ func (s *Service) programV2SQLCall(ctx context.Context, source repo.Source, def 
 	}
 	terminal, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	if err := repo.NewSourceStreamRepo(terminal).FinishProgramEffect(terminal, runID, entryID, effect.CallID, effect.RequestHash, status, result); err != nil || dispatchErr != nil {
-		return nil, ErrUnknownResult
+	finishErr := repo.NewSourceStreamRepo(terminal).FinishProgramEffect(terminal, runID, entryID, effect.CallID, effect.RequestHash, status, result)
+	if finishErr != nil || dispatchErr != nil {
+		return nil, programEffectFailure(dispatchErr, finishErr)
 	}
 	return data, nil
 }

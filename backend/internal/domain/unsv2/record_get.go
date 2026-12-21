@@ -15,15 +15,8 @@ import (
 // Match Cloud's primary-key read and budget the projected response, including
 // its envelope. Retain the Enterprise collection and App authorization boundary.
 func (s *Service) recordGet(ctx context.Context, r novaRecordRequest) (any, error) {
-	if len(r.IDs) < 1 || len(r.IDs) > 100 {
-		return nil, invalid("ids", "1 to 100 unique record IDs required")
-	}
-	seen := map[string]bool{}
-	for _, id := range r.IDs {
-		if !unsmeta.ValidID(id) || seen[id] {
-			return nil, invalid("ids", "valid unique IDs required")
-		}
-		seen[id] = true
+	if err := validateRecordGetIDs(r.IDs); err != nil {
+		return nil, err
 	}
 	projection, err := recordWriteProjection(ctx, r)
 	if err != nil {
@@ -52,6 +45,20 @@ func (s *Service) recordGet(ctx context.Context, r novaRecordRequest) (any, erro
 	return result, nil
 }
 
+func validateRecordGetIDs(ids []string) error {
+	if len(ids) == 0 {
+		return invalid("ids", "at least one record ID required")
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !unsmeta.ValidID(id) || seen[id] {
+			return invalid("ids", "valid unique IDs required")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
 func recordGetResponseTooLarge() error {
 	return &Fault{Code: "RESPONSE_TOO_LARGE", Message: "record get exceeds 8 MiB; reduce ids or projected fields",
 		RolledBack: true, Repair: "Request fewer ids or project fewer fields; do not retry the unchanged request."}
@@ -63,8 +70,14 @@ func recordGetIn(ctx context.Context, tx *gorm.DB, collectionID string, ids []st
 	if err != nil {
 		return nil, err
 	}
-	args := append(append([]any{}, plan.args...), ids)
-	rows, err := tx.Raw("SELECT "+DataDocumentSQL("records", "b")+" AS doc FROM public.uns_record b WHERE "+plan.baseWhere+" AND b.id IN ?", args...).Rows()
+	rawIDs, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	// Bind the full identity set as one parameter to avoid PostgreSQL bind-count
+	// limits and keep the indexed comparison on the physical identity column.
+	args := append(plan.args, string(rawIDs))
+	rows, err := tx.Raw("SELECT "+DataDocumentSQL("records", "b")+" AS doc FROM public.uns_record b WHERE "+plan.baseWhere+" AND b.id = ANY(ARRAY(SELECT jsonb_array_elements_text(?::jsonb)))", args...).Rows()
 	if err != nil {
 		return nil, err
 	}

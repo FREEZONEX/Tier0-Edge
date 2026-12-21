@@ -1,6 +1,7 @@
 import { coreApi } from './core-adapter';
+import type { FleetManagementLink } from './fleet-acquisition';
 
-export interface FleetConnectionState {
+export interface FleetConnectionState extends FleetManagementLink {
   tokenConfigured?: boolean;
   switch?: {
     state: 'network' | 'registration' | 'verification' | 'ready' | 'cancelled';
@@ -81,4 +82,9 @@ export const saveFleetCollectionScope = (value: {
   mode: 'all' | 'selected';
   collectionIds: string[];
   expectedRevision: number;
-}): Promise<FleetCollectionScope> => coreApi.post('/v2/fleet/connection/collections/save', value, { _noMessage: true });
+}): Promise<FleetCollectionScope> =>
+  coreApi.post(
+    '/v2/fleet/connection/collections/save',
+    { ...value, collectionIds: value.mode === 'selected' ? value.collectionIds : [] },
+    { _noMessage: true }
+  );

@@ -109,7 +109,7 @@ func listFileDirectory(ctx context.Context, d SourceDefinition, selection FileDi
 		}
 	}
 	address := net.JoinHostPort(u.Hostname(), port)
-	socket, e := dialFileSource(ctx, "tcp", address)
+	socket, e := d.File.dial(ctx, "tcp", address)
 	if e != nil {
 		return nil, e
 	}

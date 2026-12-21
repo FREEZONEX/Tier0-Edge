@@ -51,10 +51,6 @@ func (s *Service) ValidateMiniEntrySession(ctx context.Context, token string) (c
 	if err != nil || subject.AuthType != "session" {
 		return contextx.Subject{}, time.Time{}, respx.NewHTTPError(401, "invalid session")
 	}
-	_, _, _, _, err = s.CurrentUser(ctx, subject.UserID)
-	if err != nil {
-		return contextx.Subject{}, time.Time{}, err
-	}
 	return subject, expire.Time, nil
 }
 

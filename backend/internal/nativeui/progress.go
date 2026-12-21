@@ -1,6 +1,8 @@
 package nativeui
 
 import (
+	"backend/internal/product"
+	"backend/internal/runtimeenv"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -24,8 +26,12 @@ type Progress struct {
 }
 
 func NewProgress() Progress {
-	return Progress{Phase: "starting", PID: os.Getpid(), Services: []ServiceProgress{
-		{ID: "postgres", Label: "PostgreSQL / TimescaleDB", State: "pending"}, {ID: "nats", Label: "NATS", State: "pending"}, {ID: "mqtt", Label: "MQTT", State: "pending"}, {ID: "opcua", Label: "OPC UA", State: "pending"}, {ID: "modbus", Label: "Modbus", State: "pending"}, {ID: "executor", Label: "Stream Executor", State: "pending"}, {ID: "fleet", Label: "Fleet Agent", State: "pending"}, {ID: "backend", Label: "Backend / Web", State: "pending"}, {ID: "apps", Label: "Node.js App 运行环境", State: "pending"}}}
+	progress := Progress{Phase: "starting", PID: os.Getpid(), Services: []ServiceProgress{
+		{ID: "postgres", Label: "PostgreSQL / TimescaleDB", State: "pending"}, {ID: "nats", Label: "NATS", State: "pending"}, {ID: "mqtt", Label: "MQTT", State: "pending"}, {ID: "opcua", Label: "OPC UA", State: "pending"}, {ID: "modbus", Label: "Modbus", State: "pending"}, {ID: "fleet", Label: "Fleet Agent", State: "pending"}, {ID: "backend", Label: "Backend / Web", State: "pending"}}}
+	if product.ProfileFor(runtimeenv.Edition()).AllowsCapability("app") {
+		progress.Services = append(progress.Services, ServiceProgress{ID: "apps", Label: "Node.js App 运行环境", State: "pending"})
+	}
+	return progress
 }
 func (p *Progress) Set(id, state, message string) {
 	for i := range p.Services {

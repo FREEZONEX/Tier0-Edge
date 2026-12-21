@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +12,84 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"backend/internal/streamexec"
 )
+
+func TestExecutorCapacityConfiguration(t *testing.T) {
+	t.Setenv("STREAM_EXECUTOR_CAPACITY", "")
+	value, err := executorCapacity()
+	if err != nil || value != 1 {
+		t.Fatalf("default capacity = %d, %v", value, err)
+	}
+	t.Setenv("STREAM_EXECUTOR_CAPACITY", "2")
+	value, err = executorCapacity()
+	if err != nil || value != 2 {
+		t.Fatalf("configured capacity = %d, %v", value, err)
+	}
+	for _, invalid := range []string{"0", "33", "invalid"} {
+		t.Setenv("STREAM_EXECUTOR_CAPACITY", invalid)
+		if _, err := executorCapacity(); err == nil {
+			t.Fatalf("capacity %q must be rejected", invalid)
+		}
+	}
+}
+
+func TestPureBatchHandlerRequiresCachedTemplate(t *testing.T) {
+	pool := newProgramChildPool("not-started")
+	handler := pureBatchHandler(make(chan struct{}, 1), pool)
+	body, err := json.Marshal(streamexec.PureProgramBatch{WorkerScope: "missing", Inputs: []streamexec.PureProgramBatchInput{{Input: json.RawMessage(`{}`)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler(recorder, httptest.NewRequest(http.MethodPost, "/execute-pure-batch", bytes.NewReader(body)))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("missing template status = %d", recorder.Code)
+	}
+}
+
+func TestHTTPSAuthenticationProtectsExecutionAndReadiness(t *testing.T) {
+	token := strings.Repeat("t", 32)
+	calls := 0
+	handler := authenticatedHTTPS(token, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Authorization") != "" {
+			t.Error("transport credentials must be removed before execution")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, path := range []string{"/readyz", "/execute", "/execute-controlled", "/execute-sources"} {
+		for _, authorization := range []string{"", "Bearer wrong", "Bearer " + token} {
+			request := httptest.NewRequest(http.MethodGet, "https://executor"+path, nil)
+			request.TLS = &tls.ConnectionState{}
+			if authorization != "" {
+				request.Header.Set("Authorization", authorization)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			expected := http.StatusUnauthorized
+			if authorization == "Bearer "+token {
+				expected = http.StatusOK
+			}
+			if response.Code != expected {
+				t.Fatalf("path=%s status=%d expected=%d", path, response.Code, expected)
+			}
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "http://executor/readyz", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized || calls != 4 {
+		t.Fatal("plaintext transport must not reach execution")
+	}
+}
 
 func TestBoundedOutputExactLimitAndOverflow(t *testing.T) {
 	canceled := 0
@@ -203,5 +277,34 @@ func testExecutionOpenBody(t *testing.T, busy bool) {
 			}
 			t.Logf("rejection status=%d headers received in %s", result.value.StatusCode, time.Since(started))
 		})
+	}
+}
+
+func TestServeRejectsUnsafeSocketParentDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions check")
+	}
+	base := t.TempDir()
+	openDir := filepath.Join(base, "world-writable")
+	if err := os.Mkdir(openDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(openDir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := serve(context.Background(), filepath.Join(openDir, "exec.sock")); err == nil {
+		t.Fatal("expected serve to reject world-writable socket directory")
+	}
+
+	realDir := filepath.Join(base, "real")
+	if err := os.Mkdir(realDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := serve(context.Background(), filepath.Join(linkDir, "exec.sock")); err == nil {
+		t.Fatal("expected serve to reject symlink socket directory")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -20,7 +21,7 @@ import (
 
 const maxBundleBytes int64 = 512 << 20
 const maxExtractedBytes int64 = 2 << 30
-const maxBundleFiles = 50000
+const maxBundleFiles = 100000
 const maxMetadataBytes int64 = 1 << 20
 
 var packageScriptName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$`)
@@ -40,30 +41,157 @@ func (r contextReader) Read(p []byte) (int, error) {
 // RuntimeManifest describes the portable subset executed by the native driver.
 // Legacy Docker/project declarations are never executed here.
 type RuntimeManifest struct {
-	Entry          string `json:"entry,omitempty"`
-	BuildScript    string `json:"buildScript,omitempty"`
-	StartScript    string `json:"startScript,omitempty"`
-	HealthPath     string `json:"healthPath,omitempty"`
-	SourceDir      string `json:"sourceDir,omitempty"`
-	PackageManager string `json:"packageManager,omitempty"`
-	DependencyMode string `json:"dependencyMode,omitempty"`
+	Driver             string         `json:"driver,omitempty"`
+	Image              string         `json:"image,omitempty"`
+	ArtifactMode       string         `json:"artifactMode,omitempty"`
+	BasePathToken      string         `json:"basePathToken,omitempty"`
+	PrebuiltPaths      []string       `json:"prebuiltPaths,omitempty"`
+	Target             *RuntimeTarget `json:"target,omitempty"`
+	Entry              string         `json:"entry,omitempty"`
+	BuildScript        string         `json:"buildScript,omitempty"`
+	StartScript        string         `json:"startScript,omitempty"`
+	HealthPath         string         `json:"healthPath,omitempty"`
+	SourceDir          string         `json:"sourceDir,omitempty"`
+	PackageManager     string         `json:"packageManager,omitempty"`
+	DependencyMode     string         `json:"dependencyMode,omitempty"`
+	PruneProduction    bool           `json:"pruneProduction,omitempty"`
+	pruneProductionSet bool
+	StaticPrefixes     []string `json:"staticPrefixes,omitempty"`
+	PublicFiles        []string `json:"publicFiles,omitempty"`
 }
 type Bundle struct {
-	InvalidRoles bool               `json:"invalidRoles,omitempty"`
-	Roles        []BundleRole       `json:"-"`
-	RolePlan     *RolePlan          `json:"rolePlan,omitempty"`
-	Name         string             `json:"name"`
-	Description  string             `json:"description,omitempty"`
-	Version      string             `json:"version,omitempty"`
-	SourceAppID  string             `json:"sourceAppId,omitempty"`
-	PackageName  string             `json:"packageName,omitempty"`
-	ExistingApp  *ExistingApp       `json:"existingApp,omitempty"`
-	Runtime      RuntimeManifest    `json:"runtime"`
-	Ignored      []string           `json:"ignoredResources"`
-	Metadata     *BundleMetadata    `json:"metadata,omitempty"`
-	MetadataPlan []MetadataPlanItem `json:"metadataPlan,omitempty"`
-	root         string
-	files        []*zip.File
+	ConfigurationRef     string                   `json:"configurationRef,omitempty"`
+	Configuration        *DeploymentConfiguration `json:"-"`
+	PreviewConfiguration *DeploymentConfiguration `json:"configuration,omitempty"`
+	Capabilities         map[string]any           `json:"capabilities,omitempty"`
+	InvalidRoles         bool                     `json:"invalidRoles,omitempty"`
+	Roles                []BundleRole             `json:"-"`
+	RolePlan             *RolePlan                `json:"rolePlan,omitempty"`
+	Name                 string                   `json:"name"`
+	Description          string                   `json:"description,omitempty"`
+	Version              string                   `json:"version,omitempty"`
+	SourceAppID          string                   `json:"sourceAppId,omitempty"`
+	PackageName          string                   `json:"packageName,omitempty"`
+	ExistingApp          *ExistingApp             `json:"existingApp,omitempty"`
+	Runtime              RuntimeManifest          `json:"runtime"`
+	Ignored              []string                 `json:"ignoredResources"`
+	Metadata             *BundleMetadata          `json:"metadata,omitempty"`
+	MetadataPlan         []MetadataPlanItem       `json:"metadataPlan,omitempty"`
+	CloudCollections     *CloudCollections        `json:"cloudCollections,omitempty"`
+	root                 string
+	files                []*zip.File
+}
+
+func resolvePublicFiles(release string, bundle Bundle) ([]string, error) {
+	if len(bundle.Runtime.PublicFiles) > 0 {
+		return bundle.Runtime.PublicFiles, nil
+	}
+	// Older saved manifests predate the public file list. Recover it from the
+	// installed source's public directory without requiring an App rebuild.
+	root := filepath.Join(release, filepath.FromSlash(bundle.Runtime.SourceDir), "public")
+	files := []string{}
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if os.IsNotExist(err) && name == root {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			relative, err := filepath.Rel(root, name)
+			if err != nil {
+				return err
+			}
+			files = append(files, "/"+filepath.ToSlash(relative))
+		}
+		return nil
+	})
+	return files, err
+}
+
+func isRealDirNoSymlinks(root string, segments ...string) (bool, error) {
+	rootInfo, err := os.Lstat(root)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return false, nil
+	}
+	current := root
+	for _, seg := range segments {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." || strings.ContainsAny(seg, `/\`) {
+			return false, errors.New("relative path segment is forbidden")
+		}
+		current = filepath.Join(current, seg)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// resolveSafeSourceRoot validates a release root and optional SourceDir
+// deserialized from a manifest, rejecting ".." traversal, absolute paths,
+// and symlink escapes at the release root or any subdirectory component.
+func resolveSafeSourceRoot(release, sourceDir string) (string, error) {
+	info, err := os.Lstat(release)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", errors.New("invalid App release directory")
+	}
+	if sourceDir == "" || sourceDir == "." {
+		return release, nil
+	}
+	clean, err := safeBundlePath(sourceDir)
+	if err != nil {
+		return "", fmt.Errorf("invalid App source directory: %w", err)
+	}
+	ok, err := isRealDirNoSymlinks(release, strings.Split(clean, "/")...)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errors.New("App source directory is missing or not a real directory")
+	}
+	return filepath.Join(release, filepath.FromSlash(clean)), nil
+}
+
+// resolveStaticPrefixes returns declared static asset URL prefixes, or falls
+// back to inspecting real built Vite/TanStack Start asset directories for
+// historical source bundles that predate [static].url_prefixes in artifact.toml.
+func resolveStaticPrefixes(release string, bundle Bundle) ([]string, error) {
+	if len(bundle.Runtime.StaticPrefixes) > 0 {
+		return append([]string(nil), bundle.Runtime.StaticPrefixes...), nil
+	}
+	sourceRoot, err := resolveSafeSourceRoot(release, bundle.Runtime.SourceDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range [][]string{{"dist", "client", "assets"}, {"dist", "assets"}} {
+		ok, err := isRealDirNoSymlinks(sourceRoot, candidate...)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return []string{"/assets/"}, nil
+		}
+	}
+	return nil, nil
 }
 
 func safeBundlePath(name string) (string, error) {
@@ -81,6 +209,9 @@ func safeBundlePath(name string) (string, error) {
 		}
 	}
 	for _, p := range strings.Split(clean, "/") {
+		if strings.EqualFold(p, relocateMetadataDirName) {
+			return "", errors.New("reserved Tier0 metadata path is forbidden")
+		}
 		if strings.TrimRight(p, " .") != p || strings.ContainsAny(p, "<>\"|?*") {
 			return "", errors.New("Windows-incompatible bundle path")
 		}
@@ -113,6 +244,7 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 		return b, errors.New("invalid App file count")
 	}
 	seen := map[string]bool{}
+	seenFiles := map[string]bool{}
 	var total uint64
 	roots := map[string]bool{}
 	for _, f := range z.File {
@@ -128,6 +260,9 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 			return b, errors.New("duplicate App path")
 		}
 		seen[key] = true
+		if !f.FileInfo().IsDir() {
+			seenFiles[key] = true
+		}
 		if f.UncompressedSize64 > uint64(maxExtractedBytes)-total {
 			return b, errors.New("App expands beyond size limit")
 		}
@@ -187,7 +322,7 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 				Description string          `json:"description"`
 				Version     json.RawMessage `json:"version"`
 				AppID       string          `json:"appId"`
-				Runtime     RuntimeManifest `json:"runtime"`
+				Runtime     json.RawMessage `json:"runtime"`
 			}
 			if json.Unmarshal(raw, &meta) != nil {
 				return b, errors.New("invalid meta.json")
@@ -204,7 +339,18 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 				}
 			}
 			b.SourceAppID = meta.AppID
-			b.Runtime = meta.Runtime
+			b.Runtime = RuntimeManifest{}
+			if len(meta.Runtime) > 0 && string(meta.Runtime) != "null" {
+				if json.Unmarshal(meta.Runtime, &b.Runtime) != nil {
+					return b, errors.New("invalid meta.json")
+				}
+				var runtimePresence struct {
+					PruneProduction *bool `json:"pruneProduction"`
+				}
+				if json.Unmarshal(meta.Runtime, &runtimePresence) == nil && runtimePresence.PruneProduction != nil {
+					b.Runtime.pruneProductionSet = true
+				}
+			}
 		}
 		if rel == "artifact.toml" {
 			raw, err := readSmall(f)
@@ -229,6 +375,20 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 		if rel == "uns.json" || rel == "role.json" {
 			b.Ignored = append(b.Ignored, rel)
 		}
+	}
+	var cloudErr error
+	b.CloudCollections, cloudErr = inspectCloudCollections(b)
+	if cloudErr != nil {
+		return b, cloudErr
+	}
+	if b.Runtime.ArtifactMode != "" && b.Runtime.ArtifactMode != "source" && b.Runtime.ArtifactMode != "prebuilt" {
+		return b, errors.New("unsupported App artifact mode")
+	}
+	if err := validateBasePathToken(b.Runtime.BasePathToken); err != nil {
+		return b, err
+	}
+	if err := validateRuntimeTargetFormat(b.Runtime.Target); err != nil {
+		return b, err
 	}
 	if err := artifact.apply(&b); err != nil {
 		return b, err
@@ -270,6 +430,9 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 	}
 	for _, f := range b.files {
 		rel := strings.TrimPrefix(f.Name, prefix)
+		if publicRoot := sourcePrefix + "public/"; strings.HasPrefix(rel, publicRoot) && !f.FileInfo().IsDir() {
+			b.Runtime.PublicFiles = append(b.Runtime.PublicFiles, "/"+strings.TrimPrefix(rel, publicRoot))
+		}
 		if rel == sourcePrefix+"package.json" {
 			raw, err := readSmall(f)
 			if err != nil {
@@ -286,12 +449,41 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 	}
 	b.PackageName = strings.TrimSpace(pkg.Name)
 	if b.Runtime.Entry != "" {
-		if _, err := safeBundlePath(b.Runtime.Entry); err != nil {
+		cleanEntry, err := safeBundlePath(b.Runtime.Entry)
+		if err != nil {
 			return b, err
 		}
-		if !seen[strings.ToLower(prefix+sourcePrefix+b.Runtime.Entry)] {
+		b.Runtime.Entry = cleanEntry
+		if !seenFiles[strings.ToLower(prefix+sourcePrefix+b.Runtime.Entry)] {
 			return b, errors.New("Node entry file is missing")
 		}
+	}
+	if len(b.Runtime.PrebuiltPaths) > 0 {
+		cleaned := make([]string, 0, len(b.Runtime.PrebuiltPaths))
+		for _, p := range b.Runtime.PrebuiltPaths {
+			clean, err := safeBundlePath(p)
+			if err != nil {
+				return b, err
+			}
+			if b.Runtime.isPrebuilt() {
+				targetKey := strings.ToLower(prefix + sourcePrefix + clean)
+				exists := seenFiles[targetKey]
+				if !exists {
+					dirPrefix := targetKey + "/"
+					for fileKey := range seenFiles {
+						if strings.HasPrefix(fileKey, dirPrefix) {
+							exists = true
+							break
+						}
+					}
+				}
+				if !exists {
+					return b, fmt.Errorf("prebuilt path %q is missing or empty", clean)
+				}
+			}
+			cleaned = append(cleaned, clean)
+		}
+		b.Runtime.PrebuiltPaths = cleaned
 	}
 	if b.Runtime.StartScript == "" && b.Runtime.Entry == "" {
 		b.Runtime.StartScript = "start"
@@ -299,11 +491,13 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 	if b.Runtime.StartScript != "" && pkg.Scripts[b.Runtime.StartScript] == "" {
 		return b, errors.New("App start script is missing")
 	}
-	if b.Runtime.BuildScript == "" && pkg.Scripts["build"] != "" {
-		b.Runtime.BuildScript = "build"
-	}
-	if b.Runtime.BuildScript != "" && pkg.Scripts[b.Runtime.BuildScript] == "" {
-		return b, errors.New("App build script is missing")
+	if !b.Runtime.isPrebuilt() {
+		if b.Runtime.BuildScript == "" && pkg.Scripts["build"] != "" {
+			b.Runtime.BuildScript = "build"
+		}
+		if b.Runtime.BuildScript != "" && pkg.Scripts[b.Runtime.BuildScript] == "" {
+			return b, errors.New("App build script is missing")
+		}
 	}
 	for _, script := range []string{b.Runtime.StartScript, b.Runtime.BuildScript} {
 		if script != "" && !packageScriptName.MatchString(script) {
@@ -328,6 +522,11 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 	if !strings.HasPrefix(b.Runtime.HealthPath, "/") || strings.HasPrefix(b.Runtime.HealthPath, "//") || strings.ContainsAny(b.Runtime.HealthPath, "\r\n#") {
 		return b, errors.New("invalid App health path")
 	}
+	configuration, err := inspectConfiguration(b)
+	if err != nil {
+		return b, err
+	}
+	b.Configuration = configuration
 	return b, nil
 }
 func InspectBundle(filename string) (Bundle, error) {
@@ -344,6 +543,19 @@ func InspectBundle(filename string) (Bundle, error) {
 	}
 	defer z.Close()
 	return inspectArchive(z)
+}
+
+// InspectBundleForEnv inspects the bundle structure and validates native addon
+// target compatibility against the caller-supplied execution environment.
+func InspectBundleForEnv(filename string, env RuntimeEnvironment) (Bundle, error) {
+	b, err := InspectBundle(filename)
+	if err != nil {
+		return Bundle{}, err
+	}
+	if err := ValidateRuntimeTarget(b.Runtime.Target, env); err != nil {
+		return Bundle{}, err
+	}
+	return b, nil
 }
 
 // ExtractBundle requires a previously nonexistent staging directory. It never

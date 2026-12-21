@@ -1,0 +1,1 @@
+Sparkplug payload schema from [Eclipse Tahu](https://github.com/eclipse-tahu/tahu/blob/5736e404889d4b95910613040a99ba79589ffb13/sparkplug_b/sparkplug_b.proto), under EPL-2.0. The Go bindings are generated with protoc-gen-go.

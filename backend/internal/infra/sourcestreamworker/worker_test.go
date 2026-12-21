@@ -61,6 +61,11 @@ func TestRealMetadataDirectNotificationsWithoutOutbox(t *testing.T) {
 	pair, err := metadata.CreateCollection(ctx, "", unsmeta.Document{Name: "Direct NATS notification", RecordSchema: &unsmeta.Schema{Type: "object"}})
 	require.NoError(t, err)
 	collectionID := pair["collection"].(repo.UnsMeta).ID
+	// Collection creation leaves Topic views explicit. Exercise both direct
+	// Collection and Topic notifications through the actual JetStream broker.
+	view, err := metadata.Save(ctx, "", "topic", 0, unsmeta.Document{Name: "Direct records view", CollectionID: collectionID, ViewMode: "records"})
+	require.NoError(t, err)
+	destinations := make(map[string]int)
 	row, err := metadata.SaveRecord(ctx, collectionID, "device", 0, map[string]any{"value": 1})
 	require.NoError(t, err)
 	for i := 0; i < 2; i++ {
@@ -68,12 +73,14 @@ func TestRealMetadataDirectNotificationsWithoutOutbox(t *testing.T) {
 		require.NoError(t, err)
 		var event dataingest.StreamEvent
 		require.NoError(t, json.Unmarshal(msg.Data, &event))
+		destinations[event.MetadataTopicID]++
 		require.Equal(t, collectionID, event.CollectionID)
 		require.Equal(t, "device", event.RecordID)
 		stored, err := repo.NewUnsMetaRepo(store).Record(ctx, collectionID, "device")
 		require.NoError(t, err)
 		require.JSONEq(t, `{"value":1}`, string(stored.Data))
 	}
+	require.Equal(t, map[string]int{"": 1, view.ID: 1}, destinations)
 	worker.Close()
 	row, err = metadata.SaveRecord(ctx, collectionID, "device", row.Revision, map[string]any{"value": 2})
 	require.NoError(t, err, "closed NATS transport cannot roll back a committed write")
@@ -83,11 +90,6 @@ func TestRealMetadataDirectNotificationsWithoutOutbox(t *testing.T) {
 	require.JSONEq(t, `{"value":2}`, string(stored.Data))
 	_, err = sub.NextMsg(150 * time.Millisecond)
 	require.ErrorIs(t, err, nats.ErrTimeout, "there is no database-backed replay")
-	for _, table := range []string{"public.uns_metadata_event_outbox", "public.stream_event_outbox"} {
-		var count int64
-		require.NoError(t, store.UnsDB().Table(table).Count(&count).Error)
-		require.Zero(t, count)
-	}
 }
 
 func TestRealPublishCommitAndSubscriptionDelivery(t *testing.T) {
@@ -171,7 +173,15 @@ func TestRealPublishCommitAndSubscriptionDelivery(t *testing.T) {
 		require.Equal(t, nats.DiscardOld, info.Config.Discard)
 		require.Equal(t, time.Hour, info.Config.MaxAge)
 		require.EqualValues(t, 100000, info.Config.MaxMsgs)
-		require.EqualValues(t, 1<<30, info.Config.MaxBytes)
+		if name == "TIER0_UNS_EVENTS" {
+			require.Equal(t, nats.MemoryStorage, info.Config.Storage)
+			require.EqualValues(t, 128<<20, info.Config.MaxBytes)
+			require.Equal(t, nats.NoCompression, info.Config.Compression)
+		} else {
+			require.Equal(t, nats.FileStorage, info.Config.Storage)
+			require.EqualValues(t, 1<<30, info.Config.MaxBytes)
+			require.Equal(t, nats.S2Compression, info.Config.Compression)
+		}
 	}
 	raw := sourcestream.RawInput{MessageID: uuid.NewString(), SourceID: sourceID, Input: sourcestream.SourceInput{ResourceRef: "mqtt:" + inputTopic, Data: map[string]any{"value": 7}, ReceivedAt: time.Now().UnixMilli()}, Plans: []sourcestream.ExecutionRef{{SourceID: sourceID, StreamID: pubView["id"].(int64), VersionID: pubView["activeVersion"].(int64), SourceRevision: source["configRevision"].(int64)}}}
 	data, _ := json.Marshal(raw)
@@ -215,18 +225,6 @@ func TestRealPublishCommitAndSubscriptionDelivery(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond)
 	require.NoError(t, store.UnsDB().Raw(`SELECT count(*) FROM public.protocol_temp`).Scan(&count).Error)
 	require.EqualValues(t, 1, count, "expired RAW must not write UNS")
-	before, err := js.StreamInfo("TIER0_UNS_EVENTS")
-	require.NoError(t, err)
-	outboxID := uuid.NewString()
-	require.NoError(t, store.UnsDB().Exec(`INSERT INTO public.stream_receipt(receipt_id,stream_id,version_id,topic_id) VALUES(?,?,?,?)`, outboxID, raw.Plans[0].StreamID, raw.Plans[0].VersionID, topic.ID).Error)
-	require.NoError(t, store.UnsDB().Exec(`INSERT INTO public.stream_event_outbox(event_id,subject,payload) VALUES(?,?,?::jsonb)`, outboxID, "tier0.events.topic."+jsonID(topic.ID), string(event)).Error)
-	require.Never(t, func() bool {
-		var sent int64
-		return store.UnsDB().Raw(`SELECT count(*) FROM public.stream_event_outbox WHERE event_id=? AND sent_at IS NOT NULL`, outboxID).Scan(&sent).Error == nil && sent > 0
-	}, 300*time.Millisecond, 30*time.Millisecond, "retired Outbox is not automatically drained")
-	after, err := js.StreamInfo("TIER0_UNS_EVENTS")
-	require.NoError(t, err)
-	require.Equal(t, before.State.LastSeq, after.State.LastSeq, "retired Outbox is preserved without publishing any event")
 	// An already-sent legacy DELIVERY envelope must not revive an expired
 	// durable command, even though its JetStream publish timestamp is fresh.
 	oldTaskID := uuid.NewString()
@@ -317,13 +315,18 @@ func startExecutor(t *testing.T, ctx context.Context) *streamexecutor.Client {
 	dir, err := os.MkdirTemp("", "ss-executor-")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	binary, socket := filepath.Join(dir, "executor"), filepath.Join(dir, "executor.sock")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
+	socket := filepath.Join(dir, "executor.sock")
+	binary := os.Getenv("TEST_STREAM_EXECUTOR_BINARY")
+	if binary == "" {
+		binary = filepath.Join(dir, "executor")
+		if runtime.GOOS == "windows" {
+			binary += ".exe"
+		}
+		build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor")
+		out, err := build.CombinedOutput()
+		require.NoError(t, err, string(out))
 	}
-	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor")
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, string(out))
+	require.True(t, filepath.IsAbs(binary), "prebuilt executor path must be absolute")
 	process := exec.CommandContext(ctx, binary, "-socket", socket)
 	require.NoError(t, process.Start())
 	t.Cleanup(func() { _ = process.Process.Kill(); _ = process.Wait() })

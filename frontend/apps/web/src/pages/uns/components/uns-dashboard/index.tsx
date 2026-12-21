@@ -11,10 +11,12 @@ import styles from './index.module.scss';
 import Functions from './Functions.tsx';
 import MQTT from './MQTT.tsx';
 import useUnsGlobalWs from '@/pages/uns/useUnsGlobalWs.ts';
+import { useBaseStore } from '@/stores/base';
 
 const UnsDashboard = () => {
   // const { topologyData } = useUnsContext();
   const { topologyData = {} } = useUnsGlobalWs();
+  const managedMqttEnabled = useBaseStore((state) => state.systemInfo?.managedMqttEnabled);
   const [overviewList, setOverviewList] = useImmer<OverviewListProps[]>([
     { key: 'messageInThroughput', label: 'uns.messageIn', icon: <Package size={24} />, value: 0, unit: 'uns.msgUnit' },
     {
@@ -60,14 +62,16 @@ const UnsDashboard = () => {
 
   return (
     <div className={styles['uns-dashboard']}>
-      <Overview overviewList={overviewList} />
+      {managedMqttEnabled && <Overview overviewList={overviewList} />}
       <Divider className={styles['dashboard-divider']} />
       <div className={styles['dashboard-content']}>
-        <div className={styles['access-column']}>
-          <div className={styles['mqtt-wrapper']}>
-            <MQTT />
+        {managedMqttEnabled && (
+          <div className={styles['access-column']}>
+            <div className={styles['mqtt-wrapper']}>
+              <MQTT />
+            </div>
           </div>
-        </div>
+        )}
         <div className={styles['functions-wrapper']}>
           <Functions />
         </div>

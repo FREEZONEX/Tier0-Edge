@@ -69,7 +69,7 @@ func TestDuplexFinalFrameDoesNotBypassDeadline(t *testing.T) {
 			require.ErrorIs(t, err, streamexec.ErrTimeout)
 			require.Less(t, time.Since(started), 700*time.Millisecond)
 			require.Empty(t, client.admission)
-			require.Len(t, client.available, 1)
+			require.Equal(t, 1, availableSlots(client))
 			recovery, stop := context.WithTimeout(context.Background(), time.Second)
 			defer stop()
 			require.NoError(t, invoke(recovery), "deadline failure must release the slot without retrying the original execution")

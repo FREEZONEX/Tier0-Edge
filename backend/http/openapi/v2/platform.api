@@ -82,6 +82,30 @@ service backend {
  post /notifications/status/get (PlatformV2NotificationStatusGetReq) returns (PlatformV2Envelope)
 
  @doc(
+ summary: "读取 SDK 通知发送状态"
+ description: "仅查询当前 API Key 发起的消息。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudNotificationGet
+ post /notifications/get (PlatformV2CloudNotificationGetReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "查询 SDK 通知发送记录"
+ description: "通常限于本 Key。拥有 Workspace 管理权限的个人 Key 可查看实例发送记录。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudNotificationList
+ post /notifications/list (PlatformV2CloudNotificationListReq) returns (PlatformV2Envelope)
+
+ @doc(
  summary: "申请文件上传凭据"
  description: "只创建上传凭据；调用方还须按返回 upload.fields 向 upload.url 提交文件，文件字段名取 upload.fileField，不能将本响应视为文件已上传。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
  authType: "all"
@@ -164,6 +188,174 @@ service backend {
  )
  @handler PlatformV2MultipartAbort
  post /files/uploads/multipart/abort (PlatformV2MultipartAbortReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "读取 SDK 调用身份"
+ description: "返回 API Key 的当前身份和有效权限。 可省略请求正文；非空正文必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudWhoami
+ post /auth/whoami (PlatformV2CloudWhoamiReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "查询工作区成员"
+ description: "App 调用仅获得目录所需字段。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMembersListWorkspace
+ post /platform/getMembers (PlatformV2CloudMembersListWorkspaceReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "查询 App 访问成员"
+ description: "App Key 仅可查询当前 App 的已部署角色成员。授权时间来自当前有效的直接授权或用户组授权。旧授权缺少真实时间时返回 grantedAt=0，涉及此类成员的授权时间过滤返回 503。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMembersListApp
+ post /apps/access-members/list (PlatformV2CloudMembersListAppReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "创建普通 MQTT 凭据"
+ description: "仅 full_access 非 App Key。密码仅在创建成功时返回。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMQTTAuthCreate
+ post /mqtt-auth/create (PlatformV2CloudMQTTAuthCreateReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "删除普通 MQTT 凭据"
+ description: "仅 full_access 非 App Key。系统凭据不受影响。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMQTTAuthDelete
+ post /mqtt-auth/delete (PlatformV2CloudMQTTAuthDeleteReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "申请 SDK 文件上传"
+ description: "返回签名表单字段。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudFileUpload
+ post /assets/files (PlatformV2CloudFileUploadReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "申请 SDK 资源上传"
+ description: "返回签名表单字段，文件对象标识由存储服务创建。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudAssetUpload
+ post /assets/upload (PlatformV2CloudAssetUploadReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "读取 SDK 文件 URL"
+ description: "按文件授权签发访问链接。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudFileURL
+ get /assets/files/url (PlatformV2CloudFileURLReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "下载 SDK 文件"
+ description: "验证文件授权后重定向到文件下载地址。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudFileDownload
+ get /assets/files/download (PlatformV2CloudFileDownloadReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "删除 SDK 文件"
+ description: "删除调用身份有权管理的文件。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudFileDelete
+ post /assets/files/delete (PlatformV2CloudFileDeleteReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "初始化 SDK 分片上传"
+ description: "返回文件标识和分片会话。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMultipartInit
+ post /assets/files/multipart/init (PlatformV2CloudMultipartInitReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "读取 SDK 分片上传链接"
+ description: "每个分片使用对应签名地址上传。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMultipartPartURLs
+ post /assets/files/multipart/part-urls (PlatformV2CloudMultipartPartURLsReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "完成 SDK 分片上传"
+ description: "在所有分片上传后提交分片号和 ETag。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMultipartComplete
+ post /assets/files/multipart/complete (PlatformV2CloudMultipartCompleteReq) returns (PlatformV2Envelope)
+
+ @doc(
+ summary: "取消 SDK 分片上传"
+ description: "撤销指定的分片会话。 请求必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudMultipartAbort
+ post /assets/files/multipart/abort (PlatformV2CloudMultipartAbortReq) returns (PlatformV2Envelope)
 }
 
 @server(
@@ -185,4 +377,24 @@ service backend {
  )
  @handler PlatformV2CapabilitiesDiscover
  post /capabilities/discover (PlatformV2CapabilitiesDiscoverReq) returns (PlatformV2CapabilitiesDiscoverResponse)
+}
+
+@server(
+ prefix: /openapi/v2
+ group: openapi/v2/platform
+ maxBytes: 1048576
+ timeout: 30s
+)
+service backend {
+ @doc(
+ summary: "读取 SDK 平台信息"
+ description: "无需凭证，返回 API 版本、公开 MQTT 地址与已注册的公开接口能力族。capabilities 表示路由族，不代表调用身份授权；有效权限通过 auth/whoami 或 platform/info/get 查询。 可省略请求正文；非空正文必须为 Content-Type: application/json 的单个 JSON 对象，最大 1 MiB；不接受未知字段。"
+ authType: "all"
+ resource: "openapi"
+ action: "view"
+ group: "openapi/v2/platform"
+ recordLogMode: "1"
+ )
+ @handler PlatformV2CloudInfo
+ post /info (PlatformV2CloudInfoReq) returns (PlatformV2Envelope)
 }

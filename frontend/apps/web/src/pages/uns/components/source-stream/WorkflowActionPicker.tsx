@@ -1,13 +1,13 @@
 import { useState, type FC } from 'react';
 import { Empty, Input } from 'antd';
-import { Code, Filter, Flow, Plug, Save, Search } from '@carbon/icons-react';
+import { Code, Filter, Flow, Plug, Save, Search, Send } from '@carbon/icons-react';
 import ProModal from '@/components/pro-modal';
 import { useTranslate } from '@/hooks';
 import type { WorkflowAction } from './program-workflow';
 import styles from './workflow.module.scss';
 
-export const actionKinds: WorkflowAction['kind'][] = ['source', 'script', 'map', 'filter', 'write'];
-const icons = { source: Plug, script: Code, map: Flow, filter: Filter, write: Save };
+export const actionKinds: WorkflowAction['kind'][] = ['source', 'script', 'map', 'filter', 'write', 'device-write'];
+const icons = { source: Plug, script: Code, map: Flow, filter: Filter, write: Save, 'device-write': Send };
 
 const WorkflowActionPicker: FC<{
   onSelect: (kind: WorkflowAction['kind']) => void;

@@ -57,4 +57,17 @@ func TestFleetTokenSubmissionRoute(t *testing.T) {
 	call(session(operator["userId"]), http.StatusForbidden)
 	w := call(session(1), http.StatusBadRequest)
 	require.Contains(t, w.Body.String(), "invalid")
+
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{{"", http.StatusUnauthorized}, {session(operator["userId"]), http.StatusForbidden}, {session(1), http.StatusOK}} {
+		r := httptest.NewRequest(http.MethodGet, "/api/core/cluster/sync-logs", nil)
+		if tc.token != "" {
+			r.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		w := httptest.NewRecorder()
+		engine.Serve(w, r)
+		require.Equal(t, tc.want, w.Code, w.Body.String())
+	}
 }

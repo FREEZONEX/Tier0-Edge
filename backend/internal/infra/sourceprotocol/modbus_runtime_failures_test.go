@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"backend/internal/domain/sourcehealth"
 	"backend/internal/domain/sourcestream"
 	"github.com/simonvetter/modbus"
 	"github.com/stretchr/testify/require"
@@ -28,7 +30,7 @@ func failureModbusSocket(t *testing.T, socket string) (*ModbusRuntime, func()) {
 	runtime := NewModbusRuntime()
 	listener, err := net.Listen("unix", socket)
 	require.NoError(t, err)
-	server := &http.Server{Handler: runtime, ReadHeaderTimeout: time.Second}
+	server := &http.Server{Handler: mountedModbus(t, runtime), ReadHeaderTimeout: time.Second}
 	finished := make(chan struct{})
 	go func() { defer close(finished); _ = server.Serve(listener) }()
 	var once sync.Once
@@ -111,7 +113,7 @@ func TestRemoteModbusMalformedAndOversizeIPC(t *testing.T) {
 	valid, err := json.Marshal(modbusRequest{SourceID: 3, Revision: 1, Definition: def})
 	require.NoError(t, err)
 	for _, body := range []string{"not-json\n", "{\"sourceId\":-1}\n", strings.Repeat("x", modbusWireLimit+2) + "\n", "{}\n"} {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://source-modbus/probe", strings.NewReader(body))
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://source-runtime/modbus/probe", strings.NewReader(body))
 		require.NoError(t, err)
 		response, err := client.http.Do(req)
 		require.NoError(t, err)
@@ -121,7 +123,7 @@ func TestRemoteModbusMalformedAndOversizeIPC(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, response.StatusCode)
 	}
 	require.Zero(t, len(runtime.ops))
-	request, err := http.NewRequest(http.MethodPost, "http://source-modbus/probe", bytes.NewReader(append(valid, '\n')))
+	request, err := http.NewRequest(http.MethodPost, "http://source-runtime/modbus/probe", bytes.NewReader(append(valid, '\n')))
 	require.NoError(t, err)
 	response, err := client.http.Do(request)
 	require.NoError(t, err)
@@ -255,13 +257,34 @@ func TestRemoteModbusInvalidSourceRejectsUnfinishedBody(t *testing.T) {
 			// Deliberately leave the request stream open. Invalid configuration
 			// must be rejected without waiting for body EOF or the read timeout.
 			started := time.Now()
-			_, err = fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: source-modbus\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", test.path, len(test.body), test.body)
+			_, err = fmt.Fprintf(connection, "POST /modbus%s HTTP/1.1\r\nHost: source-runtime\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", test.path, len(test.body), test.body)
 			require.NoError(t, err)
 			response, err := http.ReadResponse(bufio.NewReader(connection), nil)
 			require.NoError(t, err, "invalid Source must receive immediate rejection, not wait for request EOF")
 			defer response.Body.Close()
 			require.Equal(t, http.StatusBadRequest, response.StatusCode)
 			require.Less(t, time.Since(started), 500*time.Millisecond)
+		})
+	}
+}
+
+func TestModbusProbeHealthAcrossRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		code  string
+	}{
+		{&net.DNSError{IsNotFound: true, Name: "private-host"}, "SOURCE_DNS_FAILED"},
+		{&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, "SOURCE_CONNECTION_REFUSED"},
+		{&net.OpError{Op: "read", Net: "tcp", Err: syscall.ETIMEDOUT}, "SOURCE_TIMEOUT"},
+		{context.Canceled, "SOURCE_CHECK_CANCELLED"},
+		{fmt.Errorf("private-host: protocol failure"), "SOURCE_CHECK_FAILED"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			err := safeModbusError(tc.cause)
+			received := sourcestream.WithNativeError(modbusWireError(modbusProbeCode(err)), sourcestream.NativeErrorInfo(err))
+			check := sourcehealth.New(sourcehealth.Connection, "protocol", time.Now(), received)
+			require.Equal(t, tc.code, check.ErrorCode)
+			require.NotContains(t, check.Message, "private-host")
 		})
 	}
 }

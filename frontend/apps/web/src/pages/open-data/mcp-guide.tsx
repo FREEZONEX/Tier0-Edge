@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Checkbox, Pagination, Space, Tabs, Tag } from 'antd';
+import { useEffect, useState } from 'react';
+import { Alert, App, Button, Checkbox, Pagination, Spin, Tabs, Tag } from 'antd';
 import { Copy, Connect, Renew } from '@carbon/icons-react';
-import { AuthButton } from '@/components';
+import { AuthButton, ProModal } from '@/components';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useTranslate } from '@/hooks';
 import {
@@ -15,6 +15,7 @@ import {
 import { copyToClipboard } from '@/utils/common';
 import { formatTimestamp } from '@/utils/format';
 import { mcpGrantPreset } from '@/utils/mcp-scopes';
+import cardStyles from './index.module.scss';
 import styles from './mcp-guide.module.scss';
 
 export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScopes: string[]) => void }) {
@@ -24,33 +25,33 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
   const [info, setInfo] = useState<McpInfo>();
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<'missing' | 'unknown'>();
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [open, setOpen] = useState(false);
   const [tab, setTab] = useState('codex');
   const [grants, setGrants] = useState<McpOAuthGrant[]>([]);
   const [grantFailure, setGrantFailure] = useState(false);
   const [revoking, setRevoking] = useState<string>();
   const [showHistory, setShowHistory] = useState(false);
   const [grantPage, setGrantPage] = useState(1);
-  const refresh = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    try {
-      const data = await getMcpInfo(signal);
-      if (signal?.aborted) return;
-      setInfo(data);
-      setFailure(undefined);
-    } catch (error) {
-      if (signal?.aborted) return;
-      setInfo(undefined);
-      const status = (error as { response?: { status?: number } }).response?.status;
-      setFailure(status === 404 ? 'missing' : 'unknown');
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, []);
   useEffect(() => {
     const controller = new AbortController();
-    void refresh(controller.signal);
+    getMcpInfo(controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setInfo(data);
+        setFailure(undefined);
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setInfo(undefined);
+        const status = (error as { response?: { status?: number } }).response?.status;
+        setFailure(status === 404 ? 'missing' : 'unknown');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
     return () => controller.abort();
-  }, [refresh]);
+  }, [refreshCount]);
 
   useEffect(() => {
     if (!info?.oauth?.available) return;
@@ -68,6 +69,11 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
     return () => controller.abort();
   }, [info]);
 
+  const retry = () => {
+    setLoading(true);
+    setRefreshCount((count) => count + 1);
+  };
+
   const url = info ? resolveMcpUrl(info) : '';
   const available = !!info?.enabled;
   const oauthAvailable = !!info?.oauth?.available;
@@ -79,10 +85,12 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
       if (success) message.success(common('common.copySuccess'));
       else message.error(common('common.copyFail'));
     });
-  const code = (value: string, label: string) => (
-    <div className={styles['code-box']}>
-      <pre>{value}</pre>
-      <Button type="text" aria-label={label} icon={<Copy size={16} />} onClick={() => copy(value)} />
+  const code = (value: string, label: string, singleLine = false) => (
+    <div className={cardStyles.codeBox}>
+      <pre className={singleLine ? styles.endpoint : undefined} title={singleLine ? value : undefined}>
+        {value}
+      </pre>
+      <Button type="text" aria-label={label} title={label} icon={<Copy size={16} />} onClick={() => copy(value)} />
     </div>
   );
   const command = `claude mcp add --transport http --scope local tier0-uns "${url}"`;
@@ -104,58 +112,57 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
   };
   const localAddress =
     url && /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url);
-  const label = loading
-    ? t('checking')
-    : failure === 'missing'
-      ? t('missing')
-      : failure
-        ? t('unknown')
-        : available
-          ? t('available')
-          : t('disabled');
+  const statusLabel = failure === 'missing' ? t('missing') : failure ? t('unknown') : t('disabled');
 
   return (
-    <section className={styles['mcp-guide']} aria-label={t('title')}>
-      <header className={styles['guide-header']}>
-        <div>
-          <h3>
-            <Connect size={20} />
-            {t('title')}
-          </h3>
-          <p>{t('purpose')}</p>
-        </div>
-        <Space wrap>
-          <Tag color={available ? 'success' : loading ? 'default' : 'warning'}>{label}</Tag>
-          <Button
-            size="small"
-            icon={<Renew size={16} />}
-            loading={loading}
-            onClick={() => refresh()}
-            aria-label={t('refresh')}
-          />
-        </Space>
-      </header>
-      {failure && (
-        <Alert type="warning" showIcon message={failure === 'missing' ? t('missingHelp') : t('unknownHelp')} />
-      )}
-      {info && !available && <Alert type="warning" showIcon message={t('disabledHelp')} />}
-      {info && (
-        <div className={styles['endpoint-row']}>
-          <div className={styles['endpoint-content']}>
-            <span>{t('address')}</span>
-            <code>{url}</code>
-            <small>{t('endpointStatus', { version: info.productVersion })}</small>
-          </div>
-          <Button icon={<Copy size={16} />} disabled={!available} onClick={() => copy(url)}>
-            {t('copyAddress')}
-          </Button>
-        </div>
-      )}
-      {available && (
+    <section className={cardStyles.accessCard} aria-label={t('cardTitle')}>
+      <div className={cardStyles.accessCardTitle}>
+        <span className={cardStyles.accessIcon}>
+          <Connect size={20} />
+        </span>
+        <strong>{t('cardTitle')}</strong>
+      </div>
+      <p>{t('purpose')}</p>
+      {available ? (
         <>
+          {code(url, t('copyAddress'), true)}
+          <Button type="link" className={cardStyles.apiListLink} onClick={() => setOpen(true)}>
+            {t('setup')}
+          </Button>
+        </>
+      ) : loading ? (
+        <span role="status" aria-label={t('checking')}>
+          <Spin size="small" />
+        </span>
+      ) : (
+        <Alert
+          type="warning"
+          showIcon
+          message={statusLabel}
+          action={
+            <Button
+              type="text"
+              size="small"
+              icon={<Renew size={16} />}
+              aria-label={t('refresh')}
+              title={t('refresh')}
+              onClick={retry}
+            />
+          }
+        />
+      )}
+      <ProModal
+        title={t('setup')}
+        open={open && available}
+        width={640}
+        fullScreenable={false}
+        draggable={false}
+        destroyOnClose
+        onCancel={() => setOpen(false)}
+      >
+        <div className={styles.setup}>
           {!canRead && <Alert type="warning" showIcon message={t('noRead')} />}
-          {!oauthAvailable && <Alert type="warning" showIcon message={t('oauthUnavailable')} />}
-          {oauthAvailable && (
+          {oauthAvailable ? (
             <>
               <Tabs
                 activeKey={tab}
@@ -165,69 +172,57 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
                     key: 'codex',
                     label: 'Codex',
                     children: (
-                      <div className={styles['tab-content']}>
+                      <>
                         {code(codexCommand, t('copyCodexCommand'))}
                         <p>{t('codexBrief')}</p>
-                        <details className={styles['troubleshooting']}>
-                          <summary>{t('connectDetails')}</summary>
-                          <p>
-                            {t('loginWhenNeeded')} <code>codex mcp login tier0-uns</code>
-                          </p>
-                          <p>{t('scopeRequestHint')}</p>
-                          <p>{t('codexEnvironment')}</p>
-                          {localAddress && <p>{t('localOnly')}</p>}
-                          <a href="https://developers.openai.com/codex/mcp" target="_blank" rel="noreferrer">
-                            {t('officialDocs')}
-                          </a>
-                        </details>
-                      </div>
+                      </>
                     ),
                   },
                   {
                     key: 'claude',
                     label: 'Claude Code',
                     children: (
-                      <div className={styles['tab-content']}>
+                      <>
                         {code(command, t('copyCommand'))}
                         <p>{t('claudeBrief')}</p>
-                        <details className={styles['troubleshooting']}>
-                          <summary>{t('connectDetails')}</summary>
-                          <p>{t('scopeRequestHint')}</p>
-                          {localAddress && <p>{t('localOnly')}</p>}
-                          <a href="https://code.claude.com/docs/en/mcp" target="_blank" rel="noreferrer">
-                            {t('officialDocs')}
-                          </a>
-                        </details>
-                      </div>
+                      </>
                     ),
                   },
                   {
                     key: 'generic',
                     label: t('generic'),
                     children: (
-                      <div className={styles['tab-content']}>
+                      <>
                         {code(config, t('copyConfig'))}
                         <p>{t('genericBrief')}</p>
-                      </div>
+                      </>
                     ),
                   },
                 ]}
               />
-              <details className={styles['troubleshooting']}>
+              <details>
                 <summary>{t('grantsTitle')}</summary>
-                <div className={styles['grants']}>
-                  <div className={styles['grants-header']}>
-                    <Checkbox
-                      checked={showHistory}
-                      onChange={(event) => {
-                        setShowHistory(event.target.checked);
-                        setGrantPage(1);
-                      }}
-                    >
-                      {t('showGrantHistory')}
-                    </Checkbox>
-                  </div>
-                  {grantFailure && <Alert type="warning" message={t('grantsFailed')} />}
+                <div className={styles.grants}>
+                  <Checkbox
+                    checked={showHistory}
+                    onChange={(event) => {
+                      setShowHistory(event.target.checked);
+                      setGrantPage(1);
+                    }}
+                  >
+                    {t('showGrantHistory')}
+                  </Checkbox>
+                  {grantFailure && (
+                    <Alert
+                      type="warning"
+                      message={t('grantsFailed')}
+                      action={
+                        <Button size="small" loading={loading} onClick={retry}>
+                          {common('common.refresh')}
+                        </Button>
+                      }
+                    />
+                  )}
                   {!grantFailure && visibleGrants.length === 0 && <p>{t('grantsEmpty')}</p>}
                   {shownGrants.map((grant) => (
                     <div key={grant.grantId} className={styles['grant-row']}>
@@ -267,55 +262,60 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
                 </div>
               </details>
             </>
+          ) : (
+            <Alert type="warning" showIcon message={t('oauthUnavailable')} />
           )}
-          <details className={styles['troubleshooting']}>
+          <details open={!oauthAvailable}>
             <summary>{t('apiKeyAdvanced')}</summary>
             <div className={styles['key-help']}>
-              <div>
-                <strong>{t('keyTitle')}</strong>
-                <p>{t('keyHelp')}</p>
-              </div>
               <AuthButton
                 auth={ButtonPermission['OpenData.addKey']}
                 disabled={!canRead}
-                onClick={() => onCreateKey(info!.availableScopes)}
+                onClick={() => {
+                  if (!info) return;
+                  setOpen(false);
+                  onCreateKey(info.availableScopes);
+                }}
               >
                 {t('createKey')}
               </AuthButton>
+              {code('$env:TIER0_API_KEY = "<API_KEY>"', t('copyKeyEnv'))}
+              {code(`${codexCommand} --bearer-token-env-var TIER0_API_KEY`, t('copyCodexCommand'))}
+              {code(`${command} --header "X-API-Key: <API_KEY>"`, t('copyCommand'))}
+              <p>{t('keyStorage')}</p>
             </div>
-            {code('$env:TIER0_API_KEY = "<API_KEY>"', t('copyKeyEnv'))}
-            {code(`${codexCommand} --bearer-token-env-var TIER0_API_KEY`, t('copyCodexCommand'))}
-            {code(`${command} --header "X-API-Key: <API_KEY>"`, t('copyCommand'))}
-            <p>{t('keyStorage')}</p>
           </details>
-          <div className={styles['prompts']}>
-            <strong>{t('tryTitle')}</strong>
+          <details>
+            <summary>{t('tryTitle')}</summary>
             {['inspect', 'source', 'build'].map((scene) => (
-              <details key={scene} className={styles['scenario']}>
-                <summary>{t(`scene.${scene}`)}</summary>
-                <div className={styles['prompt-row']}>
-                  <span>{t(`scenario.${scene}`)}</span>
-                  <Button
-                    type="text"
-                    aria-label={t('copyPrompt')}
-                    icon={<Copy size={16} />}
-                    onClick={() => copy(t(`scenario.${scene}`))}
-                  />
-                </div>
-              </details>
+              <div key={scene} className={styles['prompt-row']}>
+                <span>{t(`scenario.${scene}`)}</span>
+                <Button
+                  type="text"
+                  aria-label={t('copyPrompt')}
+                  title={t('copyPrompt')}
+                  icon={<Copy size={16} />}
+                  onClick={() => copy(t(`scenario.${scene}`))}
+                />
+              </div>
             ))}
-          </div>
-          <details className={styles['troubleshooting']}>
+          </details>
+          <details>
             <summary>{t('trouble')}</summary>
             <ul>
+              {oauthAvailable && tab === 'codex' && (
+                <li>
+                  {t('loginWhenNeeded')} <code>codex mcp login tier0-uns</code>
+                </li>
+              )}
+              {localAddress && <li>{t('localOnly')}</li>}
               <li>{t('troubleAuth')}</li>
               <li>{t('troublePermission')}</li>
               <li>{t('troubleNetwork')}</li>
-              <li>{t('troubleDisabled')}</li>
             </ul>
           </details>
-        </>
-      )}
+        </div>
+      </ProModal>
     </section>
   );
 }

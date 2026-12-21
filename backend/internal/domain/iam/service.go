@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	auditdomain "backend/internal/domain/audit"
 	domainlaunchpad "backend/internal/domain/launchpad"
@@ -153,15 +154,53 @@ func (s *Service) Users(ctx context.Context) ([]map[string]any, error) {
 	return users, nil
 }
 
+func containsAdminRole(roles []UserRoleCommand) bool {
+	for _, r := range roles {
+		if r.RoleID == repo.SystemRoleAdminID {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	passwordMinLength = 8
+	passwordMaxLength = 32
+)
+
+// Apply the policy only to newly chosen passwords. Existing credentials may
+// have been provisioned by an installer or an earlier release.
+func validateNewPassword(password string) error {
+	if n := utf8.RuneCountInString(password); n < passwordMinLength || n > passwordMaxLength {
+		return fmt.Errorf("%w: use %d to %d characters", ErrInvalidPassword, passwordMinLength, passwordMaxLength)
+	}
+	if len(password) > 72 { // bcrypt counts UTF-8 bytes.
+		return fmt.Errorf("%w: %s", ErrInvalidPassword, bcrypt.ErrPasswordTooLong)
+	}
+	return nil
+}
+
 func (s *Service) CreateUser(ctx context.Context, cmd UserSaveCommand) (map[string]any, error) {
+	return s.createUser(ctx, cmd, "")
+}
+
+func (s *Service) createUser(ctx context.Context, cmd UserSaveCommand, importDefault string) (map[string]any, error) {
 	username := strings.TrimSpace(cmd.Username)
 	password := strings.TrimSpace(cmd.Password)
 	roleID := int64(0)
 	if len(cmd.RoleList) > 0 {
 		roleID = cmd.RoleList[0].RoleID
 	}
-	if username == "" || password == "" || roleID <= 0 {
+	if username == "" || (password == "" && importDefault == "") || roleID <= 0 {
 		return nil, ErrInvalidUser
+	}
+	if containsAdminRole(cmd.RoleList) && !s.IsAdmin(ctx, cmd.UserID) {
+		return nil, ErrForbidden
+	}
+	if password == "" {
+		password = importDefault
+	} else if err := validateNewPassword(password); err != nil {
+		return nil, err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -192,6 +231,12 @@ func (s *Service) UpdateUser(ctx context.Context, cmd UserUpdateCommand) (map[st
 	hasRole := len(cmd.RoleList) > 0
 	if hasRole {
 		roleID = cmd.RoleList[0].RoleID
+	}
+	actorIsAdmin := s.IsAdmin(ctx, cmd.UserID)
+	if !actorIsAdmin {
+		if containsAdminRole(cmd.RoleList) || s.IsAdmin(ctx, cmd.ID) {
+			return nil, ErrForbidden
+		}
 	}
 	status := int64(0)
 	if cmd.Enabled {
@@ -254,6 +299,9 @@ func (s *Service) recordUserStatusAudit(ctx context.Context, actorID, userID, fr
 }
 
 func (s *Service) DeleteUser(ctx context.Context, userID, actorID int64) error {
+	if s.IsAdmin(ctx, userID) && !s.IsAdmin(ctx, actorID) {
+		return ErrForbidden
+	}
 	return s.repo.DeleteUser(ctx, userID, actorID)
 }
 
@@ -261,6 +309,12 @@ func (s *Service) ResetUserPassword(ctx context.Context, cmd UserPasswordResetCo
 	password := strings.TrimSpace(cmd.Password)
 	if cmd.UserID <= 0 || password == "" {
 		return ErrInvalidUser
+	}
+	if s.IsAdmin(ctx, cmd.UserID) && !s.IsAdmin(ctx, cmd.ActorID) {
+		return ErrForbidden
+	}
+	if err := validateNewPassword(password); err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -284,6 +338,9 @@ func (s *Service) ChangeCurrentUserPassword(ctx context.Context, cmd CurrentUser
 	}
 	if newPassword == oldPassword {
 		return ErrInvalidPassword
+	}
+	if err := validateNewPassword(newPassword); err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -442,6 +499,17 @@ func (s *Service) BatchUpdateUsers(ctx context.Context, cmd UserBatchUpdateComma
 		roleID = cmd.RoleList[0].RoleID
 		if roleID <= 0 {
 			return nil, ErrInvalidUser
+		}
+	}
+	actorIsAdmin := s.IsAdmin(ctx, cmd.ActorID)
+	if !actorIsAdmin {
+		if containsAdminRole(cmd.RoleList) {
+			return nil, ErrForbidden
+		}
+		for _, userID := range cmd.UserIDs {
+			if userID > 0 && s.IsAdmin(ctx, userID) {
+				return nil, ErrForbidden
+			}
 		}
 	}
 

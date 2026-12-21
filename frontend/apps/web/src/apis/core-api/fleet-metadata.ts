@@ -2,7 +2,6 @@ import { v4 as uuid } from 'uuid';
 import { coreApi } from './core-adapter';
 import {
   saveMetadataDocument,
-  type MetaDocument,
   type MetaKind,
   type UnsMetadata,
   type UnsRecord,
@@ -23,9 +22,14 @@ const normalize = (value: UnsMetadata): UnsMetadata => ({
   ...value,
   kind: (value.kind as string) === 'directory' ? 'folder' : value.kind,
 });
-export function fleetMetadata(nodeId: string) {
-  const execute = <T>(operation: string, data: Record<string, unknown>, signal?: AbortSignal): Promise<T> =>
-    coreApi.post('/v2/fleet/runtime/execute', { nodeId, operation, data }, { signal });
+export function fleetMetadata(nodeId: string, { quietDataReads = false } = {}) {
+  const execute = <T>(
+    operation: string,
+    data: Record<string, unknown>,
+    signal?: AbortSignal,
+    noMessage = false
+  ): Promise<T> =>
+    coreApi.post('/v2/fleet/runtime/execute', { nodeId, operation, data }, { signal, _noMessage: noMessage });
   const action: typeof unsV2Api.metadataAction = (name, data, signal) =>
     execute(`metadata${name[0].toUpperCase()}${name.slice(1)}`, data, signal);
   const dataAction: typeof unsV2Api.dataAction = (collectionId, resource, name, data, signal) => {
@@ -38,7 +42,7 @@ export function fleetMetadata(nodeId: string) {
     };
     const operation = operations[`${resource}:${name}`];
     if (!operation) throw new Error('Unsupported remote data read');
-    return execute(operation, { ...data, collectionId }, signal);
+    return execute(operation, { ...data, collectionId }, signal, quietDataReads);
   };
   const samples: typeof metadataApi.samples = async (id, params, signal) => {
     if (params.size === 1 && params.startTime === undefined && params.endTime === undefined) {
@@ -113,16 +117,20 @@ export function fleetMetadata(nodeId: string) {
   };
   return {
     find,
+    dataAction,
+    workspaceMetadata: async (page: number, size: number, signal: AbortSignal) => {
+      const result = await action<{ items: UnsMetadata[]; pageInfo: { hasMore: boolean } }>(
+        'find',
+        { kinds: ['directory', 'topic', 'collection'], state: 'active', page: { mode: 'offset', page, size } },
+        signal
+      );
+      return { list: result.items, hasMore: result.pageInfo.hasMore };
+    },
+    latestSamples: (id: string, ids: string[], signal?: AbortSignal) => latestSamples(id, ids, signal, dataAction),
     records: (id: string, params: Parameters<typeof recordPage>[1], signal?: AbortSignal) =>
       recordPage(id, params, signal, dataAction),
     samples,
     view,
-    createCollection: (parentId: string | undefined, document: MetaDocument) =>
-      saveMetadataDocument(
-        { kind: 'collection', expectedRevision: 0, document: { ...document, parentId } },
-        find,
-        action
-      ),
     load: async () => {
       const items: UnsMetadata[] = [];
       for (let page = 1; ; page++) {

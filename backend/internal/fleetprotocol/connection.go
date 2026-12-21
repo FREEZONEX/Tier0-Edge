@@ -43,6 +43,7 @@ type ConnectionToken struct {
 	NetworkMode         string
 	CenterType          string
 	NetworkBootstrapURL string
+	FleetBootstrapURL   string
 	Raw                 string
 	NodeID              string
 	AuthID              string
@@ -56,7 +57,9 @@ type ConnectionToken struct {
 
 type connectionTokenMetadata struct {
 	CenterType          string `json:"centerType,omitempty"`
+	NetworkMode         string `json:"networkMode,omitempty"`
 	NetworkBootstrapURL string `json:"networkBootstrapURL,omitempty"`
+	FleetBootstrapURL   string `json:"fleetBootstrapURL,omitempty"`
 	NodeID              string `json:"nodeID,omitempty"`
 	ClientID            string `json:"clientID,omitempty"`
 	Username            string `json:"username,omitempty"`
@@ -88,7 +91,7 @@ func ParseConnectionToken(raw string) (ConnectionToken, error) {
 	}
 	nodeID := normalizeConnectionNodeID(metadata.NodeID)
 	mqttBrokers := normalizeConnectionMQTTBrokers(firstConnectionValue(metadata.MQTTURL, metadata.MQTTBrokers))
-	if clientID == "" || authID == "" || password == "" || nodeID == "" || mqttBrokers == "" {
+	if clientID == "" || authID == "" || password == "" || nodeID == "" {
 		return ConnectionToken{}, ErrInvalidConnectionToken
 	}
 	mode := ""
@@ -103,20 +106,81 @@ func ParseConnectionToken(raw string) (ConnectionToken, error) {
 	default:
 		return ConnectionToken{}, ErrInvalidConnectionToken
 	}
+	fleetBootstrap := strings.TrimSpace(metadata.FleetBootstrapURL)
+	if metadata.NetworkMode != "" {
+		if !ValidCenterNetworkMode(metadata.CenterType, metadata.NetworkMode) {
+			return ConnectionToken{}, ErrInvalidConnectionToken
+		}
+		mode = metadata.NetworkMode
+	}
+	if metadata.CenterType == "enterprise" && mode == NetworkModeTailscale && fleetBootstrap == "" {
+		return ConnectionToken{}, ErrInvalidConnectionToken
+	}
+	if fleetBootstrap != "" {
+		u, err := url.Parse(fleetBootstrap)
+		if err != nil || metadata.CenterType != "enterprise" || u.Scheme != "https" || u.Hostname() == "" ||
+			u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
+			strings.TrimSpace(metadata.NetworkBootstrapURL) != "" {
+			return ConnectionToken{}, ErrInvalidConnectionToken
+		}
+	}
+	httpBase := normalizeConnectionHTTPBaseURL(metadata.HTTPBaseURL)
+	networkBootstrap := strings.TrimSpace(metadata.NetworkBootstrapURL)
+	if metadata.CenterType == "cloud" {
+		networkBootstrap = strings.TrimRight(networkBootstrap, "/")
+	}
+	if mqttBrokers == "" && fleetBootstrap == "" && !(metadata.CenterType == "enterprise" && strings.HasPrefix(metadata.HTTPBaseURL, "https://")) {
+		u, err := url.Parse(networkBootstrap)
+		if err != nil || metadata.CenterType != "cloud" || networkBootstrap != httpBase || u.Scheme != "https" || u.Hostname() == "" ||
+			u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+			return ConnectionToken{}, ErrInvalidConnectionToken
+		}
+	}
 	return ConnectionToken{
 		NetworkMode:         mode,
 		CenterType:          metadata.CenterType,
 		Raw:                 raw,
-		NetworkBootstrapURL: strings.TrimSpace(metadata.NetworkBootstrapURL),
+		NetworkBootstrapURL: networkBootstrap,
+		FleetBootstrapURL:   fleetBootstrap,
 		NodeID:              nodeID,
 		AuthID:              authID,
 		ClientID:            clientID,
 		Username:            username,
 		Password:            password,
-		HTTPBaseURL:         normalizeConnectionHTTPBaseURL(metadata.HTTPBaseURL),
+		HTTPBaseURL:         httpBase,
 		MQTTBrokers:         mqttBrokers,
 		BusinessTopic:       firstConnectionValue(strings.Trim(strings.TrimSpace(metadata.TopicRoot), "/"), "cloudsync"),
 	}, nil
+}
+
+// BackendManagedToken projects an authenticated enterprise selection to
+// the existing Agent bootstrap contract. The Backend owns the link, so the
+// Agent must not dial a legacy broker, advertise SSH or bootstrap networking.
+func (t ConnectionToken) BackendManagedToken() (string, error) {
+	auth, meta, ok := splitConnectionToken(t.Raw)
+	if !ok || t.CenterType != "enterprise" || meta.CenterType != "enterprise" {
+		return "", ErrInvalidConnectionToken
+	}
+	if t.FleetBootstrapURL == "" {
+		if t.NetworkMode != NetworkModeDirect || !strings.HasPrefix(t.HTTPBaseURL, "https://") {
+			return "", ErrInvalidConnectionToken
+		}
+		meta.FleetBootstrapURL = t.HTTPBaseURL
+	}
+	meta.NetworkBootstrapURL, meta.MQTTURL, meta.MQTTBrokers = "", "", ""
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return "", err
+	}
+	projected := auth + "#" + base64.RawURLEncoding.EncodeToString(raw)
+	if _, err = ParseConnectionToken(projected); err != nil {
+		return "", err
+	}
+	return projected, nil
+}
+
+func (t ConnectionToken) UsesEnterpriseOverlay() bool {
+	return t.CenterType == "enterprise" && t.NetworkMode == NetworkModeTailscale && t.FleetBootstrapURL != ""
 }
 
 func (t ConnectionToken) AgentClientID() string {

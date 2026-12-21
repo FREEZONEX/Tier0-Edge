@@ -1,7 +1,6 @@
 package cluster
 
-// Fleet SSH connects directly to an operator-approved host. Target Backend and
-// Fleet Agent do not proxy shell traffic. Execs are independent, not a PTY.
+// Fleet SSH connects to an operator-approved host or a registered overlay node.
 import (
 	"backend/internal/infra/privatefs"
 	"context"
@@ -201,13 +200,24 @@ func (s *Service) sshConnect(ctx context.Context, p FleetSSHProfile) (*ssh.Clien
 		return nil
 	}}
 	address := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
-	var dialer proxy.ContextDialer = &net.Dialer{Timeout: 10 * time.Second}
+	base := &net.Dialer{Timeout: 10 * time.Second}
+	var dialer proxy.ContextDialer = base
 	if s.cfg.SSHSOCKSAddress != "" {
-		socks, e := proxy.SOCKS5("tcp", s.cfg.SSHSOCKSAddress, nil, &net.Dialer{Timeout: 10 * time.Second})
-		if e != nil {
-			return nil, sshFailure("SSH_PROXY_UNAVAILABLE")
+		useProxy := true
+		if s.cfg.NetworkSOCKSAuth {
+			var err error
+			useProxy, err = s.fleetOverlayProxyEnabled(ctx, address)
+			if err != nil {
+				return nil, sshFailure("SSH_PROXY_UNAVAILABLE")
+			}
 		}
-		dialer = socks.(proxy.ContextDialer)
+		if useProxy {
+			socks, err := s.fleetSOCKSDialer(s.cfg.SSHSOCKSAddress, base)
+			if err != nil {
+				return nil, sshFailure("SSH_PROXY_UNAVAILABLE")
+			}
+			dialer = socks
+		}
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {

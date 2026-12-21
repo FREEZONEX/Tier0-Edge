@@ -111,18 +111,23 @@ func logFleetSessionResetError(ctx context.Context, err error) {
 	logx.WithContext(ctx).Errorf("reset stale fleet sessions: %v", err)
 }
 
+func (r *fleetSessionRegistry) legacyMQTTEnabled() bool {
+	license := domainlicense.Default()
+	return r.service != nil && r.service.cfg.LegacyMQTTEnabled && license != nil && license.IsHost()
+}
+
 func (r *fleetSessionRegistry) start(ctx context.Context) error {
 	if r == nil || r.service == nil {
 		return nil
 	}
-	r.startWorker()
-	enabled := domainlicense.Default() != nil && domainlicense.Default().IsHost()
+	enabled := r.legacyMQTTEnabled()
 	if err := r.setEnabled(enabled); err != nil {
 		return err
 	}
 	if !enabled {
 		return nil
 	}
+	r.startWorker()
 	return r.ensureConnected(ctx)
 }
 
@@ -130,13 +135,13 @@ func (r *fleetSessionRegistry) reconcileLicenseRuntime() {
 	if r == nil {
 		return
 	}
-	r.startWorker()
-	enabled := domainlicense.Default() != nil && domainlicense.Default().IsHost()
+	enabled := r.legacyMQTTEnabled()
 	if err := r.setEnabled(enabled); err != nil {
-		logx.Errorf("reconcile fleet management MQTT with license: %v", err)
+		logx.Errorf("reconcile legacy Fleet MQTT: %v", err)
 		return
 	}
 	if enabled {
+		r.startWorker()
 		r.signalReconcile()
 	}
 }
@@ -155,7 +160,7 @@ func (r *fleetSessionRegistry) setEnabled(enabled bool) error {
 	if enabled {
 		r.mu.Unlock()
 		if changed {
-			logx.Infof("fleet center MQTT runtime enabled by license")
+			logx.Infof("legacy Fleet center MQTT enabled")
 		}
 		return nil
 	}
@@ -176,7 +181,7 @@ func (r *fleetSessionRegistry) setEnabled(enabled bool) error {
 		client.Disconnect(250)
 	}
 	if changed {
-		logx.Infof("fleet center MQTT runtime disabled by license")
+		logx.Infof("legacy Fleet center MQTT disabled")
 	}
 	return nil
 }
@@ -411,6 +416,9 @@ func (r *fleetSessionRegistry) handleHello(authID string, envelope fleetprotocol
 	node, err := r.service.fleetRepo.GetNodeByConnectClientID(context.Background(), clientID, false)
 	if err != nil || node.FleetNodeID != strings.TrimSpace(hello.FleetNodeID) {
 		_ = r.publish(authID, fleetprotocol.MessageTypeError, uuid.NewString(), envelope.MessageID, fleetprotocol.ErrorPayload{Code: "FLEET_NODE_UNAVAILABLE", Retryable: false})
+		return
+	}
+	if registration, e := r.service.fleetRepo.CollaborationNode(context.Background(), node.FleetNodeID); !r.service.legacyCallbackAllowed() || e == nil && registration.ManagementTransport != "" {
 		return
 	}
 	sessionID := uuid.NewString()

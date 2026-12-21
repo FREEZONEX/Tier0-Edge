@@ -1,0 +1,81 @@
+syntax = "v1"
+
+type (
+    UnstemplateEmpty {
+    }
+    UnstemplateExportReq {
+        IncludeRecords bool     `json:"includeRecords,optional"`
+        All            bool     `json:"all,optional"`
+        NodeIds        []string `json:"nodeIds,optional"`
+        CollectionIds  []string `json:"collectionIds,optional"`
+        Name           string   `json:"name,optional"`
+    }
+    UnstemplatePreviewReq {
+        FileId       string `json:"fileId"`
+        TargetRootId string `json:"targetRootId,optional"`
+    }
+    UnstemplateImportReq {
+        FileId         string   `json:"fileId"`
+        TargetRootId   string   `json:"targetRootId,optional"`
+        IdempotencyKey string   `json:"idempotencyKey"`
+        NodeIds        []string `json:"nodeIds,optional"`
+        CollectionIds  []string `json:"collectionIds,optional"`
+    }
+)
+
+@server (
+    prefix: /api/core
+    group: core/unstemplate
+    middleware: SessionAuth, Permission
+    maxBytes: 16777216
+    timeout: 75s
+)
+service backend {
+    @doc (
+        summary: "UNS template export summary"
+        description: "Count exportable UNS directories, Topics, Collections and Records."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "core/unstemplate"
+        recordLogMode: "1"
+    )
+    @handler UnstemplateSummary
+    get /uns/templates/exportable (UnstemplateEmpty) returns (Envelope)
+
+    @doc (
+        summary: "UNS template export"
+        description: "Export selected or all UNS metadata, Collections and Records as a ZIP template."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "core/unstemplate"
+        recordLogMode: "1"
+    )
+    @handler UnstemplateExport
+    post /uns/templates/export (UnstemplateExportReq) returns (Envelope)
+
+    @doc (
+        summary: "UNS template preview"
+        description: "Parse an uploaded template and return node, Collection and conflict plans."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "core/unstemplate"
+        recordLogMode: "1"
+    )
+    @handler UnstemplatePreview
+    post /uns/templates/preview (UnstemplatePreviewReq) returns (Envelope)
+
+    @doc (
+        summary: "UNS template import"
+        description: "Import an uploaded template into the selected root directory."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "core/unstemplate"
+        recordLogMode: "1"
+    )
+    @handler UnstemplateImport
+    post /uns/templates/import (UnstemplateImportReq) returns (Envelope)
+}

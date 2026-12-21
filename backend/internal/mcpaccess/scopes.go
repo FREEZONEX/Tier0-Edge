@@ -1,7 +1,11 @@
 // Package mcpaccess 定义 MCP 操作范围，不通过角色名称推断权限。
 package mcpaccess
 
-import "backend/internal/contextx"
+import (
+	"slices"
+
+	"backend/internal/contextx"
+)
 
 type Definition struct {
 	Scope     string
@@ -28,6 +32,9 @@ var Definitions = []Definition{
 	{"uns.stream.manage", []string{"uns.stream.manage"}, true},
 	{"uns.stream.deploy", []string{"uns.stream.deploy"}, true},
 	{"uns.stream.execute", []string{"uns.stream.execute"}, true},
+	{"stream.requests.read", []string{"stream.requests.read"}, false},
+	{"stream.requests.invoke", []string{"stream.requests.invoke"}, true},
+	{"stream.requests.write", []string{"stream.requests.write"}, true},
 	{"uns.app.manage", []string{"uns.app.manage", "uns.app.read"}, true},
 	{"uns.delete", []string{"uns.delete"}, true},
 	{"offline_access", nil, false},
@@ -139,8 +146,12 @@ func AllowedMutation(subject contextx.Subject, action, kind string, managed bool
 	return true
 }
 func CanWrite(subject contextx.Subject) bool {
+	scopes := subject.MCPScopes
+	if subject.AuthType == "apiKey" && !subject.MCPRestricted {
+		scopes = Available(subject)
+	}
 	for _, d := range Definitions {
-		if d.Writable && d.Scope != "uns.delete" && Has(subject, d.Scope) {
+		if d.Writable && d.Scope != "uns.delete" && slices.Contains(scopes, d.Scope) {
 			return true
 		}
 	}

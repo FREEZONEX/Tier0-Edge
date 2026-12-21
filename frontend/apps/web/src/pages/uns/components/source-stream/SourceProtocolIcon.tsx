@@ -1,33 +1,26 @@
-import { Api, Cloud, Document, DataBase, Plug } from '@carbon/icons-react';
+import type { SourceDocument } from '@/apis/core-api/source-stream';
+import { databaseType } from './source-types';
+import { sourceCatalogPreset } from './source-catalog-preset';
+import { SourceMarkArtwork } from './source-mark-artwork';
 import styles from './registry.module.scss';
 
-// Cloud SourceProtocolGlyph 的同源素材与 viewBox；Edge 协议名在入口适配。
-const logos: Record<string, { src: string; width: number; height: number; viewBox: string }> = {
-  mqtt: { src: 'mqtt.svg', width: 320, height: 320, viewBox: '0 0 320 320' },
-  opcua: { src: 'opcua.png', width: 600, height: 600, viewBox: '25 245 550 110' },
-  'modbus-tcp': { src: 'modbus.png', width: 500, height: 200, viewBox: '50 25 400 150' },
-};
-export default function SourceProtocolIcon({ protocol }: { protocol: string }) {
-  const logo = logos[protocol];
-  const Icon =
-    protocol === 'edge-sql'
-      ? DataBase
-      : protocol === 'file-read'
-        ? Document
-        : protocol === 'oauth2'
-          ? Cloud
-          : protocol === 'http-api'
-            ? Api
-            : Plug;
+export function protocolIconId(
+  doc: Pick<SourceDocument, 'sourceType' | 'protocol' | 'role' | 'extensions'> &
+    Partial<Pick<SourceDocument, 'endpoint'>> & { catalogId?: string }
+) {
   return (
-    <span className={styles.icon} aria-hidden="true">
-      {logo ? (
-        <svg viewBox={logo.viewBox} width={32} height={24} focusable="false">
-          <image href={`/images/protocols/${logo.src}`} width={logo.width} height={logo.height} />
-        </svg>
-      ) : (
-        <Icon size={24} />
-      )}
+    doc.sourceType ||
+    sourceCatalogPreset(doc.protocol, doc.extensions?.catalogPreset, doc.role) ||
+    databaseType(doc) ||
+    doc.catalogId ||
+    (doc.protocol === 'http-api' && doc.role === 'server' ? 'http-server' : doc.protocol)
+  );
+}
+
+export default function SourceProtocolIcon({ protocol, small = false }: { protocol: string; small?: boolean }) {
+  return (
+    <span className={small ? styles.glyph : styles.icon} aria-hidden="true">
+      <SourceMarkArtwork id={protocol} width={small ? 22 : 32} height={small ? 18 : 24} />
     </span>
   );
 }

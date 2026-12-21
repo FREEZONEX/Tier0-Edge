@@ -23,7 +23,11 @@ func (s *Server) runtimeOperation(w http.ResponseWriter, r *http.Request) {
 		if !runtimeErrorCode.MatchString(code) {
 			code = "RUNTIME_OPERATION_FAILED"
 		}
-		s.writeError(w, 400, code, "runtime operation rejected")
+		status := http.StatusBadRequest
+		if code == fleetprotocol.ErrorCodeK3sRuntimeUnsupported {
+			status = http.StatusNotImplemented
+		}
+		s.writeError(w, status, code, "runtime operation rejected")
 		return
 	}
 	s.writeJSON(w, 200, result)

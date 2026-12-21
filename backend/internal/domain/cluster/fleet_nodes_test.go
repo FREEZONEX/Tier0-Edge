@@ -14,16 +14,76 @@
 package cluster
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
+	"backend/internal/contextx"
+	"backend/internal/domain/unsv2"
 	"backend/internal/fleetprotocol"
 	"backend/internal/repo"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCloudEdgeDiscoveryQuery(t *testing.T) {
+	query, err := cloudEdgeDiscoveryQuery([]byte(`{}`))
+	require.NoError(t, err)
+	require.Equal(t, 1, query.Page)
+	require.Equal(t, 20, query.Size)
+	query, err = cloudEdgeDiscoveryQuery([]byte(`{"page":1000000,"size":100,"keyword":"彩仓","status":"offline"}`))
+	require.NoError(t, err)
+	require.Equal(t, "彩仓", query.Keyword)
+	require.Equal(t, "offline", query.Status)
+	for _, raw := range []string{
+		`null`, `[]`, `{"page":0}`, `{"page":1000001}`, `{"size":0}`, `{"size":101}`,
+		`{"status":"deleted"}`, `{"status":"ONLINE"}`, `{"status":""}`, `{"page":null}`, `{"keyword":null}`,
+		`{"nodeId":"local"}`, `{"page":1.5}`, `{} {}`,
+		`{"keyword":"` + strings.Repeat("仓", 129) + `"}`,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := cloudEdgeDiscoveryQuery([]byte(raw))
+			var fault *unsv2.Fault
+			require.ErrorAs(t, err, &fault)
+			require.Equal(t, "INVALID_REQUEST", fault.Code)
+		})
+	}
+}
+
+func TestCloudEdgeDiscoveryPreservesFleetAuthority(t *testing.T) {
+	actor := contextx.Subject{AuthType: "apiKey", UserID: 7, APIKeyID: 8, KeyType: "personal", ResourceKeys: map[string]struct{}{"uns.read": {}, "cluster.edge.manage": {}}}
+	require.True(t, cloudEdgeDiscoveryAccess(actor))
+	for _, edit := range []func(*contextx.Subject){
+		func(s *contextx.Subject) { s.UserID = 0; s.KeyType = "service" },
+		func(s *contextx.Subject) { s.APIKeyAppID = "app" },
+		func(s *contextx.Subject) { s.APIKeyUsageType = "app-data" },
+		func(s *contextx.Subject) { s.ResourceKeys = map[string]struct{}{"uns.read": {}} },
+		func(s *contextx.Subject) { s.ResourceKeys = map[string]struct{}{"cluster.edge.manage": {}} },
+		func(s *contextx.Subject) { s.FleetTask = &contextx.FleetTaskSubject{} },
+		func(s *contextx.Subject) { s.MCPRestricted = true; s.MCPScopes = []string{"uns.read"} },
+		func(s *contextx.Subject) { s.MCPRestricted = true; s.MCPScopes = []string{"fleet.manage"} },
+	} {
+		subject := actor
+		edit(&subject)
+		require.False(t, cloudEdgeDiscoveryAccess(subject))
+	}
+	actor.MCPRestricted, actor.MCPScopes = true, []string{"uns.read", "fleet.manage"}
+	require.True(t, cloudEdgeDiscoveryAccess(actor))
+	_, err := (&Service{}).DiscoverCloudEdges(contextx.WithSubject(context.Background(), actor), []byte(`{}`))
+	var fault *unsv2.Fault
+	require.ErrorAs(t, err, &fault)
+	require.Equal(t, "UNSUPPORTED_CAPABILITY", fault.Code, "ordinary Enterprise must not expose a fabricated local Edge")
+}
+
+func TestCloudEdgeDiscoveryProjectsOnlyPublicDirectory(t *testing.T) {
+	item := cloudEdgeDirectoryItem(repo.FleetNodeView{
+		FleetNode:    repo.FleetNode{FleetNodeID: "fn_attached", Name: "warehouse", Description: "registered directory", Status: "online", LastOnlineAt: 17, LastOfflineAt: 9, ActiveSessionID: "private-session", AgentVersion: "private-version", ConnectClientID: 42},
+		CredentialID: "private-credential", CredentialStatus: "active",
+	})
+	require.Equal(t, map[string]any{"fleetNodeId": "fn_attached", "name": "warehouse", "description": "registered directory", "status": "online", "lastOnlineAt": int64(17), "lastOfflineAt": int64(9)}, item)
+}
 
 func TestCreateFleetNode_ValidationAndQuota(t *testing.T) {
 	_, s := newTestCluster(t)

@@ -53,8 +53,50 @@ export const isLaunchpadStandaloneListener = () => {
   return Boolean(standalonePort && isBrowser() && window.location.port === standalonePort);
 };
 
+export const isNativeAppOpenPath = (pathname: string) =>
+  /^\/api\/core\/app-runtime\/apps\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/open$/i.test(
+    pathname
+  );
+
+export const isSafeNativeAppOpenRedirect = (target: URL) => {
+  if (!isNativeAppOpenPath(target.pathname) || target.hash) return false;
+  for (const key of target.searchParams.keys()) {
+    if (!['origin', 'path'].includes(key) || target.searchParams.getAll(key).length !== 1) return false;
+  }
+  const origin = target.searchParams.get('origin');
+  if (origin !== null) {
+    try {
+      const address = new URL(origin);
+      if (!['http:', 'https:'].includes(address.protocol) || address.origin !== origin) return false;
+    } catch {
+      return false;
+    }
+  }
+  const next = target.searchParams.get('path');
+  if (next !== null) {
+    try {
+      const pathname = decodeURIComponent(next.split('?')[0]);
+      if (
+        !pathname.startsWith('/') ||
+        pathname.startsWith('//') ||
+        next.includes('#') ||
+        /[\\\p{Cc}]/u.test(next + pathname) ||
+        pathname.split('/').some((part) => part === '.' || part === '..') ||
+        new URL(next, target.origin).hash
+      )
+        return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+};
+
 export const isLaunchpadStandaloneAllowedPath = (pathname: string) =>
-  isLaunchpadRoutePath(pathname) || isLaunchpadUserSettingsPath(pathname) || pathname === '/message-center';
+  isNativeAppOpenPath(pathname) ||
+  isLaunchpadRoutePath(pathname) ||
+  isLaunchpadUserSettingsPath(pathname) ||
+  pathname === '/message-center';
 
 export const isLaunchpadStandaloneQueryEnabled = (search?: string) => {
   const currentSearch = search ?? (isBrowser() ? window.location.search : '');

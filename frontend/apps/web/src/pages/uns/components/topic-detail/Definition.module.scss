@@ -112,7 +112,9 @@
   cursor: pointer;
   opacity: 0;
   color: var(--ui-text-color-secondary);
-  transition: opacity 0.15s ease, color 0.15s ease;
+  transition:
+    opacity 0.15s ease,
+    color 0.15s ease;
 
   &:hover {
     color: var(--ui-error-color, #da1e28);
@@ -133,7 +135,6 @@
   font-weight: 500;
   line-height: 18px;
   letter-spacing: 0.02em;
-  text-transform: uppercase;
 }
 
 .typePill--string {
@@ -157,8 +158,8 @@
 :global(.dark),
 :global(.chartreuseDark) {
   .typePill--string {
-    background: rgba(242, 198, 109, 0.16);
-    border-color: rgba(242, 198, 109, 0.45);
+    background: rgb(242 198 109 / 16%);
+    border-color: rgb(242 198 109 / 45%);
     color: #f2c66d;
   }
 

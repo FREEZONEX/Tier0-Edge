@@ -1,5 +1,35 @@
 package fleetprotocol
 
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"net"
+	"net/netip"
+)
+
+const OverlaySOCKSUsername = "tier0"
+
+var userspaceOverlayV4 = netip.MustParsePrefix("100.64.0.0/10")
+var userspaceOverlayV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
+func IsUserspaceOverlayAddress(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && (userspaceOverlayV4.Contains(ip) || userspaceOverlayV6.Contains(ip))
+}
+
+// OverlaySOCKSPassword isolates the container relay credential from the local
+// HTTP bearer token. Both sides already hold the installation's token hash.
+func OverlaySOCKSPassword(localTokenHash []byte) string {
+	mac := hmac.New(sha256.New, localTokenHash)
+	_, _ = mac.Write([]byte("tier0 Fleet overlay SOCKS v1"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func ConnectionDiagnostic(err error) string {
 	if err == nil {
 		return ""
@@ -115,5 +145,6 @@ type NetworkProfileResult struct {
 
 // Center product type is explicit, never inferred from its URL or license label.
 func ValidCenterNetworkMode(centerType, mode string) bool {
-	return centerType == "enterprise" && mode == NetworkModeDirect || centerType == "cloud" && mode == NetworkModeTailscale
+	return centerType == "enterprise" && mode == NetworkModeDirect ||
+		(centerType == "enterprise" || centerType == "cloud") && mode == NetworkModeTailscale
 }

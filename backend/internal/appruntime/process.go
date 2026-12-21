@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +43,10 @@ func Environment(node string, values map[string]string) []string {
 	env["PATH"] = filepath.Dir(node) + string(os.PathListSeparator) + env["PATH"]
 	env["NODE_ENV"] = "production"
 	for k, v := range values {
-		env[strings.ToUpper(k)] = v
+		if runtime.GOOS == "windows" {
+			k = strings.ToUpper(k)
+		}
+		env[k] = v
 	}
 	result := make([]string, 0, len(env))
 	for k, v := range env {
@@ -68,8 +72,24 @@ func Start(s Spec) (*Process, error) {
 		return nil, fmt.Errorf("start native App process: %w", err)
 	}
 	p := &Process{cmd: cmd, kill: kill, done: make(chan struct{})}
-	go func() { p.err = cmd.Wait(); _ = kill(); close(p.done) }()
+	go func() {
+		p.err = cmd.Wait()
+		_ = kill()
+		if flusher, ok := s.Log.(interface{ Flush() error }); ok {
+			if err := flusher.Flush(); p.err == nil {
+				p.err = err
+			}
+		}
+		close(p.done)
+	}()
 	return p, nil
+}
+
+// Manage wraps a runtime-owned resource with the same lifecycle as a child process.
+func Manage(stop func() error, wait func() error) *Process {
+	p := &Process{kill: stop, done: make(chan struct{})}
+	go func() { p.err = wait(); close(p.done) }()
+	return p
 }
 func (p *Process) Done() <-chan struct{} { return p.done }
 func (p *Process) Wait(ctx context.Context) error {
@@ -102,7 +122,17 @@ func AllocatePort() (int, error) {
 	return port, err
 }
 func (p *Process) WaitHealthy(ctx context.Context, port int, path string) error {
-	if port < 1 || port > 65535 || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+	if port < 1 || port > 65535 {
+		return errors.New("invalid native App health port")
+	}
+	return p.WaitHealthyAddress(ctx, fmt.Sprintf("127.0.0.1:%d", port), path)
+}
+func (p *Process) WaitHealthyAddress(ctx context.Context, address, path string) error {
+	return p.WaitHealthyWithHeaders(ctx, address, path, nil)
+}
+
+func (p *Process) WaitHealthyWithHeaders(ctx context.Context, address, path string, headers http.Header) error {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 		return errors.New("invalid native App health target")
 	}
 	transport := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: time.Second}).DialContext}
@@ -117,10 +147,11 @@ func (p *Process) WaitHealthy(ctx context.Context, port int, path string) error 
 		case <-p.done:
 			return errors.New("native App exited before becoming healthy")
 		case <-ticker.C:
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, nil)
 			if err != nil {
 				return err
 			}
+			req.Header = headers.Clone()
 			response, err := client.Do(req)
 			if err == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))

@@ -8,11 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
+	"net/http"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +25,7 @@ import (
 	"backend/internal/fleetprotocol"
 	"backend/internal/infra/privatefs"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/netns"
 	"tailscale.com/net/socks5"
 	"tailscale.com/tsnet"
 )
@@ -30,8 +34,9 @@ import (
 // host daemon, its profiles, machine keys, routes, DNS, or admin LocalAPI.
 var nativeNetwork struct {
 	sync.RWMutex
-	active *nativeNetworkNode
-	proxy  net.Listener
+	active             *nativeNetworkNode
+	proxy              net.Listener
+	proxyAuthenticated bool
 }
 
 type nativeNetworkNode struct {
@@ -41,11 +46,15 @@ type nativeNetworkNode struct {
 	listener      net.Listener
 	terminal      *nativessh.Server
 	terminalError string
+	management    *http.Server
 	// Only the serialized network reconciliation modifies this timestamp.
 	offlineSince time.Time
 }
 
 func (n *nativeNetworkNode) close() {
+	if n.management != nil {
+		_ = n.management.Close()
+	}
 	if n.terminal != nil {
 		n.terminal.Close()
 	}
@@ -68,6 +77,29 @@ func nativeNetworkWarning(format string, args ...any) {
 		}
 	}
 	slog.Warn("native network transport", "detail", nativeLogSecrets.ReplaceAllString(message, "[redacted]"))
+}
+
+// Network identities are scoped to the exact control URL and Fleet node.
+func nativeNetworkStateDir(cfg config.Config, control string) (string, error) {
+	domain := fmt.Sprintf("%x", sha256.Sum256([]byte(control+"\x00"+cfg.FleetNodeID)))
+	dir := filepath.Join(cfg.UserspaceNetworkDir, domain)
+	if info, err := os.Lstat(dir); err == nil {
+		if !info.IsDir() || !privatefs.IsPrivate(dir, info) {
+			return "", errors.New("FLEET_NETWORK_STATE_PERMISSIONS_INVALID")
+		}
+		statePath := filepath.Join(dir, "tailscaled.state")
+		if state, err := os.Lstat(statePath); err == nil {
+			if !state.Mode().IsRegular() || !privatefs.IsPrivate(statePath, state) {
+				return "", errors.New("FLEET_NETWORK_STATE_PERMISSIONS_INVALID")
+			}
+			return dir, nil
+		} else if !os.IsNotExist(err) {
+			return "", errors.New("FLEET_NETWORK_STATE_PERMISSIONS_INVALID")
+		}
+	} else if !os.IsNotExist(err) {
+		return "", errors.New("FLEET_NETWORK_STATE_PERMISSIONS_INVALID")
+	}
+	return dir, nil
 }
 
 func prepareUserspaceNetwork(ctx context.Context, cfg config.Config, apply func() error) (resultErr error) {
@@ -96,7 +128,10 @@ func prepareUserspaceNetwork(ctx context.Context, cfg config.Config, apply func(
 		if err != nil || !rootInfo.IsDir() || !privatefs.IsPrivate(cfg.UserspaceNetworkDir, rootInfo) {
 			return errors.New("FLEET_NETWORK_STATE_PERMISSIONS_INVALID")
 		}
-		dir := filepath.Join(cfg.UserspaceNetworkDir, domain)
+		dir, err := nativeNetworkStateDir(cfg, control)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err
 		}
@@ -127,8 +162,22 @@ func prepareUserspaceNetwork(ctx context.Context, cfg config.Config, apply func(
 			}
 			key = bootstrap.AuthKey
 		}
+		if runtime.GOOS == "windows" {
+			// Embedded tsnet has no host tunnel of its own. Let Windows
+			// route its sockets instead of binding them to the default
+			// interface, which can bypass an active system VPN route.
+			netns.SetEnabled(false)
+		}
 		node = &nativeNetworkNode{domain: domain, control: control, server: &tsnet.Server{Dir: dir, Hostname: "fleet-" + domain[:25], ControlURL: control, AuthKey: key, UserLogf: quietNetworkLog, Logf: nativeNetworkWarning}}
-		node.terminal, err = nativessh.New(dir)
+		if cfg.UserspaceSOCKSAuth && runtime.GOOS == "windows" {
+			account, accountErr := user.Current()
+			if accountErr != nil || account.Uid == "S-1-5-18" {
+				err = errors.New("SSH_NATIVE_SYSTEM_UNSUPPORTED")
+			}
+		}
+		if err == nil {
+			node.terminal, err = nativessh.New(dir)
+		}
 		if err != nil {
 			node.terminalError = "SSH_NATIVE_INITIALIZATION_FAILED"
 			slog.Warn("native terminal initialization failed", "error", err)
@@ -176,6 +225,9 @@ func prepareUserspaceNetwork(ctx context.Context, cfg config.Config, apply func(
 		return errors.New("FLEET_NETWORK_PROFILE_UNAVAILABLE")
 	}
 	node.offlineSince = time.Time{}
+	if err := startNativeManagement(node, cfg); err != nil {
+		slog.Warn("native management listener unavailable", "error", err)
+	}
 	if node.listener == nil {
 		if cfg.BackendIngressPort < 1 || cfg.BackendIngressPort > 65535 {
 			return errors.New("FLEET_INGRESS_PORT_INVALID")
@@ -185,7 +237,11 @@ func prepareUserspaceNetwork(ctx context.Context, cfg config.Config, apply func(
 			return errors.New("FLEET_INGRESS_FORWARD_FAILED")
 		}
 		node.listener = listener
-		go forwardNativeIngress(listener, cfg.BackendIngressPort)
+		host := cfg.BackendIngressHost
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		go forwardNativeIngress(listener, net.JoinHostPort(host, strconv.Itoa(cfg.BackendIngressPort)))
 		if node.terminal != nil {
 			sshListener, listenErr := node.server.Listen("tcp", fmt.Sprintf(":%d", nativessh.Port))
 			if listenErr != nil {
@@ -197,9 +253,14 @@ func prepareUserspaceNetwork(ctx context.Context, cfg config.Config, apply func(
 			}
 		}
 	}
-	if err := ensureNativeSOCKS(cfg.UserspaceSOCKSAddress); err != nil {
+	if err := ensureNativeSOCKS(cfg); err != nil {
 		return err
 	}
+	defer func() {
+		if resultErr != nil && previous == nil && cfg.UserspaceSOCKSAuth {
+			stopNativeNetwork()
+		}
+	}()
 	advertisement := &fleetprotocol.SSHAdvertisement{ErrorCode: node.terminalError}
 	if node.terminal != nil {
 		advertisement = node.terminal.Advertisement()
@@ -274,32 +335,31 @@ func stopNativeNetwork() {
 	nativeNetwork.Lock()
 	node := nativeNetwork.active
 	nativeNetwork.active = nil
+	if nativeNetwork.proxyAuthenticated && nativeNetwork.proxy != nil {
+		_ = nativeNetwork.proxy.Close()
+		nativeNetwork.proxy = nil
+		nativeNetwork.proxyAuthenticated = false
+	}
 	nativeNetwork.Unlock()
 	if node != nil {
 		node.close()
 	}
 }
 
-func ensureNativeSOCKS(address string) error {
+func ensureNativeSOCKS(cfg config.Config) error {
 	nativeNetwork.Lock()
 	defer nativeNetwork.Unlock()
 	if nativeNetwork.proxy != nil {
 		return nil
 	}
-	host, _, err := net.SplitHostPort(address)
-	ip, parseErr := netip.ParseAddr(host)
-	if err != nil || parseErr != nil || !ip.IsLoopback() {
-		return errors.New("FLEET_NETWORK_SOCKS_ADDRESS_INVALID")
-	}
-	listener, err := net.Listen("tcp", address)
+	listener, err := net.Listen("tcp", cfg.UserspaceSOCKSAddress)
 	if err != nil {
 		return errors.New("FLEET_NETWORK_SOCKS_UNAVAILABLE")
 	}
 	nativeNetwork.proxy = listener
+	nativeNetwork.proxyAuthenticated = cfg.UserspaceSOCKSAuth
 	proxy := &socks5.Server{Logf: quietNetworkLog, Dialer: func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(address)
-		ip, parseErr := netip.ParseAddr(host)
-		if err != nil || parseErr != nil || network != "tcp" || !(netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(ip)) {
+		if network != "tcp" || !fleetprotocol.IsUserspaceOverlayAddress(address) {
 			return nil, errors.New("overlay TCP address required")
 		}
 		nativeNetwork.RLock()
@@ -310,13 +370,17 @@ func ensureNativeSOCKS(address string) error {
 		}
 		return node.server.Dial(ctx, network, address)
 	}}
+	if cfg.UserspaceSOCKSAuth {
+		proxy.Username = fleetprotocol.OverlaySOCKSUsername
+		proxy.Password = fleetprotocol.OverlaySOCKSPassword(cfg.LocalTokenHash)
+	}
 	go func() { _ = proxy.Serve(listener) }()
 	return nil
 }
 
 // Only the installation's fixed TLS Fleet listener is reachable, with all
 // application authentication and certificate pinning still enforced by Backend.
-func forwardNativeIngress(listener net.Listener, port int) {
+func forwardNativeIngress(listener net.Listener, address string) {
 	for {
 		incoming, err := listener.Accept()
 		if err != nil {
@@ -324,7 +388,7 @@ func forwardNativeIngress(listener net.Listener, port int) {
 		}
 		go func() {
 			defer incoming.Close()
-			outgoing, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 10*time.Second)
+			outgoing, err := net.DialTimeout("tcp", address, 10*time.Second)
 			if err != nil {
 				return
 			}

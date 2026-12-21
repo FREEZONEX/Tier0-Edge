@@ -1,7 +1,7 @@
 package repo_test
 
-// 验证一次性升级前的只读门禁：旧库、变更/缺失迁移在基线 DDL 前停止，
-// 不修改原数据和账本；控制库与 UNS 库分离时也必须先检查两个连接。
+// 验证启动迁移的只读预检：旧存储、已知校验和异常仍在基线 DDL 前停止；
+// 未知条目保留并跳过本次全部迁移/维护写，两个数据库须完整检查。
 import (
 	"context"
 	"fmt"
@@ -21,6 +21,7 @@ func TestMigrationPreflightRejectsLegacyStorageBeforeDDL(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			store, _ := testkit.NewTestDB(t)
 			db := store.UnsDB()
+			insertUnknownMigration(t, db, "common")
 			require.NoError(t, db.Exec(fmt.Sprintf(`CREATE SCHEMA uns;
 				CREATE TABLE uns.%s (id text PRIMARY KEY, data jsonb NOT NULL);
 				INSERT INTO uns.%s VALUES ('preserved', '{"value":42}');`, table, table)).Error)
@@ -56,19 +57,125 @@ func TestMigrationPreflightRejectsChangedLedgerBeforeDDL(t *testing.T) {
 	}
 }
 
-func TestMigrationPreflightRejectsMissingMigrationBeforeDDL(t *testing.T) {
+func TestQueryUnicodeCollationFreshAndUpgrade(t *testing.T) {
+	ctx := context.Background()
 	store, _ := testkit.NewTestDB(t)
-	db := store.CommonDB()
+	db := store.UnsDB()
+	check := func() (bool, int64) {
+		t.Helper()
+		var present bool
+		require.NoError(t, db.Raw(`SELECT EXISTS(SELECT 1 FROM pg_collation c JOIN pg_namespace n ON n.oid=c.collnamespace
+			WHERE n.nspname='public' AND c.collname='tier0_unicode_en_us' AND c.collprovider='i' AND NOT c.collisdeterministic)`).Scan(&present).Error)
+		var entries int64
+		require.NoError(t, db.Raw(`SELECT count(*) FROM public.sys_schema_migration WHERE scope='sink' AND sequence=96 AND name='query_unicode_collation' AND success`).Scan(&entries).Error)
+		return present, entries
+	}
+	initiallyPresent, entries := check()
+	require.EqualValues(t, 1, entries)
+	// Reconstruct the pre-migration state in this test-owned database and
+	// keep an existing row across the normal startup migration.
+	require.NoError(t, db.Exec(`DROP COLLATION IF EXISTS public.tier0_unicode_en_us`).Error)
+	require.NoError(t, db.Exec(`DELETE FROM public.sys_schema_migration WHERE scope='sink' AND sequence=96 AND name='query_unicode_collation'`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE query_collation_upgrade_probe (value integer NOT NULL); INSERT INTO query_collation_upgrade_probe VALUES (42)`).Error)
+	require.NoError(t, store.Migrate(ctx))
+	require.NoError(t, store.Migrate(ctx))
+	present, entries := check()
+	require.Equal(t, initiallyPresent, present)
+	require.EqualValues(t, 1, entries)
+	var value int
+	require.NoError(t, db.Raw(`SELECT value FROM query_collation_upgrade_probe`).Scan(&value).Error)
+	require.Equal(t, 42, value)
+
+	// Exercise the native no-ICU SQLSTATE even on the ICU-enabled CI image.
+	require.NoError(t, db.Exec(`
+		DROP COLLATION IF EXISTS public.tier0_unicode_en_us;
+		DELETE FROM public.sys_schema_migration WHERE scope='sink' AND sequence=96 AND name='query_unicode_collation';
+		CREATE FUNCTION reject_icu_for_upgrade_probe() RETURNS event_trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE feature_not_supported USING MESSAGE='ICU unavailable in this fixture'; END;
+		$$;
+		CREATE EVENT TRIGGER reject_icu_for_upgrade_probe ON ddl_command_start WHEN TAG IN ('CREATE COLLATION')
+		EXECUTE FUNCTION reject_icu_for_upgrade_probe();`).Error)
+	require.NoError(t, store.Migrate(ctx))
+	present, entries = check()
+	require.False(t, present)
+	require.EqualValues(t, 1, entries)
+}
+
+func TestMigrationPreflightUnknownPreservesSchemaLedgerAndData(t *testing.T) {
+	for _, scope := range []string{"common", "sink"} {
+		t.Run(scope, func(t *testing.T) {
+			store, _ := testkit.NewTestDB(t)
+			db := store.CommonDB()
+			insertUnknownMigration(t, db, scope)
+			// 留下一条本版本的待执行迁移，并放置会被旧维护逻辑改写的联系人。
+			require.NoError(t, db.Exec(`DELETE FROM public.sys_schema_migration WHERE id=
+				(SELECT id FROM public.sys_schema_migration WHERE scope='common' ORDER BY id LIMIT 1);
+				UPDATE public.sys_user_info SET email='preserved@example.invalid' WHERE user_id=1;`).Error)
+			dropPreflightProbeIndex(t, db)
+			ledger := preflightSnapshot(t, db, "public.sys_schema_migration")
+			users := preflightSnapshot(t, db, "public.sys_user_info")
+			for range 2 {
+				require.NoError(t, store.Migrate(context.Background()))
+				require.NoError(t, store.Ping(context.Background()))
+				assertPreflightProbeIndexAbsent(t, db)
+				require.Equal(t, ledger, preflightSnapshot(t, db, "public.sys_schema_migration"))
+				require.Equal(t, users, preflightSnapshot(t, db, "public.sys_user_info"))
+			}
+		})
+	}
+}
+
+func TestMigrationPreflightUnknownDoesNotBypassKnownChecksum(t *testing.T) {
+	for _, tc := range []struct{ unknownScope, changedScope string }{
+		{"common", "common"}, {"common", "sink"}, {"sink", "sink"},
+	} {
+		t.Run(tc.unknownScope+"/"+tc.changedScope, func(t *testing.T) {
+			store, _ := testkit.NewTestDB(t)
+			db := store.CommonDB()
+			insertUnknownMigration(t, db, tc.unknownScope)
+			require.NoError(t, db.Exec(`UPDATE public.sys_schema_migration SET checksum=repeat('f',64)
+				WHERE id=(SELECT id FROM public.sys_schema_migration WHERE scope=? ORDER BY id LIMIT 1)`, tc.changedScope).Error)
+			dropPreflightProbeIndex(t, db)
+			ledger := preflightSnapshot(t, db, "public.sys_schema_migration")
+			require.ErrorContains(t, store.Migrate(context.Background()), "migration checksum mismatch")
+			assertPreflightProbeIndexAbsent(t, db)
+			require.Equal(t, ledger, preflightSnapshot(t, db, "public.sys_schema_migration"))
+		})
+	}
+}
+
+func TestMigrationPreflightUnknownWithSeparateUNSSkipsBothBaselines(t *testing.T) {
+	common, commonDSN := testkit.NewTestDB(t)
+	sink, sinkDSN := testkit.NewTestDB(t)
+	insertUnknownMigration(t, sink.UnsDB(), "sink")
+	dropPreflightProbeIndex(t, common.CommonDB())
+	dropPreflightProbeIndex(t, sink.UnsDB())
+	store, err := repo.Open(context.Background(), config.DatabaseConf{UnsDbUrl: commonDSN, SinkDbUrl: sinkDSN})
+	require.NoError(t, err)
+	t.Cleanup(store.Close)
+	commonLedger := preflightSnapshot(t, common.CommonDB(), "public.sys_schema_migration")
+	sinkLedger := preflightSnapshot(t, sink.UnsDB(), "public.sys_schema_migration")
+	require.NoError(t, store.Migrate(context.Background()))
+	require.NoError(t, store.Ping(context.Background()))
+	assertPreflightProbeIndexAbsent(t, common.CommonDB())
+	assertPreflightProbeIndexAbsent(t, sink.UnsDB())
+	require.Equal(t, commonLedger, preflightSnapshot(t, common.CommonDB(), "public.sys_schema_migration"))
+	require.Equal(t, sinkLedger, preflightSnapshot(t, sink.UnsDB(), "public.sys_schema_migration"))
+}
+
+func insertUnknownMigration(t *testing.T, db *gorm.DB, scope string) {
+	t.Helper()
+	// 该身份排在已知迁移前，确保发现未知后仍检查后面的校验和。
 	require.NoError(t, db.Exec(`INSERT INTO public.sys_schema_migration
 		(scope,version,sequence,name,checksum,success)
-		VALUES ('sink','99.0.0',1,'not_in_target_release',repeat('a',64),true)`).Error)
-	dropPreflightProbeIndex(t, db)
-	err := store.Migrate(context.Background())
-	require.ErrorContains(t, err, "is not included in this release")
-	assertPreflightProbeIndexAbsent(t, db)
-	var count int64
-	require.NoError(t, db.Table("public.sys_schema_migration").Where("name = ?", "not_in_target_release").Count(&count).Error)
-	require.EqualValues(t, 1, count)
+		VALUES (?,'0.0.0',1,'not_in_target_release',repeat('a',64),true)`, scope).Error)
+}
+
+func preflightSnapshot(t *testing.T, db *gorm.DB, table string) string {
+	t.Helper()
+	var snapshot string
+	require.NoError(t, db.Raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb)::text FROM "+table+" r").Scan(&snapshot).Error)
+	return snapshot
 }
 
 func TestMigrationPreflightChecksSeparateUNSBeforeCommonDDL(t *testing.T) {

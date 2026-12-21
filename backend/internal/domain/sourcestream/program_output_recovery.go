@@ -7,10 +7,16 @@ import (
 	"time"
 
 	"backend/internal/domain/unsmeta"
+	"backend/internal/infra/loglimit"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
-	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
+)
+
+var (
+	outputRecoveryClaimLog        = loglimit.New("source_stream.output_recovery_claim")
+	outputRecoveryFinalizationLog = loglimit.New("source_stream.output_recovery_finalize")
+	outputRecoveryQuarantineLog   = loglimit.New("source_stream.output_recovery_quarantine")
 )
 
 const programOutputRecoveryInterval = 2 * time.Second
@@ -29,7 +35,7 @@ func (s *Service) runProgramOutputRecovery(ctx context.Context) {
 			cancel()
 			if err != nil {
 				if ctx.Err() == nil {
-					logx.WithContext(ctx).Error("Stream frozen-output claim failed")
+					outputRecoveryClaimLog.Errorf(ctx, "Stream frozen-output claim failed")
 				}
 				break
 			}
@@ -53,9 +59,9 @@ func (s *Service) runProgramOutputRecovery(ctx context.Context) {
 			accepted, finishErr := repo.NewSourceStreamRepo(finishCtx).FailProgramOutputRecovery(finishCtx, claim, permanent, reason)
 			finish()
 			if finishErr != nil && ctx.Err() == nil {
-				logx.WithContext(ctx).Errorf("Stream frozen-output finalization failed: run=%s", claim.Run.ID)
+				outputRecoveryFinalizationLog.Errorf(ctx, "Stream frozen-output finalization failed: run=%s", claim.Run.ID)
 			} else if accepted && permanent {
-				logx.WithContext(ctx).Errorf("Stream frozen-output quarantined: run=%s reason=%s", claim.Run.ID, reason)
+				outputRecoveryQuarantineLog.Errorf(ctx, "Stream frozen-output quarantined: run=%s reason=%s", claim.Run.ID, reason)
 			}
 		}
 		select {
@@ -93,6 +99,15 @@ func (s *Service) recoverProgramOutput(ctx context.Context, claim repo.ProgramOu
 	if err != nil {
 		return err
 	}
+	bindings, err := version.ProgramV2Bindings()
+	if err != nil {
+		return err
+	}
+	if dependencyErr := repo.ValidateProgramV2Bindings(ctx, manifest, bindings); errors.Is(dependencyErr, repo.ErrStreamDependencyDeleted) {
+		return recoverProgramOutputDependencyDeleted(ctx, r, claim)
+	} else if dependencyErr != nil && !errors.Is(dependencyErr, repo.ErrConflict) && !errors.Is(dependencyErr, repo.ErrInvalidArgument) {
+		return dependencyErr
+	}
 	for _, entry := range manifest.Entries {
 		if entry.ID == task.EntryID && entry.Request != nil {
 			ctx, err = s.restoreAppRequestSubject(ctx, claim.Run.Summary)
@@ -102,7 +117,27 @@ func (s *Service) recoverProgramOutput(ctx context.Context, claim repo.ProgramOu
 		}
 	}
 	_, err = s.commitProgramV2Task(ctx, task, lineage, s.programSink, *summary.UsesNATS)
+	if errors.Is(err, repo.ErrStreamDependencyDeleted) {
+		return recoverProgramOutputDependencyDeleted(ctx, r, claim)
+	}
 	return err
+}
+
+func recoverProgramOutputDependencyDeleted(ctx context.Context, r *repo.SourceStreamRepo, claim repo.ProgramOutputRecoveryClaim) error {
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	summary := map[string]any{}
+	if json.Unmarshal([]byte(claim.Run.Summary), &summary) != nil || summary == nil {
+		summary = map[string]any{}
+	}
+	summary["phase"] = "output-recovery"
+	summary["error"] = "SourceStream.executionFailed"
+	summary["errorCode"] = "STREAM_DEPENDENCY_DELETED"
+	encoded, err := json.Marshal(summary)
+	if err != nil {
+		return err
+	}
+	return r.FailProgramV2DependencyDeleted(stopCtx, claim.Run.StreamID, claim.Run.VersionID, claim.Run.ID, "failed", string(encoded), 0)
 }
 
 // A transient sibling must not be hidden by a permanent error on another
@@ -118,7 +153,9 @@ func programOutputRecoveryDisposition(err error) (bool, string) {
 			if !permanent {
 				return false, repo.ProgramRecoveryUnavailable
 			}
-			if itemReason != repo.ProgramRecoveryConflict {
+			if itemReason == repo.ProgramRecoveryReplayUnknown {
+				reason = itemReason
+			} else if itemReason != repo.ProgramRecoveryConflict && reason != repo.ProgramRecoveryReplayUnknown {
 				reason = repo.ProgramRecoveryInvalid
 			}
 		}
@@ -130,6 +167,10 @@ func programOutputRecoveryDisposition(err error) (bool, string) {
 	switch {
 	case errors.Is(err, errRequestRecoveryIdentity):
 		return true, repo.ProgramRecoveryCallerIdentity
+	case errors.Is(err, repo.ErrStreamDependencyDeleted):
+		return true, repo.ProgramRecoveryInvalid
+	case errors.Is(err, unsmeta.ErrCollectionStorageReplayUnverifiable):
+		return true, repo.ProgramRecoveryReplayUnknown
 	case errors.Is(err, repo.ErrConflict):
 		return true, repo.ProgramRecoveryConflict
 	case errors.Is(err, repo.ErrInvalidArgument), errors.Is(err, repo.ErrNotFound), errors.Is(err, gorm.ErrRecordNotFound),

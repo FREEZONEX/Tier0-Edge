@@ -4,11 +4,31 @@ type Translate = (id: string, opt?: any, defaultMessage?: string, description?: 
 
 const moduleLabelMap: Record<string, { id: string; fallback: string }> = {
   Fleet: { id: 'auditLog.module.Fleet', fallback: 'Fleet' },
+  Vision: { id: 'auditLog.module.Vision', fallback: 'Vision' },
+  Video: { id: 'auditLog.module.Video', fallback: 'Video' },
+  Anchor: { id: 'auditLog.module.Anchor', fallback: 'Anchor' },
+  Camera: { id: 'auditLog.module.Camera', fallback: 'Camera' },
+  VisionEvent: { id: 'auditLog.module.VisionEvent', fallback: 'Vision Event' },
+  Task: { id: 'auditLog.module.Task', fallback: 'Task' },
+  Ai: { id: 'auditLog.module.Ai', fallback: 'AI' },
+  Dataquality: { id: 'auditLog.module.Dataquality', fallback: 'Data Quality' },
+  Datacatalog: { id: 'auditLog.module.Datacatalog', fallback: 'Data Catalog' },
+  Notify: { id: 'auditLog.module.Notify', fallback: 'Notifications' },
+  Notifications: { id: 'auditLog.module.Notifications', fallback: 'Notifications' },
+  Launchpad: { id: 'auditLog.module.Launchpad', fallback: 'Launchpad' },
+  I18n: { id: 'auditLog.module.I18n', fallback: 'Localization' },
+  Mcp: { id: 'auditLog.module.Mcp', fallback: 'MCP' },
+  AppRuntime: { id: 'auditLog.module.AppRuntime', fallback: 'App Runtime' },
+  Common: { id: 'auditLog.module.Common', fallback: 'Common' },
+  V2: { id: 'auditLog.module.V2', fallback: 'Legacy V2' },
+  fleet_rollout: { id: 'auditLog.module.FleetRollout', fallback: 'Fleet acquisition task' },
   Platform: { id: 'auditLog.module.Platform', fallback: 'Platform' },
   AuditLog: { id: 'auditLog.resource.AuditLog', fallback: 'Audit Log' },
   Auth: { id: 'auditLog.module.Auth', fallback: 'Authentication' },
   UserManagement: { id: 'auditLog.module.UserManagement', fallback: 'User Management' },
   Role: { id: 'auditLog.module.Role', fallback: 'Role' },
+  UserGroup: { id: 'auditLog.module.UserGroup', fallback: 'User Group' },
+  IdentityProvider: { id: 'auditLog.module.IdentityProvider', fallback: 'Identity Provider' },
   Project: { id: 'auditLog.module.Project', fallback: 'System' },
   ProjectMember: { id: 'auditLog.module.ProjectMember', fallback: 'Project Member' },
   ProjectApp: { id: 'auditLog.module.ProjectApp', fallback: 'Project App' },
@@ -23,6 +43,9 @@ const moduleLabelMap: Record<string, { id: string; fallback: string }> = {
   AppKey: { id: 'auditLog.module.AppKey', fallback: 'App Key' },
   SourceFlow: { id: 'auditLog.module.SourceFlow', fallback: 'Collection Flow' },
   EventFlow: { id: 'auditLog.module.EventFlow', fallback: 'Event Flow' },
+  Source: { id: 'auditLog.module.Source', fallback: 'Source' },
+  Stream: { id: 'auditLog.module.Stream', fallback: 'Stream' },
+  StreamRequest: { id: 'auditLog.module.StreamRequest', fallback: 'Stream Request' },
   Notebook: { id: 'auditLog.module.Notebook', fallback: 'Notebook' },
   AlarmRule: { id: 'auditLog.module.AlarmRule', fallback: 'Alarm Rule' },
   Alarm: { id: 'auditLog.module.Alarm', fallback: 'Alarm' },
@@ -69,6 +92,16 @@ const actionLabelMap: Record<string, { id: string; fallback: string }> = {
   BindUNS: { id: 'auditLog.action.BindUNS', fallback: 'Bind UNS' },
   Confirm: { id: 'auditLog.action.Confirm', fallback: 'Confirm' },
   Restore: { id: 'auditLog.action.Restore', fallback: 'Restore' },
+  Publish: { id: 'auditLog.action.Publish', fallback: 'Publish' },
+  Revoke: { id: 'auditLog.action.Revoke', fallback: 'Revoke' },
+  Probe: { id: 'auditLog.action.Probe', fallback: 'Probe' },
+  Validate: { id: 'auditLog.action.Validate', fallback: 'Validate' },
+  Credential: { id: 'auditLog.action.Credential', fallback: 'Credential' },
+  Transact: { id: 'auditLog.action.Transact', fallback: 'Write-back' },
+  Invoke: { id: 'auditLog.action.Invoke', fallback: 'Invoke' },
+  Cancel: { id: 'auditLog.action.Cancel', fallback: 'Cancel' },
+  Retry: { id: 'auditLog.action.Retry', fallback: 'Retry' },
+  Approve: { id: 'auditLog.action.Approve', fallback: 'Approve' },
 };
 
 const resourceLabelMap: Record<string, { id: string; fallback: string }> = {
@@ -76,6 +109,8 @@ const resourceLabelMap: Record<string, { id: string; fallback: string }> = {
   Auth: { id: 'auditLog.resource.Auth', fallback: 'Authentication' },
   UserManagement: { id: 'auditLog.resource.UserManagement', fallback: 'User Management' },
   Role: { id: 'auditLog.resource.Role', fallback: 'Role' },
+  UserGroup: { id: 'auditLog.resource.UserGroup', fallback: 'User Group' },
+  IdentityProvider: { id: 'auditLog.resource.IdentityProvider', fallback: 'Identity Provider' },
   Project: { id: 'auditLog.resource.Project', fallback: 'System' },
   ProjectMember: { id: 'auditLog.resource.ProjectMember', fallback: 'Project Member' },
   ProjectApp: { id: 'auditLog.resource.ProjectApp', fallback: 'Project App' },
@@ -90,6 +125,9 @@ const resourceLabelMap: Record<string, { id: string; fallback: string }> = {
   AppKey: { id: 'auditLog.resource.AppKey', fallback: 'App Key' },
   SourceFlow: { id: 'auditLog.resource.SourceFlow', fallback: 'Collection Flow' },
   EventFlow: { id: 'auditLog.resource.EventFlow', fallback: 'Event Flow' },
+  Source: moduleLabelMap.Source,
+  Stream: moduleLabelMap.Stream,
+  StreamRequest: moduleLabelMap.StreamRequest,
   Notebook: { id: 'auditLog.resource.Notebook', fallback: 'Notebook' },
   AlarmRule: { id: 'auditLog.resource.AlarmRule', fallback: 'Alarm Rule' },
   Alarm: { id: 'auditLog.resource.Alarm', fallback: 'Alarm' },
@@ -99,6 +137,23 @@ const resourceLabelMap: Record<string, { id: string; fallback: string }> = {
   Cluster: { id: 'auditLog.resource.Cluster', fallback: 'Cluster' },
   Asset: { id: 'auditLog.resource.Asset', fallback: 'Asset' },
   Platform: { id: 'auditLog.resource.Platform', fallback: 'System' },
+  Vision: { id: 'auditLog.resource.Vision', fallback: 'Vision' },
+  Video: { id: 'auditLog.resource.Video', fallback: 'Video' },
+  Anchor: { id: 'auditLog.resource.Anchor', fallback: 'Anchor' },
+  Camera: { id: 'auditLog.resource.Camera', fallback: 'Camera' },
+  VisionEvent: { id: 'auditLog.resource.VisionEvent', fallback: 'Vision Event' },
+  Task: { id: 'auditLog.resource.Task', fallback: 'Task' },
+  Ai: { id: 'auditLog.resource.Ai', fallback: 'AI' },
+  Dataquality: { id: 'auditLog.resource.Dataquality', fallback: 'Data Quality' },
+  Datacatalog: { id: 'auditLog.resource.Datacatalog', fallback: 'Data Catalog' },
+  Notify: { id: 'auditLog.resource.Notify', fallback: 'Notifications' },
+  Notifications: { id: 'auditLog.resource.Notifications', fallback: 'Notifications' },
+  Launchpad: { id: 'auditLog.resource.Launchpad', fallback: 'Launchpad' },
+  I18n: { id: 'auditLog.resource.I18n', fallback: 'Localization' },
+  Mcp: { id: 'auditLog.resource.Mcp', fallback: 'MCP' },
+  AppRuntime: { id: 'auditLog.resource.AppRuntime', fallback: 'App Runtime' },
+  Common: { id: 'auditLog.resource.Common', fallback: 'Common' },
+  V2: { id: 'auditLog.resource.V2', fallback: 'Legacy V2' },
 };
 
 const getMappedLabel = (
@@ -162,6 +217,13 @@ const getUnsPathFromDetail = (detailJson?: string) => {
   }
 };
 
+const importExportResourceLabels = new Map([
+  ['UserManagement:User import', 'auditLog.resource.UserImport'],
+  ['UserManagement:User export', 'auditLog.resource.UserExport'],
+  ['UserManagement:User import/export', 'auditLog.resource.UserImportExport'],
+  ['UNS:UNS import', 'auditLog.resource.UNSImport'],
+]);
+
 export const getAuditResourceLabel = (
   record: Pick<AuditLogItem, 'resType' | 'resName' | 'detailJson' | 'resourcePath'>,
   t: Translate
@@ -175,7 +237,8 @@ export const getAuditResourceLabel = (
   if (!resName) {
     return '-';
   }
-  return getMappedLabel(resName, t, resourceLabelMap) || resName;
+  const importExportLabel = importExportResourceLabels.get(`${record.resType}:${resName}`);
+  return importExportLabel ? t(importExportLabel, {}, resName) : getMappedLabel(resName, t, resourceLabelMap);
 };
 
 export const getAuditOperatorLabel = (record: Pick<AuditLogItem, 'operatorName' | 'operatorEmail' | 'operatorId'>) =>

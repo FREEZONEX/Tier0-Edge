@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"strconv"
 
 	auditdomain "backend/internal/domain/audit"
 	respx "backend/internal/httpx"
@@ -36,9 +37,16 @@ func (l *UserImportLogic) UserImport(req *types.UserImportReq) (resp *types.Enve
 		ScopeType:    auditdomain.ScopeTypePlatform,
 		ResType:      auditdomain.ResTypeUserManagement,
 		ResID:        jobKey,
-		ResName:      "User import",
+		ResName:      userImportAuditName(req.SourceFileId),
 		BusinessType: auditdomain.BizImport,
 		Detail:       map[string]any{"jobKey": jobKey, "sourceFileId": req.SourceFileId},
 	})
 	return respx.Envelope(data), nil
+}
+
+func userImportAuditName(sourceFileID int64) string {
+	if sourceFileID > 0 {
+		return "User import (file " + strconv.FormatInt(sourceFileID, 10) + ")"
+	}
+	return "User import"
 }

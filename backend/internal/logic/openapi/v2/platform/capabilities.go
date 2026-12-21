@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"backend/internal/contextx"
 	domainlicense "backend/internal/domain/license"
@@ -16,14 +17,10 @@ import (
 )
 
 type readinessAssessment struct {
-	ReleaseEnabled bool   `json:"releaseEnabled"`
-	Enabled        bool   `json:"enabled"`
-	Allowed        bool   `json:"allowed"`
-	State          string `json:"state"`
-	Availability   string `json:"availability"`
-	ReasonCode     string `json:"reasonCode,omitempty"`
-	CheckedAt      string `json:"checkedAt,omitempty"`
-	ValidUntil     string `json:"validUntil,omitempty"`
+	State      string `json:"state"`
+	ReasonCode string `json:"reasonCode"`
+	CheckedAt  string `json:"checkedAt,omitempty"`
+	ValidUntil string `json:"validUntil,omitempty"`
 }
 type publicOperation struct {
 	readinessAssessment
@@ -47,14 +44,7 @@ type capabilityDiscovery struct {
 }
 
 func assessment(state, reason string) readinessAssessment {
-	availability := "unavailable"
-	if state == "ready" {
-		availability = "available"
-	}
-	if state == "readiness_unknown" {
-		availability = "unknown"
-	}
-	return readinessAssessment{ReleaseEnabled: state != "disabled", Enabled: state == "ready", Allowed: true, State: state, Availability: availability, ReasonCode: reason}
+	return readinessAssessment{State: state, ReasonCode: reason}
 }
 
 type discoveryOperation struct {
@@ -113,7 +103,7 @@ func licenseAllows(key string) bool {
 
 func discoverCapabilities(ctx context.Context, service *svc.ServiceContext, raw []byte) (any, error) {
 	var input map[string]json.RawMessage
-	if len(raw) > 4096 || decode(raw, &input) != nil || input == nil || len(input) != 0 {
+	if len(raw) > 4096 || !utf8.Valid(raw) || decode(raw, &input) != nil || input == nil || len(input) != 0 {
 		return nil, ErrDiscoveryRequest
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
@@ -142,7 +132,7 @@ func discoverCapabilities(ctx context.Context, service *svc.ServiceContext, raw 
 
 // Publication and per-operation authorization are separate from resource execution.
 func projectCapabilities(ctx context.Context, service *svc.ServiceContext, namespace, appKey bool, schemas map[string]bool, ready sourcestream.CapabilityReadiness, now time.Time) capabilityDiscovery {
-	result := capabilityDiscovery{Product: runtimeenv.Edition(), ProductVersion: service.Config.ProductVersion, ContractVersion: "1.0", APIContractVersions: []string{"openapi/v2"}, SDKContractVersions: []string{}, Capabilities: []publicCapability{}, Deprecations: []any{}}
+	result := capabilityDiscovery{Product: runtimeenv.Edition(), ProductVersion: strings.TrimSpace(service.Config.ProductVersion), ContractVersion: "2.0", APIContractVersions: []string{"openapi/v2"}, SDKContractVersions: []string{}, Capabilities: []publicCapability{}, Deprecations: []any{}}
 	for route := range service.PublicRoutes {
 		if strings.HasPrefix(route, "POST /openapi/v1/") {
 			result.APIContractVersions = append(result.APIContractVersions, "openapi/v1")
@@ -237,7 +227,7 @@ func executorAssessment(r sourcestream.CapabilityReadiness, now time.Time) readi
 	if !r.CheckedAt.After(now) {
 		a.CheckedAt = r.CheckedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if a.Enabled {
+	if a.State == "ready" {
 		a.ValidUntil = r.ValidUntil.UTC().Format(time.RFC3339Nano)
 	}
 	return a

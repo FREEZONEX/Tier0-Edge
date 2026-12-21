@@ -3,17 +3,25 @@ package fleetagent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"backend/internal/config"
 	domaincluster "backend/internal/domain/cluster"
 	"backend/internal/fleetprotocol"
+	"backend/internal/runtimeenv"
+	"golang.org/x/net/proxy"
 )
 
 const (
@@ -44,7 +52,46 @@ func New(cfg config.FleetAgentConf) *Client {
 		http:  &http.Client{},
 	}
 	rawURL := strings.TrimSpace(cfg.LocalURL)
-	if rawURL == "" || client.token == "" {
+	socket := strings.TrimSpace(cfg.LocalSocket)
+	if runtimeenv.IsK3s() {
+		protocol := strings.TrimSpace(os.Getenv("FLEET_AGENT_LOCAL_PROTOCOL"))
+		if protocol == "" {
+			protocol = "https"
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Scheme != protocol || parsed.Hostname() == "" || parsed.User != nil ||
+			(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.ForceQuery ||
+			parsed.Fragment != "" || socket != "" || len(client.token) < 32 {
+			client.initErr = domaincluster.ErrFleetAgentNotConfigured
+			return client
+		}
+		caPath := strings.TrimSpace(os.Getenv("FLEET_AGENT_TLS_CA_FILE"))
+		client.baseURL = strings.TrimRight(parsed.String(), "/")
+		client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		if protocol == "http" {
+			// Only the in-namespace Agent Service can receive the local bearer token.
+			if parsed.Host != "fleet-agent:18080" || caPath != "" {
+				client.initErr = domaincluster.ErrFleetAgentNotConfigured
+			}
+			client.http.Transport = &http.Transport{}
+			return client
+		}
+		roots := x509.NewCertPool()
+		if protocol != "https" || !filepath.IsAbs(caPath) {
+			client.initErr = domaincluster.ErrFleetAgentNotConfigured
+			return client
+		}
+		caPEM, err := os.ReadFile(caPath)
+		if err != nil || !roots.AppendCertsFromPEM(caPEM) {
+			client.initErr = domaincluster.ErrFleetAgentNotConfigured
+			return client
+		}
+		client.http.Transport = &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12, RootCAs: roots,
+		}}
+		return client
+	}
+	if rawURL == "" || socket != "" || client.token == "" {
 		client.initErr = domaincluster.ErrFleetAgentNotConfigured
 		return client
 	}
@@ -55,6 +102,26 @@ func New(cfg config.FleetAgentConf) *Client {
 	}
 	client.baseURL = strings.TrimRight(parsed.String(), "/")
 	return client
+}
+
+// ConfigurationError reports a missing or invalid transport before the backend starts.
+func (c *Client) ConfigurationError() error { return c.initErr }
+
+func (c *Client) OverlaySOCKSDialer(address string, forward proxy.Dialer) (proxy.ContextDialer, error) {
+	if c.initErr != nil || len(c.token) < 32 {
+		return nil, domaincluster.ErrFleetAgentNotConfigured
+	}
+	endpoint, urlErr := url.Parse(c.baseURL)
+	host, _, addrErr := net.SplitHostPort(address)
+	if urlErr != nil || addrErr != nil || host == "" || !strings.EqualFold(endpoint.Hostname(), host) {
+		return nil, domaincluster.ErrFleetAgentNotConfigured
+	}
+	hash := sha256.Sum256([]byte(c.token))
+	dialer, err := proxy.SOCKS5("tcp", address, &proxy.Auth{User: fleetprotocol.OverlaySOCKSUsername, Password: fleetprotocol.OverlaySOCKSPassword(hash[:])}, forward)
+	if err != nil {
+		return nil, err
+	}
+	return dialer.(proxy.ContextDialer), nil
 }
 
 func (c *Client) Status(ctx context.Context) (*fleetprotocol.AgentStatus, error) {

@@ -1,37 +1,21 @@
-import { isRemovedFeatureEntry } from '@/utils/removed-feature-pages';
-import { capabilityEnabled } from '@/utils/product-capabilities';
+import { localRuntimeEnabled } from '@/utils/product-capabilities';
 import { productName } from '@/utils/product-edition';
-import { type ReactNode, createElement, useCallback, useEffect, useRef, useState } from 'react';
-import ComEmpty from '@/components/com-empty';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthButton } from '@/components/auth';
 import { ButtonPermission } from '@/common-types/button-permission';
-import dayjs from 'dayjs';
-import relativeTime from 'dayjs/plugin/relativeTime';
 import styles from './index.module.scss';
 import { useActivate } from '@/contexts/tabs-lifecycle-context.ts';
 import ComLayout from '@/components/com-layout';
 import ComContent from '@/components/com-layout/ComContent';
 import { fetchBaseStore, useBaseStore } from '@/stores/base';
 import { useTranslate } from '@/hooks';
-import { getHomeRecents, type HomeRecentItem } from '@/apis/core-api';
 import { getRuntimeMetrics, type RuntimeMetrics } from '@/apis/core-api/system-config';
-import useMenuNavigate from '@/hooks/useMenuNavigate';
-import type { ResourceProps } from '@/stores/types';
-import { resolveMenuLucideIcon } from '@/components/lucide-icon';
 import { useNavigate } from 'react-router';
 
-dayjs.extend(relativeTime);
-
-type RecentWorkItem = {
-  key: string;
-  type: string;
-  title: string;
-  time: string;
-  icon: ReactNode;
-  item?: ResourceProps;
-  path?: string;
-  disabled?: boolean;
-};
+import RecentWork from './RecentWork';
+import { useNativeAppRoleAccess } from '@/hooks/use-native-app-roles';
+import ComEmpty from '@/components/com-empty';
+import { hostMetricErrorKey } from '@/pages/fleet-shared/host-metrics';
 
 type MetricItem = {
   key: string;
@@ -40,54 +24,10 @@ type MetricItem = {
   meta?: string;
   metaUsed?: string;
   metaTotal?: string;
-  percent: number;
-};
-
-const RECENT_TYPE_KEY_BY_RESOURCE_TYPE: Record<string, string> = {
-  uns: 'home.recentTypeUns',
-  namespace: 'home.recentTypeUns',
-  sourceflow: 'home.recentTypeFlow',
-  eventflow: 'home.recentTypeFlow',
-  flow: 'home.recentTypeFlow',
-  notebook: 'Notebook.title',
-  project: 'Project',
-  projectapp: 'project.apps',
-  app: 'project.apps',
-  launchpad: 'Launchpad.title',
-  oauthclient: 'menu.oauthClient',
-  apikey: 'menu.apiKey',
-  edgeconnection: 'menu.mqttAuth',
-  mqttauth: 'menu.mqttAuth',
-  routingmanagement: 'route.routingManagement',
-  gateway: 'route.routingManagement',
-  cluster: 'home.actionCluster',
-};
-
-const normalizeRecentType = (value?: string) =>
-  String(value || '')
-    .replace(/[\s_-]+/g, '')
-    .toLowerCase();
-
-const getRecentTypeKey = (item: HomeRecentItem) => {
-  const resourceKey = String(item.resourceKey || '').trim();
-  const resourceType = normalizeRecentType(item.resourceType);
-  if (resourceType === 'app' || resourceType === 'projectapp') return 'project.apps';
-  if (resourceKey.startsWith('uns.')) return 'home.recentTypeUns';
-  if (resourceKey.startsWith('flow.')) return 'home.recentTypeFlow';
-  if (resourceKey.startsWith('notebook.')) return 'Notebook.title';
-  if (resourceKey.startsWith('project.')) return 'Project';
-  if (resourceKey.startsWith('launchpad.')) return 'Launchpad.title';
-  if (resourceKey.startsWith('oauth.client.')) return 'menu.oauthClient';
-  if (resourceKey.startsWith('apikey.')) return 'menu.apiKey';
-  if (resourceKey.startsWith('mqtt.auth.')) return 'menu.mqttAuth';
-  if (resourceKey.startsWith('gateway.route.')) return 'route.routingManagement';
-  if (resourceKey.startsWith('cluster.')) return 'home.actionCluster';
-  return RECENT_TYPE_KEY_BY_RESOURCE_TYPE[resourceType];
+  percent?: number;
 };
 
 const formatNumber = (value?: number) => new Intl.NumberFormat().format(Number(value || 0));
-
-const formatTime = (value?: number) => (value ? dayjs(value).fromNow() : '-');
 
 const formatBytes = (value?: number) => {
   const bytes = Number(value || 0);
@@ -109,70 +49,52 @@ const SectionHeader = ({ title, description }: { title: string; description?: st
   </div>
 );
 
-const RecentWorkRow = ({ item, onNavigate }: { item: RecentWorkItem; onNavigate: (item?: ResourceProps) => void }) => {
-  const navigate = useNavigate();
-  const canNavigate = !item.disabled && Boolean(item.item || item.path);
-  const openItem = () => {
-    if (!canNavigate) {
-      return;
-    }
-    if (item.path) {
-      navigate(item.path, {
-        state: {
-          tabName: item.title,
-        },
-      });
-      return;
-    }
-    onNavigate(item.item);
-  };
-
-  return (
-    <button type="button" className={styles['recent-row']} onClick={openItem} disabled={!canNavigate}>
-      <span className={styles['recent-icon']}>{item.icon}</span>
-      <span className={styles['recent-name']}>
-        <strong>{item.title}</strong>
-      </span>
-      <span className={styles['recent-type']}>{item.type}</span>
-      <span className={styles['recent-time']}>{item.time}</span>
-    </button>
-  );
-};
-
 const NodeResourcesPanel = ({ metrics, onOpen }: { metrics?: RuntimeMetrics; onOpen: () => void }) => {
-  const showRuntime = useBaseStore((state) => capabilityEnabled(state.systemInfo, 'containerConsole'));
+  const showRuntime = useBaseStore((state) => localRuntimeEnabled(state.systemInfo));
   const formatMessage = useTranslate();
   const cpuMetric = metrics?.hostCpu || metrics?.cpu;
   const memoryMetric = metrics?.hostMemory || metrics?.memory;
+  const disk = metrics?.disk;
+  const diskPercent =
+    disk?.available !== false && Number(disk?.totalBytes) > 0 && Number.isFinite(disk?.usagePercent)
+      ? disk?.usagePercent
+      : undefined;
   const hasMetrics = Boolean(metrics?.collectedAt || cpuMetric || memoryMetric || metrics?.disk);
+  const cpuAvailable = cpuMetric && cpuMetric.available !== false;
+  const memoryAvailable = memoryMetric && memoryMetric.available !== false;
+  const cpuError = hostMetricErrorKey(cpuMetric?.errorCode);
+  const memoryError = hostMetricErrorKey(memoryMetric?.errorCode);
+  const diskError = hostMetricErrorKey(disk?.errorCode || memoryMetric?.errorCode);
   const metricItems: MetricItem[] = [
     {
       key: 'cpu',
       label: formatMessage('home.nodeCpu'),
-      value: cpuMetric && cpuMetric.available !== false ? `${Number(cpuMetric.usagePercent || 0).toFixed(1)}%` : '-',
-      meta: cpuMetric?.logicalCores
-        ? formatMessage('home.nodeCpuMeta', { count: formatNumber(cpuMetric.logicalCores) })
-        : undefined,
-      percent: cpuMetric?.usagePercent || 0,
+      value: cpuAvailable ? `${Number(cpuMetric.usagePercent || 0).toFixed(1)}%` : '-',
+      meta:
+        !cpuAvailable && cpuError
+          ? formatMessage(cpuError)
+          : cpuMetric?.logicalCores
+            ? formatMessage('home.nodeCpuMeta', { count: formatNumber(cpuMetric.logicalCores) })
+            : undefined,
+      percent: cpuAvailable ? cpuMetric.usagePercent : undefined,
     },
     {
       key: 'memory',
       label: formatMessage('home.nodeMemory'),
-      value:
-        memoryMetric && memoryMetric.available !== false
-          ? `${Number(memoryMetric.usagePercent || 0).toFixed(1)}%`
-          : '-',
-      metaUsed: formatBytes(memoryMetric?.usedBytes),
-      metaTotal: formatBytes(memoryMetric?.totalBytes),
-      percent: memoryMetric?.usagePercent || 0,
+      value: memoryAvailable ? `${Number(memoryMetric.usagePercent || 0).toFixed(1)}%` : '-',
+      meta: !memoryAvailable && memoryError ? formatMessage(memoryError) : undefined,
+      metaUsed: memoryAvailable ? formatBytes(memoryMetric.usedBytes) : undefined,
+      metaTotal: memoryAvailable ? formatBytes(memoryMetric.totalBytes) : undefined,
+      percent: memoryAvailable ? memoryMetric.usagePercent : undefined,
     },
     {
       key: 'disk',
       label: formatMessage('home.nodeDisk'),
-      value: `${Number(metrics?.disk?.usagePercent || 0).toFixed(1)}%`,
-      metaUsed: formatBytes(metrics?.disk?.usedBytes),
-      metaTotal: formatBytes(metrics?.disk?.totalBytes),
-      percent: metrics?.disk?.usagePercent || 0,
+      value: diskPercent === undefined ? '—' : `${diskPercent.toFixed(1)}%`,
+      meta: formatMessage(diskError || 'home.diskUnavailable'),
+      metaUsed: diskPercent === undefined ? undefined : disk?.usedBytes === 0 ? '0 B' : formatBytes(disk?.usedBytes),
+      metaTotal: diskPercent === undefined ? undefined : formatBytes(disk?.totalBytes),
+      percent: diskPercent,
     },
   ];
 
@@ -200,9 +122,11 @@ const NodeResourcesPanel = ({ metrics, onOpen }: { metrics?: RuntimeMetrics; onO
             <div className={styles['resource-card']} key={item.key}>
               <span className={styles['resource-label']}>{item.label}</span>
               <strong className={styles['resource-value']}>{item.value}</strong>
-              <div className={styles['resource-meter']}>
-                <i style={{ width: `${Math.min(Math.max(item.percent, 0), 100)}%` }} />
-              </div>
+              {item.percent !== undefined && (
+                <div className={styles['resource-meter']}>
+                  <i style={{ width: `${Math.min(Math.max(item.percent, 0), 100)}%` }} />
+                </div>
+              )}
               {item.metaUsed || item.metaTotal ? (
                 <em className={styles['resource-meta']}>
                   <span className={styles['resource-meta-used']}>{item.metaUsed || '-'}</span>
@@ -225,14 +149,14 @@ const NodeResourcesPanel = ({ metrics, onOpen }: { metrics?: RuntimeMetrics; onO
 
 const Index = () => {
   const formatMessage = useTranslate();
-  const navigateMenu = useMenuNavigate();
+  const canManageApps = useNativeAppRoleAccess();
+  const userId = useBaseStore((state) => state.currentUserInfo?.sub);
   const navigate = useNavigate();
   const appTitle = useBaseStore((state) => state.systemInfo?.appTitle || productName(state.systemInfo));
   const isAdmin = useBaseStore((state) => state.currentUserInfo?.superAdmin === true);
 
   const [initialLoading, setInitialLoading] = useState(false);
   const [runtimeMetrics, setRuntimeMetrics] = useState<RuntimeMetrics>();
-  const [homeRecents, setHomeRecents] = useState<HomeRecentItem[]>([]);
   const hasLoadedHomeRef = useRef(false);
 
   const loadHome = useCallback(
@@ -251,7 +175,6 @@ const Index = () => {
         } else {
           setRuntimeMetrics(undefined);
         }
-        setHomeRecents(await getHomeRecents());
         hasLoadedHomeRef.current = true;
       } finally {
         if (showLoading) {
@@ -293,30 +216,6 @@ const Index = () => {
     void loadHome({ silent: true });
   });
 
-  const recentItems: RecentWorkItem[] = homeRecents
-    .filter((item) => !isRemovedFeatureEntry({ resourceKey: item.resourceKey, url: item.routePath }))
-    .map((item) => {
-      const typeKey = getRecentTypeKey(item);
-      const actionType = normalizeRecentType(item.businessType);
-      const disabled = actionType === 'delete';
-      return {
-        key: item.key,
-        type: typeKey ? formatMessage(typeKey, undefined, item.resourceType) : item.resourceType,
-        title: item.resourceName,
-        time: formatTime(item.operatedAt),
-        icon: createElement(
-          resolveMenuLucideIcon({
-            resourceKey: item.resourceKey,
-            url: item.routePath,
-            icon: item.icon,
-          } as ResourceProps),
-          { size: 12, strokeWidth: 1.75 }
-        ),
-        path: disabled ? undefined : item.routePath,
-        disabled,
-      };
-    });
-
   return (
     <ComLayout className={styles['home-page']} loading={initialLoading}>
       <ComContent title={<div />} hasBack={false} mustShowTitle={false}>
@@ -330,21 +229,7 @@ const Index = () => {
           <div className={styles['home-content']}>
             {isAdmin ? <NodeResourcesPanel metrics={runtimeMetrics} onOpen={() => navigate('/runtime')} /> : null}
 
-            <section className={styles['recent-panel']}>
-              <SectionHeader
-                title={formatMessage('home.recentWork')}
-                description={formatMessage('home.recentWorkDesc')}
-              />
-              <div className={styles['recent-list']}>
-                {recentItems.length ? (
-                  recentItems.map((item) => <RecentWorkRow key={item.key} item={item} onNavigate={navigateMenu} />)
-                ) : (
-                  <div className={styles['empty-state']}>
-                    <ComEmpty description={formatMessage('home.noRecentWork')} />
-                  </div>
-                )}
-              </div>
-            </section>
+            {canManageApps && userId && <RecentWork key={userId} />}
           </div>
         </div>
       </ComContent>

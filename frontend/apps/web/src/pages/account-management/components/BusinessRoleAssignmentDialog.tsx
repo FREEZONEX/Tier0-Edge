@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Alert, Button, Form, Select, Space, Tag, Typography } from 'antd';
-import { AuthButton } from '@/components/auth';
+import RoleAssignmentModal, { AssignmentFooter } from './RoleAssignmentModal';
 import { ButtonPermission } from '@/common-types/button-permission';
-import ProModal from '@/components/pro-modal';
+import { getRoleMemberGroups } from './BusinessRoleMember';
 import { useTranslate } from '@/hooks';
 import { useNativeAppRoleDirectory } from '@/hooks/use-native-app-roles';
 import {
@@ -11,7 +11,7 @@ import {
   type BusinessRoleDirectory,
   type RoleAssignmentTarget,
 } from '@/apis/core-api/native-app';
-import styles from './UserGroupsPanel.module.scss';
+import RoleMemberSelection from './RoleMemberSelection';
 
 function AssignmentForm({
   target,
@@ -53,14 +53,8 @@ function AssignmentForm({
           const groups = directory.groups.filter((g) => r.groupIds?.includes(g.id) && g.memberIds?.includes(target.id));
           return groups.length ? [{ id: r.key, name: r.name, groups: groups.map((g) => g.name) }] : [];
         })
-      : target.kind === 'role'
-        ? directory.users.flatMap((user) => {
-            const groups = directory.groups.filter(
-              (g) => role?.groupIds?.includes(g.id) && g.memberIds?.includes(user.id)
-            );
-            return groups.length ? [{ id: user.id, name: user.name, groups: groups.map((g) => g.name) }] : [];
-          })
-        : [];
+      : [];
+  const apps = role && directory.bindings.filter((app) => app.key === role.key).map((app) => app.name);
   const save = async () => {
     if (!exists || !changed || saving || missing.length) return;
     setSaving(true);
@@ -83,31 +77,46 @@ function AssignmentForm({
       onBusy(false);
     }
   };
-  const apps = target.kind === 'role' ? directory.bindings.filter((b) => b.key === target.id).map((b) => b.name) : [];
   return (
     <>
       {!exists && <Alert type="error" message={t('nativeApp.assignmentMissing')} />}
       {error && <Alert type="error" message={error} />}
       <Form layout="vertical" onFinish={() => void save()}>
-        <Form.Item
-          label={t(target.kind === 'role' ? 'nativeApp.directMembers' : 'nativeApp.directRoles')}
-          htmlFor="business-role-assignment"
-          tooltip={
-            target.kind === 'role'
-              ? t('nativeApp.workspaceRoleHint', { apps: apps.join(', ') || '—' })
-              : t('nativeApp.directRolesHint')
-          }
-        >
-          <Select
-            id="business-role-assignment"
-            mode="multiple"
-            optionFilterProp="label"
-            value={selected}
-            onChange={setSelected}
-            disabled={saving || !exists}
-            options={[...options, ...missing.map((id) => ({ value: id, label: id }))]}
-          />
-        </Form.Item>
+        {target.kind === 'role' ? (
+          role && (
+            <RoleMemberSelection
+              roleName={role.name}
+              description={t('nativeApp.workspaceRoleImpact')}
+              hint={apps?.length ? t('nativeApp.workspaceRoleHint', { apps: apps.join(', ') }) : undefined}
+              members={[...directory.users, ...missing.map((id) => ({ id, name: id }))].map((user) => ({
+                ...user,
+                checked: selected.includes(user.id),
+                direct: selected.includes(user.id),
+                groups: getRoleMemberGroups(directory, role, user.id),
+              }))}
+              disabled={saving}
+              onToggle={(id, checked) =>
+                setSelected((ids) => (checked ? [...ids, id] : ids.filter((item) => item !== id)))
+              }
+            />
+          )
+        ) : (
+          <Form.Item
+            label={t('nativeApp.directRoles')}
+            htmlFor="business-role-assignment"
+            tooltip={t('nativeApp.directRolesHint')}
+          >
+            <Select
+              id="business-role-assignment"
+              mode="multiple"
+              optionFilterProp="label"
+              value={selected}
+              onChange={setSelected}
+              disabled={saving || !exists}
+              options={[...options, ...missing.map((id) => ({ value: id, label: id }))]}
+            />
+          </Form.Item>
+        )}
         {inherited.length > 0 && (
           <Form.Item label={t('nativeApp.inheritedRoles')} tooltip={t('nativeApp.inheritedHint')}>
             <Space direction="vertical" size={8}>
@@ -120,20 +129,12 @@ function AssignmentForm({
             </Space>
           </Form.Item>
         )}
-        <div className={styles['modal-footer']}>
-          <Button disabled={saving} onClick={onClose}>
-            {t('common.cancel')}
-          </Button>
-          <AuthButton
-            auth={ButtonPermission['uns.appManage']}
-            type="primary"
-            htmlType="submit"
-            loading={saving}
-            disabled={!exists || !changed || !!missing.length}
-          >
-            {t('common.save')}
-          </AuthButton>
-        </div>
+        <AssignmentFooter
+          busy={saving}
+          disabled={!exists || !changed || !!missing.length}
+          onClose={onClose}
+          permission={ButtonPermission['uns.appManage']}
+        />
       </Form>
     </>
   );
@@ -150,16 +151,10 @@ export default function BusinessRoleAssignmentDialog({
   const [busy, setBusy] = useState(false);
   const { directory, loading, error, reload } = useNativeAppRoleDirectory();
   return (
-    <ProModal
-      open
-      width={544}
-      fullScreenable={false}
-      title={t('nativeApp.assignRoles', { name: target.name })}
-      onCancel={() => {
-        if (!busy) onClose();
-      }}
-      closable={!busy}
-      styles={{ body: { maxHeight: '72vh', overflowY: 'auto' } }}
+    <RoleAssignmentModal
+      title={target.kind === 'role' ? undefined : t('nativeApp.assignRoles', { name: target.name })}
+      busy={busy}
+      onClose={onClose}
     >
       {error && !directory ? (
         <Alert
@@ -172,6 +167,6 @@ export default function BusinessRoleAssignmentDialog({
       ) : (
         <div aria-busy={loading}>{t('common.loading')}</div>
       )}
-    </ProModal>
+    </RoleAssignmentModal>
   );
 }

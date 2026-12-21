@@ -54,6 +54,20 @@ func getenvInt(key string, fallback int) int {
 	return n
 }
 
+// Non-positive log limits mean unlimited in go-zero. Always retain a finite
+// limit, including when an existing installation supplies zero, invalid text,
+// or values that overflow go-zero's duration/byte conversions.
+func positiveLogSetting(key string, configured, fallback int, max int64) int {
+	if configured <= 0 || int64(configured) > max {
+		configured = fallback
+	}
+	value := getenvInt(key, configured)
+	if value <= 0 || int64(value) > max {
+		return fallback
+	}
+	return value
+}
+
 func NormalizeTimeseriesRetentionYears(configured int) int {
 	if configured <= 0 {
 		configured = DefaultTimeseriesRetentionYears

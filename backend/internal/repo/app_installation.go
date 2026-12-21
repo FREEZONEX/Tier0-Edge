@@ -39,6 +39,14 @@ func (r *AppInstallationRepo) Get(ctx context.Context, id string) (AppInstallati
 	err := r.db.WithContext(ctx).Where("app_id = ?", id).Take(&row).Error
 	return row, err
 }
+func (r *AppInstallationRepo) CountInstalled(ctx context.Context) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&AppInstallation{}).
+		Where("release_id <> '' AND stage <> 'uninstalled'").
+		Count(&count).Error
+	return count, err
+}
+
 func (r *AppInstallationRepo) List(ctx context.Context) ([]AppInstallation, error) {
 	rows := []AppInstallation{}
 	err := r.db.WithContext(ctx).Where("stage <> ?", "uninstalled").Order("created_at DESC,app_id").Find(&rows).Error
@@ -46,17 +54,19 @@ func (r *AppInstallationRepo) List(ctx context.Context) ([]AppInstallation, erro
 }
 
 func (r *AppInstallationRepo) Uninstall(ctx context.Context, id string) error {
-	q := r.db.WithContext(ctx).Model(&AppInstallation{}).Where("app_id=? AND operation_id=''", id).Updates(map[string]any{
-		"release_id": "", "attempt_release_id": "", "manifest": json.RawMessage(`{}`), "package_sha256": "",
-		"desired_state": "stopped", "status": "stopped", "stage": "uninstalled", "last_error": "", "updated_at": time.Now().UnixMilli(),
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&AppInstallation{}).Where("app_id=? AND operation_id=''", id).Updates(map[string]any{
+			"release_id": "", "attempt_release_id": "", "manifest": json.RawMessage(`{}`), "package_sha256": "",
+			"desired_state": "stopped", "status": "stopped", "stage": "uninstalled", "last_error": "", "updated_at": time.Now().UnixMilli(),
+		})
+		if q.Error != nil {
+			return q.Error
+		}
+		if q.RowsAffected != 1 {
+			return ErrConflict
+		}
+		return ReplaceNativeAppGatewayRoutes(ctx, tx, id, nil)
 	})
-	if q.Error != nil {
-		return q.Error
-	}
-	if q.RowsAffected != 1 {
-		return ErrConflict
-	}
-	return nil
 }
 func (r *AppInstallationRepo) Begin(ctx context.Context, id, operation string) (AppInstallation, error) {
 	var row AppInstallation
@@ -85,15 +95,20 @@ func (r *AppInstallationRepo) Stage(ctx context.Context, id, operation, stage st
 func (r *AppInstallationRepo) Fail(ctx context.Context, id, operation, message string) error {
 	return r.updateOperation(ctx, id, operation, map[string]any{"stage": "failed", "last_error": message, "operation_id": ""})
 }
-func (r *AppInstallationRepo) Commit(ctx context.Context, id, operation string, revision int64, release string, manifest json.RawMessage, digest, name, version string) error {
-	q := r.db.WithContext(ctx).Model(&AppInstallation{}).Where("app_id=? AND operation_id=? AND revision=?", id, operation, revision).Updates(map[string]any{"release_id": release, "manifest": manifest, "package_sha256": digest, "name": name, "version": version, "desired_state": "running", "status": "running", "operation_id": "", "stage": "ready", "last_error": "", "revision": revision + 1, "updated_at": time.Now().UnixMilli()})
-	if q.Error != nil {
-		return q.Error
-	}
-	if q.RowsAffected != 1 {
-		return ErrConflict
-	}
-	return nil
+func (r *AppInstallationRepo) Commit(ctx context.Context, id, operation string, revision int64, release string, manifest json.RawMessage, digest, name, version string, routes ...[]AppGatewayRoute) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&AppInstallation{}).Where("app_id=? AND operation_id=? AND revision=?", id, operation, revision).Updates(map[string]any{"release_id": release, "manifest": manifest, "package_sha256": digest, "name": name, "version": version, "desired_state": "running", "status": "running", "operation_id": "", "stage": "ready", "last_error": "", "revision": revision + 1, "updated_at": time.Now().UnixMilli()})
+		if q.Error != nil {
+			return q.Error
+		}
+		if q.RowsAffected != 1 {
+			return ErrConflict
+		}
+		if len(routes) > 0 {
+			return ReplaceNativeAppGatewayRoutes(ctx, tx, id, routes[0])
+		}
+		return nil
+	})
 }
 func (r *AppInstallationRepo) updateOperation(ctx context.Context, id, operation string, values map[string]any) error {
 	values["updated_at"] = time.Now().UnixMilli()
@@ -125,4 +140,19 @@ func (r *AppInstallationRepo) SetState(ctx context.Context, id, desired, status,
 // Keep the last committed release and report the interrupted attempt explicitly.
 func (r *AppInstallationRepo) Recover(ctx context.Context) error {
 	return r.db.WithContext(ctx).Model(&AppInstallation{}).Where("operation_id <> ''").Updates(map[string]any{"operation_id": "", "stage": "failed", "last_error": "App installation interrupted by service restart", "updated_at": time.Now().UnixMilli()}).Error
+}
+
+// ReconcileNativeAccess changes generated entrance configuration without
+// rebuilding an unchanged release. Ownership and route claims commit together.
+func (r *AppInstallationRepo) ReconcileNativeAccess(ctx context.Context, id string, revision int64, manifest json.RawMessage, routes []AppGatewayRoute) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&AppInstallation{}).Where("app_id=? AND revision=? AND operation_id='' AND release_id<>''", id, revision).Updates(map[string]any{"manifest": manifest, "revision": revision + 1, "updated_at": time.Now().UnixMilli()})
+		if q.Error != nil {
+			return q.Error
+		}
+		if q.RowsAffected != 1 {
+			return ErrConflict
+		}
+		return ReplaceNativeAppGatewayRoutes(ctx, tx, id, routes)
+	})
 }

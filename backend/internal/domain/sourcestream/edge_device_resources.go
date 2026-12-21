@@ -14,9 +14,27 @@ var ErrPreviewNoSample = errors.New("device preview ended without a sample")
 var ErrPreviewWatch = errors.New("device preview watch failed")
 var ErrPreviewNodeRead = errors.New("device node read failed")
 var ErrDeviceConnect = errors.New("device connection failed")
+var ErrOPCUAClientCertificateUntrusted = errors.New("OPC UA peer does not trust the client certificate")
 var ErrDeviceSession = errors.New("device session creation failed")
 
+func scalarDeviceResource(ref, name string, modes []string, metadata map[string]any, revision int64) edgeResource {
+	return edgeResource{
+		ResourceRef: ref, Name: name, Metadata: metadata,
+		Modes: modes, Permission: "uns.source", ConfigRevision: revision,
+		InputSchema:  resourceObject(map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1}}),
+		OutputSchema: resourceObject(map[string]any{"items": map[string]any{"type": "array", "maxItems": 1, "items": resourceObject(map[string]any{"value": map[string]any{}})}, "returned": map[string]string{"type": "integer"}, "truncated": map[string]string{"type": "boolean"}}),
+	}
+}
+
 func declaredDeviceResources(def SourceDefinition, revision int64) []edgeResource {
+	if def.Protocol == SNMP && def.SNMP != nil {
+		out := make([]edgeResource, 0, len(def.SNMP.Points))
+		for _, point := range def.SNMP.Points {
+			resource := point.NativeResource()
+			out = append(out, scalarDeviceResource(resource.ID, resource.Name, []string{"read", "receive"}, resource.Metadata, revision))
+		}
+		return out
+	}
 	refs := map[string]string{}
 	if def.Protocol == MQTT && def.MQTT != nil {
 		for _, topic := range def.MQTT.TopicFilters {
@@ -107,14 +125,20 @@ func (s *Service) edgeDevicePreview(ctx context.Context, row repo.Source, def So
 	if latest.ConfigRevision != row.ConfigRevision {
 		return nil, repo.ErrConflict
 	}
-	if def.Protocol == OPCUA {
+	if def.Protocol == OPCUA || def.Protocol == SNMP {
 		value, err := s.runtime.Invoke(ctx, row.ID, connection, credential, ref, map[string]any{"operation": "read"})
 		if err != nil {
+			if def.Protocol != OPCUA {
+				return nil, err
+			}
 			return nil, errors.Join(ErrPreviewNodeRead, err, ctx.Err())
 		}
 		raw, err := json.Marshal(value)
 		if err != nil || len(raw) > 256*1024 {
 			return nil, ErrVendorResponse
+		}
+		if def.Protocol != OPCUA {
+			return map[string]any{"value": value}, nil
 		}
 		var item map[string]any
 		if json.Unmarshal(raw, &item) != nil || item == nil {

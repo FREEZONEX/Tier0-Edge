@@ -56,3 +56,18 @@ func TestSourceAccessFailClosedAndNamespaceGuard(t *testing.T) {
 		require.False(t, reservedSourceTopic(topic))
 	}
 }
+
+// Fleet is a separate dollar-prefixed namespace. Neither the Source
+// credentials nor platform client-ID shortcuts can subscribe through it.
+func TestFleetManagementTopicIsolation(t *testing.T) {
+	s := &Service{sourceAccess: sourceAccessFixture{allow: true}}
+	for _, target := range []string{"$tier0-fleet/v2/center/edge/up", "$tier0-fleet/v2/center/edge/report", "$share/all/$tier0-fleet/v2/+/+/report", "$tier0-fleet/#", "$share/group/$tier0-fleet/v2/+/+/down", "$queue/$tier0-fleet/#"} {
+		for _, name := range []string{"backend", "open:1", "source:42:credential:user", "fleet:v2:edge", "device"} {
+			for _, action := range []string{"publish", "subscribe"} {
+				decision, err := s.ACL(t.Context(), name, "node-red-shortcut", target, action)
+				require.NoError(t, err)
+				require.Equal(t, false, decision["allow"])
+			}
+		}
+	}
+}

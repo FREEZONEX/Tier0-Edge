@@ -100,6 +100,29 @@ func TestWatchReadinessIndependentCollectionScopes(t *testing.T) {
 	require.Equal(t, "starting", registry.state(query))
 }
 
+func TestWatchReadinessCoalescesFailuresThroughRecovery(t *testing.T) {
+	var registry watchReadiness
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	spec := sourceWatchSpec{Revision: 2}
+	scope := watchScope{sourceID: 7, key: "program"}
+	observe, finish := registry.begin(ctx, 7, spec)
+	observe(true)
+	observe(false)
+	finish("source-watch-failed")
+	start := registry.entries[scope].interruptedAt
+	require.False(t, start.IsZero())
+	require.Equal(t, 1, registry.entries[scope].failedAttempts)
+	_, finish = registry.begin(ctx, 7, spec)
+	finish("source-watch-failed")
+	require.Equal(t, start, registry.entries[scope].interruptedAt)
+	require.Equal(t, 2, registry.entries[scope].failedAttempts)
+	observe, _ = registry.begin(ctx, 7, spec)
+	observe(true)
+	require.True(t, registry.entries[scope].interruptedAt.IsZero())
+	require.Zero(t, registry.entries[scope].failedAttempts)
+}
+
 func TestWatchReadinessSeparatesAcquisitionParameters(t *testing.T) {
 	var registry watchReadiness
 	ctx, cancel := context.WithCancel(context.Background())

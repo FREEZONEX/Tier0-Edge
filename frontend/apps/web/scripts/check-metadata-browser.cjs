@@ -83,4 +83,7 @@ test('collection and topic retain their declared field contracts', () => {
   });
   assert.deepEqual(normalize(topic.data.fields), fields);
   assert.equal(topic.data.parentId, null);
+  const columns = [{ name: 'rpm', kind: 'sample', fieldPath: 'speed' }];
+  const view = metadataRowForDisplay({ kind: 'topic', id: 'v', data: { name: 'Speed', collectionId: 'c', columns } });
+  assert.deepEqual(normalize(view.data.columns), columns);
 });

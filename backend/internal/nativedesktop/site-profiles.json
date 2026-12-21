@@ -1,0 +1,13 @@
+{
+  "ali-prod": {
+    "cloudOrigin": "https://studio.tier0.cn",
+    "centerOrigin": "https://api.tier0.cn",
+    "updatePath": "cn/prod",
+    "defaultLanguage": "zh-CN"
+  },
+  "aws-prod": {
+    "cloudOrigin": "https://studio.tier0.app",
+    "updatePath": "app/prod",
+    "defaultLanguage": "en"
+  }
+}

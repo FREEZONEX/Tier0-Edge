@@ -20,10 +20,31 @@ type native struct {
 }
 
 func New(docker fleetprotocol.RuntimeProvider) fleetprotocol.RuntimeProvider {
-	if !runtimeenv.IsNative() {
+	switch runtimeenv.Mode() {
+	case runtimeenv.K3s:
+		return k3sUnsupported{}
+	case runtimeenv.Native:
+		return &native{endpoint: os.Getenv("TIER0_RUNTIME_URL"), token: os.Getenv("TIER0_RUNTIME_TOKEN"), client: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+	default:
 		return docker
 	}
-	return &native{endpoint: os.Getenv("TIER0_RUNTIME_URL"), token: os.Getenv("TIER0_RUNTIME_TOKEN"), client: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}}}
+}
+
+type k3sUnsupported struct{}
+
+var errK3sUnsupported = errors.New(fleetprotocol.ErrorCodeK3sRuntimeUnsupported)
+
+func (k3sUnsupported) List(context.Context) (fleetprotocol.RuntimeSnapshot, error) {
+	return fleetprotocol.RuntimeSnapshot{}, errK3sUnsupported
+}
+func (k3sUnsupported) Logs(context.Context, fleetprotocol.RuntimeRequest) (fleetprotocol.RuntimeLogs, error) {
+	return fleetprotocol.RuntimeLogs{}, errK3sUnsupported
+}
+func (k3sUnsupported) Control(context.Context, fleetprotocol.RuntimeRequest) (fleetprotocol.RuntimeOperation, error) {
+	return fleetprotocol.RuntimeOperation{}, errK3sUnsupported
+}
+func (k3sUnsupported) Operation(context.Context, string) (fleetprotocol.RuntimeOperation, error) {
+	return fleetprotocol.RuntimeOperation{}, errK3sUnsupported
 }
 func (n *native) call(ctx context.Context, req fleetprotocol.RuntimeRequest, target any) error {
 	u, err := url.Parse(n.endpoint)

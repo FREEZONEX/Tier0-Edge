@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"backend/internal/domain/unsmeta"
 	"backend/internal/infra/edgesql"
@@ -15,6 +18,75 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRunListCommonPaginationPreservesNativeReceipts(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	r := repo.NewSourceStreamRepo(ctx)
+	at := time.Now().Add(-time.Minute).UnixMilli()
+	for _, id := range []string{"page-a", "page-b"} {
+		require.NoError(t, r.CreateRun(ctx, repo.StreamRun{ID: id, StreamID: 7001, EntryID: "sample", Model: "script", Status: "succeeded", Summary: `{"committed":true}`, DurationMs: 3, CreatedAt: at}))
+	}
+	s := &Service{}
+	first, err := s.Runs(ctx, repo.StreamRunFilter{StreamID: 7001, Size: 1})
+	require.NoError(t, err)
+	require.Equal(t, first["list"], first["items"])
+	require.EqualValues(t, 2, first["total"])
+	require.Equal(t, 1, first["page"])
+	items := first["items"].([]map[string]any)
+	require.Equal(t, "succeeded", items[0]["status"])
+	require.Equal(t, map[string]any{"committed": true}, items[0]["summary"])
+	cursor := first["nextCursor"].(string)
+	require.NotEmpty(t, cursor)
+	second, err := s.Runs(ctx, repo.StreamRunFilter{StreamID: 7001, Size: 1, Cursor: cursor})
+	require.NoError(t, err)
+	require.Equal(t, "page-a", second["items"].([]map[string]any)[0]["id"])
+	require.Empty(t, second["nextCursor"])
+	require.NotContains(t, second, "page")
+	require.NotContains(t, second, "total")
+	_, err = s.Runs(repo.WithHiddenStreams(ctx, []int64{7001}), repo.StreamRunFilter{StreamID: 7001, Size: 1, Cursor: cursor})
+	require.ErrorIs(t, err, ErrForbidden)
+}
+
+func TestStreamObservationUsesDurableCurrentRelease(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	r := repo.NewSourceStreamRepo(ctx)
+	manifest := streamexec.ProgramManifest{Sources: []streamexec.ProgramSource{}, Topics: []streamexec.ProgramTopic{}, Entries: []streamexec.ProgramEntry{{ID: "request", Kind: "request"}}}
+	doc := `{"script":"module.exports=api=>api.stream.onRequest({id:'request'},()=>({}));"}`
+	stream, err := r.SaveProgramV2(ctx, repo.Stream{Name: "diagnostic-projection", Model: "program", Document: doc}, 0, manifest)
+	require.NoError(t, err)
+	s := New(nil, nil, "")
+	defer s.Close()
+	view, err := s.Observation(ctx, stream.ID)
+	require.NoError(t, err)
+	require.Equal(t, "notDeployed", view["diagnostics"].(map[string]any)["state"])
+	stream, version, err := r.StageProgramV2(ctx, stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	_, err = r.ActivateStagedProgramV2(ctx, stream.ID, stream.Revision, version.ID)
+	require.NoError(t, err)
+	view, err = s.Observation(ctx, stream.ID)
+	require.NoError(t, err)
+	require.Equal(t, "noEvidence", view["diagnostics"].(map[string]any)["state"])
+	for _, sample := range []struct{ status, summary, state string }{
+		{"succeeded", `{"phase":"uns-commit","targets":[]}`, "zeroOutput"},
+		{"succeeded", `{"phase":"uns-commit","targets":[{"status":"succeeded"}]}`, "writeCommitted"},
+		{"succeeded", `{"phase":"uns-commit","targets":[{"status":"pendingUpload"}],"commitScope":"localAcceptance"}`, "localAccepted"},
+		{"partial-failure", `{"phase":"uns-commit","error":"private secret"}`, "commitBlocked"},
+		{"result-unknown", `{"error":"private secret"}`, "outcomeUnknown"},
+		{"unknown", `{"phase":"interrupted","error":"private secret"}`, "outcomeUnknown"},
+	} {
+		run := repo.StreamRun{ID: sample.state + sample.status, StreamID: stream.ID, VersionID: version.ID, Model: "program", Status: sample.status, Summary: sample.summary, CreatedAt: time.Now().Add(-time.Millisecond).UnixMilli()}
+		require.NoError(t, r.CreateRun(ctx, run))
+		view, err = s.Observation(ctx, stream.ID)
+		require.NoError(t, err)
+		diagnostic := view["diagnostics"].(map[string]any)
+		require.Equal(t, sample.state, diagnostic["state"])
+		encoded, err := json.Marshal(diagnostic)
+		require.NoError(t, err)
+		require.NotContains(t, string(encoded), "private secret")
+	}
+}
 
 func TestProgramRunErrorProjection(t *testing.T) {
 	legacy := runView(repo.StreamRun{Status: "failed", Summary: `["legacy"]`})
@@ -52,8 +124,9 @@ func TestProgramHostErrorCaughtThenSuccessfulOrScriptFailure(t *testing.T) {
 		request.Context = json.RawMessage(`{}`)
 		request.ExpectedManifest = &registered.Manifest
 		observed := &programHostDiagnostics{}
+		driverError := &pgconn.PgError{Code: "42601", Message: "private query"}
 		_, err = streamexec.ExecuteProgram(context.Background(), request, observed.wrap(func(context.Context, streamexec.ProgramCall) (json.RawMessage, error) {
-			return nil, edgesql.SafeError(context.Background(), &pgconn.PgError{Code: "42601", Message: "private query"})
+			return nil, edgesql.SafeError(context.Background(), driverError)
 		}))
 		if tail == "return 42;" {
 			require.NoError(t, err)
@@ -62,10 +135,12 @@ func TestProgramHostErrorCaughtThenSuccessfulOrScriptFailure(t *testing.T) {
 		}
 		require.Error(t, err)
 		failure := observed.failure(err)
-		require.Equal(t, "EXECUTION_FAILED", executionFailureCode(failure))
+		require.Equal(t, "SCRIPT_REJECTION", executionFailureCode(failure))
+		require.Equal(t, 1, streamexec.ScriptFailureOf(failure).Line)
 		var host observedProgramFailure
 		require.ErrorAs(t, failure, &host)
-		require.Equal(t, "SOURCE_SQL_INVALID", host.hostCode)
+		require.Equal(t, "42601", host.hostError.Code)
+		require.Equal(t, driverError.Error(), host.hostError.Message)
 	}
 }
 
@@ -75,6 +150,12 @@ func TestProgramCommitErrorRecoveryClearsDiagnostic(t *testing.T) {
 	require.Equal(t, "COMPUTED_CONSTRAINT_FAILED", summary["errorCode"])
 	recordCommitError(summary, errors.New("private storage address"))
 	require.Equal(t, "SINK_COMMIT_FAILED", summary["errorCode"])
+	recordCommitError(summary, fmt.Errorf("wrapped: %w", unsmeta.ErrCollectionStorageReplayUnverifiable))
+	require.Equal(t, "COLLECTION_STORAGE_REPLAY_UNVERIFIABLE", summary["errorCode"])
+	diagnostic := publicRunError("partial-failure", summary)
+	require.Equal(t, "COLLECTION_STORAGE_REPLAY_UNVERIFIABLE", diagnostic.Code)
+	require.Equal(t, "uns_commit", diagnostic.Stage)
+	require.NotEmpty(t, diagnostic.Repair)
 	recordCommitError(summary, nil)
 	require.NotContains(t, summary, "errorCode")
 	for _, tc := range []struct {
@@ -126,32 +207,112 @@ func TestProgramObservedHTTPResponseIsNotRunOutcome(t *testing.T) {
 	require.NoError(t, observed.failure(nil))
 	var failure observedProgramFailure
 	require.ErrorAs(t, observed.failure(streamexec.ErrExecution), &failure)
-	require.Equal(t, "SOURCE_HTTP_403", failure.hostCode)
-	encoded, err := json.Marshal(projectRunError(failure.hostCode))
+	require.Equal(t, "SOURCE_HTTP_403", failure.hostError.Code)
+	encoded, err := json.Marshal(failure.hostError)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "secret")
 	require.NotContains(t, string(encoded), "private upstream")
+}
+
+func TestExecutionFailureClassifiesTerminalCause(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		code  string
+	}{
+		{ErrUnavailable, "RUNTIME_UNAVAILABLE"},
+		{ErrForbidden, "EXECUTION_FORBIDDEN"},
+		{streamexec.ErrSourceDenied, "EXECUTION_FORBIDDEN"},
+		{ErrUnknownResult, "RESULT_UNKNOWN"},
+	} {
+		got := publicRunError("failed", map[string]any{"errorCode": executionFailureCode(tc.cause)})
+		require.Equal(t, tc.code, got.Code)
+	}
 }
 
 func TestProgramFailureDiagnosticDurable(t *testing.T) {
 	_, _ = testkit.NewTestDB(t)
 	ctx := context.Background()
 	r := repo.NewSourceStreamRepo(ctx)
-	run := repo.StreamRun{ID: "safe-diagnostic", StreamID: 7001, VersionID: 7002, EntryID: "run", Model: "program", Status: "processing", Summary: `{}`}
+	run := repo.StreamRun{ID: "safe-diagnostic", CreatedAt: time.Now().Add(-time.Second).UnixMilli(), StreamID: 7001, VersionID: 7002, EntryID: "run", Model: "program", Status: "processing", Summary: `{}`}
 	created, err := r.ReserveRun(ctx, run)
 	require.NoError(t, err)
 	require.True(t, created)
 	s := &Service{}
-	err = s.failProgramV2Run(ctx, run, observedProgramFailure{streamexec.ErrExecution, "SOURCE_SQL_PERMISSION_DENIED"})
+	diagnostic := &RunError{Code: "vendor-new-code", Stage: "source_read", Message: strings.Repeat("原始诊断\n", 2000)}
+	err = s.failProgramV2Run(ctx, run, observedProgramFailure{&streamexec.ScriptFailure{Kind: "rejection", Line: 17, Column: 4}, diagnostic})
 	require.ErrorIs(t, err, ErrExecutionFailed)
 	stored, err := r.Run(ctx, run.ID)
 	require.NoError(t, err)
 	view := runView(stored)
+	require.GreaterOrEqual(t, stored.DurationMs, int64(1000))
 	require.Equal(t, "failed", view["status"])
-	require.Equal(t, "EXECUTION_FAILED", view["error"].(*RunError).Code)
-	require.Equal(t, "SOURCE_SQL_PERMISSION_DENIED", view["diagnostics"].(map[string]any)["hostError"].(*RunError).Code)
+	require.Equal(t, "SCRIPT_REJECTION", view["error"].(*RunError).Code)
+	require.Equal(t, "SCRIPT_REJECTION", stored.DiagnosticCode)
+	require.Equal(t, float64(17), view["summary"].(map[string]any)["scriptFailure"].(map[string]any)["line"])
+	var incidentCount int64
+	require.NoError(t, repo.GetUnsConn(ctx).Table("public.uns_stream_diagnostic_minute").Where("stream_id=? AND error_code=?", run.StreamID, "SCRIPT_REJECTION").Count(&incidentCount).Error)
+	require.EqualValues(t, 1, incidentCount)
+	require.Equal(t, diagnostic, view["diagnostics"].(map[string]any)["hostError"].(*RunError))
 	listed, _, err := r.Runs(ctx, repo.StreamRunFilter{StreamID: run.StreamID, Page: 1, Size: 10})
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	require.Equal(t, view, runView(listed[0]))
+}
+
+func TestProgramHostNativeDiagnosticAllOperations(t *testing.T) {
+	message := strings.Repeat("原始消息 with SQL text\n", 1024)
+	for _, operation := range []string{"source.read", "source.request", "source.write", "source.invoke", "source.publish"} {
+		for _, code := range []string{"new-vendor-code", ""} {
+			t.Run(operation+"/"+code, func(t *testing.T) {
+				cause := errors.New(message)
+				err := WithNativeError(cause, &NativeErrorDetail{Code: code, Message: message})
+				observed := &programHostDiagnostics{}
+				host := observed.wrap(func(context.Context, streamexec.ProgramCall) (json.RawMessage, error) { return nil, err })
+				_, actual := host(context.Background(), streamexec.ProgramCall{Kind: operation})
+				require.ErrorIs(t, actual, cause)
+				var failure observedProgramFailure
+				require.ErrorAs(t, observed.failure(streamexec.ErrExecution), &failure)
+				wantCode := code
+				if wantCode == "" {
+					wantCode = "SOURCE_ERROR"
+				}
+				require.Equal(t, wantCode, failure.hostError.Code)
+				require.Equal(t, message, failure.hostError.Message)
+				wantStage := "source_operation"
+				if operation == "source.read" {
+					wantStage = "source_read"
+				}
+				require.Equal(t, wantStage, failure.hostError.Stage)
+				encoded, marshalErr := json.Marshal(map[string]any{"hostError": failure.hostError, "hostErrorCode": "SOURCE_SQL_INVALID"})
+				require.NoError(t, marshalErr)
+				view := runView(repo.StreamRun{Status: "failed", Summary: string(encoded)})
+				require.Equal(t, failure.hostError, view["diagnostics"].(map[string]any)["hostError"])
+				for _, status := range []string{"succeeded", "processing", "accepted"} {
+					require.NotContains(t, runView(repo.StreamRun{Status: status, Summary: string(encoded)}), "diagnostics")
+				}
+			})
+		}
+	}
+}
+
+func TestProgramObservedOPCUAQualityIsNotRunOutcome(t *testing.T) {
+	observed := &programHostDiagnostics{}
+	host := observed.wrap(func(context.Context, streamexec.ProgramCall) (json.RawMessage, error) {
+		return json.RawMessage(`{"good":false,"statusCode":"BadNodeIdUnknown","statusMessage":"The node id refers to a node that does not exist in the server address space."}`), nil
+	})
+	_, err := host(context.Background(), streamexec.ProgramCall{Kind: "source.read", ResourceRef: "opcua:temperature"})
+	require.NoError(t, err)
+	require.NoError(t, observed.failure(nil), "a script can handle bad quality and still succeed")
+	var failure observedProgramFailure
+	require.ErrorAs(t, observed.failure(streamexec.ErrExecution), &failure)
+	require.Equal(t, "BadNodeIdUnknown", failure.hostError.Code)
+	require.Equal(t, "The node id refers to a node that does not exist in the server address space.", failure.hostError.Message)
+}
+
+func TestProgramNativeTimeoutKeepsUnknownClassification(t *testing.T) {
+	err := WithNativeError(errors.Join(ErrUnknownResult, context.DeadlineExceeded), &NativeErrorDetail{Message: "device response timeout"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, ErrUnknownResult)
+	require.Equal(t, "result-unknown", programV2CallCode(err))
+	require.Equal(t, "RESULT_UNKNOWN", executionFailureCode(err))
 }

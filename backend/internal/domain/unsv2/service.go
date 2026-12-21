@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"backend/internal/contextx"
+	"backend/internal/domain/license"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsmeta"
+	"backend/internal/infra/samplestream"
 	"backend/internal/repo"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,18 +25,43 @@ import (
 )
 
 type Service struct {
-	recordChangesKey []byte
-	changeMu         sync.Mutex
-	changeSignal     chan struct{}
-	recordWaiters    int
-	sessionAuth      AppSessionVerifier
-	metadata         *unsmeta.Service
-	refresh          func(context.Context, contextx.Subject) (contextx.Subject, error)
-	stop             context.CancelFunc
-	done             chan struct{}
-	dataWork         chan struct{}
-	sourceRuntime    *sourcestream.Service
-	queryCursorKey   []byte
+	autoIndex         AutoIndexConfig
+	capture           shapeCollector
+	recordChangesKey  []byte
+	sampleHub         *samplestream.Hub
+	sampleRegistry    *samplestream.Registry
+	sampleDispatcher  *samplestream.Dispatcher
+	sampleStreamSlots chan struct{}
+	changeMu          sync.Mutex
+	changeSignal      chan struct{}
+	recordWaiters     int
+	sessionAuth       AppSessionVerifier
+	metadata          *unsmeta.Service
+	refresh           func(context.Context, contextx.Subject) (contextx.Subject, error)
+	stop              context.CancelFunc
+	done              chan struct{}
+	dataWork          chan struct{}
+	largeRecordWork   chan struct{}
+	sourceRuntime     *sourcestream.Service
+	edgeConfig        func(context.Context, EdgeConfigRequest) (any, error)
+	edgeDirectory     func(context.Context, []byte) (any, error)
+	queryCursorKey    []byte
+}
+
+type EdgeConfigRequest struct {
+	Section                    string          `json:"section"`
+	CollectionID               string          `json:"collectionId,omitempty"`
+	ExpectedRevision           *int64          `json:"expectedRevision,omitempty"`
+	ExpectedCollectionRevision *int64          `json:"expectedCollectionRevision,omitempty"`
+	Config                     json.RawMessage `json:"config,omitempty"`
+}
+
+func (s *Service) SetEdgeConfigHandler(handler func(context.Context, EdgeConfigRequest) (any, error)) {
+	s.edgeConfig = handler
+}
+
+func (s *Service) SetEdgeDirectory(handler func(context.Context, []byte) (any, error)) {
+	s.edgeDirectory = handler
 }
 
 func (s *Service) SetSourceRuntime(runtime *sourcestream.Service) {
@@ -56,7 +83,16 @@ func (s *Service) SetSourceRuntime(runtime *sourcestream.Service) {
 func New(metadata *unsmeta.Service, refresh func(context.Context, contextx.Subject) (contextx.Subject, error), sessionAuth ...AppSessionVerifier) *Service {
 	// The shared SQL pool is bounded at ten connections. Heavy data requests
 	// leave two available for authentication and control/background work.
-	service := &Service{metadata: metadata, refresh: refresh, dataWork: make(chan struct{}, 8)}
+	service := &Service{metadata: metadata, refresh: refresh, dataWork: make(chan struct{}, 8), largeRecordWork: make(chan struct{}, 2), sampleStreamSlots: make(chan struct{}, 200)}
+	var err error
+	service.sampleHub, err = samplestream.New(20000, 64<<20, 64<<10, 24*time.Hour)
+	if err != nil {
+		panic(err)
+	}
+	service.sampleRegistry, err = samplestream.NewRegistry(2000, 200, 5*time.Minute)
+	if err != nil {
+		panic(err)
+	}
 	// Isolated service instances still sign cursors. Production replaces this
 	// ephemeral key with the durable deployment key during bootstrap.
 	service.queryCursorKey = make([]byte, 32)
@@ -70,12 +106,16 @@ func New(metadata *unsmeta.Service, refresh func(context.Context, contextx.Subje
 }
 
 func (s *Service) admitDataWork(ctx context.Context) (func(), error) {
-	if s.dataWork == nil {
+	return acquireWorkSlot(ctx, s.dataWork)
+}
+
+func acquireWorkSlot(ctx context.Context, slots chan struct{}) (func(), error) {
+	if slots == nil {
 		return func() {}, nil
 	}
 	select {
-	case s.dataWork <- struct{}{}:
-		return func() { <-s.dataWork }, nil
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -99,13 +139,19 @@ func requestIdentity(ctx context.Context, key string) (string, error) {
 		sum := sha256.Sum256([]byte("fleet/" + subject.FleetTask.NodeID + "/" + subject.FleetTask.GrantID + "/" + key))
 		return hex.EncodeToString(sum[:]), nil
 	}
-	if !ok || subject.UserID <= 0 {
-		return "", problem("UNAUTHENTICATED", "authenticated user required")
+	if !ok || !contextx.HasIdentity(subject) {
+		return "", problem("UNAUTHENTICATED", "authenticated principal required")
 	}
 	if strings.TrimSpace(key) != key || key == "" || len(key) > 128 {
 		return "", invalid("idempotencyKey", "1 to 128 characters required")
 	}
 	identity := fmt.Sprintf("%d/%d/%s", subject.UserID, subject.APIKeyID, key)
+	if ctx.Value(privateSourceReceiptKey{}) != nil {
+		identity = "private-source/" + identity
+	}
+	if ctx.Value(privateStreamReceiptKey{}) != nil {
+		identity = "private-stream/" + identity
+	}
 	if subject.MCPGrantID != "" {
 		identity += "/mcp/" + subject.MCPGrantID
 	}
@@ -113,7 +159,11 @@ func requestIdentity(ctx context.Context, key string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 func (s *Service) Apply(ctx context.Context, batch Batch) (Outcome, error) {
-	out, err := s.apply(ctx, batch)
+	return s.applyWithSyncLimit(ctx, batch, SyncItems)
+}
+
+func (s *Service) applyWithSyncLimit(ctx context.Context, batch Batch, syncLimit int) (Outcome, error) {
+	out, err := s.apply(ctx, batch, syncLimit)
 	if batch.IdempotencyKey == "" {
 		err = keylessWriteError(err)
 	}
@@ -134,7 +184,7 @@ func keylessWriteError(err error) error {
 	return err
 }
 
-func (s *Service) apply(ctx context.Context, batch Batch) (Outcome, error) {
+func (s *Service) apply(ctx context.Context, batch Batch, syncLimit int) (Outcome, error) {
 	checked, refreshErr := s.refreshAppStreamPolicyBatch(ctx, batch.Items)
 	if refreshErr != nil {
 		return Outcome{}, refreshErr
@@ -143,17 +193,18 @@ func (s *Service) apply(ctx context.Context, batch Batch) (Outcome, error) {
 	if batch.Mode == "" {
 		batch.Mode = "auto"
 	}
-	if len(batch.Items) > MaxItems || len(batch.Items) == 0 {
-		return Outcome{}, invalid("items", "1 to 10000 operations required")
+	if len(batch.Items) > batchItemLimit(batch) || len(batch.Items) == 0 {
+		return Outcome{}, invalid("items", fmt.Sprintf("1 to %d operations required", batchItemLimit(batch)))
 	}
 	if batch.Mode != "auto" && batch.Mode != "sync" && batch.Mode != "async" {
 		return Outcome{}, invalid("mode", "expected auto, sync or async")
 	}
+	authorize := batchMutationAuthorizer(ctx, len(batch.Items))
 	for index, item := range batch.Items {
 		if err := item.validate(); err != nil {
 			return Outcome{}, itemFault(index, item, err)
 		}
-		if err := mutationPermissions(ctx, item); err != nil {
+		if err := authorize(item); err != nil {
 			return Outcome{}, itemFault(index, item, err)
 		}
 	}
@@ -175,18 +226,22 @@ func (s *Service) apply(ctx context.Context, batch Batch) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	if !batch.DryRun && (batch.Mode == "async" || batch.Mode == "auto" && (len(p.Items) > SyncItems || p.Cost > SyncItems)) {
+	if !batch.DryRun && (batch.Mode == "async" || batch.Mode == "auto" && (len(p.Items) > syncLimit || p.Cost > syncLimit)) {
 		return s.enqueue(ctx, batch, p, identity, digest)
 	}
-	if batch.Mode == "sync" && len(p.Items) > SyncItems {
-		return Outcome{}, invalid("mode", "sync supports at most 200 items; use auto or async")
+	if batch.Mode == "sync" && len(p.Items) > syncLimit {
+		return Outcome{}, invalid("mode", fmt.Sprintf("sync supports at most %d items; use auto or async", syncLimit))
 	}
-	budget := 10 * time.Second
-	if batch.Mode == "auto" {
+	largeWrite := syncLimit > SyncItems && len(p.Items) > SyncItems
+	budget := syncBatchTimeoutMS * time.Millisecond
+	if batch.Mode == "auto" && !largeWrite {
 		budget = 3 * time.Second
 	}
 	if batch.DryRun {
 		budget = 30 * time.Second
+	} else if largeWrite {
+		// Allow two notification envelopes per row within a bounded byte budget.
+		ctx = repo.WithResourceNotificationBudget(ctx, 2*len(p.Items), 2*MaxBodyBytes)
 	}
 	bounded, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -255,6 +310,7 @@ func (s *Service) existing(ctx context.Context, identity, digest string) (Outcom
 }
 func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, digest string, worker bool) (Outcome, error) {
 	requestCtx := ctx
+	sampleReceipts, _ := ctx.Value(partialSampleBatchKey{}).(partialSampleBatch)
 	dataOnly := true
 	queryPlan := false
 	filterPlan := false
@@ -274,12 +330,13 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 			}
 		}
 	}
+	authorize := batchMutationAuthorizer(ctx, len(p.Items))
 	for index, item := range p.Items {
-		if err := mutationPermissions(ctx, item); err != nil {
+		if err := authorize(item); err != nil {
 			return Outcome{}, itemFault(index, item, err)
 		}
 	}
-	if dataOnly && len(p.Items) > 1 {
+	if dataOnly && len(p.Items) > 1 && ctx.Value(novaRecordWriteAdmissionKey{}) == nil {
 		release, err := s.admitDataWork(ctx)
 		if err != nil {
 			return Outcome{Status: "rolledBack"}, &Fault{Code: "TEMPORARILY_UNAVAILABLE", Message: "Batch budget expired or request canceled before execution", Retryable: true, RolledBack: true}
@@ -297,7 +354,14 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 	if queryPlan || filterPlan {
 		options = &sql.TxOptions{Isolation: sql.LevelSerializable}
 	}
-	err := repo.MetadataEventTransaction(ctx, repo.GetUnsConn(ctx), func(tx *gorm.DB) error {
+	transaction := func(ctx context.Context, write func(*gorm.DB) error, options ...*sql.TxOptions) error {
+		return repo.MetadataEventTransaction(ctx, repo.GetUnsConn(ctx), write, options...)
+	}
+	if len(p.Items) > 1 && p.Items[0].Action == "sample.append" {
+		transaction = repo.NewUnsMetaRepo(ctx).SampleWriteTransaction
+	}
+	err := transaction(ctx, func(tx *gorm.DB) error {
+		tx = withTransactionTime(tx)
 		checks := []appStreamPolicyCheck{}
 		ctx = context.WithValue(ctx, appStreamPolicyChecksKey{}, &checks)
 		writer := tx
@@ -342,6 +406,14 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 				}
 			}
 		}
+		if err := lockNovaRecordCreateReceipts(ctx, tx); err != nil {
+			return err
+		}
+		if len(sampleReceipts) != 0 {
+			if err := sampleReceipts.lock(tx); err != nil {
+				return err
+			}
+		}
 		locked, err := lockPlan(tx, p)
 		if err != nil {
 			return err
@@ -376,9 +448,60 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 		if remaining, ok := ctx.Value(recordResultBudgetKey{}).(int); ok && remaining < resultLimit {
 			resultLimit = remaining
 		}
+		batchedSamples, err := s.tryAppendSampleBatch(ctx, tx, p, len(sampleReceipts) != 0)
+		if err != nil {
+			return err
+		}
+		if batchedSamples == nil && len(sampleReceipts) != 0 {
+			return errPartialSampleBatchFallback
+		}
+		batchedRecords, err := s.tryRecordCreateBatch(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if batchedRecords == nil && novaRecordCreateChunkRequested(ctx) {
+			return errNovaRecordCreateChunkFallback
+		}
+		authorizeWrite := batchMutationAuthorizer(ctx, 1)
+		if dataOnly && batchedSamples == nil && batchedRecords == nil {
+			authorizeWrite = batchMutationAuthorizer(ctx, len(p.Items))
+		}
+		saveResult := func(index int, item Change, result Result) error {
+			out.Results[index] = result
+			if result.Status == "pendingUpload" && !batch.DryRun {
+				out.Status = "accepted"
+			}
+			completed[item.OpID] = result
+			rawResult, _ := json.Marshal(result)
+			resultBytes += len(rawResult)
+			if resultBytes > resultLimit {
+				return itemFault(index, item, problem("RESPONSE_TOO_LARGE", "transaction results exceed the transport budget; reduce returned documents or split independent items"))
+			}
+			return nil
+		}
 		for _, index := range p.Order {
 			item := p.Items[index]
-			if err := mutationPermissions(ctx, item); err != nil {
+			if batchedRecords != nil {
+				result := batchedRecords[index]
+				if batch.DryRun {
+					result.Delivery = nil
+				}
+				if err := saveResult(index, item, result); err != nil {
+					return err
+				}
+				continue
+			}
+			if batchedSamples != nil {
+				result := batchedSamples[index]
+				if batch.DryRun {
+					result.Delivery = nil
+				}
+				if err := saveResult(index, item, result); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := authorizeWrite(item); err != nil {
 				return itemFault(index, item, err)
 			}
 			itemContext, deliveries := repo.CaptureCollectionDelivery(ctx)
@@ -419,24 +542,20 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 			if err != nil {
 				return itemFault(index, item, err)
 			}
+			// A form must not queue a routed delivery or reuse a preexisting Record.
 			if len(*deliveries) > 0 && !batch.DryRun {
 				result.Delivery = &WriteDelivery{State: "pendingUpload", LocalCommitted: true, Pending: len(*deliveries)}
 				for _, delivery := range *deliveries {
 					result.Delivery.EventIDs = append(result.Delivery.EventIDs, delivery.EventID)
 					result.Delivery.LocalCommitted = result.Delivery.LocalCommitted && delivery.Policy.Mode == "both"
 				}
+			} else if !batch.DryRun && result.Status == "acceptedWithoutHistory" {
+				result.Delivery = &WriteDelivery{State: "acceptedWithoutHistory"}
 			} else if !batch.DryRun && result.CollectionID != "" && !contains([]string{"record.read", "record.check", "record.query"}, item.Action) {
 				result.Delivery = &WriteDelivery{State: "localCompleted", LocalCommitted: true}
 			}
-			out.Results[index] = result
-			if result.Status == "pendingUpload" && !batch.DryRun {
-				out.Status = "accepted"
-			}
-			completed[item.OpID] = result
-			rawResult, _ := json.Marshal(result)
-			resultBytes += len(rawResult)
-			if resultBytes > resultLimit {
-				return itemFault(index, item, problem("RESPONSE_TOO_LARGE", "transaction results exceed the transport budget; reduce returned documents or split independent items"))
+			if err := saveResult(index, item, result); err != nil {
+				return err
 			}
 		}
 		if err := s.recheckAppStreamPolicyWrites(ctx); err != nil {
@@ -449,8 +568,9 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 				return problem("FORBIDDEN", "MCP authorization is no longer valid")
 			}
 			checked := contextx.WithSubject(ctx, current)
+			authorizeCommit := batchMutationAuthorizer(checked, len(p.Items))
 			for index, item := range p.Items {
-				if err := mutationPermissions(checked, item); err != nil {
+				if err := authorizeCommit(item); err != nil {
 					return itemFault(index, item, err)
 				}
 				if item.Kind == "app" && (item.Action == "meta.create" || item.Action == "meta.replace" || item.Action == "meta.patch") {
@@ -485,9 +605,18 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 			return dryRunRollback
 		}
 		if retainReceipt {
-			raw, _ := json.Marshal(receipt{Type: "apiReceipt", Digest: digest, Outcome: out, Permissions: permissionDescriptors(p.Items)})
+			receiptType := "apiReceipt"
+			raw, _ := json.Marshal(receipt{Type: receiptType, Digest: digest, Outcome: out, Permissions: permissionDescriptors(p.Items)})
 			now := time.Now().UnixMilli()
 			if err := tx.Create(&repo.UnsMeta{Kind: "task", ID: "api-receipt-" + identity, Data: raw, Revision: 1, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+				return err
+			}
+		}
+		if err := saveNovaRecordCreateReceipts(ctx, tx, out.Results); err != nil {
+			return err
+		}
+		if len(sampleReceipts) != 0 {
+			if err := sampleReceipts.save(tx, &out); err != nil {
 				return err
 			}
 		}
@@ -521,6 +650,7 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 		if errors.As(err, &fault) {
 			copy := *fault
 			copy.RolledBack = !transactionBodyCompleted
+			copy.Execution = out.Status
 			if transactionBodyCompleted {
 				copy.RetryAdvice = &RetryAdvice{RecommendedAction: "queryTransactionStatusBeforeRetry", CanRetrySameRequest: true, KeepIdempotencyKey: true}
 			}
@@ -536,11 +666,18 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 var dryRunRollback = errors.New("UNS dry run rollback")
 
 func (s *Service) Execute(ctx context.Context, operation string, raw []byte) (value any, err error) {
+	ctx = withCaptureRoot(ctx)
 	if retiredMetadataOperation(operation) {
 		return nil, metadataRejected(problem("UNSUPPORTED_OPERATION", "use the metadata document or dedicated resource operation"))
 	}
-	if subject, _ := contextx.SubjectFrom(ctx); subject.APIKeyUsageType == repo.APIKeyUsageAppData && !IsAppOperationAllowed(operation) {
-		return nil, problem("FORBIDDEN", "this operation is not available to App keys")
+	if subject, _ := contextx.SubjectFrom(ctx); !OperationCredentialAllowed(subject, operation) {
+		return nil, problem("FORBIDDEN", "this operation is not available to the App credential")
+	}
+	if value, handled, err := s.executeSampleSubscriptions(ctx, operation, raw); handled {
+		return value, err
+	}
+	if value, handled, err := s.executeAutoIndex(ctx, operation, raw); handled {
+		return value, err
 	}
 	// Resource runtime/validation errors can occur before Apply. They must not
 	// advertise receipt-based retries for requests without a caller key either.
@@ -559,8 +696,38 @@ func (s *Service) Execute(ctx context.Context, operation string, raw []byte) (va
 	if resource, ok := FindResourceOperation(operation); ok {
 		return s.resourceExecute(ctx, resource, raw)
 	}
-	if operation == "appContext" {
+	if operation == "appContext" || operation == "dataAppContext" {
 		return s.appContext(ctx)
+	}
+	if operation == "appCollectionsEnsure" {
+		return s.appCollectionsEnsure(ctx, raw)
+	}
+	if operation == "appCollectionsList" {
+		return s.appCollectionsList(ctx, raw)
+	}
+	if operation == "appCollectionsSchemaReplace" {
+		return s.appCollectionsSchemaReplace(ctx, raw)
+	}
+	if operation == "sourceHistory" {
+		return s.SourceHistory(ctx, raw)
+	}
+	if operation == "metadataRevisionsList" {
+		return s.MetadataRevisionsList(ctx, raw)
+	}
+	if operation == "metadataRevisionsDiff" {
+		return s.MetadataRevisionsDiff(ctx, raw)
+	}
+	if operation == "metadataRevisionsRollback" {
+		return s.MetadataRevisionsRollback(ctx, raw)
+	}
+	if operation == "appCollectionsArchive" || operation == "appCollectionsRestore" {
+		return s.appCollectionsState(ctx, operation, raw)
+	}
+	if operation == "edgeNodesList" {
+		if s.edgeDirectory == nil {
+			return nil, problem("UNSUPPORTED_CAPABILITY", "A Cluster Fleet directory is required")
+		}
+		return s.edgeDirectory(ctx, raw)
 	}
 	if operation == "appKeyCreate" || operation == "appKeyRevoke" {
 		var request AppKeyRequest
@@ -581,6 +748,16 @@ func (s *Service) Execute(ctx context.Context, operation string, raw []byte) (va
 		for _, entry := range operations {
 			op, ok := entry.(map[string]any)
 			if !ok || external && (op["coreOnly"] == true || op["deprecated"] == true) || !external && op["openapiOnly"] == true {
+				continue
+			}
+			name, _ := op["name"].(string)
+			if !OperationCredentialAllowed(subject, name) {
+				continue
+			}
+			if name == "edgeNodesList" && (s.edgeDirectory == nil || !license.Default().IsHost() || require(ctx, "cluster.edge.manage") != nil) {
+				continue
+			}
+			if resource, found := FindResourceOperation(name); found && !ResourceAllowed(ctx, resource) {
 				continue
 			}
 			visible = append(visible, entry)
@@ -613,7 +790,7 @@ func Catalog() map[string]any {
 	var catalog map[string]any
 	_ = json.Unmarshal([]byte(ContractJSON), &catalog)
 	for key, value := range map[string]any{"contractVersion": catalog["version"], "kinds": Kinds,
-		"limits": map[string]any{"syncItems": SyncItems, "maxItems": MaxItems, "maxBodyBytes": MaxBodyBytes, "maxQueries": MaxQueries, "transactionQueryMaxRows": MaxTransactionQueryRows},
+		"limits": map[string]any{"syncItems": SyncItems, "recordBulkSyncItems": RecordBulkSyncItems, "sampleAppendSyncItems": SampleAppendSyncItems, "maxItems": MaxItems, "recordTransactionMaxItems": RecordTransactionMaxItems, "maxBodyBytes": MaxBodyBytes, "maxQueries": MaxQueries, "transactionQueryMaxRows": MaxTransactionQueryRows},
 		"modes":  []string{"auto", "sync", "async"}, "jobStates": []string{"queued", "running", "succeeded", "failed"},
 		"actions":      []string{"meta.create", "meta.replace", "meta.patch", "meta.resourcePatch", "meta.copy", "meta.archive", "meta.restore", "stream.publish", "record.create", "record.replace", "record.delete", "record.restore", "record.check", "record.read", "record.query", "record.modify", "record.update", "sample.append"},
 		"capabilities": map[string]bool{"atomicBatch": true, "partialArrayWrites": true, "transactionQueries": true, "conditionalTransactions": true, "atomicFieldOperations": true, "transactionResultBindings": true, "collectionUniqueIndexes": true, "automaticAsync": true, "reusableStreamConfiguration": true, "sharedStreamExecution": false, "afterCommitCommands": false, "appScopedData": true, "recordFilters": true, "recordOrdering": true}} {
@@ -637,6 +814,7 @@ func Catalog() map[string]any {
 	// Shared acquisition and complete program deployment have distinct lifecycles.
 	capabilities["sharedStreamExecution"] = true
 	capabilities["sourceStreamRuntimeLifecycle"] = true
+	capabilities["cloudCollectionOutput"] = true
 	capabilities["relationalQueries"] = true
 	capabilities["recordJoins"] = true
 	capabilities["recordAggregates"] = true

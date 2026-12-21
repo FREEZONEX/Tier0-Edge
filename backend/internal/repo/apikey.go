@@ -252,9 +252,12 @@ func (r *APIKeyRepo) UpdateAPIKey(ctx context.Context, id, ownerID int64, name, 
 	}
 	if strings.TrimSpace(permission) != "" {
 		updates["permission"] = strings.TrimSpace(permission)
-		updates["resource_keys"] = strings.Join(resourceKeys, ",")
-		if len(preserveSameProfile) > 0 && preserveSameProfile[0] {
-			updates["resource_keys"] = gorm.Expr("CASE WHEN permission=? THEN resource_keys ELSE ? END", strings.TrimSpace(permission), strings.Join(resourceKeys, ","))
+		preserve := len(preserveSameProfile) > 0 && preserveSameProfile[0]
+		if !preserve || resourceKeys != nil {
+			updates["resource_keys"] = strings.Join(resourceKeys, ",")
+			if preserve {
+				updates["resource_keys"] = gorm.Expr("CASE WHEN permission=? THEN resource_keys ELSE ? END", strings.TrimSpace(permission), strings.Join(resourceKeys, ","))
+			}
 		}
 	}
 	res := r.db.WithContext(ctx).Model(&APIKey{}).
@@ -279,6 +282,14 @@ func (r *APIKeyRepo) UpdateAPIKey(ctx context.Context, id, ownerID int64, name, 
 
 func (r *APIKeyRepo) DeleteAPIKey(ctx context.Context, id, ownerID int64) error {
 	return r.deleteAPIKey(ctx, id, ownerID, "")
+}
+
+// RetireAppDataKeys disables every credential bound to a permanently removed App.
+func (r *APIKeyRepo) RetireAppDataKeys(ctx context.Context, appID string) error {
+	if appID == "" {
+		return ErrInvalidArgument
+	}
+	return r.db.WithContext(ctx).Model(&APIKey{}).Where("usage_type=? AND app_id=? AND deleted_time=0", APIKeyUsageAppData, appID).Updates(softDeleteNoDelByValues(0, 0)).Error
 }
 
 func (r *APIKeyRepo) DeleteAppDataKey(ctx context.Context, id, ownerID int64, appID string) error {

@@ -1,5 +1,5 @@
 import PayloadViewSegmented, { type PayloadViewMode } from '../topic-detail/PayloadViewSegmented';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Alert, Input, Space, Spin, Tabs } from 'antd';
 import { ArrowLeft, Renew } from '@carbon/icons-react';
 import ComButton from '@/components/com-button';
@@ -7,8 +7,9 @@ import ProTable from '@/components/pro-table';
 import { usePagination, useTranslate } from '@/hooks';
 import { metadataApi, type MetaSchema, type UnsMetadata, type UnsRecord } from '@/apis/core-api/uns-metadata';
 import { json } from './schema-editor';
+import { schemaFieldType } from './schema-field-model';
 import styles from './index.module.scss';
-import { DataValue, displayTime, recordName } from './data-values';
+import { DataValue, displayTime, recordName, visibleRecordData } from './data-values';
 import SampleHistory from './sample-history';
 import DataSection from './data-section';
 import Payload from '../topic-detail/Payload';
@@ -24,10 +25,12 @@ export default function DataPanel({
   collection,
   api = metadataApi,
   tableMode = false,
+  alarmAction,
 }: {
   collection: UnsMetadata;
   api?: Pick<typeof metadataApi, 'records' | 'samples'>;
   tableMode?: boolean;
+  alarmAction?: (recordId: string) => ReactNode;
 }) {
   const t = useTranslate();
   const [failed, setFailed] = useState(false);
@@ -49,6 +52,7 @@ export default function DataPanel({
   });
   const autoRecord = !showList && !search && pagination.total === 1 ? data[0] : undefined;
   const selected = data.find((record) => record.id === selectedId) || autoRecord;
+  const selectedData = selected && visibleRecordData(collection.data, selected);
   const openRecord = (record: UnsRecord) => {
     setSelectedId(record.id);
     setShowList(false);
@@ -60,6 +64,7 @@ export default function DataPanel({
         title={t('UnsUi.payload')}
         extra={
           <Space size={4} wrap onClick={(event) => event.stopPropagation()}>
+            {selected && alarmAction?.(selected.id)}
             {selected && (
               <PayloadViewSegmented
                 value={payloadView}
@@ -96,21 +101,22 @@ export default function DataPanel({
             )}
             {pagination.total > 1 && <div className={styles['record-id']}>{recordName(selected)}</div>}
             {payloadView === 'code' ? (
-              <RawData payload={selected.data} className="payload-code-view" />
+              <RawData payload={selectedData} className="payload-code-view" />
             ) : (
               <Payload
                 websocketData={{
-                  data: selected.data,
-                  dt: Object.fromEntries(Object.keys(selected.data).map((key) => [key, selected.updatedAt])),
+                  data: selectedData!,
+                  dt: Object.fromEntries(Object.keys(selectedData!).map((key) => [key, selected.updatedAt])),
                 }}
                 fields={[]}
               />
             )}
-            {collection.data.sampleSchema && (
+            {(collection.data.sampleSchemaMode === 'record' || collection.data.sampleSchema) && (
               <SampleHistory
                 key={selected.id}
                 collectionId={collection.id}
                 recordId={selected.id}
+                record={selected}
                 collection={collection}
                 readSamples={api.samples}
               />
@@ -163,17 +169,19 @@ export default function DataPanel({
                           ...Object.keys(collection.data.recordSchema?.properties || {}),
                           ...data.flatMap((record) => Object.keys(record.data)),
                         ])
-                      ).map((key) => ({
-                        key,
-                        title: collection.data.recordSchema?.properties?.[key]?.title || key,
-                        width: 170,
-                        render: (_: unknown, record: UnsRecord) => (
-                          <DataValue
-                            value={record.data[key]}
-                            unit={collection.data.recordSchema?.properties?.[key]?.unit}
-                          />
-                        ),
-                      })),
+                      )
+                        .filter((key) => collection.data.sampleSchemaMode !== 'record' || key !== 'sampleSchema')
+                        .map((key) => ({
+                          key,
+                          title: collection.data.recordSchema?.properties?.[key]?.title || key,
+                          width: 170,
+                          render: (_: unknown, record: UnsRecord) => (
+                            <DataValue
+                              value={record.data[key]}
+                              unit={collection.data.recordSchema?.properties?.[key]?.unit}
+                            />
+                          ),
+                        })),
                       { title: t('UnsMeta.updatedAt'), dataIndex: 'updatedAt', width: 180, render: displayTime },
                     ]
                   : [
@@ -194,7 +202,7 @@ export default function DataPanel({
                         width: 320,
                         render: (_, record: UnsRecord) => (
                           <div className={styles['record-summary']}>
-                            {Object.entries(record.data)
+                            {Object.entries(visibleRecordData(collection.data, record))
                               .filter(([key]) => !['name', 'displayName', 'title'].includes(key))
                               .slice(0, 3)
                               .map(([name, value]) => (
@@ -235,11 +243,12 @@ export function SchemaView({ collection }: { collection: UnsMetadata }) {
         pagination={false}
         columnFit={false}
         scroll={{ x: 520 }}
-        dataSource={Object.entries(schema?.properties || {}).map(([name, field]) => ({ name, ...field }))}
+        dataSource={Object.entries(schema?.properties || {}).map(([name, field]) => ({ ...field, name }))}
         columns={[
           {
             title: t('uns.key'),
             dataIndex: 'name',
+            width: 160,
             ellipsis: true,
             render: (name) => (
               <span className={definitionStyles.schemaKeyCell} title={name}>
@@ -247,12 +256,15 @@ export function SchemaView({ collection }: { collection: UnsMetadata }) {
               </span>
             ),
           },
-          { title: t('UnsMeta.name'), dataIndex: 'title', render: (value) => value || '—' },
+          {
+            title: t('UnsMeta.name'),
+            dataIndex: 'title',
+            render: (title: string | undefined, field) => title?.trim() || field.name,
+          },
           {
             title: t('UnsMeta.type'),
-            dataIndex: 'type',
             width: 128,
-            render: (type) => <DefinitionTypeTag type={type} />,
+            render: (_, field) => <DefinitionTypeTag type={schemaFieldType(field)} />,
           },
           {
             title: t('UnsMeta.unit'),
@@ -275,6 +287,15 @@ export function SchemaView({ collection }: { collection: UnsMetadata }) {
       </details>
     </>
   );
+  if (collection.data.sampleSchemaMode === 'record')
+    return (
+      <Tabs
+        items={[
+          { key: 'record', label: t('UnsUi.recordData'), children: renderSchema(collection.data.recordSchema) },
+          { key: 'sample', label: t('UnsUi.sampleData'), children: <p>{t('Acquisition.pointSchemaHistory')}</p> },
+        ]}
+      />
+    );
   if (!collection.data.sampleSchema) return renderSchema(collection.data.recordSchema);
   return (
     <Tabs

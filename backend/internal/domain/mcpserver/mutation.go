@@ -132,7 +132,7 @@ func (s *Service) mutateScoped(ctx context.Context, input mutationInput, operati
 				}
 			}
 		}
-		if (item.Action == "record.modify" || item.Action == "record.update") && !mcpaccess.Has(subject, "uns.read") {
+		if (item.Action == "record.modify" || item.Action == "record.update") && subject.MCPRestricted && !mcpaccess.Has(subject, "uns.read") {
 			return nil, &unsv2.Fault{Code: "FORBIDDEN", OpID: item.OpID, Message: "Record field modifications require both read and write consent"}
 		}
 		if !mcpaccess.AllowedMutation(subject, item.Action, item.Kind, item.ManagedBy != nil) {

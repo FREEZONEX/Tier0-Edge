@@ -7,12 +7,27 @@ import handler from 'serve-handler';
 const root = process.env.WEB_DIST || '/app/web-dist';
 const port = Number(process.env.PORT || 3000);
 
+const securityHeaders = [
+  {
+    source: '**',
+    headers: [
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+      { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+    ],
+  },
+];
+
 const anchorOptions = {
   public: root,
+  directoryListing: false,
+  headers: securityHeaders,
   rewrites: [{ source: '/anchor/**', destination: '/anchor/index.html' }],
 };
 const webOptions = {
   public: root,
+  directoryListing: false,
+  headers: securityHeaders,
   rewrites: [{ source: '**', destination: '/index.html' }],
 };
 

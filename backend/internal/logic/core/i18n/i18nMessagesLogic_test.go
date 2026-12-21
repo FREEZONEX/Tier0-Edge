@@ -134,3 +134,17 @@ func ErrorAsHTTP(err error, target **respx.HTTPError) bool {
 	}
 	return ok
 }
+
+func TestI18nMessagesLogic_ShippedLanguages(t *testing.T) {
+	t.Chdir("../../../..")
+	logic := NewI18nMessagesLogic(context.Background(), nil)
+	for lang, signIn := range map[string]string{
+		"ja": "ログイン", "ko_KR": "로그인", "th-TH": "เข้าสู่ระบบ", "RU": "Войти",
+	} {
+		resp, err := logic.I18nMessages(&types.I18nMessagesReq{Lang: lang})
+		require.NoError(t, err, lang)
+		messages := resp.Data.(map[string]any)["messages"].(map[string]string)
+		require.Equal(t, signIn, messages["login.signIn"])
+		require.NotEmpty(t, messages["settings.preferences"])
+	}
+}

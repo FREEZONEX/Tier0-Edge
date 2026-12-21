@@ -43,8 +43,7 @@ export interface ATableProps<RecordType = any> extends Omit<TableProps<RecordTyp
 }
 
 export interface TitlePropsType {
-  width?: number;
   minWidth?: number;
   maxWidth?: number;
-  changeWidth: (width: number) => void;
+  changeWidth?: (width: number) => void;
 }

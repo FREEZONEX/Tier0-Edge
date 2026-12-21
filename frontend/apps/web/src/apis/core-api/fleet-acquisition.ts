@@ -1,8 +1,29 @@
 import { coreApi } from './core-adapter';
 
-export interface CollaborationNode {
+type FleetDeployment = 'native' | 'docker' | 'k3s';
+
+export interface FleetManagementLink {
+  managementTransport?: 'wss' | 'mqtt5';
+  managementStatus?: 'online' | 'offline';
+  reportTransport?: 'wss' | 'mqtt5';
+  reportCarrier?: 'wss' | 'tls';
+  reportStatus?: 'pending' | 'sent' | 'failed' | 'received' | 'stale';
+  dataTransport?: 'https' | 'wss';
+}
+
+export interface CollaborationNode extends FleetManagementLink {
+  managementSummary?: {
+    receivedAt: number;
+    stale: boolean;
+    snapshot: {
+      runtime?: { total: number; running: number; unhealthy: number };
+    };
+  };
   capabilities?: {
     access?: { allowSSH: boolean; allowMetadataWrite: boolean; allowControl: boolean; revision: number };
+    deployment?: FleetDeployment;
+    runtimeMode?: FleetDeployment;
+    codeVersion?: string;
   };
   nodeId: string;
   name: string;
@@ -16,6 +37,13 @@ export interface CollaborationNode {
   containerCount?: number;
   unhealthyContainerCount?: number;
 }
+export type FleetNodeHealth = Pick<
+  CollaborationNode,
+  'businessStatus' | 'networkStatus' | 'infrastructureStatus' | 'capabilities' | keyof FleetManagementLink
+> & {
+  networkAddresses?: string[];
+  reason?: string;
+};
 export interface CollaborationConnection {
   centerUrl: string;
   nodeId: string;

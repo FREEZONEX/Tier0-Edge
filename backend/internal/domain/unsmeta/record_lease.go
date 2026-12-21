@@ -84,6 +84,9 @@ func (s *Service) RestoreRecord(ctx context.Context, collectionID, id string) (r
 			restored = row
 			return nil
 		}
+		if row.DeletedAt.Time.Equal(recordTTLExpiredAt) {
+			return repo.ErrNotFound
+		}
 		if row.SourceID != nil {
 			return ErrReferenced
 		}

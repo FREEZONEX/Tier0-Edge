@@ -2,6 +2,7 @@ import { Add, ChevronDown, Download, Search, Upload } from '@carbon/icons-react'
 import { App, Button, Dropdown, Flex, Input, Select, Tabs, Tag, Tooltip, message, type MenuProps } from 'antd';
 import { useTranslate, usePagination } from '@/hooks';
 import { UserRound, UsersRound } from 'lucide-react';
+import { useSearchParams } from 'react-router';
 import { Edit, FlashOff, Password, PlayOutline, TrashCan } from '@/components/lucide-icon/carbon';
 import {
   batchUpdateUsers,
@@ -14,10 +15,11 @@ import {
   updateUser,
   type UserGroup,
   type UserGroupMember,
+  type IamRole,
 } from '@/apis/core-api/user-manage';
 import useResetPassword from '@/pages/account-management/components/useResetPassword';
 import useAddUser from '@/pages/account-management/components/useAddUser';
-import { cloneElement, useEffect, useMemo, useRef, useState, type FC, type Key, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC, type Key, type ReactElement } from 'react';
 import type { PageProps } from '@/common-types';
 import { ButtonPermission } from '@/common-types/button-permission';
 import useRoleSetting from './components/useRoleSetting';
@@ -26,9 +28,10 @@ import BatchEditUsersModal, { type BatchEditFormValues } from './components/Batc
 import BusinessRoleAssignmentDialog from './components/BusinessRoleAssignmentDialog';
 import { useNativeAppRoleAccess } from '@/hooks/use-native-app-roles';
 import type { RoleAssignmentTarget } from '@/apis/core-api/native-app';
-import BusinessRolesPanel from './components/BusinessRolesPanel';
+import UserFilterPopover, { emptyUserFilters } from './components/UserFilterPopover';
+import AccountRolesPanel from './components/EngineerRolesPanel';
 import UserGroupsPanel, { type UserGroupsPanelHandle } from './components/UserGroupsPanel';
-import { AuthButton, AuthWrapper } from '@/components/auth';
+import { AuthButton } from '@/components/auth';
 import ComLayout from '@/components/com-layout';
 import ComContent from '@/components/com-layout/ComContent';
 import ProTable from '@/components/pro-table';
@@ -190,14 +193,31 @@ type AccountSection = 'users' | 'groups' | 'roles';
 
 const AccountManagement: FC<PageProps> = ({ title }) => {
   const appRolesEnabled = useNativeAppRoleAccess();
+  const canViewIamRoles = useBaseStore(() => hasPermission(ButtonPermission['UserManagement.roleSettings']));
+  const iamKeys = useBaseStore((s) => s.currentUserInfo?.resourceKeys);
+  const canUpdateIamRoles = iamKeys?.includes('iam.role.update') === true;
+  const canCreateIamRoles = iamKeys?.includes('iam.role.create') === true;
+  const rolesEnabled = canViewIamRoles || appRolesEnabled;
   const [roleTarget, setRoleTarget] = useState<RoleAssignmentTarget>();
-  const [activeSection, setActiveSection] = useState<AccountSection>('users');
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab');
+  const activeSection = tab === 'groups' || (tab === 'roles' && rolesEnabled) ? tab : 'users';
+  const setActiveSection = (section: AccountSection) => {
+    const next = new URLSearchParams(params);
+    if (section === 'users') next.delete('tab');
+    else next.set('tab', section);
+    setParams(next, { replace: true });
+  };
   const [exporting, setExporting] = useState(false);
   const [userKeyword, setUserKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string[]>([]);
-  const [roleFilter, setRoleFilter] = useState<string[]>([]);
-  const [groupFilter, setGroupFilter] = useState<string[]>([]);
-  const [roleOptions, setRoleOptions] = useState<Array<{ label: string; value: string }>>([]);
+  const [userFilters, setUserFilters] = useState(emptyUserFilters);
+  const { statuses: statusFilter, roleIds: roleFilter, groupIds: groupFilter } = userFilters;
+  const [iamRoles, setIamRoles] = useState<IamRole[] | null>();
+  const roleRequest = useRef(0);
+  const roleOptions = useMemo(
+    () => iamRoles?.map((role) => ({ label: role.roleName || role.roleCode, value: role.roleId })) ?? [],
+    [iamRoles]
+  );
   const [groupOptions, setGroupOptions] = useState<Array<{ label: string; value: string }>>([]);
   const [selectedUserKeys, setSelectedUserKeys] = useState<Key[]>([]);
   const [batchGroupOpen, setBatchGroupOpen] = useState(false);
@@ -215,6 +235,7 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
   const menuGroupNoSub = useBaseStore((state) => state.menuGroup?.filter((item) => !item.subMenu) || []);
   const { modal } = App.useApp();
   const { data, pagination, setLoading, loading, refreshRequest } = usePagination({
+    enabled: activeSection === 'users',
     initPageSize: 100,
     fetchApi: getUserManageList,
   });
@@ -285,20 +306,39 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
     return () => resizeObserver.disconnect();
   }, [activeSection]);
 
+  const loadIamRoles = useCallback(async () => {
+    const request = ++roleRequest.current;
+    try {
+      const roles = await getRoleList();
+      if (request === roleRequest.current) setIamRoles(roles);
+      return roles;
+    } catch (error) {
+      if (request === roleRequest.current) setIamRoles(null);
+      throw error;
+    }
+  }, []);
+  const refreshIamRoles = useCallback(() => {
+    setIamRoles(undefined);
+    void loadIamRoles().catch(() => {});
+  }, [loadIamRoles]);
+  const needsRoleDirectory = activeSection === 'users' || (activeSection === 'roles' && canViewIamRoles);
+  useEffect(() => {
+    if (needsRoleDirectory) refreshIamRoles();
+    return () => {
+      roleRequest.current++;
+    };
+  }, [needsRoleDirectory, currentUserName, refreshIamRoles]);
+
   useEffect(() => {
     if (activeSection !== 'users') return undefined;
     let canceled = false;
-    void Promise.all([getRoleList(), getUserGroups({ pageNo: 1, pageSize: 1_000_000 })])
-      .then(([roles, groups]) => {
+    void getUserGroups({ pageNo: 1, pageSize: 1_000_000 })
+      .then((groups) => {
         if (canceled) return;
-        setRoleOptions(
-          roles.map((role: any) => ({ label: role.roleName || role.roleCode, value: String(role.roleId) }))
-        );
         setGroupOptions(groups.list.map((group: UserGroup) => ({ label: group.groupName, value: group.groupId })));
       })
       .catch(() => {
         if (canceled) return;
-        setRoleOptions([]);
         setGroupOptions([]);
       });
     return () => {
@@ -328,7 +368,14 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
     onAddOpen();
   };
   const { onRoleModalOpen, RoleModal } = useRoleSetting({
-    onSaveBack: refreshRequest,
+    loadRoles: loadIamRoles,
+    onSaveBack: () => {
+      refreshIamRoles();
+      if (activeSection === 'users') refreshRequest();
+    },
+    canCreate: canCreateIamRoles,
+    canUpdate: canUpdateIamRoles,
+    canDelete: iamKeys?.includes('iam.role.delete') === true,
   });
   const renderStatusTag = (enabled: boolean) =>
     enabled ? (
@@ -341,7 +388,7 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
       </Tag>
     );
 
-  const renderOperationIcon = ({
+  const userAction = ({
     auth,
     disabled,
     label,
@@ -353,29 +400,13 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
     label: string;
     icon: ReactElement<any>;
     onClick: () => void;
-  }) => (
-    <AuthWrapper auth={auth}>
-      <Tooltip title={label}>
-        <span className={styles.operationIcon}>
-          {cloneElement(icon, {
-            className: `${icon.props.className ? `${icon.props.className} ` : ''}custom-operation ${
-              disabled ? styles.operationDisabled : ''
-            }`,
-            style: { cursor: disabled ? 'not-allowed' : 'pointer', ...(icon.props.style || {}) },
-            onClick: disabled ? undefined : onClick,
-            'aria-label': label,
-            role: 'button',
-          })}
-        </span>
-      </Tooltip>
-    </AuthWrapper>
-  );
+  }) => (hasPermission(auth) ? { key: auth, label, icon, disabled, onClick, 'data-button-auth': auth } : null);
 
-  const renderStatusToggleIcon = (record: any) => {
+  const statusAction = (record: any) => {
     if (record?.preferredUsername === 'tier0') return null;
     const statusDisabled = ldapEnable || record?.source === 'external';
     if (record?.enabled) {
-      return renderOperationIcon({
+      return userAction({
         auth: ButtonPermission['UserManagement.disable'],
         disabled: statusDisabled,
         label: formatMessage('account.disable'),
@@ -392,7 +423,7 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
         },
       });
     }
-    return renderOperationIcon({
+    return userAction({
       auth: ButtonPermission['UserManagement.enable'],
       disabled: statusDisabled,
       label: formatMessage('account.enable'),
@@ -599,25 +630,25 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
       fixed: 'right',
       width: fixedColumnWidth.operation,
       minWidth: fixedColumnWidth.operation,
-      render: (_: any, record: any) => (
-        <span className={styles.operation}>
-          {renderOperationIcon({
+      render: (_: any, record: any) => {
+        const items = [
+          userAction({
             auth: ButtonPermission['UserManagement.edit'],
             disabled: record?.source === 'external',
             label: formatMessage('common.edit'),
             icon: <Edit size={16} />,
             onClick: () => onAddOpen?.(record),
-          })}
-          {renderOperationIcon({
+          }),
+          userAction({
             auth: ButtonPermission['UserManagement.resetPassword'],
             disabled: ldapEnable && record?.preferredUsername !== 'tier0',
             label: formatMessage('account.resetpassword'),
             icon: <Password size={16} />,
             onClick: () => onOpen?.(record),
-          })}
-          {renderStatusToggleIcon(record)}
-          {record?.preferredUsername !== 'tier0'
-            ? renderOperationIcon({
+          }),
+          statusAction(record),
+          record?.preferredUsername !== 'tier0'
+            ? userAction({
                 auth: ButtonPermission['UserManagement.delete'],
                 disabled: (ldapEnable && record?.preferredUsername !== 'tier0') || record?.source === 'external',
                 label: formatMessage('common.delete'),
@@ -643,9 +674,17 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
                   });
                 },
               })
-            : null}
-        </span>
-      ),
+            : null,
+        ].filter((item) => item !== null);
+        if (!items.length) return '—';
+        return (
+          <Dropdown trigger={['click']} autoFocus menu={{ items }}>
+            <Button size="small" aria-haspopup="menu">
+              {formatMessage('account.manageActions')}
+            </Button>
+          </Dropdown>
+        );
+      },
     },
   ];
   const sectionItems = [
@@ -669,10 +708,16 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
     },
   ];
 
-  if (appRolesEnabled)
+  if (rolesEnabled)
     sectionItems.push({
       key: 'roles',
-      label: <span className={styles['section-tab-label']}>{formatMessage('nativeApp.businessRoles')}</span>,
+      label: (
+        <span className={styles['section-tab-label']}>
+          {formatMessage(
+            canViewIamRoles ? 'fleet.engineer.rolesTab' : 'nativeApp.businessRoles'
+          )}
+        </span>
+      ),
     });
   const startExport = async () => {
     if (exporting) return;
@@ -734,9 +779,6 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
         extra={
           activeSection === 'users' ? (
             <Flex align="center" gap={8} className={styles.titleActions}>
-              <AuthButton auth={ButtonPermission['UserManagement.roleSettings']} onClick={onRoleModalOpen}>
-                {formatMessage('account.roleSettings')}
-              </AuthButton>
               {canImportUsers ? (
                 bulkActionItems.length ? (
                   <Dropdown.Button
@@ -793,6 +835,12 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
         {activeSection === 'users' ? (
           <>
             <div className={styles['user-toolbar']}>
+              <UserFilterPopover
+                value={userFilters}
+                onChange={setUserFilters}
+                roleOptions={roleOptions}
+                groupOptions={groupOptions}
+              />
               <Input
                 allowClear
                 value={userKeyword}
@@ -801,44 +849,6 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
                 placeholder={formatMessage('account.bulk.searchUsers')}
                 className={styles['user-search']}
               />
-              <Select
-                mode="multiple"
-                allowClear
-                maxTagCount="responsive"
-                className={styles['filter-select']}
-                value={statusFilter}
-                onChange={setStatusFilter}
-                placeholder={formatMessage('account.bulk.filterStatus')}
-                options={[
-                  { value: 'true', label: formatMessage('account.available') },
-                  { value: 'false', label: formatMessage('account.unavailable') },
-                ]}
-              />
-              <Select
-                mode="multiple"
-                allowClear
-                showSearch
-                maxTagCount="responsive"
-                className={styles['filter-select']}
-                value={roleFilter}
-                onChange={setRoleFilter}
-                placeholder={formatMessage('account.bulk.filterRole')}
-                options={roleOptions}
-                optionFilterProp="label"
-              />
-              <Select
-                mode="multiple"
-                allowClear
-                showSearch
-                maxTagCount="responsive"
-                className={styles['group-filter-select']}
-                value={groupFilter}
-                onChange={setGroupFilter}
-                placeholder={formatMessage('account.bulk.filterGroup')}
-                options={groupOptions}
-                optionFilterProp="label"
-              />
-              <div className={styles['toolbar-spacer']} />
               {canEditUsers ? (
                 selectedActionItems.length ? (
                   <Dropdown.Button
@@ -894,16 +904,7 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
             </div>
             {ModalDom}
             {ModalAddDom}
-            {RoleModal}
-            <BulkUserOperations
-              ref={bulkOperationsRef}
-              filters={{
-                keyword: userKeyword,
-                statuses: statusFilter,
-                roleIds: roleFilter,
-                groupIds: groupFilter,
-              }}
-            />
+            <BulkUserOperations ref={bulkOperationsRef} filters={{ keyword: userKeyword, ...userFilters }} />
             <BatchEditUsersModal
               open={batchEditOpen}
               loading={batchEditSaving}
@@ -978,11 +979,26 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
               </div>
             </ProModal>
           </>
-        ) : activeSection === 'roles' && appRolesEnabled ? (
-          <BusinessRolesPanel />
+        ) : activeSection === 'roles' && rolesEnabled ? (
+          <AccountRolesPanel
+            appRolesEnabled={appRolesEnabled}
+            platform={
+              canViewIamRoles
+                ? {
+                    roles: iamRoles,
+                    canUpdate: canUpdateIamRoles,
+                    canAssign: canEditUsers && iamKeys?.includes('iam.user.view') === true,
+                    reload: refreshIamRoles,
+                    open: (roleId) => onRoleModalOpen({ roleId }),
+                    create: canCreateIamRoles ? () => onRoleModalOpen({ create: true }) : undefined,
+                  }
+                : undefined
+            }
+          />
         ) : (
           <UserGroupsPanel ref={userGroupsRef} />
         )}
+        {canViewIamRoles && RoleModal}
         {appRolesEnabled && roleTarget && (
           <BusinessRoleAssignmentDialog target={roleTarget} onClose={() => setRoleTarget(undefined)} />
         )}

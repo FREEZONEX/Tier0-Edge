@@ -1,0 +1,852 @@
+[
+  {
+    "ID": "acumatica",
+    "Name": "Acumatica ERP",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "stock-items",
+    "Resources": [
+      {
+        "ID": "stock-items",
+        "Name": "库存物料",
+        "Path": "StockItem",
+        "Description": "保留 InventoryID、LastModifiedDateTime 和 OData 分页。"
+      },
+      {
+        "ID": "sales-orders",
+        "Name": "销售订单",
+        "Path": "SalesOrder",
+        "Description": "按订单类型和订单号读取。"
+      }
+    ],
+    "EndpointHint": "已发布的 contract-based entity endpoint 根，含名称和版本。",
+    "Reference": "https://help.acumatica.com/"
+  },
+  {
+    "ID": "airtable",
+    "Name": "Airtable",
+    "Auth": "bearer",
+    "Parameters": [
+      "tablePath"
+    ],
+    "Probe": "records",
+    "Resources": [
+      {
+        "ID": "records",
+        "Name": "表记录",
+        "Path": "@tablePath",
+        "Description": "将 tablePath 绑定到表 ID。以 records[].id 标识记录，以 offset 续页。"
+      }
+    ],
+    "EndpointHint": "https://api.airtable.com/v0/{baseId}/",
+    "Reference": "https://airtable.com/developers/web/api/list-records"
+  },
+  {
+    "ID": "asana",
+    "Name": "Asana",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "workspaces",
+    "Resources": [
+      {
+        "ID": "workspaces",
+        "Name": "工作区",
+        "Path": "workspaces",
+        "Description": "读取令牌可访问的工作区。"
+      },
+      {
+        "ID": "tasks",
+        "Name": "任务",
+        "Path": "tasks",
+        "Description": "使用 query 指定 project，或同时指定 workspace 和 assignee；以 next_page.offset 续页。"
+      }
+    ],
+    "EndpointHint": "https://app.asana.com/api/1.0/",
+    "Reference": "https://developers.asana.com/reference/gettasks"
+  },
+  {
+    "ID": "google-drive",
+    "Name": "Google Drive",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "files",
+    "Resources": [
+      {
+        "ID": "files",
+        "Name": "文件目录",
+        "Path": "files",
+        "Description": "读文件 id、modifiedTime 和 mimeType。fields 应包含 nextPageToken。"
+      }
+    ],
+    "EndpointHint": "https://www.googleapis.com/drive/v3/",
+    "Reference": "https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list"
+  },
+  {
+    "ID": "google-sheets",
+    "Name": "Google Sheets",
+    "Auth": "bearer",
+    "Parameters": [
+      "spreadsheetPath",
+      "rangePath"
+    ],
+    "Probe": "sheet",
+    "Resources": [
+      {
+        "ID": "sheet",
+        "Name": "工作簿",
+        "Path": "@spreadsheetPath",
+        "Description": "配置 spreadsheets/<spreadsheetId>，读取 sheets 与时区。"
+      },
+      {
+        "ID": "values",
+        "Name": "单元格",
+        "Path": "@rangePath",
+        "Description": "绑定 spreadsheets/<ID>/values/<工作表>!A1:B10 形式的只读路径。返回原始 values 和 majorDimension。"
+      }
+    ],
+    "EndpointHint": "https://sheets.googleapis.com/v4/",
+    "Reference": "https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get"
+  },
+  {
+    "ID": "jira-cloud",
+    "Name": "Jira Cloud",
+    "Auth": "basic",
+    "Parameters": null,
+    "Probe": "projects",
+    "Resources": [
+      {
+        "ID": "projects",
+        "Name": "项目",
+        "Path": "rest/api/3/project/search",
+        "Description": "使用 startAt、maxResults 读取可见项目。"
+      },
+      {
+        "ID": "issues",
+        "Name": "问题",
+        "Path": "rest/api/3/search/jql",
+        "Description": "按 JQL 请求工作项。nextPageToken 用于下一页。"
+      }
+    ],
+    "EndpointHint": "站点根或 Atlassian OAuth 的 ex/jira/<cloudId>/ 根。",
+    "Reference": "https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/"
+  },
+  {
+    "ID": "katana-erp",
+    "Name": "Katana MRP",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "manufacturing-orders",
+    "Resources": [
+      {
+        "ID": "manufacturing-orders",
+        "Name": "生产工单",
+        "Path": "manufacturing_orders",
+        "Description": "读取工单、状态、数量与日期。"
+      },
+      {
+        "ID": "sales-orders",
+        "Name": "销售订单",
+        "Path": "sales_orders",
+        "Description": "使用 page 和 limit 读取销售订单。"
+      }
+    ],
+    "EndpointHint": "https://api.katanamrp.com/v1/",
+    "Reference": "https://developer.katanamrp.com/reference/getallmanufacturingorders"
+  },
+  {
+    "ID": "mrpeasy",
+    "Name": "MRPeasy",
+    "Auth": "basic",
+    "Parameters": null,
+    "Probe": "manufacturing-orders",
+    "Resources": [
+      {
+        "ID": "manufacturing-orders",
+        "Name": "生产工单",
+        "Path": "manufacturing-orders",
+        "Description": "API key/secret 使用 HTTP Basic；保留 man_ord_id。"
+      }
+    ],
+    "EndpointHint": "https://api.mrpeasy.com/rest/v2/",
+    "Reference": "https://api.mrpeasy.com/rest/v2/openapi-standard.json"
+  },
+  {
+    "ID": "cetec-erp",
+    "Name": "Cetec ERP",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "parts",
+    "Resources": [
+      {
+        "ID": "parts",
+        "Name": "物料",
+        "Path": "api/part",
+        "Description": "通过固定资源读取物料，认证令牌由宿主注入。"
+      },
+      {
+        "ID": "orders",
+        "Name": "订单",
+        "Path": "api/order",
+        "Description": "保留 Cetec 内部订单键。"
+      }
+    ],
+    "EndpointHint": "Cetec 租户的 HTTPS 根。",
+    "Reference": "https://cetecerp.com/support/documentation/api/"
+  },
+  {
+    "ID": "ptc-arena",
+    "Name": "PTC Arena PLM",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "items",
+    "Resources": [
+      {
+        "ID": "items",
+        "Name": "物料",
+        "Path": "items",
+        "Description": "使用已有 Arena 会话读取物料 GUID、编号、版本。"
+      },
+      {
+        "ID": "changes",
+        "Name": "变更",
+        "Path": "changes",
+        "Description": "读取当前工作区允许查看的变更。"
+      }
+    ],
+    "EndpointHint": "Arena REST API 的 v1 根。",
+    "Reference": "https://ptc-arena.github.io/arena-dev-help/get-started/connecting/"
+  },
+  {
+    "ID": "veeva-vault",
+    "Name": "Veeva Vault",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "documents",
+    "Resources": [
+      {
+        "ID": "documents",
+        "Name": "受控文档",
+        "Path": "objects/documents",
+        "Description": "使用 Vault 会话读取文档 ID 与受控版本。"
+      }
+    ],
+    "EndpointHint": "租户 /api/<version>/ 根。",
+    "Reference": "https://general.veevavault.dev/commercial/vault-api/api-reference/25.1/documents/retrieve-documents/retrieve-all-documents/"
+  },
+  {
+    "ID": "sap-successfactors",
+    "Name": "SAP SuccessFactors",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "employment",
+    "Resources": [
+      {
+        "ID": "employment",
+        "Name": "雇佣关系",
+        "Path": "EmpEmployment",
+        "Description": "使用租户授权的 OData 过滤和字段范围。"
+      },
+      {
+        "ID": "people",
+        "Name": "人员",
+        "Path": "PerPerson",
+        "Description": "保留 personIdExternal，以及原有缺失字段。"
+      }
+    ],
+    "EndpointHint": "租户 /odata/v2/ 根。",
+    "Reference": "https://help.sap.com/docs/successfactors-platform/sap-successfactors-api-reference-guide-odata-v2/empemployment"
+  },
+  {
+    "ID": "onshape",
+    "Name": "Onshape",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "documents",
+    "Resources": [
+      {
+        "ID": "documents",
+        "Name": "设计文档",
+        "Path": "documents",
+        "Description": "使用 OAuth access token，保留 documentId 及工作区信息。"
+      }
+    ],
+    "EndpointHint": "租户 /api/v<version>/ 根。",
+    "Reference": "https://onshape-public.github.io/docs/api-adv/documents/"
+  },
+  {
+    "ID": "shippo",
+    "Name": "Shippo",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "shipments",
+    "Resources": [
+      {
+        "ID": "shipments",
+        "Name": "货运",
+        "Path": "shipments/",
+        "Description": "读取已有运单，保留 object_id 与状态。"
+      },
+      {
+        "ID": "parcels",
+        "Name": "包裹",
+        "Path": "parcels/",
+        "Description": "仅列举已存在包裹。"
+      }
+    ],
+    "EndpointHint": "https://api.goshippo.com/",
+    "Reference": "https://docs.goshippo.com/shippoapi/public-api/"
+  },
+  {
+    "ID": "trello",
+    "Name": "Trello",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "boards",
+    "Resources": [
+      {
+        "ID": "boards",
+        "Name": "看板",
+        "Path": "members/me/boards",
+        "Description": "读取令牌可见的看板并保留看板 ID。"
+      }
+    ],
+    "EndpointHint": "https://api.trello.com/1/",
+    "Reference": "https://developer.atlassian.com/cloud/trello/guides/rest-api/authorization/"
+  },
+  {
+    "ID": "microsoft-planner",
+    "Name": "Microsoft Planner",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "plans",
+    "Resources": [
+      {
+        "ID": "plans",
+        "Name": "计划",
+        "Path": "me/planner/plans",
+        "Description": "读取委派用户参与的计划。"
+      },
+      {
+        "ID": "tasks",
+        "Name": "计划任务",
+        "Path": "me/planner/tasks",
+        "Description": "读取分配给该用户的任务。"
+      }
+    ],
+    "EndpointHint": "https://graph.microsoft.com/v1.0/",
+    "Reference": "https://learn.microsoft.com/en-us/graph/api/planneruser-list-plans"
+  },
+  {
+    "ID": "microsoft-project",
+    "Name": "Microsoft Project · Dataverse",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "projects",
+    "Resources": [
+      {
+        "ID": "projects",
+        "Name": "项目",
+        "Path": "msdyn_projects",
+        "Description": "读取组织中 Project for the web 的 Dataverse 项目实体。"
+      },
+      {
+        "ID": "tasks",
+        "Name": "项目任务",
+        "Path": "msdyn_projecttasks",
+        "Description": "读取项目任务实体及关联项目。"
+      }
+    ],
+    "EndpointHint": "租户 Dataverse 的 /api/data/v9.2/ 根。",
+    "Reference": "https://learn.microsoft.com/en-us/project-for-the-web/handling-data-for-project-for-the-web-and-roadmap"
+  },
+  {
+    "ID": "microsoft-todo",
+    "Name": "Microsoft To Do",
+    "Auth": "bearer",
+    "Parameters": [
+      "tasksPath"
+    ],
+    "Probe": "lists",
+    "Resources": [
+      {
+        "ID": "lists",
+        "Name": "任务列表",
+        "Path": "me/todo/lists",
+        "Description": "读取委派用户可访问的列表。"
+      },
+      {
+        "ID": "tasks",
+        "Name": "列表任务",
+        "Path": "@tasksPath",
+        "Description": "绑定 me/todo/lists/<listId>/tasks。"
+      }
+    ],
+    "EndpointHint": "https://graph.microsoft.com/v1.0/",
+    "Reference": "https://learn.microsoft.com/en-us/graph/api/todo-list-lists"
+  },
+  {
+    "ID": "microsoft-calendar",
+    "Name": "Microsoft Calendar",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "calendars",
+    "Resources": [
+      {
+        "ID": "calendars",
+        "Name": "日历",
+        "Path": "me/calendars",
+        "Description": "读取可访问日历。"
+      },
+      {
+        "ID": "events",
+        "Name": "时间窗中的事件",
+        "Path": "me/calendarView",
+        "Description": "query 必须包含 startDateTime 和 endDateTime 的带时区时间范围，保留返回的 iCalUId。"
+      }
+    ],
+    "EndpointHint": "https://graph.microsoft.com/v1.0/",
+    "Reference": "https://learn.microsoft.com/en-us/graph/api/calendar-list-calendarview"
+  },
+  {
+    "ID": "microsoft-excel",
+    "Name": "Microsoft Excel",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "worksheets",
+    "Resources": [
+      {
+        "ID": "worksheets",
+        "Name": "工作表",
+        "Path": "worksheets",
+        "Description": "读取指定工作簿内的表及可见状态。"
+      },
+      {
+        "ID": "tables",
+        "Name": "表格",
+        "Path": "tables",
+        "Description": "保留工作簿中表格的 ID、名称。"
+      }
+    ],
+    "EndpointHint": "Graph v1.0 的 drives/<driveId>/items/<itemId>/workbook/ 根。",
+    "Reference": "https://learn.microsoft.com/en-us/graph/api/workbook-list-worksheets"
+  },
+  {
+    "ID": "microsoft-outlook",
+    "Name": "Microsoft Outlook",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "messages",
+    "Resources": [
+      {
+        "ID": "messages",
+        "Name": "邮件",
+        "Path": "me/messages",
+        "Description": "通过委派权限、$select 和 $filter 读取邮件。"
+      },
+      {
+        "ID": "folders",
+        "Name": "邮件文件夹",
+        "Path": "me/mailFolders",
+        "Description": "保留文件夹与父级关系。"
+      }
+    ],
+    "EndpointHint": "https://graph.microsoft.com/v1.0/",
+    "Reference": "https://learn.microsoft.com/en-us/graph/api/user-list-messages"
+  },
+  {
+    "ID": "cognite",
+    "Name": "Cognite Data Fusion",
+    "Auth": "bearer",
+    "Parameters": null,
+    "Probe": "assets",
+    "Resources": [
+      {
+        "ID": "assets",
+        "Name": "资产",
+        "Path": "assets",
+        "Description": "返回 externalId 和父层级，使用 nextCursor 续页。"
+      },
+      {
+        "ID": "timeseries",
+        "Name": "时序目录",
+        "Path": "timeseries",
+        "Description": "列举时间序列，保留单位及外部标识。"
+      }
+    ],
+    "EndpointHint": "租户服务的 /api/v1/projects/<project>/ 根。",
+    "Reference": "https://api-docs.cognite.com/20230101/"
+  },
+  {
+    "ID": "aveva-data-hub",
+    "Name": "AVEVA CONNECT Data Services",
+    "Auth": "bearer",
+    "Parameters": [
+      "streamDataPath"
+    ],
+    "Probe": "streams",
+    "Resources": [
+      {
+        "ID": "streams",
+        "Name": "数据流目录",
+        "Path": "Streams",
+        "Description": "读取命名空间内的 SDS 数据流。"
+      },
+      {
+        "ID": "data",
+        "Name": "时间序列",
+        "Path": "@streamDataPath",
+        "Description": "固定 Streams/<streamId>/Data；请求携带源索引范围。"
+      }
+    ],
+    "EndpointHint": "/api/v1/Tenants/<tenant>/Namespaces/<namespace>/ 根。",
+    "Reference": "https://docs.aveva.com/bundle/connect-data-services-developer/page/developer-guide/sequential-data-store-dev/sds-quick-start.html"
+  },
+  {
+    "ID": "abb-rws",
+    "Name": "ABB Robot Web Services",
+    "Auth": "basic",
+    "Parameters": null,
+    "Probe": "rapid-state",
+    "Resources": [
+      {
+        "ID": "rapid-state",
+        "Name": "RAPID 执行状态",
+        "Path": "rw/rapid/execution",
+        "Description": "读取执行状态，使用 json=1 请求 JSON。"
+      },
+      {
+        "ID": "tasks",
+        "Name": "RAPID 任务",
+        "Path": "rw/rapid/tasks",
+        "Description": "列出任务；按照控制器代际使用 Basic 或 Digest。"
+      }
+    ],
+    "EndpointHint": "ABB 控制器 RWS 根。",
+    "Reference": "https://developercenter.robotstudio.com/api/rwsApi/rapid_execution_get_page.html"
+  },
+  {
+    "ID": "elabnext",
+    "Name": "eLabNext eLabJournal",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "samples",
+    "Resources": [
+      {
+        "ID": "samples",
+        "Name": "样品",
+        "Path": "api/v1/samples",
+        "Description": "按站点 API key 读取，保留 sampleId 与归档标记。"
+      }
+    ],
+    "EndpointHint": "目标 eLabJournal 服务器根。",
+    "Reference": "https://developer.elabnext.com/reference/sample_getsamples"
+  },
+  {
+    "ID": "zerokey",
+    "Name": "ZeroKey Spatial Intelligence",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "devices",
+    "Resources": [
+      {
+        "ID": "devices",
+        "Name": "设备",
+        "Path": "devices",
+        "Description": "读取可见定位设备。"
+      },
+      {
+        "ID": "version",
+        "Name": "服务版本",
+        "Path": "version",
+        "Description": "获取 API 版本。"
+      }
+    ],
+    "EndpointHint": "ZeroKey Edge Compute Device 的 API 根，使用 X-API-KEY。",
+    "Reference": "https://api.zerokey.com/"
+  },
+  {
+    "ID": "openbom",
+    "Name": "OpenBOM",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "boms",
+    "Resources": [
+      {
+        "ID": "boms",
+        "Name": "物料清单",
+        "Path": "boms",
+        "Description": "读取当前应用凭证可见的清单。"
+      },
+      {
+        "ID": "catalogs",
+        "Name": "物料目录",
+        "Path": "catalogs",
+        "Description": "读取当前应用凭证可见的清单。"
+      }
+    ],
+    "EndpointHint": "https://developer-api.openbom.com/",
+    "Reference": "https://developer-api.openbom.com/openapi.yaml"
+  },
+  {
+    "ID": "ignition-web-dev",
+    "Name": "Ignition Web Dev",
+    "Auth": "basic",
+    "Parameters": [
+      "tagPath",
+      "historyPath"
+    ],
+    "Probe": "tags",
+    "Resources": [
+      {
+        "ID": "tags",
+        "Name": "标签",
+        "Path": "@tagPath",
+        "Description": "绑定项目发布的只读 doGet 标签资源。"
+      },
+      {
+        "ID": "history",
+        "Name": "历史值",
+        "Path": "@historyPath",
+        "Description": "绑定项目发布的只读 doGet 历史资源。"
+      }
+    ],
+    "EndpointHint": "网关 /system/webdev/<project>/ 根。",
+    "Reference": "https://www.docs.inductiveautomation.com/docs/8.3/ignition-modules/web-dev"
+  },
+  {
+    "ID": "zenon",
+    "Name": "zenon Service Engine",
+    "Auth": "bearer",
+    "Parameters": [
+      "variablePath",
+      "archivePath"
+    ],
+    "Probe": "variables",
+    "Resources": [
+      {
+        "ID": "variables",
+        "Name": "过程变量",
+        "Path": "@variablePath",
+        "Description": "由站点配置已发布的变量查询路径。"
+      },
+      {
+        "ID": "archive",
+        "Name": "归档值",
+        "Path": "@archivePath",
+        "Description": "由站点配置已发布的归档查询路径。"
+      }
+    ],
+    "EndpointHint": "站点已发布的 HTTPS 服务根。",
+    "Reference": "https://tulip.co/library/connectors/copa-data-connector/"
+  },
+  {
+    "ID": "schaeffler-optime",
+    "Name": "Schaeffler OPTIME",
+    "Auth": "bearer",
+    "Parameters": [
+      "machinePath",
+      "conditionPath"
+    ],
+    "Probe": "machines",
+    "Resources": [
+      {
+        "ID": "machines",
+        "Name": "设备状态",
+        "Path": "@machinePath",
+        "Description": "绑定已授权的机器状态资源。"
+      },
+      {
+        "ID": "condition",
+        "Name": "状态监测",
+        "Path": "@conditionPath",
+        "Description": "绑定观测资源，保留单位与源时间。"
+      }
+    ],
+    "EndpointHint": "客户开发者门户分配的服务根。",
+    "Reference": "https://developer.schaeffler.com/"
+  },
+  {
+    "ID": "augury",
+    "Name": "Augury",
+    "Auth": "bearer",
+    "Parameters": [
+      "machinePath",
+      "alertPath"
+    ],
+    "Probe": "machines",
+    "Resources": [
+      {
+        "ID": "machines",
+        "Name": "设备状态",
+        "Path": "@machinePath",
+        "Description": "绑定该租户的设备状态查询。"
+      },
+      {
+        "ID": "alerts",
+        "Name": "设备告警",
+        "Path": "@alertPath",
+        "Description": "绑定告警查询；保留资产、时间与状态。"
+      }
+    ],
+    "EndpointHint": "租户 Machine Health 的 HTTPS API 根。",
+    "Reference": "https://support.tulip.co/docs/augury-connector"
+  },
+  {
+    "ID": "sda",
+    "Name": "Software Defined Automation",
+    "Auth": "bearer",
+    "Parameters": [
+      "projectPath",
+      "statusPath"
+    ],
+    "Probe": "projects",
+    "Resources": [
+      {
+        "ID": "projects",
+        "Name": "自动化项目",
+        "Path": "@projectPath",
+        "Description": "绑定租户已授权的项目读取路径。"
+      },
+      {
+        "ID": "deployment-status",
+        "Name": "部署状态",
+        "Path": "@statusPath",
+        "Description": "绑定目标项目部署作业的状态查询。"
+      }
+    ],
+    "EndpointHint": "https://api.softwaredefinedautomation.io/",
+    "Reference": "https://support.tulip.co/docs/sda-integration"
+  },
+  {
+    "ID": "monday",
+    "Name": "monday.com",
+    "Auth": "custom",
+    "Parameters": null,
+    "Probe": "boards",
+    "Resources": [
+      {
+        "ID": "boards",
+        "Name": "看板",
+        "Path": "v2",
+        "Description": "使用固定 GraphQL 查询读取看板 id、名称和状态。"
+      }
+    ],
+    "EndpointHint": "https://api.monday.com/",
+    "Reference": "https://developer.monday.com/api-reference/reference/boards"
+  },
+  {
+    "ID": "duro",
+    "Name": "Duro PLM",
+    "Auth": "custom",
+    "Parameters": [
+      "organization",
+      "library"
+    ],
+    "Probe": "components",
+    "Resources": [
+      {
+        "ID": "components",
+        "Name": "零件",
+        "Path": "graphql",
+        "Description": "固定 component.findAll 查询，限定组织、库和读取数量。"
+      }
+    ],
+    "EndpointHint": "https://api.durohub.com/",
+    "Reference": "https://docs.durohub.com/core-concepts/components"
+  },
+  {
+    "ID": "emaint",
+    "Name": "eMaint X4",
+    "Auth": "custom",
+    "Parameters": [
+      "userAgent"
+    ],
+    "Probe": "version",
+    "Resources": [
+      {
+        "ID": "version",
+        "Name": "服务版本",
+        "Path": "api/v2/version",
+        "Description": "访问版本资源，Xt-UserAgent 使用令牌签发时的原值。"
+      },
+      {
+        "ID": "work-orders",
+        "Name": "维修工单",
+        "Path": "api/v2/getAnyData",
+        "Description": "在 WORK 表读取固定字段，使用 offset 和 count。"
+      }
+    ],
+    "EndpointHint": "租户服务根，例如 https://x46.emaint.com/。",
+    "Reference": "https://api.x4.emaint.com/"
+  },
+  {
+    "ID": "i3x",
+    "Name": "CESMII i3X 1.0",
+    "Auth": "bearer",
+    "Parameters": [
+      "elementId"
+    ],
+    "Probe": "info",
+    "Resources": [
+      {
+        "ID": "info",
+        "Name": "服务能力",
+        "Path": "info",
+        "Description": "读取版本与可选历史能力。"
+      },
+      {
+        "ID": "types",
+        "Name": "对象类型",
+        "Path": "objecttypes",
+        "Description": "读取类型描述。"
+      },
+      {
+        "ID": "objects",
+        "Name": "对象",
+        "Path": "objects/list",
+        "Description": "读取 Source 声明的 elementId 对象。"
+      },
+      {
+        "ID": "value",
+        "Name": "当前值",
+        "Path": "objects/value",
+        "Description": "保留值、质量及源时间。"
+      },
+      {
+        "ID": "history",
+        "Name": "历史值",
+        "Path": "objects/history",
+        "Description": "在有历史能力的服务器读取源时间窗。"
+      }
+    ],
+    "EndpointHint": "目标 i3X 服务的 API 根。",
+    "Reference": "https://github.com/cesmii/i3X/blob/1.0/spec/IMPLEMENTATION_GUIDE.md"
+  },
+  {
+    "ID": "aws-iot-sitewise",
+    "Name": "AWS IoT SiteWise",
+    "Auth": "custom",
+    "Parameters": [
+      "region",
+      "assetId",
+      "propertyId"
+    ],
+    "Probe": "assets",
+    "Resources": [
+      {
+        "ID": "assets",
+        "Name": "资产",
+        "Path": "assets",
+        "Description": "列举根资产并保留 nextToken。"
+      },
+      {
+        "ID": "property",
+        "Name": "资产属性当前值",
+        "Path": "properties/latest",
+        "Description": "读取 Source 指定的资产和属性 UUID。"
+      }
+    ],
+    "EndpointHint": "所在 AWS Region 的 SiteWise endpoint。",
+    "Reference": "https://docs.aws.amazon.com/iot-sitewise/latest/APIReference/API_GetAssetPropertyValue.html"
+  }
+]

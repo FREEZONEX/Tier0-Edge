@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -17,8 +18,8 @@ func (s *Store) Seed(ctx context.Context, security config.SecurityConf, gateway 
 	now := time.Now().UTC().UnixMilli()
 	ts := repoTimeFromMilli(now)
 	builderPassword := security.InitialAdminPassword
-	if builderPassword == "" {
-		builderPassword = "tier0"
+	if strings.TrimSpace(builderPassword) == "" {
+		return errors.New("ADMIN_INITIAL_PASSWORD is required")
 	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(builderPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -45,7 +46,7 @@ func (s *Store) Seed(ctx context.Context, security config.SecurityConf, gateway 
 		if err != nil {
 			return err
 		}
-		builderUser := sysUserInfo{UserName: "tier0", NickName: "Admin", Password: string(passwordHash), Email: builderEmail, Status: 1, IsRandomPwd: false}
+		builderUser := sysUserInfo{UserName: "tier0", NickName: "Tier0", Password: string(passwordHash), Email: builderEmail, Status: 1, IsRandomPwd: false}
 		builderUser.CreatedTime = ts
 		builderUser.UpdatedTime = ts
 		if err := tx.Clauses(clause.OnConflict{
@@ -80,6 +81,10 @@ func (s *Store) Seed(ctx context.Context, security config.SecurityConf, gateway 
 		if err := migrateLoginLogGrants(tx); err != nil {
 			return err
 		}
+		var connectPageCount int64
+		if err := tx.Model(&sysResourceInfo{}).Where("resource_key = ? AND deleted_time = 0", "uns.connect.page").Count(&connectPageCount).Error; err != nil {
+			return err
+		}
 		resources := seedResources()
 		for _, r := range resources {
 			row := sysResourceInfo{ID: r.ID, ParentID: r.ParentID, ResourceKey: r.ResourceKey, Name: r.Name, Type: r.Type, RoutePath: r.RoutePath, UrlType: r.UrlType, OpenType: r.OpenType, Icon: r.Icon, Sort: r.Sort, Enabled: 1, SystemGenerated: 1}
@@ -106,6 +111,11 @@ func (s *Store) Seed(ctx context.Context, security config.SecurityConf, gateway 
 		if err := tx.Model(&sysResourceAction{}).Where("action_value LIKE ?", "Localization.%").
 			Updates(map[string]any{"enabled": 0, "updated_time": ts}).Error; err != nil {
 			return err
+		}
+		if connectPageCount == 0 {
+			if err := migrateUnsPageGrants(tx); err != nil {
+				return err
+			}
 		}
 		operatorResources := operatorResourceIDs()
 		if err := tx.Where("role_id = ? AND deleted_time = 0 AND resource_id NOT IN ?", operatorRoleID, operatorResources).
@@ -171,6 +181,22 @@ func (s *Store) Seed(ctx context.Context, security config.SecurityConf, gateway 
 	})
 }
 
+// Preserve the old sidebar rules once, before the two page grants become independently editable.
+func migrateUnsPageGrants(tx *gorm.DB) error {
+	// Namespace read, write and delete used to imply the Data route.
+	if err := tx.Exec(`INSERT INTO sys_role_resource (role_id, resource_id, created_time, updated_time, deleted_time)
+        SELECT DISTINCT role_id, 199, NOW(), NOW(), 0 FROM sys_role_resource
+        WHERE resource_id IN (212,214,215) AND deleted_time=0
+        ON CONFLICT (role_id, resource_id, deleted_time) DO NOTHING`).Error; err != nil {
+		return err
+	}
+	return tx.Exec(`INSERT INTO sys_role_resource (role_id, resource_id, created_time, updated_time, deleted_time)
+        SELECT role_id, 3320, NOW(), NOW(), 0 FROM sys_role_resource r
+        WHERE r.resource_id=199 AND r.deleted_time=0 AND EXISTS (
+            SELECT 1 FROM sys_role_resource op WHERE op.role_id=r.role_id AND op.deleted_time=0 AND op.resource_id IN (3300,3310))
+        ON CONFLICT (role_id, resource_id, deleted_time) DO NOTHING`).Error
+}
+
 // migrateLegacyBuilderRole upgrades the old built-in "builder" role to the new
 // "admin" role code/name so that existing deployments continue to work after the
 // built-in role rename. It also rewrites workspace role codes that still point to
@@ -217,13 +243,8 @@ func migrateLegacyBuilderRole(tx *gorm.DB, ts time.Time) error {
 
 func alignClusterConnectionActions(tx *gorm.DB, ts time.Time) error {
 	connectionActions := []ResourceAction{
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/sample-history", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/config", Methods: "GET"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/connect", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/force-sync", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/user-sync", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/disconnect", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/test-connect", Methods: "POST"},
+		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/cluster/sync-logs", Methods: "GET"},
+		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/fleet/current/connection", Methods: "PUT"},
 	}
 	for _, action := range connectionActions {
 		if err := tx.Model(&sysResourceAction{}).
@@ -289,8 +310,9 @@ func disableRetiredSeedEntries(tx *gorm.DB, now int64) error {
 	ts := repoTimeFromMilli(now)
 	retiredResourceKeys := retiredSeedResourceKeys()
 	retiredActionValues := retiredSeedActionValues()
-	// Fleet remains an internal UI/MCP capability; retire prior public bindings.
-	if err := tx.Model(&sysResourceAction{}).Where("action_value LIKE ?", "/openapi/v2/fleet/%").Updates(map[string]any{"enabled": 0, "updated_time": ts}).Error; err != nil {
+	// Edge exposes no center-management operations through OpenAPI.
+	if err := tx.Model(&sysResourceAction{}).Where("action_value LIKE ?", "/openapi/v2/fleet/%").
+		Updates(map[string]any{"enabled": 0, "updated_time": ts}).Error; err != nil {
 		return err
 	}
 
@@ -344,7 +366,6 @@ func disableRetiredSeedEntries(tx *gorm.DB, now int64) error {
 
 func retiredGatewayRouteKeys() []string {
 	return []string{
-		"proxy.unsagent",
 		"proxy.marimo", "flow.source.payload", "flow.event.payload", "flow.source.home.payload", "flow.event.home.payload",
 		"proxy.nodered.home.edge", "proxy.eventflow.home.edge", "proxy.nodered.edge", "proxy.eventflow.edge",
 		"proxy.nodered.home",
@@ -396,7 +417,6 @@ func retiredSeedActionMethodPairs() []ResourceAction {
 func retiredSeedResourceKeys() []string {
 	return []string{
 		"project.view", "project.manage",
-		"unsagent.view", "ai.gateway.config.manage",
 		"anchor.dir", "anchor.model", "anchor.scene",
 		"vision.camera.page", "vision.camera.read", "vision.camera.manage",
 		"vision.algorithm.read", "vision.algorithm.manage", "vision.task.read", "vision.task.manage",
@@ -450,8 +470,9 @@ func seedResources() []Resource {
 	return []Resource{
 		{ID: 197, ParentID: 0, ResourceKey: "home.page", Name: "Home", Type: 2, RoutePath: "/home", Icon: "Home", Sort: 5, UrlType: 1, OpenType: 0},
 		{ID: 198, ParentID: 0, ResourceKey: "uns", Name: "UNS", Type: 1, Icon: "menu.tag.uns", Sort: 10, UrlType: 1, OpenType: 0},
+		{ID: 199, ParentID: 198, ResourceKey: "uns.page", Name: "Data", Type: 2, RoutePath: "/uns", Icon: "Namespace", Sort: 1, UrlType: 1, OpenType: 0},
 		{ID: 221, ParentID: 198, ResourceKey: "uns.overview.page", Name: "Overview", Type: 2, RoutePath: "/uns/overview", Icon: "Namespace", Sort: 5, UrlType: 1, OpenType: 0},
-		{ID: 199, ParentID: 198, ResourceKey: "uns.page", Name: "Namespace", Type: 2, RoutePath: "/uns", Icon: "Namespace", Sort: 10, UrlType: 1, OpenType: 0},
+		{ID: 3320, ParentID: 198, ResourceKey: "uns.connect.page", Name: "Connect", Type: 2, RoutePath: "/connect", Icon: "Plug", Sort: 8, UrlType: 1, OpenType: 0},
 		{ID: 219, ParentID: 198, ResourceKey: "uns.dataQuality.page", Name: "Data Quality Alarms", Type: 2, RoutePath: "/uns/data-quality-alarms", Icon: "Logs", Sort: 20, UrlType: 1, OpenType: 0},
 		{ID: 220, ParentID: 198, ResourceKey: "uns.collections.page", Name: "Collections", Type: 2, RoutePath: "/collections", Icon: "Namespace", Sort: 15, UrlType: 1, OpenType: 0},
 		{ID: 212, ParentID: 199, ResourceKey: "uns.read", Name: "UNS 读取", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
@@ -460,24 +481,23 @@ func seedResources() []Resource {
 		{ID: 217, ParentID: 219, ResourceKey: "uns.dataQuality.read", Name: "数据质量查看", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 218, ParentID: 219, ResourceKey: "uns.dataQuality.manage", Name: "数据质量管理", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
 		{ID: 210, ParentID: 199, ResourceKey: "uns.manage", Name: "UNS 管理", Type: 3, Sort: 80, UrlType: 1, OpenType: 0},
-		{ID: 216, ParentID: 199, ResourceKey: "unsagent.view", Name: "UNS Agent", Type: 3, Sort: 90, UrlType: 1, OpenType: 0},
-		{ID: 3300, ParentID: 199, ResourceKey: "uns.source", Name: "Source Read", Type: 3, Sort: 100, UrlType: 1, OpenType: 0},
+		{ID: 3300, ParentID: 3320, ResourceKey: "uns.source", Name: "Source Read", Type: 3, Sort: 100, UrlType: 1, OpenType: 0},
 		{ID: 3301, ParentID: 3300, ResourceKey: "uns.source.manage", Name: "Source Manage", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 3302, ParentID: 3300, ResourceKey: "uns.source.credentials", Name: "Source Credentials", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
-		{ID: 3310, ParentID: 199, ResourceKey: "uns.stream", Name: "Stream Read", Type: 3, Sort: 110, UrlType: 1, OpenType: 0},
+		{ID: 3310, ParentID: 3320, ResourceKey: "uns.stream", Name: "Stream Read", Type: 3, Sort: 110, UrlType: 1, OpenType: 0},
 		{ID: 3311, ParentID: 3310, ResourceKey: "uns.stream.manage", Name: "Stream Draft and Test", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 3312, ParentID: 3310, ResourceKey: "uns.stream.deploy", Name: "Stream Deploy", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
 		{ID: 3313, ParentID: 3310, ResourceKey: "uns.stream.execute", Name: "Stream Operation", Type: 3, Sort: 30, UrlType: 1, OpenType: 0},
-		{ID: 3350, ParentID: 199, ResourceKey: "control.read", Name: "Control Read", Type: 3, Sort: 130, UrlType: 1, OpenType: 0},
+		{ID: 3350, ParentID: 3320, ResourceKey: "control.read", Name: "Control Read", Type: 3, Sort: 130, UrlType: 1, OpenType: 0},
 		{ID: 3351, ParentID: 3350, ResourceKey: "control.execute", Name: "Control Execute", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 3352, ParentID: 3350, ResourceKey: "control.write", Name: "Control Device Write", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
 		{ID: 3354, ParentID: 3350, ResourceKey: "control.automate", Name: "Control Automatic Execution", Type: 3, Sort: 40, UrlType: 1, OpenType: 0},
 		{ID: 3353, ParentID: 3350, ResourceKey: "control.manage", Name: "Control Manage", Type: 3, Sort: 30, UrlType: 1, OpenType: 0},
-		{ID: 3380, ParentID: 199, ResourceKey: "stream.requests.read", Name: "Stream Request Read", Type: 3, Sort: 140, UrlType: 1, OpenType: 0},
+		{ID: 3380, ParentID: 3320, ResourceKey: "stream.requests.read", Name: "Stream Request Read", Type: 3, Sort: 140, UrlType: 1, OpenType: 0},
 		{ID: 3381, ParentID: 3380, ResourceKey: "stream.requests.invoke", Name: "Stream Request Invoke", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 3382, ParentID: 3380, ResourceKey: "stream.requests.write", Name: "Stream Request Write", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
 		{ID: 3383, ParentID: 3380, ResourceKey: "stream.requests.manage", Name: "Stream Request Manage", Type: 3, Sort: 30, UrlType: 1, OpenType: 0},
-		{ID: 3390, ParentID: 199, ResourceKey: "stream.messages.publish", Name: "Stream Message Publish", Type: 3, Sort: 150, UrlType: 1, OpenType: 0},
+		{ID: 3390, ParentID: 3320, ResourceKey: "stream.messages.publish", Name: "Stream Message Publish", Type: 3, Sort: 150, UrlType: 1, OpenType: 0},
 		{ID: 3391, ParentID: 3390, ResourceKey: "stream.messages.subscribe", Name: "Stream Message Subscribe", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 3330, ParentID: 200, ResourceKey: "uns.app.read", Name: "App", Type: 2, RoutePath: "/app", Icon: "Project", Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 3331, ParentID: 3330, ResourceKey: "uns.app.manage", Name: "UNS App Grants", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
@@ -506,7 +526,10 @@ func seedResources() []Resource {
 		{ID: 175, ParentID: 170, ResourceKey: "fleet.container.restart", Name: "Fleet Container Restart", Type: 3, Sort: 50, UrlType: 1, OpenType: 0},
 		{ID: 177, ParentID: 440, ResourceKey: "fleet.connection.manage", Name: "Fleet Connection Manage", Type: 3, Sort: 70, UrlType: 1, OpenType: 0},
 		{ID: 178, ParentID: 170, ResourceKey: "fleet.ssh.manage", Name: "Fleet SSH Operations", Type: 3, Sort: 80, UrlType: 1, OpenType: 0},
+		{ID: 179, ParentID: 440, ResourceKey: "fleet.security.exception.manage", Name: "Fleet Security Exception Management", Type: 3, Sort: 90, UrlType: 1, OpenType: 0},
 		{ID: 176, ParentID: 170, ResourceKey: "fleet.operation.view", Name: "Fleet Operation View", Type: 3, Sort: 60, UrlType: 1, OpenType: 0},
+		{ID: 3500, ParentID: 100, ResourceKey: "system.connector.manage", Name: "Connectors", Type: 2, RoutePath: "/settings/connectors", Icon: "Plug", Sort: 52, UrlType: 1, OpenType: 0},
+		{ID: 3501, ParentID: 100, ResourceKey: "system.connector.send", Name: "发送连接器消息", Type: 3, Sort: 53, UrlType: 1, OpenType: 0},
 		{ID: 100, ParentID: 0, ResourceKey: "system", Name: "System", Type: 1, Icon: "menu.tag.system", Sort: 60, UrlType: 1, OpenType: 0},
 		{ID: 140, ParentID: 100, ResourceKey: "gateway.route.manage", Name: "Routing Management", Type: 2, RoutePath: "/routing-management", Icon: "RoutingManagement", Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 141, ParentID: 140, ResourceKey: "gateway.route.create", Name: "Gateway Route Create", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
@@ -523,7 +546,7 @@ func seedResources() []Resource {
 		{ID: 151, ParentID: 150, ResourceKey: "apikey.create", Name: "API Key Create", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 153, ParentID: 150, ResourceKey: "apikey.update", Name: "API Key Update", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
 		{ID: 152, ParentID: 150, ResourceKey: "apikey.delete", Name: "API Key Delete", Type: 3, Sort: 30, UrlType: 1, OpenType: 0},
-		{ID: 154, ParentID: 150, ResourceKey: "ai.gateway.config.manage", Name: "AI Provider Config", Type: 3, Sort: 40, UrlType: 1, OpenType: 0},
+		{ID: 155, ParentID: 150, ResourceKey: "datacatalog.openlineage.manage", Name: "OpenLineage Export", Type: 3, Sort: 50, UrlType: 1, OpenType: 0},
 		{ID: 180, ParentID: 100, ResourceKey: "system.menu.config", Name: "Menu Config", Type: 2, RoutePath: "/MenuConfiguration", Icon: "MenuConfiguration", Sort: 40, UrlType: 1, OpenType: 0},
 		{ID: 181, ParentID: 180, ResourceKey: "system.menu.create", Name: "Menu Config Create", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 183, ParentID: 180, ResourceKey: "system.menu.update", Name: "Menu Config Update", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
@@ -536,6 +559,7 @@ func seedResources() []Resource {
 		{ID: 131, ParentID: 130, ResourceKey: "iam.resource.create", Name: "Permission Create", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
 		{ID: 133, ParentID: 130, ResourceKey: "iam.resource.update", Name: "Permission Update", Type: 3, Sort: 20, UrlType: 1, OpenType: 0},
 		{ID: 132, ParentID: 130, ResourceKey: "iam.resource.delete", Name: "Permission Delete", Type: 3, Sort: 30, UrlType: 1, OpenType: 0},
+		{ID: 161, ParentID: 100, ResourceKey: "identity.provider.manage", Name: "Identity Providers", Type: 2, RoutePath: "/identity-providers", Icon: "Authentication", Sort: 56, UrlType: 1, OpenType: 0},
 		{ID: 160, ParentID: 100, ResourceKey: "oauth.client.manage", Name: "OAuth Client", Type: 2, RoutePath: "/oauth-clients", Icon: "Authentication", Sort: 55, UrlType: 1, OpenType: 0},
 		{ID: 440, ParentID: 198, ResourceKey: "mqtt.auth.manage", Name: "MQTT Auth", Type: 2, RoutePath: "/mqtt-auth", Icon: "MqttBroker", Sort: 50, UrlType: 1, OpenType: 0},
 		{ID: 441, ParentID: 440, ResourceKey: "mqtt.auth.write", Name: "MQTT Auth Write", Type: 3, Sort: 10, UrlType: 1, OpenType: 0},
@@ -564,7 +588,12 @@ func seedActions() []ResourceAction {
 	actions = append(actions, platformV2Actions()...)
 	actions = append(actions, fleetV2Actions()...)
 	return append(actions,
+		ResourceAction{ResourceID: 620, ActionType: "api", ActionValue: "/api/core/app-runtime/launchpad", Methods: "GET"},
+		ResourceAction{ResourceID: 620, ActionType: "api", ActionValue: "/api/core/app-runtime/launchpad/preferences", Methods: "PUT"},
+		ResourceAction{ResourceID: 620, ActionType: "api", ActionValue: "/api/core/app-runtime/launchpad/apps/:appId/view", Methods: "POST"},
+		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/trash-impact", Methods: "GET"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/trash", Methods: "POST"},
+		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/purge", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/business-role-assignments/update", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/business-role-options", Methods: "GET"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/business-roles", Methods: "GET"},
@@ -572,10 +601,15 @@ func seedActions() []ResourceAction {
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/business-roles/update", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/business-roles/delete", Methods: "POST"},
 		ResourceAction{ResourceID: 3330, ActionType: "api", ActionValue: "/api/core/app-runtime/apps", Methods: "GET"},
+		ResourceAction{ResourceID: 3330, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/open", Methods: "GET"},
+		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/work", Methods: "GET"},
+		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/work", Methods: "PUT"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/preview", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/install", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/actions", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/logs", Methods: "GET"},
+		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/configuration", Methods: "GET"},
+		ResourceAction{ResourceID: 3330, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/media/:kind", Methods: "GET"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/jobs/:jobId", Methods: "GET"},
 		ResourceAction{ResourceID: 3330, ActionType: "gateway", ActionValue: "/apps/**", Methods: "GET,HEAD,POST,PUT,DELETE,PATCH,OPTIONS"},
 		ResourceAction{ResourceID: 212, ActionType: "openapi", ActionValue: "/mcp", Methods: "GET,POST,DELETE"},
@@ -590,6 +624,10 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 214, ActionType: "api", ActionValue: "/api/core/uns/collections", Methods: "POST"},
 		{ResourceID: 214, ActionType: "api", ActionValue: "/api/core/uns/metadata/:id/state", Methods: "POST"},
 		{ResourceID: 212, ActionType: "api", ActionValue: "/api/core/uns/metadata/:id/view", Methods: "GET"},
+		{ResourceID: 212, ActionType: "api", ActionValue: "/api/core/uns/templates/exportable", Methods: "GET"},
+		{ResourceID: 212, ActionType: "api", ActionValue: "/api/core/uns/templates/export", Methods: "POST"},
+		{ResourceID: 212, ActionType: "api", ActionValue: "/api/core/uns/templates/preview", Methods: "POST"},
+		{ResourceID: 214, ActionType: "api", ActionValue: "/api/core/uns/templates/import", Methods: "POST"},
 		{ResourceID: 212, ActionType: "api", ActionValue: "/api/core/uns/collections/:collectionId/records", Methods: "GET"},
 		{ResourceID: 214, ActionType: "api", ActionValue: "/api/core/uns/collections/:collectionId/records", Methods: "POST"},
 		{ResourceID: 215, ActionType: "api", ActionValue: "/api/core/uns/collections/:collectionId/records/:recordId", Methods: "DELETE"},
@@ -625,6 +663,9 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/streams", Methods: "GET"},
 		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/streams/:streamId", Methods: "GET"},
 		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/streams/:streamId/versions", Methods: "GET"},
+		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/streams/:streamId/trace/read", Methods: "POST"},
+		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/streams/:streamId/points/list", Methods: "POST"},
+		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/streams/:streamId/points/subscribe", Methods: "POST"},
 		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/stream-runs", Methods: "GET"},
 		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/stream-runs/:runId", Methods: "GET"},
 		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/uns/topics/:topicId/streams", Methods: "GET"},
@@ -692,6 +733,18 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 212, ActionType: "openapi", ActionValue: "/openapi/v1/uns/collections/:collectionId/samples/list", Methods: "POST"},
 		{ResourceID: 3301, ActionType: "api", ActionValue: "/api/core/uns/sources/validate", Methods: "POST"},
 		{ResourceID: 210, ActionType: "api", ActionValue: "/api/core/uns/topics/validate", Methods: "POST"},
+		{ResourceID: 3500, ActionType: "ui", ActionValue: "menu.system.connectors"},
+		{ResourceID: 3500, ActionType: "ui", ActionValue: "button:connectorManage"},
+		{ResourceID: 3501, ActionType: "ui", ActionValue: "button:connectorSend"},
+		{ResourceID: 3500, ActionType: "api", ActionValue: "/api/core/connectors/list", Methods: "GET"},
+		{ResourceID: 3500, ActionType: "api", ActionValue: "/api/core/connectors/save", Methods: "POST"},
+		{ResourceID: 3500, ActionType: "api", ActionValue: "/api/core/connectors/delete", Methods: "POST"},
+		{ResourceID: 3500, ActionType: "api", ActionValue: "/api/core/connectors/history", Methods: "GET"},
+		{ResourceID: 3500, ActionType: "api", ActionValue: "/api/core/connectors/test", Methods: "POST"},
+		{ResourceID: 3501, ActionType: "api", ActionValue: "/api/core/connectors/options", Methods: "GET"},
+		{ResourceID: 3501, ActionType: "api", ActionValue: "/api/core/connectors/send", Methods: "POST"},
+		{ResourceID: 3501, ActionType: "openapi", ActionValue: "/openapi/v1/connectors/options", Methods: "POST"},
+		{ResourceID: 3501, ActionType: "openapi", ActionValue: "/openapi/v1/connectors/send", Methods: "POST"},
 		{ResourceID: 110, ActionType: "ui", ActionValue: "menu.system.users"},
 		{ResourceID: 110, ActionType: "ui", ActionValue: "button:UserManagement.add"},
 		{ResourceID: 110, ActionType: "ui", ActionValue: "button:UserManagement.edit"},
@@ -746,15 +799,13 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 153, ActionType: "api", ActionValue: "/api/core/common/api-keys/**", Methods: "PUT"},
 		{ResourceID: 152, ActionType: "ui", ActionValue: "button:dataopen.delete"},
 		{ResourceID: 152, ActionType: "api", ActionValue: "/api/core/common/api-keys/**", Methods: "DELETE"},
-		{ResourceID: 154, ActionType: "api", ActionValue: "/api/core/ai/configs", Methods: "GET,POST"},
-		{ResourceID: 154, ActionType: "api", ActionValue: "/api/core/ai/configs/test", Methods: "POST"},
-		{ResourceID: 154, ActionType: "api", ActionValue: "/api/core/ai/configs/test-embedding", Methods: "POST"},
-		{ResourceID: 154, ActionType: "api", ActionValue: "/api/core/ai/configs/**", Methods: "PUT,DELETE"},
-		{ResourceID: 154, ActionType: "api", ActionValue: "/api/core/ai/trusted-hosts", Methods: "GET,PUT"},
-		{ResourceID: 154, ActionType: "ui", ActionValue: "OpenData.aiConfigAdd"},
-		{ResourceID: 154, ActionType: "ui", ActionValue: "OpenData.aiConfigEdit"},
-		{ResourceID: 154, ActionType: "ui", ActionValue: "OpenData.aiConfigDelete"},
-		{ResourceID: 154, ActionType: "ui", ActionValue: "OpenData.aiTrustedHostsManage"},
+		{ResourceID: 155, ActionType: "api", ActionValue: "/api/core/datacatalog/openlineage", Methods: "GET,PUT"},
+		{ResourceID: 155, ActionType: "api", ActionValue: "/api/core/datacatalog/openlineage/sync", Methods: "POST"},
+		{ResourceID: 155, ActionType: "ui", ActionValue: "OpenData.openLineageManage"},
+		{ResourceID: 161, ActionType: "ui", ActionValue: "menu.system.identityProviders"},
+		{ResourceID: 161, ActionType: "ui", ActionValue: "button:IdentityProvider.manage"},
+		{ResourceID: 161, ActionType: "api", ActionValue: "/api/core/iam/identity-providers", Methods: "GET,POST"},
+		{ResourceID: 161, ActionType: "api", ActionValue: "/api/core/iam/identity-providers/**", Methods: "PUT,DELETE,POST"},
 		{ResourceID: 160, ActionType: "ui", ActionValue: "menu.system.oauth"},
 		{ResourceID: 180, ActionType: "ui", ActionValue: "MenuConfiguration.menu"},
 		{ResourceID: 181, ActionType: "ui", ActionValue: "button:MenuConfiguration.addMenu"},
@@ -782,42 +833,14 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 170, ActionType: "ui", ActionValue: "button:FleetNode.reissueToken"},
 		{ResourceID: 170, ActionType: "ui", ActionValue: "button:FleetNode.delete"},
 		{ResourceID: 170, ActionType: "ui", ActionValue: "button:FleetNode.restore"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/cluster/nodes", Methods: "GET"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/fleet/nodes", Methods: "GET,POST"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID", Methods: "GET,PUT,DELETE"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/restore", Methods: "POST"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/uns-scopes", Methods: "GET"},
-		{ResourceID: 171, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/accounts", Methods: "GET"},
-		{ResourceID: 172, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/accounts", Methods: "PUT"},
 		{ResourceID: 172, ActionType: "ui", ActionValue: "button:FleetNode.accounts"},
-		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/fleet/current", Methods: "GET"},
+		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/cluster/sync-logs", Methods: "GET"},
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/fleet/current/connection", Methods: "PUT"},
 		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/system/runtime-metrics", Methods: "GET"},
-		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/containers", Methods: "GET"},
-		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/containers/:containerID", Methods: "GET"},
-		{ResourceID: 176, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/operations", Methods: "GET"},
-		{ResourceID: 176, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/operations/:operationID", Methods: "GET"},
-		{ResourceID: 174, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/containers/:containerID/logs", Methods: "POST"},
-		{ResourceID: 175, ActionType: "api", ActionValue: "/api/core/fleet/nodes/:nodeID/containers/:containerID/restart", Methods: "POST"},
 		{ResourceID: 173, ActionType: "ui", ActionValue: "button:FleetRuntime.view"},
 		{ResourceID: 173, ActionType: "ui", ActionValue: "button:FleetRuntime.connect"},
-		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/fleet/current/containers", Methods: "GET"},
-		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/fleet/current/containers/:containerID", Methods: "GET"},
-		{ResourceID: 174, ActionType: "api", ActionValue: "/api/core/fleet/current/containers/:containerID/logs", Methods: "POST"},
 		{ResourceID: 174, ActionType: "ui", ActionValue: "button:FleetContainer.logs"},
-		{ResourceID: 175, ActionType: "api", ActionValue: "/api/core/fleet/current/containers/:containerID/restart", Methods: "POST"},
 		{ResourceID: 175, ActionType: "ui", ActionValue: "button:FleetContainer.restart"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/sample-history", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/config", Methods: "GET"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/connect", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/force-sync", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/user-sync", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/disconnect", Methods: "POST"},
-		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/cluster/test-connect", Methods: "POST"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/cluster/tokens", Methods: "POST"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/cluster/scopes", Methods: "GET"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/cluster/outbox", Methods: "GET"},
-		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/cluster/sync-logs", Methods: "GET"},
 		{ResourceID: 130, ActionType: "api", ActionValue: "/api/core/iam/resources/**", Methods: "GET"},
 		{ResourceID: 131, ActionType: "api", ActionValue: "/api/core/iam/resources/**", Methods: "POST"},
 		{ResourceID: 133, ActionType: "api", ActionValue: "/api/core/iam/resources/**", Methods: "PUT"},
@@ -875,9 +898,11 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 215, ActionType: "ui", ActionValue: "button:Namespace.folder_delete"},
 		{ResourceID: 215, ActionType: "ui", ActionValue: "button:Namespace.file_delete"},
 		{ResourceID: 210, ActionType: "api", ActionValue: "/api/core/uns/nodes/**", Methods: "POST"},
-		{ResourceID: 216, ActionType: "ui", ActionValue: "button:Namespace.uns_agent_view"},
-		{ResourceID: 216, ActionType: "gateway", ActionValue: "/agent-svc/**", Methods: "GET,POST,PUT,DELETE,PATCH"},
 		{ResourceID: 440, ActionType: "ui", ActionValue: "menu.mqttAuth"},
+		{ResourceID: 3301, ActionType: "api", ActionValue: "/api/core/mqtt/topic-observer", Methods: "POST"},
+		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/mqtt/sessions", Methods: "GET"},
+		{ResourceID: 441, ActionType: "api", ActionValue: "/api/core/mqtt/sessions/disconnect", Methods: "POST"},
+		{ResourceID: 441, ActionType: "ui", ActionValue: "button:MqttAuth.disconnect"},
 		{ResourceID: 440, ActionType: "api", ActionValue: "/api/core/mqtt/auth-clients", Methods: "GET"},
 		{ResourceID: 441, ActionType: "ui", ActionValue: "button:MqttAuth.add"},
 		{ResourceID: 441, ActionType: "ui", ActionValue: "button:MqttAuth.reset"},
@@ -894,7 +919,6 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 600, ActionType: "api", ActionValue: "/api/core/projects", Methods: "GET"},
 		{ResourceID: 600, ActionType: "ui", ActionValue: "menu.projects"},
 		{ResourceID: 600, ActionType: "api", ActionValue: "/api/core/projects/**", Methods: "GET"},
-		{ResourceID: 610, ActionType: "api", ActionValue: "/api/core/projects", Methods: "POST"},
 		{ResourceID: 610, ActionType: "api", ActionValue: "/api/core/projects/**", Methods: "POST,PUT,DELETE"},
 		{ResourceID: 610, ActionType: "ui", ActionValue: "button:Project.add"},
 		{ResourceID: 610, ActionType: "ui", ActionValue: "button:Project.edit"},

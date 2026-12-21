@@ -3,14 +3,14 @@ import { Alert, Button, Form, Input } from 'antd';
 import { v4 as uuid } from 'uuid';
 import { MAX_LENGTHS } from '@/utils/limits';
 import styles from '@/pages/project/components/EditAppModal.module.scss';
-import BusinessRolesPanel from '@/pages/account-management/components/BusinessRolesPanel';
 import ProModal from '@/components/pro-modal';
+import { recordAppWork } from '@/apis/core-api/home';
 import { useTranslate } from '@/hooks';
 import { saveAppDetails, type NativeAppInstallation } from '@/apis/core-api/native-app';
 
-export type AppEditorState = { mode: 'create' } | { mode: 'edit' | 'access'; app: NativeAppInstallation };
+export type AppEditorState = { mode: 'create' } | { mode: 'edit'; app: NativeAppInstallation };
 
-function DetailsEditor({
+export default function AppEditor({
   editor,
   onClose,
   onSaved,
@@ -36,6 +36,7 @@ function DetailsEditor({
       const payload = JSON.stringify([id, name.trim(), description.trim()]);
       if (attempt.current.payload !== payload) attempt.current = { payload, key: uuid() };
       await saveAppDetails(id, name.trim(), description.trim(), attempt.current.key, app);
+      recordAppWork(id, 'activity');
       onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : t('nativeApp.actionFailed'));
@@ -110,21 +111,4 @@ function DetailsEditor({
       </Form>
     </ProModal>
   );
-}
-
-export default function AppEditor(props: Parameters<typeof DetailsEditor>[0]) {
-  const t = useTranslate();
-  if (props.editor.mode === 'access')
-    return (
-      <ProModal
-        open
-        width={900}
-        fullScreenable={false}
-        title={t('nativeApp.access') + ' · ' + props.editor.app.name}
-        onCancel={props.onClose}
-      >
-        <BusinessRolesPanel appId={props.editor.app.appId} />
-      </ProModal>
-    );
-  return <DetailsEditor {...props} />;
 }

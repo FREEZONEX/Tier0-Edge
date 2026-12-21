@@ -34,9 +34,8 @@ func MiniEntryExchangeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			respx.WriteError(w, err)
 			return
 		}
-		// Existing Enterprise web auth reads edge_session with js-cookie. Preserve
-		// that contract; the token is never put in a URL or the JSON response.
-		http.SetCookie(w, &http.Cookie{Name: "edge_session", Value: grant.Token, Path: "/", Secure: true, SameSite: http.SameSiteLaxMode, Expires: expires})
+		// The HTTPS bridge keeps the credential server-owned and out of the URL.
+		respx.SetBrowserSession(w, grant.Token, expires, true)
 		gozerohttpx.OkJson(w, respx.Envelope(map[string]any{"redirect": fmt.Sprintf("/mini-app/%d/%d", grant.ProjectID, grant.AppID)}))
 	}
 }

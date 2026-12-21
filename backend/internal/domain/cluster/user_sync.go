@@ -4,6 +4,7 @@ import (
 	auditdomain "backend/internal/domain/audit"
 	"backend/internal/repo"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +15,6 @@ import (
 	"path/filepath"
 	"time"
 )
-
-const defaultSyncedUserPassword = "tier0"
 
 const FleetUserSyncRequestedOutboxEventType = "fleet.user.sync.requested"
 
@@ -99,7 +98,9 @@ func (s *Service) ApplyFleetUserSnapshot(ctx context.Context, claims FleetServic
 	if len(request.EventID) == 0 || len(request.EventID) > 64 || snapshot.Revision < 1 {
 		return nil, ErrInvalid
 	}
-	body, err := bcrypt.GenerateFromPassword([]byte(defaultSyncedUserPassword), bcrypt.DefaultCost)
+	// Fleet sync does not distribute a local password. Discard the random
+	// password immediately. An administrator can set one for local sign-in.
+	body, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +177,7 @@ func completeUserSyncLogInput(input *userSyncLogInput, result repo.ClusterUserSy
 		"skippedUsers":   result.SkippedUsers,
 		"conflicts":      result.Conflicts,
 		"roleMappings":   result.RoleMappings,
-		"passwordPolicy": "defaultPassword",
+		"passwordPolicy": "adminResetRequired",
 		"transport":      input.Transport,
 	}
 }

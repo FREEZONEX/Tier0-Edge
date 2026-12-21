@@ -117,6 +117,9 @@ func (m *Management) resolveInstall(ctx context.Context, request *InstallRequest
 	if err != nil {
 		return invalidRequest(err.Error())
 	}
+	if err := ValidateRuntimeTarget(b.Runtime.Target, m.runtime.runtimeEnvironment()); err != nil {
+		return invalidRequest(err.Error())
+	}
 	digest, err := packageDigest(ctx, path)
 	if err != nil {
 		return err

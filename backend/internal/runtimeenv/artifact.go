@@ -36,8 +36,11 @@ func ReadArtifactIdentity(file string) (product.Identity, error) {
 		return product.Identity{}, fmt.Errorf("installed binary cannot prove product identity; explicit legacy migration required: %w", err)
 	}
 	var id product.Identity
-	if len(raw) > 4096 || json.Unmarshal(raw, &id) != nil || (id.Edition != "edge" && id.Edition != "enterprise") || id.Platform == "" || (id.Deployment != "native" && id.Deployment != "docker") {
+	if len(raw) > 4096 || json.Unmarshal(raw, &id) != nil || (id.Edition != "edge" && id.Edition != "enterprise") || id.Platform == "" || (id.Deployment != Native && id.Deployment != Docker && id.Deployment != K3s) {
 		return id, fmt.Errorf("invalid compiled product identity")
+	}
+	if id.Deployment == K3s && !product.SupportsInstallation(id) {
+		return id, fmt.Errorf("invalid compiled K3s installation target")
 	}
 	return id, nil
 }

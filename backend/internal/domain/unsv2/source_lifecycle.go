@@ -48,5 +48,8 @@ func (s *Service) sharedSourceState(ctx context.Context, tx *gorm.DB, c Change) 
 	}
 	result.Revision = row.Revision + 1
 	err := tx.Model(&row).Updates(map[string]any{"deleted_at": deletedAt, "revision": result.Revision, "updated_at": now}).Error
+	if err == nil && !restore {
+		err = repo.StopProgramStreamsForDependencies(tx, []repo.StreamDependency{{Kind: "source", DependencyID: c.ID.ID}})
+	}
 	return result, err
 }

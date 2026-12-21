@@ -922,6 +922,9 @@ func (r *IAMRepo) DeleteRole(ctx context.Context, roleID, userID int64) error {
 			Updates(softDeleteNoDelByValues(userID, now)).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("role_id = ?", roleID).Delete(&iamStreamAssignment{}).Error; err != nil {
+			return err
+		}
 		var rows []sysRoleResource
 		if err := tx.Where("role_id = ? AND deleted_time = 0", roleID).Find(&rows).Error; err != nil {
 			return err
@@ -1621,7 +1624,7 @@ func normalizeMenuResourceRow(row *sysResourceInfo) {
 var menuResourceOverrides = map[string]menuResourceOverride{
 	"uns":                  {parentID: 0, name: "UNS", typeValue: 1, icon: "menu.tag.uns", sort: 10, urlType: 1, openType: 0},
 	"home.page":            {parentID: 0, name: "Home", typeValue: 2, routePath: "/home", icon: "Home", sort: 5, urlType: 1, openType: 0},
-	"uns.page":             {parentID: 198, name: "Namespace", typeValue: 2, routePath: "/uns", icon: "Namespace", sort: 10, urlType: 1, openType: 0},
+	"uns.page":             {parentID: 198, name: "Data", typeValue: 2, routePath: "/uns", icon: "Namespace", sort: 10, urlType: 1, openType: 0},
 	"flow.collection.page": {parentID: 198, name: "Source Flow", typeValue: 2, routePath: "/collection-flow", icon: "SourceFlow", sort: 20, urlType: 1, openType: 0},
 	"flow.event.page":      {parentID: 198, name: "Event Flow", typeValue: 2, routePath: "/event-flow", icon: "EventFlow", sort: 30, urlType: 1, openType: 0},
 	"app":                  {parentID: 0, name: "App", typeValue: 1, icon: "menu.tag.appspace", sort: 20, urlType: 1, openType: 0},

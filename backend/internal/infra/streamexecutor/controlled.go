@@ -3,7 +3,6 @@ package streamexecutor
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -98,7 +97,7 @@ func (c *Client) executeControlled(parent context.Context, request streamexec.Re
 				return streamexec.Result{}, err
 			}
 			if message.Result.Error != "" {
-				return *message.Result, errors.New(message.Result.Error)
+				return *message.Result, streamexec.WithScriptFailure(executionResultError(message.Result.Error), message.Result.ScriptFailure)
 			}
 			return *message.Result, nil
 		}

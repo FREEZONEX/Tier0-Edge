@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"backend/internal/config"
-	"backend/internal/repo"
+	"backend/internal/testkit"
 )
 
 func TestIsPortAvailable(t *testing.T) {
@@ -35,16 +35,19 @@ func TestIsPortAvailable(t *testing.T) {
 	}
 }
 
-func TestAllocatePort_SkipIfNoDB(t *testing.T) {
-	// 没有初始化数据库时跳过集成测试
-	if repo.GetCommonConn(context.Background()) == nil {
-		t.Skip("common DB not initialized")
+func TestAllocatePort_PostgreSQL(t *testing.T) {
+	testkit.NewTestDB(t)
+	listener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
 	}
+	available := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
 
 	conf := config.Config{
 		AppGateway: config.AppGatewayConfig{
-			PortRangeStart: 30000,
-			PortRangeEnd:   30002,
+			PortRangeStart: available,
+			PortRangeEnd:   available,
 		},
 	}
 

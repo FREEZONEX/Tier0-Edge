@@ -20,6 +20,9 @@ func (s *Service) Invoke(ctx context.Context, id, expectedVersion int64, key str
 }
 
 func (s *Service) InvokeEntry(ctx context.Context, id, expectedVersion int64, entryID, key string, input any, timeoutMs int) (map[string]any, error) {
+	if repo.StreamHidden(ctx, id) {
+		return nil, ErrForbidden
+	}
 	if s.executor == nil {
 		return nil, ErrUnavailable
 	}
@@ -45,6 +48,7 @@ func (s *Service) InvokeEntry(ctx context.Context, id, expectedVersion int64, en
 	if stream.Model != string(ProgramAccess) || stream.SourceID != 0 {
 		return nil, repo.ErrInvalidArgument
 	}
+	ctx = requestCallerContext(ctx, requestEntryStream)
 	return s.invokeProgramV2(ctx, stream, version, entryID, key, input, timeoutMs)
 }
 
@@ -93,6 +97,7 @@ func (s *Service) invokeProgram(ctx context.Context, stream repo.Stream, version
 		_, executeErr = def.OutputTargets(result)
 	}
 	if executeErr == nil && !result.Drop && def.ResponseScript != nil {
+		summary["scriptPart"] = "response"
 		result, executeErr = s.transformProgram(opCtx, *def.ResponseScript, result.Data, metadata, grants, host)
 		if executeErr == nil {
 			_, executeErr = def.OutputTargets(result)
@@ -106,7 +111,7 @@ func (s *Service) invokeProgram(ctx context.Context, stream repo.Stream, version
 	}
 	summary["phase"], summary["status"] = "script", status
 	if executeErr != nil {
-		summary["error"] = "SourceStream.executionFailed"
+		recordExecutionFailure(summary, executeErr)
 	} else if raw, err := json.Marshal(result.Data); err == nil {
 		summary["output"] = dataSummary(raw)
 	}

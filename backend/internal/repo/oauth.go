@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type OAuthClient struct {
@@ -149,19 +150,35 @@ func (r *OAuthRepo) CreateOAuthCode(ctx context.Context, clientID string, userID
 	return code, normalizeDBError(err)
 }
 
-func (r *OAuthRepo) ConsumeOAuthCode(ctx context.Context, code, clientID, redirectURI string) (int64, string, error) {
+func (r *OAuthRepo) ConsumeOAuthCode(ctx context.Context, code, clientID, redirectURI string, verify func(challenge, method string) error) (int64, string, error) {
 	now := time.Now().UTC().UnixMilli()
 	var userID int64
 	var scope string
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var token sysOAuthToken
-		if err := tx.Where("token_hash = ? AND token_type = 'code' AND client_id = ? AND redirect_uri = ? AND used_time = 0 AND revoked_time = 0 AND expires_time > ?",
-			hashSecret(code), clientID, redirectURI, now).Take(&token).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("token_hash = ? AND token_type = 'code' AND client_id = ? AND redirect_uri = ? AND used_time = 0 AND revoked_time = 0 AND expires_time > ?",
+				hashSecret(code), clientID, redirectURI, now).
+			Take(&token).Error; err != nil {
 			return err
+		}
+		if verify != nil {
+			if err := verify(token.CodeChallenge, token.CodeChallengeMethod); err != nil {
+				return err
+			}
+		}
+		res := tx.Model(&sysOAuthToken{}).
+			Where("id = ? AND used_time = 0 AND revoked_time = 0", token.ID).
+			Update("used_time", now)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrNotFound
 		}
 		userID = token.UserID
 		scope = token.Scope
-		return tx.Model(&sysOAuthToken{}).Where("id = ?", token.ID).Update("used_time", now).Error
+		return nil
 	})
 	if err != nil {
 		return 0, "", err

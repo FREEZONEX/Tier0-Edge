@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 
+	"backend/internal/streamexec"
 	gozerohttpx "github.com/zeromicro/go-zero/rest/httpx"
 )
 
@@ -43,16 +44,25 @@ func ParseSourceStreamRequest(r *http.Request, target any) error {
 	if r.Body == nil {
 		return errors.New("JSON object required")
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, sourceStreamBodyLimit+1))
+	limit := sourceStreamBodyLimit
+	if _, carriesDocument := t.FieldByName("Document"); carriesDocument {
+		limit = streamexec.MaxProgramDataBytes + sourceStreamBodyLimit
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err != nil {
 		return err
 	}
-	if len(body) > sourceStreamBodyLimit {
+	if len(body) > limit {
 		return errors.New("request body too large")
 	}
 	var fields map[string]json.RawMessage
 	if err = json.Unmarshal(body, &fields); err != nil {
 		return err
+	}
+	// Only the document may consume the extended budget. Its protocol,
+	// resource scope and document length are validated by the domain.
+	if len(body)-len(fields["document"]) > sourceStreamBodyLimit || len(fields["document"]) > streamexec.MaxProgramDataBytes {
+		return errors.New("request body too large")
 	}
 	if fields == nil {
 		return errors.New("JSON object required")

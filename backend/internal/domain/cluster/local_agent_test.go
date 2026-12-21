@@ -13,9 +13,12 @@ package cluster
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"backend/internal/fleetprotocol"
+	"backend/internal/runtimeenv"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,6 +99,40 @@ func TestDisconnectCurrentConnection(t *testing.T) {
 	assert.Equal(t, fleetprotocol.ConnectionDisconnected, status.ConnectionState)
 }
 
+func TestDisconnectCurrentConnection_HidesRetainedBindingFromStatus(t *testing.T) {
+	_, s := newTestCluster(t)
+	s.cfg.IdentityDir = t.TempDir()
+	require.NoError(t, os.Chmod(s.cfg.IdentityDir, 0700))
+	s.cfg.CollaborationEnabled = true
+	s.localAgent = &fakeFleetAgent{
+		status:     &fleetprotocol.AgentStatus{Configured: true, ConnectionState: fleetprotocol.ConnectionDisconnected},
+		disconnect: &fleetprotocol.AgentStatus{ConnectionState: fleetprotocol.ConnectionDisconnected},
+	}
+	ctx := context.Background()
+	scope := OnboardScope{CloudOrigin: "https://cloud.example", WorkspaceID: "workspace", NodeID: "node"}
+	job := fleetConnectionSwitch{OnboardScope: &scope, CenterURL: scope.CloudOrigin, NodeID: scope.NodeID, State: "ready"}
+	require.NoError(t, writeFleetState(s.cfg.IdentityDir, "connection-switch.json", job))
+	require.NoError(t, writeFleetState(s.cfg.IdentityDir, "connection.json", fleetCenterRegistration{
+		CenterURL: scope.CloudOrigin,
+		NodeID:    scope.NodeID,
+		CenterID:  "center",
+	}))
+
+	_, err := s.DisconnectCurrentConnection(ctx)
+	require.NoError(t, err)
+
+	current, err := s.CollaborationCurrent(ctx)
+	require.NoError(t, err)
+	state := current.(map[string]any)
+	require.Equal(t, "cancelled", state["switch"].(map[string]any)["state"])
+	require.Equal(t, "unconfigured", state["registrationStatus"])
+	require.Equal(t, "unavailable", state["businessStatus"])
+	require.Equal(t, false, state["tokenConfigured"])
+	require.NotContains(t, state, "connection")
+	require.FileExists(t, filepath.Join(s.cfg.IdentityDir, "connection.json"))
+	require.NoError(t, s.checkOnboardBinding(scope))
+}
+
 func TestStopChildConnectionsForHostDisconnectsLocalAgent(t *testing.T) {
 	agent := &countingFleetAgent{fakeFleetAgent: &fakeFleetAgent{
 		disconnect: &fleetprotocol.AgentStatus{ConnectionState: fleetprotocol.ConnectionDisconnected},
@@ -148,6 +185,21 @@ func TestCurrentNode_AgentErrors(t *testing.T) {
 	resp, err = s.CurrentNode(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "error", resp["agent"].(map[string]any)["availability"])
+}
+
+func TestCurrentNodeContainerHost(t *testing.T) {
+	oldDeployment := runtimeenv.BuildDeployment
+	runtimeenv.BuildDeployment = runtimeenv.K3s
+	t.Cleanup(func() { runtimeenv.BuildDeployment = oldDeployment })
+	t.Setenv("TIER0_K3S_CONTAINERIZED", "true")
+	t.Setenv("TIER0_K3S_NODE_NAME", "runtime-worker")
+	t.Setenv("FLEET_HOST_METRICS_URL", "")
+	t.Setenv("TIER0_K3S_KUBELET_METRICS", "")
+	s := &Service{localAgent: &fakeFleetAgent{status: &fleetprotocol.AgentStatus{}}}
+	resp, err := s.CurrentNode(context.Background())
+	require.NoError(t, err)
+	agent := resp["agent"].(map[string]any)
+	assert.Equal(t, "runtime-worker", agent["host"].(map[string]any)["hostname"])
 }
 
 func TestCurrentNode_SuccessWithHA(t *testing.T) {

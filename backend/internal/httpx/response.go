@@ -6,6 +6,7 @@ import (
 
 	"backend/internal/types"
 
+	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/rest/httpx"
 )
 
@@ -13,6 +14,7 @@ type HTTPError struct {
 	Status int
 	Code   int
 	Msg    string
+	Data   any
 	// cause 保留原始错误，供 Unwrap 透出；nil 表示无原始错误。
 	cause error
 }
@@ -29,7 +31,11 @@ func NewHTTPError(status int, msg string) error {
 
 // WrapHTTPError 生成携带原始错误的 HTTPError，errors.Is 可穿透到 cause。
 func WrapHTTPError(status int, msg string, cause error) error {
-	return &HTTPError{Status: status, Code: status, Msg: msg, cause: cause}
+	return WrapHTTPErrorWithData(status, msg, cause, nil)
+}
+
+func WrapHTTPErrorWithData(status int, msg string, cause error, data any) error {
+	return &HTTPError{Status: status, Code: status, Msg: msg, Data: data, cause: cause}
 }
 
 func Envelope(data any) *types.Envelope {
@@ -43,8 +49,9 @@ func Empty() *types.Envelope {
 func WriteError(w http.ResponseWriter, err error) {
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) {
-		httpx.WriteJson(w, httpErr.Status, &types.Envelope{Code: httpErr.Code, Msg: httpErr.Msg})
+		httpx.WriteJson(w, httpErr.Status, &types.Envelope{Code: httpErr.Code, Msg: httpErr.Msg, Data: httpErr.Data})
 		return
 	}
-	httpx.WriteJson(w, http.StatusInternalServerError, &types.Envelope{Code: http.StatusInternalServerError, Msg: err.Error()})
+	logx.Errorf("unexpected internal error: %v", err)
+	httpx.WriteJson(w, http.StatusInternalServerError, &types.Envelope{Code: http.StatusInternalServerError, Msg: "internal server error"})
 }

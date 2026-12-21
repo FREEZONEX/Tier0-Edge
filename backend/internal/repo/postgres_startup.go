@@ -40,7 +40,7 @@ func (e *postgresStartupError) Error() string {
 
 func (e *postgresStartupError) Unwrap() error { return e.cause }
 
-func openPostgres(ctx context.Context, dsn string) (*gorm.DB, error) {
+func openPostgres(ctx context.Context, dsn string, maxOpen int) (*gorm.DB, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, &postgresStartupError{cause: err}
@@ -50,8 +50,11 @@ func openPostgres(ctx context.Context, dsn string) (*gorm.DB, error) {
 	}
 	sqlDB := stdlib.OpenDB(*cfg)
 	// Keep the bounded pool warm after concurrent requests finish together.
-	sqlDB.SetMaxOpenConns(10)
-	sqlDB.SetMaxIdleConns(10)
+	if maxOpen <= 0 {
+		maxOpen = 10
+	}
+	sqlDB.SetMaxOpenConns(maxOpen)
+	sqlDB.SetMaxIdleConns(maxOpen)
 	if err = waitPostgresStartup(ctx, sqlDB.PingContext, 100*time.Millisecond, 2*time.Second); err != nil {
 		_ = sqlDB.Close()
 		return nil, &postgresStartupError{cause: err}

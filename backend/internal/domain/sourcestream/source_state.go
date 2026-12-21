@@ -2,6 +2,7 @@ package sourcestream
 
 import (
 	"context"
+	"encoding/json"
 
 	"backend/internal/repo"
 	"gorm.io/gorm"
@@ -22,6 +23,15 @@ func (s *Service) SetSourceState(ctx context.Context, id, revision int64, desire
 		return nil, err
 	}
 	item, err := repo.NewSourceStreamRepo(ctx).ChangeSource(ctx, id, revision, func(tx *gorm.DB, item *repo.Source) error {
+		if desired == "enabled" && s.mqttServerDisabled && item.Protocol == string(MQTT) {
+			var def SourceDefinition
+			if err := json.Unmarshal([]byte(item.Document), &def); err != nil {
+				return err
+			}
+			if err := s.checkMQTTServer(def); err != nil {
+				return err
+			}
+		}
 		if err := checkImpact(ctx, tx, id, confirmed); err != nil {
 			return err
 		}
@@ -32,5 +42,5 @@ func (s *Service) SetSourceState(ctx context.Context, id, revision int64, desire
 		return nil, err
 	}
 	s.refreshSource(ctx, id)
-	return sourceView(item), nil
+	return s.sourceView(item), nil
 }

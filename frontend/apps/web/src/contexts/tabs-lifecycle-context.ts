@@ -1,10 +1,12 @@
 import { createContext, type RefObject, useContext, useEffect } from 'react';
 
 export const TabsLifecycleContext = createContext<{
+  isCurrent: boolean;
   isShowRef?: RefObject<boolean>;
   activate: (_: () => void) => void;
   unActivate: (_: () => void) => void;
 }>({
+  isCurrent: true,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   activate: (_) => {},
   // eslint-disable-next-line @typescript-eslint/no-unused-vars

@@ -19,14 +19,100 @@ import (
 )
 
 var requestGrantTokenPattern = regexp.MustCompile(`^cgs1\.[a-f0-9]{64}\.[a-f0-9]{64}$`)
+var requestGrantDigestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+type appRequestTargetRevision struct {
+	Digest   string `json:"digest"`
+	Revision int64  `json:"revision"`
+}
 
 type appRequestGrantInput struct {
-	Code                  string   `json:"code"`
-	PrincipalKind         string   `json:"principalKind"`
-	PrincipalID           string   `json:"principalID"`
-	Active                int      `json:"active"`
-	Actions               []string `json:"actions"`
-	ExpectedSnapshotToken string   `json:"expectedSnapshotToken"`
+	Code                  string                      `json:"code"`
+	PrincipalKind         string                      `json:"principalKind"`
+	PrincipalID           string                      `json:"principalID"`
+	Active                int                         `json:"active"`
+	Actions               []string                    `json:"actions"`
+	ExpectedSnapshotToken string                      `json:"expectedSnapshotToken"`
+	ExpectedBindingDigest *string                     `json:"expectedBindingDigest"`
+	ExpectedCodeRevision  *int64                      `json:"expectedCodeRevision"`
+	TargetRevisions       *[]appRequestTargetRevision `json:"targetRevisions"`
+}
+
+func validateRequestGrantVersion(input appRequestGrantInput, raw []byte) error {
+	var fields map[string]json.RawMessage
+	if err := Decode(raw, &fields); err != nil {
+		return err
+	}
+	if _, snapshot := fields["expectedSnapshotToken"]; snapshot {
+		if !requestGrantTokenPattern.MatchString(input.ExpectedSnapshotToken) {
+			return invalid("expectedSnapshotToken", "An observed Request grant snapshot token is required")
+		}
+		for _, field := range []string{"expectedBindingDigest", "expectedCodeRevision", "targetRevisions"} {
+			if _, mixed := fields[field]; mixed {
+				return invalid(field, "Snapshot tokens and legacy revision fields are mutually exclusive")
+			}
+		}
+		return nil
+	}
+	if input.ExpectedCodeRevision == nil || *input.ExpectedCodeRevision < 0 {
+		return invalid("expectedCodeRevision", "An observed non-negative code revision is required")
+	}
+	if input.Active == 1 {
+		if input.ExpectedBindingDigest == nil || !requestGrantDigestPattern.MatchString(*input.ExpectedBindingDigest) {
+			return invalid("expectedBindingDigest", "Activation requires the observed immutable binding digest")
+		}
+	} else if *input.ExpectedCodeRevision == 0 || input.ExpectedBindingDigest != nil && *input.ExpectedBindingDigest != "" {
+		return invalid("grant", "Revocation requires a positive code revision and no binding digest")
+	}
+	seen := map[string]bool{}
+	if input.TargetRevisions != nil {
+		for _, target := range *input.TargetRevisions {
+			if !requestGrantDigestPattern.MatchString(target.Digest) || target.Revision < 0 || input.Active == 2 && target.Revision == 0 || seen[target.Digest] {
+				return invalid("targetRevisions", "Supply distinct target digests and observed revisions; revoked targets require positive revisions")
+			}
+			seen[target.Digest] = true
+		}
+	}
+	return nil
+}
+
+// Enterprise stores the exact target closure with one grant revision. That
+// revision protects every stored target; a new current target has revision 0.
+// Activation covers the current closure; revocation covers every stored target
+// without resolving the current publication, recipient or Source.
+func compareRequestGrantRevisions(input appRequestGrantInput, prior repo.RequestGrant, policy repo.ProgramRequestPolicy, binding string) error {
+	if input.ExpectedCodeRevision == nil || *input.ExpectedCodeRevision != prior.Revision {
+		return problem("VERSION_CONFLICT", "Request grant code revision changed")
+	}
+	expected := map[string]int64{}
+	if input.Active == 1 {
+		if input.ExpectedBindingDigest == nil || *input.ExpectedBindingDigest != binding {
+			return problem("VERSION_CONFLICT", "Request grant binding changed")
+		}
+		for _, target := range policy.Targets {
+			expected[target.Digest] = 0
+		}
+	}
+	for _, target := range prior.Targets {
+		if _, current := expected[target.Digest]; current || input.Active == 2 {
+			expected[target.Digest] = prior.Revision
+		}
+	}
+	observed := map[string]int64{}
+	if input.TargetRevisions != nil {
+		for _, target := range *input.TargetRevisions {
+			observed[target.Digest] = target.Revision
+		}
+	}
+	if len(observed) != len(expected) {
+		return problem("VERSION_CONFLICT", "Request grant target set changed")
+	}
+	for digest, revision := range expected {
+		if value, present := observed[digest]; !present || value != revision {
+			return problem("VERSION_CONFLICT", "Request grant target revision changed")
+		}
+	}
+	return nil
 }
 
 func requestGrantActions(actions []string) bool {
@@ -152,14 +238,18 @@ func requestGrantView(input appRequestGrantInput, grant repo.RequestGrant, polic
 	targets := []map[string]any{}
 	for _, target := range policy.Targets {
 		active := false
+		revision := int64(0)
 		for _, saved := range grant.Targets {
 			active = active || grant.Active && grant.BindingDigest == binding && saved.Digest == target.Digest && saved.Action == target.Action
+			if saved.Digest == target.Digest {
+				revision = grant.Revision
+			}
 		}
 		kind := target.Kind
 		if kind == "source" {
 			kind = "device"
 		}
-		targets = append(targets, map[string]any{"digest": target.Digest, "action": target.Action, "revision": grant.Revision, "active": flag(active), "current": 1, "kind": kind, "reference": target.Reference})
+		targets = append(targets, map[string]any{"digest": target.Digest, "action": target.Action, "revision": revision, "active": flag(active), "current": 1, "kind": kind, "reference": target.Reference})
 	}
 	for _, saved := range grant.Targets {
 		found := false
@@ -167,7 +257,7 @@ func requestGrantView(input appRequestGrantInput, grant repo.RequestGrant, polic
 			found = found || target.Digest == saved.Digest
 		}
 		if !found {
-			targets = append(targets, map[string]any{"digest": saved.Digest, "action": saved.Action, "revision": grant.Revision, "active": flag(grant.Active), "current": 2})
+			targets = append(targets, map[string]any{"digest": saved.Digest, "action": saved.Action, "revision": grant.Revision, "active": flag(grant.Active), "current": 2, "kind": "", "reference": ""})
 		}
 	}
 	return map[string]any{"code": input.Code, "principalKind": "app", "principalID": input.PrincipalID, "status": status, "bindingDigest": binding, "snapshotToken": grant.SnapshotToken(binding), "recipientEligible": flag(eligible), "recipientActions": recipient, "activationSupported": flag(status == "active" && policy.UnsupportedReason == "" && binding != ""), "registered": flag(grant.Revision > 0), "revision": grant.Revision, "active": flag(grant.Active), "actions": grant.Actions, "targets": targets, "createdPrincipal": grant.CreatedPrincipal, "updatedPrincipal": grant.UpdatedPrincipal, "createdTime": grant.CreatedTime, "updatedTime": grant.UpdatedTime}
@@ -178,23 +268,34 @@ func (s *Service) executeAppRequestGrant(ctx context.Context, op ResourceOperati
 	if err != nil {
 		return nil, err
 	}
-	if s.sourceRuntime == nil {
-		return nil, problem("TEMPORARILY_UNAVAILABLE", "Request runtime is unavailable")
-	}
 	if _, err := validateResourceRequest(op, raw); err != nil {
 		return nil, err
 	}
 	var input appRequestGrantInput
-	if Decode(raw, &input) != nil || input.PrincipalKind != "app" || !operationcontract.ValidRequestCode(input.Code) {
-		return nil, invalid("principalKind/code", "App and valid Request code required")
+	if Decode(raw, &input) != nil || !operationcontract.ValidRequestCode(input.Code) {
+		return nil, invalid("principalKind/code", "A supported principal and valid Request code are required")
+	}
+	if input.PrincipalKind == "user" {
+		return s.executeUserRequestGrant(checked, op, raw)
+	}
+	if input.PrincipalKind != "app" {
+		return nil, invalid("principalKind", "App or user principal required")
+	}
+	if s.sourceRuntime == nil {
+		return nil, problem("TEMPORARILY_UNAVAILABLE", "Request runtime is unavailable")
 	}
 	appID, err := uuid.Parse(input.PrincipalID)
 	if err != nil || appID == uuid.Nil || appID.String() != input.PrincipalID {
 		return nil, invalid("principalID", "canonical local App UUID required")
 	}
 	setting := op.Name == "streamRequestGrantSet"
-	if setting && (input.Active != 1 && input.Active != 2 || !requestGrantTokenPattern.MatchString(input.ExpectedSnapshotToken) || input.Active == 1 && !requestGrantActions(input.Actions) || input.Active == 2 && len(input.Actions) != 0) {
-		return nil, invalid("grant", "active grant requires actions and an observed snapshot token; revoke requires empty actions")
+	if setting && (input.Active != 1 && input.Active != 2 || input.Active == 1 && !requestGrantActions(input.Actions) || input.Active == 2 && len(input.Actions) != 0) {
+		return nil, invalid("grant", "An active grant requires actions and an observed concurrency version; revocation requires empty actions")
+	}
+	if setting {
+		if err := validateRequestGrantVersion(input, raw); err != nil {
+			return nil, err
+		}
 	}
 	var result any
 	err = repo.GetUnsConn(checked).WithContext(checked).Transaction(func(tx *gorm.DB) error {
@@ -230,14 +331,24 @@ func (s *Service) executeAppRequestGrant(ctx context.Context, op ResourceOperati
 				recipient = []string{}
 			}
 		} else {
-			binding = strings.Split(input.ExpectedSnapshotToken, ".")[1]
+			binding = old.BindingDigest
+			if input.ExpectedSnapshotToken != "" {
+				binding = strings.Split(input.ExpectedSnapshotToken, ".")[1]
+			}
 		}
 		if !setting {
 			result = requestGrantView(input, old, policy, binding, status, recipient, eligible)
 			return nil
 		}
-		if old.SnapshotToken(binding) != input.ExpectedSnapshotToken {
-			return problem("VERSION_CONFLICT", "Request grant snapshot changed")
+		if input.Active == 2 && old.Revision == 0 {
+			return problem("NOT_FOUND", "Request grant not found")
+		}
+		if input.ExpectedSnapshotToken != "" {
+			if old.SnapshotToken(binding) != input.ExpectedSnapshotToken {
+				return problem("VERSION_CONFLICT", "Request grant snapshot changed")
+			}
+		} else if err := compareRequestGrantRevisions(input, old, policy, binding); err != nil {
+			return err
 		}
 		next := old
 		if input.Active == 1 {
@@ -249,7 +360,7 @@ func (s *Service) executeAppRequestGrant(ctx context.Context, op ResourceOperati
 					return problem("FORBIDDEN", "Requested actions exceed current manager or App authority")
 				}
 			}
-			if err := s.sourceRuntime.CheckRequestGrantPublisher(current, version, def.Binding.EntryID); err != nil {
+			if err := s.sourceRuntime.CheckRequestGrantRelease(current, version, def.Binding.EntryID); err != nil {
 				return err
 			}
 			for _, target := range policy.Targets {
@@ -293,9 +404,6 @@ func (s *Service) executeAppRequestGrant(ctx context.Context, op ResourceOperati
 				next.Targets = append(next.Targets, repo.RequestTargetGrant{Digest: target.Digest, Action: target.Action})
 			}
 		} else {
-			if old.Revision == 0 {
-				return problem("NOT_FOUND", "Request grant not found")
-			}
 			next.Active = false
 		}
 		actor, _ := contextx.SubjectFrom(current)
@@ -384,11 +492,8 @@ func (s *Service) executeAppStreamAccess(ctx context.Context, op ResourceOperati
 			}
 			_ = json.Unmarshal([]byte(version.Document), &streamDoc)
 			item["streamName"] = streamDoc.Name
-			if policy.UnsupportedReason != "" || binding != grant.BindingDigest {
+			if policy.UnsupportedReason != "" || binding != grant.BindingDigest || s.sourceRuntime.CheckRequestGrantRelease(checked, version, def.Binding.EntryID) != nil {
 				reasons = append(reasons, "binding_unavailable")
-			}
-			if s.sourceRuntime.CheckRequestGrantPublisher(checked, version, def.Binding.EntryID) != nil {
-				reasons = append(reasons, "deployer_unavailable")
 			}
 			if checkAppRequestData(checked, request.AppID, policy.Targets, false) != nil {
 				reasons = append(reasons, "target_unavailable")

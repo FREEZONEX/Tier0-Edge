@@ -21,7 +21,7 @@ import { resolveLegacyLucideIcon } from './legacy-icon-map';
 const resourceKeyIconMap: Record<string, LucideIcon> = {
   'home.page': Home,
   'uns.page': ListTree,
-  'uns.connect.ui': Plug,
+  'uns.connect.page': Plug,
   'flow.collection.page': Workflow,
   'flow.event.page': Zap,
   'mqtt.auth.manage': GitFork,

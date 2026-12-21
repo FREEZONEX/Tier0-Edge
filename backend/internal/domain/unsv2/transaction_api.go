@@ -192,8 +192,9 @@ func (s *Service) TransactionStatus(ctx context.Context, input TransactionStatus
 		if len(saved.Permissions) == 0 {
 			return unknown, problem("FORBIDDEN", "receipt has no permission descriptor; retry the original request with the same key")
 		}
+		authorize := batchMutationAuthorizer(ctx, len(saved.Permissions))
 		for _, c := range saved.Permissions {
-			if err := mutationPermissions(ctx, c); err != nil {
+			if err := authorize(c); err != nil {
 				return unknown, err
 			}
 		}
@@ -265,4 +266,48 @@ func writeDeliveryStatuses(ctx context.Context, results []Result) ([]WriteDelive
 		values = append(values, delivery)
 	}
 	return values, nil
+}
+
+// PublicFaultExecution bridges saved enterprise faults to the current contract.
+func PublicFaultExecution(f *Fault) string {
+	if f == nil {
+		return "unknown"
+	}
+	if f.Execution != "" {
+		return f.Execution
+	}
+	if f.RolledBack {
+		return "rolledBack"
+	}
+	if data, ok := f.Data.(map[string]any); ok {
+		if data["status"] == "committed" || data["status"] == "partiallyCommitted" {
+			return "committed"
+		}
+		if data["outcomeUnknown"] == true {
+			return "unknown"
+		}
+	}
+	if f.RetryAdvice != nil && strings.Contains(f.RetryAdvice.RecommendedAction, "BeforeRetry") {
+		return "unknown"
+	}
+	if f.Code == "INTERNAL_ERROR" || f.Code == "TEMPORARILY_UNAVAILABLE" {
+		return "unknown"
+	}
+	return "notStarted"
+}
+
+func PublicFaultRetry(f *Fault) map[string]any {
+	execution := PublicFaultExecution(f)
+	advice := AdviceForFault(f)
+	safe := (execution == "notStarted" || execution == "rolledBack") && advice.CanRetrySameRequest
+	return map[string]any{"safe": safe, "afterMs": 0}
+}
+
+func (f *Fault) MarshalJSON() ([]byte, error) {
+	type wire Fault
+	return json.Marshal(struct {
+		*wire
+		Execution string         `json:"execution"`
+		Retry     map[string]any `json:"retry"`
+	}{wire: (*wire)(f), Execution: PublicFaultExecution(f), Retry: PublicFaultRetry(f)})
 }

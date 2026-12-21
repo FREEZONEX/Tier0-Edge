@@ -9,7 +9,11 @@ import (
 	"backend/internal/domain/mcpserver"
 	"backend/internal/gateway"
 	"backend/internal/handler"
+	"backend/internal/infra/headscale"
+	"backend/internal/infra/loglimit"
 	"backend/internal/middleware"
+	"backend/internal/onboard"
+	"backend/internal/product"
 	"backend/internal/repo"
 	"backend/internal/runtimeenv"
 	"backend/internal/service/tenantpg"
@@ -19,10 +23,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -30,12 +37,20 @@ import (
 	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/core/logx"
 	_ "github.com/zeromicro/go-zero/core/proc" //开启pprof采集 https://mp.weixin.qq.com/s/yYFM3YyBbOia3qah3eRVQA
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/zeromicro/go-zero/rest"
 )
 
 func main() {
 	if runtimeenv.IdentityQuery() {
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--headscale-gateway" {
+		if err := headscale.ServeGateway(); err != nil {
+			fmt.Fprintln(os.Stderr, "Headscale HTTPS gateway:", err)
+			os.Exit(1)
+		}
 		return
 	}
 	if mcpserver.IsSandboxChild() {
@@ -93,6 +108,12 @@ func main() {
 	}
 	conf.MustLoad(*configFile, &c)
 	c.Normalize()
+	if err := c.Gateway.PrepareTrustedProxies(runtimeenv.IsK3s()); err != nil {
+		panic(err)
+	}
+	if err := validateFleetManagement(c); err != nil {
+		panic(err)
+	}
 	if err := config.ValidateAppGatewayConfig(c.AppGateway); err != nil {
 		panic(err)
 	}
@@ -108,6 +129,27 @@ func main() {
 	if err := prepareFleetIngressTLS(&c); err != nil {
 		panic(err)
 	}
+	fleetOptions, err := fleetIngressOptions(c)
+	if err != nil {
+		panic(err)
+	}
+	logConf := c.Log
+	if logConf.ServiceName == "" {
+		logConf.ServiceName = c.Name
+	}
+	writerConf := logConf
+	if writerConf.Mode == "file" || writerConf.Mode == "volume" {
+		// Size-backup names contain the file's opening time, not its last write.
+		// Expire by modification time in maintenance to retain recent log entries.
+		writerConf.KeepDays = 0
+	}
+	logx.MustSetup(writerConf)
+	stopLogCleanup := loglimit.StartCleanup(logConf)
+	defer func() {
+		stopLogCleanup()
+		loglimit.FlushAll()
+		logx.Close()
+	}()
 	app, err := bootstrap.New(context.Background(), c)
 	if err != nil {
 		panic(err)
@@ -115,8 +157,39 @@ func main() {
 	defer app.Close()
 
 	serviceCtx := svc.NewServiceContext(c, app)
+	onboardServer, err := onboard.Start(c.Cluster.OnboardSocket, c.Cluster.OnboardCloudOrigin, app.Cluster)
+	if err != nil {
+		panic(err)
+	}
+	if onboardServer != nil {
+		defer onboardServer.Close()
+	}
 	server := newRestServerWithCtx(c, app, serviceCtx)
-	defer server.Stop()
+	bindFleetExecution(server, app)
+	handler.RegisterNativeDesktopHandlers(server, serviceCtx, c.Port)
+	nativeLANIP := os.Getenv(runtimeenv.NativeLANIPEnv)
+	if nativeLANIP == "" && runtime.GOOS == "windows" {
+		nativeLANIP = os.Getenv(runtimeenv.WindowsLANIPEnv)
+	}
+	if ip := nativeLANIP; ip != "" && runtimeenv.Identity().Deployment == "native" {
+		address, err := netip.ParseAddr(ip)
+		if err != nil || !address.Is4() || !address.IsGlobalUnicast() {
+			panic("invalid native platform address")
+		}
+		if runtimeenv.Edition() != "edge" {
+			admin, err := repo.NewIAMRepo(app.Store).GetUserByUsername(context.Background(), "tier0")
+			if err != nil {
+				panic(err)
+			}
+			if err := bcrypt.CompareHashAndPassword([]byte(admin.Password), []byte("tier0")); !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+				panic("请先在本机修改管理员默认密码，再开放局域网访问")
+			}
+		}
+		lan := c
+		lan.RestConf.Host = address.String()
+		lanServer := newRestServerWithCtx(lan, app, serviceCtx)
+		go lanServer.StartWithOpts(fleetSessionOption(app), gateway.WithHTTPGateway(app.HTTPGateway))
+	}
 
 	// HTTPS listener：独立端口 + 证书；证书异常 fail-fast（不静默降级 HTTP）
 	httpsServer, err := newHTTPSRestServer(c, app, serviceCtx)
@@ -124,10 +197,9 @@ func main() {
 		panic(err)
 	}
 	if httpsServer != nil {
-		defer httpsServer.Stop()
 		go func() {
 			fmt.Printf("Starting HTTPS server at %s:%d...\n", c.Host, c.Https.Port)
-			httpsServer.StartWithOpts(gateway.WithHTTPGateway(app.HTTPGateway))
+			httpsServer.StartWithOpts(fleetSessionOption(app), gateway.WithHTTPGateway(app.HTTPGateway))
 		}()
 	}
 
@@ -136,13 +208,11 @@ func main() {
 		panic(err)
 	}
 	if fleetIngress != nil {
-		defer fleetIngress.Stop()
-		go fleetIngress.Start()
+		go fleetIngress.StartWithOpts(fleetSessionOption(app), fleetOptions)
 	}
 
 	launchpadServer, launchpadPort := newLaunchpadServer(c, app, serviceCtx)
 	if launchpadServer != nil {
-		defer launchpadServer.Stop()
 		go func() {
 			fmt.Printf("Starting Launchpad server at %s:%d...\n", c.Host, launchpadPort)
 			launchpadServer.StartWithOpts(gateway.WithLaunchpadHTTPGateway(app.HTTPGateway))
@@ -151,7 +221,7 @@ func main() {
 
 	server.PrintRoutes()
 	fmt.Printf("Starting server at %s:%d...\n", c.Host, c.Port)
-	server.StartWithOpts(gateway.WithHTTPGateway(app.HTTPGateway))
+	server.StartWithOpts(fleetSessionOption(app), gateway.WithHTTPGateway(app.HTTPGateway))
 }
 
 // This administrative mode opens no HTTP listener, starts no workers and does
@@ -251,6 +321,7 @@ func newRestServerWithCtx(c config.Config, app *bootstrap.App, ctx *svc.ServiceC
 	if requestLog {
 		server.Use(middleware.SourceSafeLog(c.Verbose))
 	}
+	server.Use(gateway.SecurityHeadersMiddleware)
 	server.Use(middleware.NewAuditLogMiddleware(app.Audit).Handle)
 	server.Use(middleware.NewRequestAuthorityMiddleware(c.Gateway.TrustProxyHeaders).Handle)
 	handler.RegisterHandlers(server, ctx)
@@ -281,6 +352,9 @@ func newHTTPSRestServer(c config.Config, app *bootstrap.App, ctx *svc.ServiceCon
 }
 
 func newLaunchpadServer(c config.Config, app *bootstrap.App, ctx *svc.ServiceContext) (*rest.Server, int) {
+	if !product.ProfileFor(runtimeenv.Edition()).AllowsCapability("launchpad") {
+		return nil, 0
+	}
 	port, ok := launchpadListenPort(c)
 	if !ok {
 		return nil, 0

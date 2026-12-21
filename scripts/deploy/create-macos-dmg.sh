@@ -10,7 +10,7 @@ cache=$4
 # Isolated build-only dependencies; nothing is installed on an end-user Mac.
 python_env="$cache/dmg-layout-python"
 if [[ ! -x "$python_env/bin/python3" ]]; then python3 -m venv "$python_env"; fi
-"$python_env/bin/python3" -m pip install --disable-pip-version-check 'ds-store==1.3.1' 'mac-alias==2.2.2'
+"$python_env/bin/python3" -m pip install --disable-pip-version-check 'ds-store==1.3.1'
 work=$(mktemp -d "${TMPDIR:-/tmp}/tier0-dmg.XXXXXX")
 mounted=false
 cleanup() {

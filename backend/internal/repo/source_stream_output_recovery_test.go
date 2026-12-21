@@ -98,6 +98,26 @@ func TestProgramOutputRecoveryFreezeAndScheduleAreAtomic(t *testing.T) {
 	require.Equal(t, "succeeded", stored.Status)
 }
 
+func TestProgramOutputRecoveryQuarantinesUnverifiableReplay(t *testing.T) {
+	store, r, owner, stream, version := recoveryFixture(t)
+	task := freezeRecoveryTask(t, r, owner, stream, version, "unverifiable-replay")
+	dueRecovery(t, store, task.ID)
+	claim, found, err := r.ClaimProgramOutputRecovery(context.Background())
+	require.NoError(t, err)
+	require.True(t, found)
+	accepted, err := r.FailProgramOutputRecovery(context.Background(), claim, true, repo.ProgramRecoveryReplayUnknown)
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.Equal(t, "quarantined", recoveryState(t, store, task.ID).RecoveryState)
+	stored, err := r.Run(context.Background(), task.ID)
+	require.NoError(t, err)
+	require.Contains(t, stored.Summary, repo.ProgramRecoveryReplayUnknown)
+	require.Contains(t, stored.Summary, "older compacted Collection delivery cannot be verified")
+	_, found, err = r.ClaimProgramOutputRecovery(context.Background())
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
 func TestProgramOutputRecoveryConcurrentClaimAndStaleToken(t *testing.T) {
 	store, r, owner, stream, version := recoveryFixture(t)
 	task := freezeRecoveryTask(t, r, owner, stream, version, "claim-once")

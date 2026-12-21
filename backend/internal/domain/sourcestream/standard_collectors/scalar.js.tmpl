@@ -1,0 +1,11 @@
+module.exports = function (api) {
+  const source = api.sources.use("points");
+{{outputs}}
+  api.stream.onMessage({id: "collect", source: source, resourceRefs: {{resources}}}, async function (context) {
+    const point = context.input;
+    const value = point.value;
+    if (!point.good || !point.recordId || !({{guard}})) return;
+    const record = {};
+    await output.write({recordId: point.recordId, mode: "upsert", record: record, sample: {[{{field}}]: value}, time: point.sampleTime, quality: "Good"});
+  });
+};

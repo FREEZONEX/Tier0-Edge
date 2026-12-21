@@ -10,7 +10,7 @@ const WorkflowEditorToolbar: FC<{
   document?: ProgramDocument;
   readOnly: boolean;
   mode: WorkflowEditorMode;
-  onMode: (mode: WorkflowEditorMode) => void;
+  onMode?: (mode: WorkflowEditorMode) => void;
   onChange: (value: string) => void;
 }> = ({ document, readOnly, mode, onMode, onChange }) => {
   const t = useTranslate();
@@ -28,15 +28,17 @@ const WorkflowEditorToolbar: FC<{
             onChange(JSON.stringify({ ...document, name }, null, 2));
         }}
       />
-      <Segmented
-        aria-label={t('Workflow.editorMode')}
-        value={mode}
-        onChange={(next) => onMode(next as WorkflowEditorMode)}
-        options={[
-          { value: 'steps', label: t('Workflow.steps'), disabled: !document },
-          { value: 'code', label: t('SourceStream.code'), disabled: !document },
-        ]}
-      />
+      {onMode && (
+        <Segmented
+          aria-label={t('Workflow.editorMode')}
+          value={mode}
+          onChange={(next) => onMode(next as WorkflowEditorMode)}
+          options={[
+            { value: 'steps', label: t('Workflow.steps'), disabled: !document },
+            { value: 'code', label: t('SourceStream.code'), disabled: !document },
+          ]}
+        />
+      )}
     </div>
   );
 };

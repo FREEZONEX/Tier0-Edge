@@ -285,7 +285,7 @@ func TestProgramV2CandidateRealMQTTKeepsActiveVersion(t *testing.T) {
 	runtime := sourceprotocol.New()
 	defer runtime.Close()
 	service := sourcestream.New(runtime, nil, "")
-	w := &Worker{connection: conn, js: js, service: service, policy: messagePolicy{maxAge: time.Minute}}
+	w := &Worker{connection: conn, js: js, ingress: conn, ingressJS: js, service: service, policy: messagePolicy{maxAge: time.Minute}}
 	w.ready.Store(true)
 	service.SetAsyncReady(w.Ready)
 	service.SetWatchState(w.WatchState)

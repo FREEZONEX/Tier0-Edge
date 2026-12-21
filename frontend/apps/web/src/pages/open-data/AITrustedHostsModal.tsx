@@ -20,7 +20,7 @@ const AITrustedHostsModal = ({ open, onCancel }: AITrustedHostsModalProps) => {
   const formatCommon = useTranslate();
   const { message } = App.useApp();
   const [form] = Form.useForm<TrustedHostsFormValues>();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(open);
   const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
 

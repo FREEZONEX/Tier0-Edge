@@ -100,9 +100,10 @@ func (p ProgramDefinition) Validate(model AccessModel, deployment bool) error {
 }
 
 func uniqueResourceRefs(refs []string) bool {
-	if len(refs) > streamexec.MaxSourceResources {
-		return false
-	}
+	return len(refs) <= streamexec.MaxSourceResources && distinctResourceRefs(refs)
+}
+
+func distinctResourceRefs(refs []string) bool {
 	seen := map[string]bool{}
 	for _, ref := range refs {
 		if strings.TrimSpace(ref) == "" || len(ref) > 65535 || seen[ref] {

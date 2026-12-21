@@ -1,13 +1,12 @@
 import { type FC, useEffect, useMemo, useState } from 'react';
 import { App, Descriptions, Space, Tag } from 'antd';
 import ProTable from '@/components/pro-table';
-import MessageHistoryFilters from './MessageHistoryFilters';
+import MessageHistoryFilters, { type HistoryFilters } from './MessageHistoryFilters';
 
 import {
   getMessageHistory,
   getNotificationRecipientOptions,
   type MessageHistoryItem,
-  type MessageHistoryListParams,
   type MessageHistorySource,
   type NotificationRecipientUser,
 } from '@/apis/core-api/notify';
@@ -30,13 +29,14 @@ const MessageHistoryTable: FC<Props> = ({ t }) => {
   const [users, setUsers] = useState<NotificationRecipientUser[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState<MessageHistoryListParams>({});
+  const [filters, setFilters] = useState<HistoryFilters>({});
   const [refreshToken, setRefreshToken] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
-    void getMessageHistory({ ...filters, page, size: PAGE_SIZE })
+    const { source, ...criteria } = filters;
+    void getMessageHistory({ ...criteria, ...source, page, size: PAGE_SIZE })
       .then((response) => {
         if (!active) return;
         setList(response.list || []);
@@ -68,7 +68,7 @@ const MessageHistoryTable: FC<Props> = ({ t }) => {
     };
   }, []);
 
-  const applyFilters = (next: MessageHistoryListParams) => {
+  const applyFilters = (next: HistoryFilters) => {
     setLoading(true);
     setPage(1);
     setFilters(next);

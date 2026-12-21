@@ -23,14 +23,14 @@ type toolDefinition struct {
 }
 
 func (d toolDefinition) MarshalJSON() ([]byte, error) {
-	readOnly := !strings.HasPrefix(d.name, "fleet_") && d.name != "execute"
+	readOnly := !strings.HasPrefix(d.name, "fleet_") && d.name != "execute" && d.name != "stream_request_invoke"
 	for _, scoped := range scopedBatchTools {
 		if scoped.name == d.name {
 			readOnly = strings.HasSuffix(scoped.operation, "Validate") || strings.HasSuffix(scoped.operation, "Status")
 		}
 	}
 	if operation, ok := unsv2.FindResourceOperation(d.operation); ok {
-		readOnly = operation.Mutation == ""
+		readOnly = resourceReadOnly(operation)
 	}
 	return json.Marshal(map[string]any{"name": d.name, "description": d.description, "permissions": d.permissions, "readOnly": readOnly})
 }
@@ -53,6 +53,16 @@ func (s *Service) allowedTools(ctx context.Context) []toolDefinition {
 	}
 	for _, name := range names {
 		allowed = append(allowed, toolDefinition{name: name, permissions: []string{"uns.read"}})
+	}
+	if s.fleet != nil && s.fleet.SourceStream != nil {
+		for _, op := range streamRequestCatalog.Operations {
+			if streamRequestAllowed(ctx, op.Name) {
+				allowed = append(allowed, toolDefinition{name: streamRequestToolName(op.Name), description: op.Summary, permissions: []string{map[bool]string{true: "stream.requests.invoke", false: "stream.requests.read"}[op.Name == "streamRequestInvoke"]}})
+			}
+		}
+	}
+	if sampleSubscribeAllowed(ctx) {
+		allowed = append(allowed, toolDefinition{name: sampleSubscribeToolName, description: sampleSubscribeToolDescription, permissions: []string{"uns.read"}})
 	}
 	for _, d := range queryTools {
 		if operationExecutable(ctx, d.operation) && permitted(ctx, d.permissions...) {
@@ -87,8 +97,8 @@ func (s *Service) allowedTools(ctx context.Context) []toolDefinition {
 	if s.fleet != nil {
 		subject, _ := contextx.SubjectFrom(ctx)
 		for _, contract := range fleetapi.Contracts() {
-			permission, scope := fleetapi.OperationAccess(contract.Name, subject)
-			if contextx.HasResource(subject, permission) && (!subject.MCPRestricted || mcpaccess.Has(subject, scope)) {
+			permission, _ := fleetapi.OperationAccess(contract.Name, subject)
+			if fleetapi.OperationAllowed(contract.Name, subject) {
 				allowed = append(allowed, toolDefinition{name: "fleet_" + contract.Name, description: contract.Description, permissions: []string{permission}})
 			}
 		}
@@ -98,7 +108,10 @@ func (s *Service) allowedTools(ctx context.Context) []toolDefinition {
 
 // Contract discovery does not make newly registered APIs callable over MCP.
 func operationExecutable(ctx context.Context, name string) bool {
-	if subject, _ := contextx.SubjectFrom(ctx); subject.APIKeyUsageType == repo.APIKeyUsageAppData && !unsv2.IsAppOperationAllowed(name) {
+	if isStreamRequestOperation(name) {
+		return streamRequestAllowed(ctx, name)
+	}
+	if subject, _ := contextx.SubjectFrom(ctx); !unsv2.OperationCredentialAllowed(subject, name) {
 		return false
 	}
 	if _, exists := findOperation(catalog(), name); !exists {
@@ -134,6 +147,9 @@ func operationExecutable(ctx context.Context, name string) bool {
 }
 
 func operationDocumentationAllowed(ctx context.Context, name string) bool {
+	if isStreamRequestOperation(name) {
+		return streamRequestAllowed(ctx, name)
+	}
 	if retiredDataQueryOperation(name) {
 		return false
 	}

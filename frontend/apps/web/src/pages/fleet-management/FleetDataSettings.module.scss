@@ -1,0 +1,185 @@
+.page {
+  display: grid;
+  gap: 12px;
+  max-inline-size: 880px;
+  min-inline-size: 0;
+}
+
+.card {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+  padding: 16px;
+  border: 1px solid var(--ui-border-color);
+  border-radius: 4px;
+  background: var(--ui-bg-color);
+}
+
+.divider {
+  border-block-start: 1px solid var(--ui-border-color);
+}
+
+.section {
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.section-header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-inline-size: 0;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 16px;
+  min-inline-size: 0;
+}
+
+.field {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.field-label {
+  color: var(--ui-text-color);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.scope-control {
+  flex: 0 1 460px;
+  min-inline-size: 0;
+}
+
+.collection-options :global(.ant-select-item-option-content) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-block-size: 32px;
+}
+
+.number-field {
+  inline-size: 104px;
+  max-inline-size: 100%;
+}
+
+.hint {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-inline-size: 0;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: var(--ui-fill-tertiary);
+}
+
+.sync-dialog:global(.ant-modal-root) {
+  --sync-dialog-padding: 32px;
+
+  :global(.ant-modal-mask) {
+    background-color: var(--ui-modal-mask-bg);
+    background-color: rgb(from var(--ui-modal-mask-bg) r g b / 50%);
+  }
+
+  :global(.ant-modal:not(.fullscreen-mode) .ant-modal-content) {
+    display: flex;
+    flex-direction: column;
+    max-block-size: calc(100vh - 32px);
+    max-block-size: calc(100dvh - 32px);
+    padding: var(--sync-dialog-padding) 0 0;
+    border: 1px solid var(--ui-border-color);
+    border-radius: 4px;
+    box-shadow: var(--ui-boxshadow-color);
+  }
+
+  :global(.ant-modal-header) {
+    margin-block-end: 24px;
+    padding-inline: var(--sync-dialog-padding) calc(var(--sync-dialog-padding) + 40px);
+  }
+
+  :global(.ant-modal-close) {
+    inset-block-start: var(--sync-dialog-padding);
+    inset-inline-end: var(--sync-dialog-padding);
+    inline-size: 32px;
+    block-size: 32px;
+    border-radius: 4px;
+  }
+
+  :global(.ant-modal-title) {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 32px;
+    overflow-wrap: anywhere;
+  }
+
+  :global(.ant-modal-body) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    min-block-size: 0;
+    padding-inline: var(--sync-dialog-padding);
+    padding-block-end: var(--sync-dialog-padding);
+    overflow-y: auto;
+  }
+
+  .section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .heading {
+    column-gap: 8px;
+    color: var(--ui-text-color);
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 28px;
+  }
+
+  .field {
+    gap: 8px;
+  }
+
+  .field-label {
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  .hint {
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  @media (width <= 640px) {
+    --sync-dialog-padding: 16px;
+  }
+}

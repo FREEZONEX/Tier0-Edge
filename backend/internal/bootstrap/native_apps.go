@@ -7,19 +7,25 @@ import (
 	"fmt"
 
 	"backend/internal/domain/appinstall"
+	"backend/internal/product"
 	"backend/internal/repo"
+	"backend/internal/runtimeenv"
 )
 
 func (a *App) initializeNativeApps(ctx context.Context) error {
 	c := a.Config.NativeApps
-	if c.Root == "" {
+	if c.Root == "" || !product.ProfileFor(runtimeenv.Edition()).AllowsCapability("app") {
 		return nil
 	}
 	credentials, err := appinstall.NewCredentials(c.Root, c.CredentialKey, fmt.Sprintf("http://127.0.0.1:%d", a.Config.Port), a.UnsV2)
 	if err != nil {
 		return err
 	}
-	runtime, err := appinstall.New(ctx, appinstall.Options{Root: c.Root, Tools: appinstall.Tools{Node: c.Node, NPMCLI: c.NPMCLI, PNPMCLI: c.PNPMCLI}, Repository: repo.NewAppInstallationRepo(ctx), Environment: credentials.Environment, Validate: func(ctx context.Context, id string) error {
+	containerRuntime, err := appinstall.NewDockerRuntime(ctx, c.Root, a.Config.Port)
+	if err != nil {
+		return err
+	}
+	runtime, err := appinstall.New(ctx, appinstall.Options{Root: c.Root, ConfigurationKey: c.CredentialKey, Docker: containerRuntime, Tools: appinstall.Tools{Node: c.Node, NPMCLI: c.NPMCLI, PNPMCLI: c.PNPMCLI}, Repository: repo.NewAppInstallationRepo(ctx), Environment: credentials.Environment, Validate: func(ctx context.Context, id string) error {
 		app, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
 		if err != nil {
 			return err
@@ -46,5 +52,6 @@ func (a *App) initializeNativeApps(ctx context.Context) error {
 		return err
 	}
 	a.NativeAppManagement = management
+	a.Notify.BindNativeApps(management)
 	return nil
 }

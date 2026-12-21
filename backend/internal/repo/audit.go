@@ -44,6 +44,16 @@ const (
 	AuditBizConfirm          int64 = 30
 	AuditBizStart            int64 = 31
 	AuditBizView             int64 = 32
+	AuditBizPublish          int64 = 33
+	AuditBizRevoke           int64 = 34
+	AuditBizProbe            int64 = 35
+	AuditBizValidate         int64 = 36
+	AuditBizCredential       int64 = 37
+	AuditBizTransact         int64 = 38
+	AuditBizInvoke           int64 = 39
+	AuditBizCancel           int64 = 40
+	AuditBizRetry            int64 = 41
+	AuditBizApprove          int64 = 42
 )
 
 var auditBusinessTypeByName = map[string]int64{
@@ -79,6 +89,16 @@ var auditBusinessTypeByName = map[string]int64{
 	"confirm":          AuditBizConfirm,
 	"start":            AuditBizStart,
 	"view":             AuditBizView,
+	"publish":          AuditBizPublish,
+	"revoke":           AuditBizRevoke,
+	"probe":            AuditBizProbe,
+	"validate":         AuditBizValidate,
+	"credential":       AuditBizCredential,
+	"transact":         AuditBizTransact,
+	"invoke":           AuditBizInvoke,
+	"cancel":           AuditBizCancel,
+	"retry":            AuditBizRetry,
+	"approve":          AuditBizApprove,
 }
 
 var auditBusinessNameByType = map[int64]string{
@@ -114,6 +134,16 @@ var auditBusinessNameByType = map[int64]string{
 	AuditBizConfirm:          "Confirm",
 	AuditBizStart:            "Start",
 	AuditBizView:             "View",
+	AuditBizPublish:          "Publish",
+	AuditBizRevoke:           "Revoke",
+	AuditBizProbe:            "Probe",
+	AuditBizValidate:         "Validate",
+	AuditBizCredential:       "Credential",
+	AuditBizTransact:         "Transact",
+	AuditBizInvoke:           "Invoke",
+	AuditBizCancel:           "Cancel",
+	AuditBizRetry:            "Retry",
+	AuditBizApprove:          "Approve",
 }
 
 type AuditLog struct {

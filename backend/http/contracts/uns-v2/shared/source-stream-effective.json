@@ -5,7 +5,7 @@
     "path": "backend/internal/domain/unsv2/contract_generated.go",
     "sha256": "ef0207033e2e27de102c76182600b08db413e2decafaa3c3d94bdd17feaa70ab"
   },
-  "contractRevision": "cloud-source-impact/2+source-vendor/2+app-create-capability/1+data/3+record-reads/1+stream-receipt/1+stream-run-error/1+stream-deploy-guard/1+collection-namespace/1+business-name/1+http-acquisition/2+http-source-role/1+http-source-request/1+sql-inline-credentials/1+app-collection/2+collection-ownership/1+metadata/1+collection-purge/1+namespace-purge/1+app-context/4+collection-ttl/1+error-model/1+crud-consolidation/1+record-insert-return/1+lifecycle-consolidation/1+mutation-defaults/1+api-surface/2+source-stream-single-model+source-lifecycle/2+edge-discovery/1+edge-binding-status/1+edge-resource-discovery/1+unified-source-stream/1+source-health/1+app-data/3+hosted-control/1+source-bindings/1+record-notifications/1+record-delete-samples/1+stream-history/1+app-collections/2+http-in/1+app-resource-access/2+stream-control-probe-retirement/1+http-push-retirement/1",
+  "contractRevision": "cloud-source-impact/2+source-vendor/2+data/2+pipeline-branch/1+record-reads/1+record-batch-scope/1+stream-receipt/1+stream-run-error/1+stream-run-diagnostics/1+stream-run-delivery/1+stream-deploy-guard/1+stream-diagnostics/1+collection-namespace/1+business-name/1+http-acquisition/2+http-source-role/1+http-source-request/1+sql-inline-credentials/1+app-collection/2+collection-ownership/1+metadata/1+collection-purge/1+namespace-purge/1+app-context/5+collection-ttl/1+auto-index/1+error-model/1+crud-consolidation/1+record-insert-return/1+lifecycle-consolidation/1+mutation-defaults/1+api-surface/2+source-stream-single-model+source-lifecycle/2+edge-config/2+edge-discovery/1+edge-binding-status/1+edge-resource-discovery/1+fleet-upgrade-read/1+fleet-rollout/1+unified-source-stream/1+sql-source-connection/1+source-health/2+fleet-diagnostics/2+app-data/3+hosted-control/1+source-bindings/1+record-notifications/1+record-delete-samples/1+stream-history/1+app-collections/2+http-in/1+app-resource-access/2+stream-control-probe-retirement/1+http-push-retirement/1+app-data-rule-retirement/1+app-key-model/1+sample-delete-exact/1",
   "description": "Effective lifecycle request/response closure for cross-platform synchronization. Cloud-only response projections and lifecycle fields are explicitly retained; importing a schema is not a claim of runtime support.",
   "platformExtensions": {
     "cloud": {
@@ -270,7 +270,7 @@
       "resource": "source",
       "mutation": "runtime",
       "permission": "uns.source.manage",
-      "summary": "Check Source connection or explicitly validate data. Read mode, stage, errorCode and message; data validation does not change connection health.",
+      "summary": "Check Source connection or explicitly validate data. Successful data access provides connection-success evidence; a data validation failure alone does not imply a connection failure. Actual network or authentication failures are observed separately. Read mode, stage, errorCode and message.",
       "runtime": true,
       "example": {
         "id": "123",
@@ -309,11 +309,11 @@
       "resource": "source",
       "mutation": "",
       "permission": "uns.source.manage",
-      "summary": "Discover resources from a configured vendor Source",
+      "summary": "Discover vendor resources or BACnet/IP points",
       "runtime": true,
       "example": {
-        "dryRun": true,
-        "id": "example-id"
+        "id": "123",
+        "expectedRevision": 1
       },
       "requestSchema": {
         "$ref": "#/components/schemas/CloudSourceDiscoverReq"
@@ -322,7 +322,7 @@
         "$ref": "#/components/schemas/CloudSourceDiscoverResponse"
       },
       "sideEffect": true,
-      "description": "Reads a fixed vendor service directory using the current Source revision and an audited credential-use lease. No caller-selected endpoint, method, or credential. Requires Source management and data read permission.",
+      "description": "Reads the configured BACnet device object list or the vendor service directory for the specified Source revision. Vendor credential use is audited. Requires Source management and data read permission.",
       "appAllowed": false,
       "audience": "builder",
       "starter": false,
@@ -762,7 +762,7 @@
       "runtime": true,
       "resourceId": 3300,
       "summary": "列出数据源文档",
-      "description": "List all existing cloud Source protocols. Default safe summaries require view permission; includeDocument=true additionally requires current manage permission and returns complete native configuration.",
+      "description": "List existing cloud Sources. Safe summaries include sourceType (for example github, pi-web-api or databricks), independent of the connection name and authentication protocol. Default summaries require view permission; includeDocument=true additionally requires current manage permission and returns complete native configuration.",
       "cloudExtension": true,
       "appAllowed": false,
       "audience": "builder",
@@ -942,8 +942,8 @@
       "runtime": true,
       "appAllowed": false,
       "resourceId": 3392,
-      "summary": "List declared Edge Source resources",
-      "description": "Resolve the selected Source and return its versioned read capabilities. With X-Fleet-Node-Id use a native Source ID; otherwise use a cloud Edge reference ID.",
+      "summary": "List SQL, BACnet/IP or Edge Source resources",
+      "description": "Lists configured SQL resources, BACnet/IP device points or resources from existing Edge references. With X-Fleet-Node-Id use the native Source ID on that target. Cloud MQTT binds known topics directly; HTTP clients use source.request and vendor named operations use sources/discover. A resource catalog is not a prerequisite for every Source.",
       "method": "POST",
       "permissionAnyOf": [],
       "readOnly": true,
@@ -974,7 +974,7 @@
       "runtime": true,
       "appAllowed": false,
       "resourceId": 3393,
-      "summary": "Preview a declared Edge Source resource",
+      "summary": "Preview a Source resource",
       "description": "Read a bounded sample before publishing a Stream. Supply the revision and resourceRef from the catalog. Connection details, credentials, arbitrary URLs and write operations are not accepted.",
       "method": "POST",
       "permissionAnyOf": [],
@@ -1629,7 +1629,7 @@
     },
     "SourceDefinition": {
       "additionalProperties": false,
-      "description": "Unified Source connection. Choose the matching protocol object; edge-sql uses one of sql.query (preset) or sql.queries (named). Query the target protocol catalog for installed execution, TLS and state capabilities.",
+      "description": "Unified Source connection. Choose the matching protocol object. Query the target protocol catalog for installed execution, TLS and state capabilities.",
       "properties": {
         "credentialRef": {
           "description": "Opaque existing credential reference returned for authorized editing and accepted on input. It contains no secret. Provision secrets only through create.credentials or credentials/update; secret material is never returned in the document.",
@@ -1712,7 +1712,23 @@
             "usb-hid",
             "file-read",
             "edge-sql",
-            "open-protocol"
+            "open-protocol",
+            "kafka",
+            "s7",
+            "ethernet-ip",
+            "mc-slmp",
+            "fins",
+            "ads",
+            "iec104",
+            "knxnet-ip",
+            "snmp",
+            "modbus-rtu",
+            "dlt645",
+            "serial-line",
+            "mt-sics",
+            "heidenhain-lsv2",
+            "fanuc-focas",
+            "bacnet-ip"
           ]
         },
         "role": {
@@ -1735,6 +1751,60 @@
         },
         "sql": {
           "$ref": "#/components/schemas/SQLConnection"
+        },
+        "kafka": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "partitions"
+          ],
+          "properties": {
+            "group": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,248}$"
+            },
+            "partitions": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "topic",
+                  "partition"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,248}$"
+                  },
+                  "partition": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  }
+                }
+              }
+            }
+          }
+        },
+        "industrial": {
+          "type": "object"
+        },
+        "bacnet": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deviceInstance"
+          ],
+          "properties": {
+            "deviceInstance": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4194302
+            }
+          }
         }
       },
       "required": [
@@ -2135,6 +2205,1491 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "kafka"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "kafka"
+            ],
+            "properties": {
+              "endpoint": {
+                "pattern": "^kafkas?://",
+                "examples": [
+                  "kafkas://broker.example.com:9093"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "sourceType"
+                  ]
+                },
+                {
+                  "required": [
+                    "http"
+                  ]
+                },
+                {
+                  "required": [
+                    "mqtt"
+                  ]
+                },
+                {
+                  "required": [
+                    "opcua"
+                  ]
+                },
+                {
+                  "required": [
+                    "sql"
+                  ]
+                },
+                {
+                  "required": [
+                    "modbus"
+                  ]
+                },
+                {
+                  "required": [
+                    "bacnet"
+                  ]
+                },
+                {
+                  "required": [
+                    "file"
+                  ]
+                },
+                {
+                  "required": [
+                    "openProtocol"
+                  ]
+                },
+                {
+                  "required": [
+                    "industrial"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "kafka"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "enum": [
+                  "s7",
+                  "ethernet-ip",
+                  "mc-slmp",
+                  "fins",
+                  "ads",
+                  "iec104",
+                  "knxnet-ip",
+                  "snmp",
+                  "modbus-rtu",
+                  "dlt645",
+                  "serial-line",
+                  "mt-sics",
+                  "heidenhain-lsv2",
+                  "fanuc-focas"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "industrial"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "sourceType"
+                  ]
+                },
+                {
+                  "required": [
+                    "http"
+                  ]
+                },
+                {
+                  "required": [
+                    "mqtt"
+                  ]
+                },
+                {
+                  "required": [
+                    "opcua"
+                  ]
+                },
+                {
+                  "required": [
+                    "sql"
+                  ]
+                },
+                {
+                  "required": [
+                    "modbus"
+                  ]
+                },
+                {
+                  "required": [
+                    "bacnet"
+                  ]
+                },
+                {
+                  "required": [
+                    "file"
+                  ]
+                },
+                {
+                  "required": [
+                    "openProtocol"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "industrial"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "enum": [
+                  "s7",
+                  "ethernet-ip",
+                  "mc-slmp",
+                  "fins",
+                  "ads",
+                  "iec104",
+                  "knxnet-ip",
+                  "modbus-rtu",
+                  "dlt645",
+                  "serial-line",
+                  "mt-sics",
+                  "heidenhain-lsv2",
+                  "fanuc-focas"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "credentialRef"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol",
+              "credentialRef"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "snmp"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "industrial"
+            ],
+            "properties": {
+              "industrial": {
+                "required": [
+                  "securityLevel"
+                ],
+                "properties": {
+                  "securityLevel": {
+                    "const": "authPriv"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "s7"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rack",
+                  "slot",
+                  "points"
+                ],
+                "properties": {
+                  "rack": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 7
+                  },
+                  "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 31
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "DB1:0; M:0; I:0; Q:0. Count is bytes (max 200); result is hex."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 200,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:102"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "ethernet-ip"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "slot",
+                  "points"
+                ],
+                "properties": {
+                  "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 31
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "Symbolic tag or member (Motor.Speed). Atomic values only, no PCCC or implicit I/O. Result is typed little-endian hex."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 64,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "writeType": {
+                          "type": "string",
+                          "enum": [
+                            "BOOL",
+                            "SINT",
+                            "INT",
+                            "DINT",
+                            "LINT",
+                            "USINT",
+                            "UINT",
+                            "UDINT",
+                            "ULINT",
+                            "REAL",
+                            "LREAL"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:44818"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "mc-slmp"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "D:0:word or M:0:bit; decimal offsets. Binary 3E frames."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 256,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:5000"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "fins"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sourceNode",
+                  "destinationNode",
+                  "points"
+                ],
+                "properties": {
+                  "sourceNode": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 254
+                  },
+                  "destinationNode": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 254
+                  },
+                  "destinationUnit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "DM:0, CIO:0, W:0, H:0. Count is words. Local FINS network only."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 256,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^udp://",
+                "examples": [
+                  "udp://device.example.com:9600"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "ads"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sourceNetId",
+                  "targetNetId",
+                  "sourcePort",
+                  "targetPort",
+                  "points"
+                ],
+                "properties": {
+                  "sourceNetId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 23
+                  },
+                  "targetNetId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 23
+                  },
+                  "sourcePort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "targetPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "Index group:index offset, e.g. 0x4020:0. Count is bytes. PLC AMS route must already authorize this client."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1024,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:48898"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "iec104"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "commonAddress",
+                  "points"
+                ],
+                "properties": {
+                  "commonAddress": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65534
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "Decimal IOA, count 1. Station must implement read command C_RD_NA_1. Returns ASDU value, quality and timestamp."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "writeType": {
+                          "type": "string",
+                          "enum": [
+                            "single",
+                            "single-select",
+                            "scaled",
+                            "scaled-select",
+                            "float",
+                            "float-select"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:2404"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "knxnet-ip"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "Group address main/middle/sub (1/2/3), count 1. UDP tunnel group read; response is raw hex. No KNX Secure."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "writeType": {
+                          "type": "string",
+                          "enum": [
+                            "dpt1",
+                            "dpt-hex"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^udp://",
+                "examples": [
+                  "udp://device.example.com:3671"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "snmp"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "securityName",
+                  "points"
+                ],
+                "properties": {
+                  "securityName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "securityLevel": {
+                    "type": "string",
+                    "enum": [
+                      "noAuthNoPriv",
+                      "authPriv"
+                    ],
+                    "default": "noAuthNoPriv"
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "Numeric OID, count 1. SNMPv3 authPriv uses SHA-256 and AES-128 with a Source credential."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "writeType": {
+                          "type": "string",
+                          "enum": [
+                            "integer",
+                            "octet-string",
+                            "gauge"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^udp://",
+                "examples": [
+                  "udp://device.example.com:161"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "modbus-rtu"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "unitId",
+                  "points"
+                ],
+                "properties": {
+                  "unitId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 247
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "holding:0, input:0, coil:0, discrete:0. Transparent TCP serial gateway; not Modbus TCP and not direct serial. Words max 125, bits max 2000."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2000,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  },
+                  "baudRate": {
+                    "type": "integer",
+                    "enum": [
+                      1200,
+                      2400,
+                      4800,
+                      9600,
+                      19200,
+                      38400,
+                      57600,
+                      115200
+                    ]
+                  },
+                  "parity": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "odd",
+                      "even"
+                    ]
+                  },
+                  "stopBits": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ]
+                  },
+                  "dataBits": {
+                    "type": "integer",
+                    "enum": [
+                      7,
+                      8
+                    ]
+                  },
+                  "framing": {
+                    "type": "string",
+                    "enum": [
+                      "rtu",
+                      "ascii"
+                    ],
+                    "default": "rtu"
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:502"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "dlt645"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "meterAddress",
+                  "points"
+                ],
+                "properties": {
+                  "meterAddress": {
+                    "type": "string",
+                    "pattern": "^[0-9]{12}$"
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256,
+                          "description": "8-digit hex data identifier (00010000), count 1. Transparent serial gateway, one-frame reads only. Result preserves encoded meter bytes."
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:4001"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "serial-line"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "const": "line"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  },
+                  "baudRate": {
+                    "type": "integer",
+                    "enum": [
+                      1200,
+                      2400,
+                      4800,
+                      9600,
+                      19200,
+                      38400,
+                      57600,
+                      115200
+                    ]
+                  },
+                  "parity": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "odd",
+                      "even"
+                    ]
+                  },
+                  "stopBits": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ]
+                  },
+                  "dataBits": {
+                    "type": "integer",
+                    "enum": [
+                      7,
+                      8
+                    ]
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:4001"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "mt-sics"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "const": "weight"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  },
+                  "baudRate": {
+                    "type": "integer",
+                    "enum": [
+                      1200,
+                      2400,
+                      4800,
+                      9600,
+                      19200,
+                      38400,
+                      57600,
+                      115200
+                    ]
+                  },
+                  "parity": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "odd",
+                      "even"
+                    ]
+                  },
+                  "stopBits": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ]
+                  },
+                  "dataBits": {
+                    "type": "integer",
+                    "enum": [
+                      7,
+                      8
+                    ]
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:4001"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "heidenhain-lsv2"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "pattern": "^(execution-state|program-state|program-stack|file:TNC:\\\\([A-Za-z0-9_-]+\\\\)*[A-Za-z0-9_-]+\\.[tT][xX][tT])$",
+                          "maxLength": 180
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:19000"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "fanuc-focas"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "industrial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "points"
+                ],
+                "properties": {
+                  "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "pattern": "^(status|program|macro:[5-9][0-9]{2})$",
+                          "maxLength": 180
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1,
+                          "default": 1
+                        },
+                        "writable": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "endpoint": {
+                "pattern": "^tcp://",
+                "examples": [
+                  "tcp://device.example.com:8193"
+                ]
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "bacnet-ip"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "bacnet"
+            ],
+            "properties": {
+              "endpoint": {
+                "pattern": "^udp://"
+              },
+              "role": {
+                "const": "client"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "credentialRef"
+                  ]
+                },
+                {
+                  "required": [
+                    "sourceType"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "bacnet"
+              ]
+            }
+          }
         }
       ]
     },
@@ -2436,6 +3991,25 @@
             "maxLength": 1024
           },
           "description": "Managed server logical topic filters; availability and the combined topic budget are defined by the target protocol catalog."
+        },
+        "deviceIdentity": {
+          "type": "boolean"
+        },
+        "publishTopics": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "payloadFormat": {
+          "type": "string",
+          "enum": [
+            "json",
+            "sparkplug-b"
+          ]
         }
       },
       "required": [],
@@ -2577,31 +4151,44 @@
             "verify-full",
             "disable"
           ]
+        },
+        "insertTargets": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "table",
+              "columns"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "table": {
+                "type": "string",
+                "maxLength": 127
+              },
+              "columns": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "maxLength": 63
+                }
+              }
+            }
+          }
         }
       },
       "type": "object",
-      "oneOf": [
-        {
-          "required": [
-            "query"
-          ],
-          "not": {
-            "required": [
-              "queries"
-            ]
-          }
-        },
-        {
-          "required": [
-            "queries"
-          ],
-          "not": {
-            "required": [
-              "query"
-            ]
-          }
-        }
-      ]
+      "not": {
+        "required": [
+          "query",
+          "queries"
+        ]
+      },
+      "description": "Cloud database connection. Omit query and queries to create a connection without SQL resources. Declare either a preset or named queries before reading data."
     },
     "WMSMapping": {
       "additionalProperties": false,
@@ -2762,7 +4349,7 @@
             "data"
           ],
           "default": "connection",
-          "description": "connection performs a bounded lightweight check; data explicitly validates a configured readable resource without writing business data. Only enabled Sources are periodically checked every 10 minutes on their owning runtime. Cloud never schedules checks for Edge references. Data checks never replace connection health."
+          "description": "connection performs a bounded lightweight check; data explicitly validates a configured readable resource without writing business data. Only enabled Sources are periodically checked every 10 minutes on their owning runtime. Cloud never schedules checks for Edge references. Successful data access provides connection-success evidence. A data validation failure alone does not imply a connection failure; actual network or authentication failures are observed separately."
         }
       },
       "required": [
@@ -2879,7 +4466,8 @@
             },
             "sourceType": {
               "type": "string",
-              "const": "sap-odata"
+              "minLength": 1,
+              "description": "Registered vendor sourceType or bacnet-ip for a BACnet device."
             },
             "resources": {
               "type": "array",
@@ -4171,6 +5759,28 @@
           "$ref": "#/components/schemas/CloudPlatformReadiness",
           "description": "Platform prerequisites only; resource checks still apply. Independent of resource execution, deployment and entry states."
         },
+        "ingressKind": {
+          "type": "string",
+          "enum": [
+            "http-server",
+            "mqtt-server"
+          ],
+          "description": "Public managed ingress kind, visible without connection configuration or credentials."
+        },
+        "catalogId": {
+          "type": "string",
+          "enum": [
+            "aws-iot-core",
+            "azure-iot-hub",
+            "telegraf",
+            "sinumerik",
+            "postgresql",
+            "mysql",
+            "sqlserver",
+            "oracle"
+          ],
+          "description": "Optional display identity of a protocol preset or SQL driver."
+        },
         "reference": {
           "type": "boolean"
         },
@@ -4805,7 +6415,7 @@
     },
     "SourceDefinitionPatch": {
       "additionalProperties": false,
-      "description": "Unified Source connection. Choose the matching protocol object; edge-sql uses one of sql.query (preset) or sql.queries (named). Query the target protocol catalog for installed execution, TLS and state capabilities.",
+      "description": "Unified Source connection. Choose the matching protocol object. Query the target protocol catalog for installed execution, TLS and state capabilities.",
       "properties": {
         "credentialRef": {
           "description": "Opaque existing credential reference returned for authorized editing and accepted on input. It contains no secret. Provision secrets only through create.credentials or credentials/update; secret material is never returned in the document.",
@@ -4888,7 +6498,23 @@
             "usb-hid",
             "file-read",
             "edge-sql",
-            "open-protocol"
+            "open-protocol",
+            "kafka",
+            "s7",
+            "ethernet-ip",
+            "mc-slmp",
+            "fins",
+            "ads",
+            "iec104",
+            "knxnet-ip",
+            "snmp",
+            "modbus-rtu",
+            "dlt645",
+            "serial-line",
+            "mt-sics",
+            "heidenhain-lsv2",
+            "fanuc-focas",
+            "bacnet-ip"
           ]
         },
         "role": {
@@ -4911,6 +6537,60 @@
         },
         "sql": {
           "$ref": "#/components/schemas/SQLConnection"
+        },
+        "kafka": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "partitions"
+          ],
+          "properties": {
+            "group": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,248}$"
+            },
+            "partitions": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 128,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "topic",
+                  "partition"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,248}$"
+                  },
+                  "partition": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  }
+                }
+              }
+            }
+          }
+        },
+        "industrial": {
+          "type": "object"
+        },
+        "bacnet": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deviceInstance"
+          ],
+          "properties": {
+            "deviceInstance": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4194302
+            }
+          }
         }
       },
       "type": "object"
@@ -5407,7 +7087,23 @@
             "usb-hid",
             "file-read",
             "edge-sql",
-            "open-protocol"
+            "open-protocol",
+            "kafka",
+            "s7",
+            "ethernet-ip",
+            "mc-slmp",
+            "fins",
+            "ads",
+            "iec104",
+            "knxnet-ip",
+            "snmp",
+            "modbus-rtu",
+            "dlt645",
+            "serial-line",
+            "mt-sics",
+            "heidenhain-lsv2",
+            "fanuc-focas",
+            "bacnet-ip"
           ]
         },
         "health": {
@@ -5530,6 +7226,17 @@
         "protocol": {
           "type": "string"
         },
+        "sourceType": {
+          "type": "string",
+          "description": "Registered vendor type, for example github, pi-web-api or databricks. Empty for a generic protocol connection; unrelated to the display name or OAuth authentication protocol."
+        },
+        "mqttTopicsAvailable": {
+          "type": "integer",
+          "enum": [
+            1
+          ],
+          "description": "1 when this source supports MQTT topic observation for the current caller. Omitted otherwise."
+        },
         "runtimeState": {
           "type": "string"
         },
@@ -5551,6 +7258,14 @@
         "platformReadiness": {
           "$ref": "#/components/schemas/CloudPlatformReadiness",
           "description": "Platform prerequisites only; resource checks still apply. Independent of resource execution, deployment and entry states."
+        },
+        "ingressKind": {
+          "type": "string",
+          "enum": [
+            "http-server",
+            "mqtt-server"
+          ],
+          "description": "Public managed ingress kind, visible without connection configuration or credentials."
         }
       },
       "required": [

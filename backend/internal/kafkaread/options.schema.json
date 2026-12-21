@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "partitions"
+  ],
+  "properties": {
+    "group": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,248}$"
+    },
+    "partitions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "topic",
+          "partition"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,248}$"
+          },
+          "partition": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          }
+        }
+      }
+    },
+    "fetchMaxWaitMs": {
+      "type": "integer",
+      "anyOf": [{"const": 0}, {"minimum": 10, "maximum": 30000}]
+    }
+  }
+}

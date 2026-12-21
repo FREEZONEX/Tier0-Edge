@@ -6,11 +6,65 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/domain/sourcehealth"
 	"backend/internal/repo"
 	"backend/internal/testkit"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// 数据成功证明连接恢复；数据格式失败与迟到连接检查不能覆盖较新连接证据。
+func TestSourceHealthDataEvidenceOrdering(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := context.Background()
+	r := repo.NewSourceStreamRepo(store)
+	source, err := r.CreateSource(ctx, repo.Source{Name: "health-evidence", Protocol: "mqtt", Document: "{}"})
+	require.NoError(t, err)
+	at := time.Now().UnixMilli() + 1000
+	failed := sourcehealth.Result{Mode: sourcehealth.Connection, Health: "unhealthy", Stage: "connect", ErrorCode: "SOURCE_CONNECTION_REFUSED", CheckedAt: at}
+	require.NoError(t, r.ObserveSourceCheck(ctx, source.ID, source.Revision, failed))
+	data := sourcehealth.Result{Mode: sourcehealth.Data, Health: "healthy", Stage: "validation", CheckedAt: at + 2}
+	require.NoError(t, r.ObserveSourceCheck(ctx, source.ID, source.Revision, data))
+	current, err := r.Source(ctx, source.ID)
+	require.NoError(t, err)
+	require.Equal(t, "healthy", current.Health)
+	require.Equal(t, sourcehealth.Connection, current.ConnectionCheck.Mode)
+	require.Equal(t, sourcehealth.Data, current.ConnectionCheck.Stage)
+	require.Equal(t, data, *current.DataCheck)
+	failed.CheckedAt = at + 1
+	require.ErrorIs(t, r.ObserveSourceCheck(ctx, source.ID, source.Revision, failed), repo.ErrConflict)
+	data.Health, data.ErrorCode, data.CheckedAt = "unhealthy", "SOURCE_DATA_INVALID", at+3
+	require.NoError(t, r.ObserveSourceCheck(ctx, source.ID, source.Revision, data))
+	current, err = r.Source(ctx, source.ID)
+	require.NoError(t, err)
+	require.Equal(t, "healthy", current.Health)
+	require.Equal(t, at+2, current.ConnectionCheck.CheckedAt)
+	require.Equal(t, data, *current.DataCheck)
+	data.ErrorCode, data.CheckedAt = "SOURCE_TLS_FAILED", at+4
+	require.NoError(t, r.ObserveSourceCheck(ctx, source.ID, source.Revision, data))
+	current, err = r.Source(ctx, source.ID)
+	require.NoError(t, err)
+	require.Equal(t, "unhealthy", current.Health, "data validation with a TLS failure is connection evidence")
+	data.ErrorCode, data.CheckedAt = "SOURCE_CERT_UNTRUSTED", at+5
+	require.NoError(t, r.ObserveSourceCheck(ctx, source.ID, source.Revision, data))
+	current, err = r.Source(ctx, source.ID)
+	require.NoError(t, err)
+	require.Equal(t, "SOURCE_CERT_UNTRUSTED", current.ConnectionCheck.ErrorCode, "a rejected device certificate is connection evidence")
+
+	other, err := r.CreateSource(ctx, repo.Source{Name: "live-evidence", Protocol: "mqtt", Document: "{}"})
+	require.NoError(t, err)
+	failed.CheckedAt = time.Now().Add(-time.Minute).UnixMilli()
+	require.NoError(t, r.ObserveSourceCheck(ctx, other.ID, other.Revision, failed))
+	require.NoError(t, r.ObserveSourceData(ctx, other.ID, other.ConfigRevision, time.Now().UnixMilli()))
+	current, err = r.Source(ctx, other.ID)
+	require.NoError(t, err)
+	require.Equal(t, "healthy", current.Health)
+	require.Nil(t, current.ConnectionCheck, "an old diagnostic must not override fresh protocol data")
+	claimed, release, err := r.ClaimSourceHealth(ctx, time.Now(), sourcehealth.Interval)
+	require.NoError(t, err)
+	defer release()
+	require.Zero(t, claimed, "recent data and checks avoid redundant device probes")
+}
 
 // 确认连接恢复不伪造数据时间；旧配置、停用和删除不能被迟到回调修复。
 func TestObserveSourceWatchConnectionIdentity(t *testing.T) {
@@ -19,7 +73,12 @@ func TestObserveSourceWatchConnectionIdentity(t *testing.T) {
 	r := repo.NewSourceStreamRepo(store)
 	source, err := r.CreateSource(ctx, repo.Source{Name: "watch", Protocol: "mqtt", Document: "{}"})
 	require.NoError(t, err)
+	before, err := r.SourcePlanCatalogToken(ctx)
+	require.NoError(t, err)
 	require.NoError(t, r.ObserveSourceWatch(ctx, source.ID, source.ConfigRevision))
+	after, err := r.SourcePlanCatalogToken(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "watch readiness must not invalidate the active point subscription")
 	source, err = r.ChangeSource(ctx, source.ID, source.Revision, func(_ *gorm.DB, item *repo.Source) error {
 		item.DesiredState = "enabled"
 		return nil
@@ -27,6 +86,13 @@ func TestObserveSourceWatchConnectionIdentity(t *testing.T) {
 	require.NoError(t, err)
 	// Data time belongs to source_state, not the connection configuration.
 	require.NoError(t, r.ObserveSourceData(ctx, source.ID, source.ConfigRevision, 456))
+	require.NoError(t, r.ObserveSourceData(ctx, source.ID, source.ConfigRevision, 123))
+	observed, err := r.Source(ctx, source.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 456, observed.LastDataAt)
+	require.Equal(t, source.Resources, observed.Resources)
+	require.Equal(t, "healthy", observed.Health)
+	require.Positive(t, observed.CheckedAt)
 	source, err = r.ChangeSource(ctx, source.ID, source.Revision, func(_ *gorm.DB, item *repo.Source) error {
 		item.Name, item.Health, item.HealthMessage = "renamed", "unhealthy", "SourceStream.protocolFailed"
 		return nil

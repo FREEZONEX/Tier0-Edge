@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/go-sql-driver/mysql"
@@ -27,14 +29,79 @@ const (
 	sqlResourceLimitCode     = "SOURCE_RESOURCE_LIMIT"
 )
 
-// 只保留驱动错误的安全分类；原始 SQL、参数、地址和错误正文不进入错误链。
+// 执行分类与驱动原始诊断分别保留，避免展示要求改变既有错误判定。
 type diagnosticError struct {
-	code  string
-	cause error
+	code     string
+	cause    error
+	original error
 }
 
-func (e *diagnosticError) Error() string { return e.code }
-func (e *diagnosticError) Unwrap() error { return e.cause }
+func (e *diagnosticError) Error() string { return e.Unwrap().Error() }
+func (e *diagnosticError) Unwrap() error {
+	if e.original != nil {
+		return e.original
+	}
+	return e.cause
+}
+func (e *diagnosticError) Is(target error) bool { return errors.Is(e.cause, target) }
+
+// SourceError 返回驱动原码和正文；未知错误无需补充映射即可通过公共诊断链路展示。
+func (e *diagnosticError) SourceError() (code, message string) {
+	if e.original == nil {
+		return e.code, e.Error()
+	}
+	message = e.original.Error()
+	var pg *pgconn.PgError
+	var my *mysql.MySQLError
+	var ms interface{ SQLErrorNumber() int32 }
+	var errno syscall.Errno
+	switch {
+	case errors.As(e.original, &pg):
+		code = pg.Code
+		// PgError.Error 省略服务器返回的定位和补充说明，这些字段仍是原始诊断。
+		var details strings.Builder
+		for _, field := range []struct{ name, value string }{
+			{"DETAIL", pg.Detail}, {"HINT", pg.Hint}, {"WHERE", pg.Where},
+			{"INTERNAL QUERY", pg.InternalQuery}, {"SCHEMA", pg.SchemaName},
+			{"TABLE", pg.TableName}, {"COLUMN", pg.ColumnName},
+			{"DATA TYPE", pg.DataTypeName}, {"CONSTRAINT", pg.ConstraintName},
+		} {
+			if field.value != "" {
+				details.WriteString("\n" + field.name + ": " + field.value)
+			}
+		}
+		if pg.Position > 0 {
+			details.WriteString("\nPOSITION: " + strconv.FormatInt(int64(pg.Position), 10))
+		}
+		if pg.InternalPosition > 0 {
+			details.WriteString("\nINTERNAL POSITION: " + strconv.FormatInt(int64(pg.InternalPosition), 10))
+		}
+		message += details.String()
+	case errors.As(e.original, &my):
+		code = strconv.FormatUint(uint64(my.Number), 10)
+	case errors.As(e.original, &ms):
+		code = strconv.FormatInt(int64(ms.SQLErrorNumber()), 10)
+		var context interface {
+			SQLErrorServerName() string
+			SQLErrorProcName() string
+			SQLErrorLineNo() int32
+		}
+		if errors.As(e.original, &context) {
+			if server := context.SQLErrorServerName(); server != "" {
+				message += "\nSERVER: " + server
+			}
+			if procedure := context.SQLErrorProcName(); procedure != "" {
+				message += "\nPROCEDURE: " + procedure
+			}
+			if line := context.SQLErrorLineNo(); line > 0 {
+				message += "\nLINE: " + strconv.FormatInt(int64(line), 10)
+			}
+		}
+	case errors.As(e.original, &errno):
+		code = strconv.FormatInt(int64(errno), 10)
+	}
+	return code, message
+}
 
 // DiagnosticCode 只接受协议宿主构造的类型，不依据脚本或错误字符串识别诊断。
 func DiagnosticCode(err error) string {
@@ -51,7 +118,7 @@ func SafeError(ctx context.Context, err error) error {
 	}
 	var existing *diagnosticError
 	if errors.As(err, &existing) {
-		return existing
+		return err
 	}
 	code, cause := "", error(nil)
 	var pg *pgconn.PgError
@@ -65,7 +132,7 @@ func SafeError(ctx context.Context, err error) error {
 	var invalid x509.CertificateInvalidError
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
-		return context.Canceled
+		return &diagnosticError{cause: context.Canceled, original: err}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
 		code, cause = sqlReadTimeoutCode, context.DeadlineExceeded
 	case errors.As(err, &dns):
@@ -121,5 +188,5 @@ func SafeError(ctx context.Context, err error) error {
 	if code == "" {
 		code = SQLFailedCode
 	}
-	return &diagnosticError{code: code, cause: cause}
+	return &diagnosticError{code: code, cause: cause, original: err}
 }

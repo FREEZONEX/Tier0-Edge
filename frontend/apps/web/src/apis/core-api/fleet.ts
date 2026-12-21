@@ -1,6 +1,6 @@
 import { CustomAxiosConfigEnum } from '@/utils/request';
 import { coreApi } from './core-adapter';
-import type { AuditLogItem, AuditLogPageResp } from './audit-log';
+import type { AuditLogItem, AuditLogPageParams, AuditLogPageResp } from './audit-log';
 
 export type FleetNodeStatus = 'deleted' | 'offline' | 'online' | 'unjoined';
 
@@ -10,12 +10,6 @@ export interface FleetNode {
   description?: string;
   centerType: 'cloud' | 'enterprise';
   status: FleetNodeStatus;
-  tunnel?: {
-    status: 'online' | 'offline';
-    connectedAt?: number;
-    lastSeenAt?: number;
-    protocolVersion?: string;
-  };
   activeSessionID?: string;
   firstJoinedAt?: number;
   lastOnlineAt?: number;
@@ -239,6 +233,7 @@ export interface FleetContainerSnapshot {
 }
 
 export interface FleetRemoteContainerSnapshot extends FleetContainerSnapshot {
+  runtimeMode?: string;
   agentVersion?: string;
   protocolVersion?: string;
   stale: boolean;
@@ -347,9 +342,10 @@ export const createFleetNode = async (data: CreateFleetNodeReq): Promise<CreateF
   coreApi.post('/fleet/nodes', data, { [CustomAxiosConfigEnum.NoMessage]: true });
 
 export const getFleetNodes = async (params?: FleetNodeListParams): Promise<FleetNodeListResp> =>
-  coreApi.get('/fleet/nodes', { params });
+  coreApi.get('/fleet/nodes', { params, [CustomAxiosConfigEnum.NoMessage]: true });
 
-export const getFleetNode = async (nodeID: string): Promise<FleetNode> => coreApi.get(fleetNodePath(nodeID));
+export const getFleetNode = async (nodeID: string): Promise<FleetNode> =>
+  coreApi.get(fleetNodePath(nodeID), { [CustomAxiosConfigEnum.NoMessage]: true });
 
 export const updateFleetNode = async (nodeID: string, data: UpdateFleetNodeReq): Promise<FleetNode> =>
   coreApi.put(fleetNodePath(nodeID), data, { [CustomAxiosConfigEnum.NoMessage]: true });
@@ -381,11 +377,20 @@ export const restartFleetNodeContainer = async (
   data: RestartFleetContainerReq = {}
 ): Promise<FleetOperation> => coreApi.post(`${fleetNodeContainerPath(nodeID, containerID)}/restart`, data);
 
+export type FleetAuditQuery = Pick<AuditLogPageParams, 'businessType' | 'startTime' | 'endTime'> & {
+  page: number;
+  size: number;
+};
+
 export const getFleetAuditLogs = async (
   nodeID: string,
-  params?: { page?: number; size?: number }
+  params?: Partial<FleetAuditQuery>
 ): Promise<FleetAuditLogListResp> => {
-  const result: AuditLogPageResp = await coreApi.post('/v2/fleet/nodes/audit/list', { nodeId: nodeID, ...params });
+  const result: AuditLogPageResp = await coreApi.post(
+    '/v2/fleet/nodes/audit/list',
+    { nodeId: nodeID, ...params },
+    { [CustomAxiosConfigEnum.NoMessage]: true }
+  );
   return { list: result.data, total: result.total, page: result.pageNo, size: result.pageSize };
 };
 

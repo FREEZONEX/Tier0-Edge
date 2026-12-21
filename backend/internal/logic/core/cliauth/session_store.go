@@ -9,7 +9,10 @@ import (
 	"backend/internal/types"
 )
 
-const cliAuthSessionTTL = 10 * time.Minute
+const (
+	cliAuthSessionTTL      = 10 * time.Minute
+	minCliAuthSetupCodeLen = 8
+)
 
 type cliAuthSession struct {
 	status        string
@@ -40,7 +43,7 @@ func storeCliAuthCompleted(setupCode string, result types.CliAuthBindResp) {
 func loadCliAuthStatus(setupCode string) types.CliAuthStatusResp {
 	key := normalizeCliAuthSetupCode(setupCode)
 	now := time.Now().UTC()
-	if value, ok := cliAuthSessions.Load(key); ok {
+	if value, ok := cliAuthSessions.LoadAndDelete(key); ok {
 		session, _ := value.(cliAuthSession)
 		if session.expiresAt > now.UnixMilli() {
 			return types.CliAuthStatusResp{
@@ -50,7 +53,6 @@ func loadCliAuthStatus(setupCode string) types.CliAuthStatusResp {
 				ExpiresAt:     strconv.FormatInt(session.expiresAt, 10),
 			}
 		}
-		cliAuthSessions.Delete(key)
 		return types.CliAuthStatusResp{
 			Status:        "expired",
 			WorkspaceName: "default",

@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// Keep the last observation valid across the next probe and client refresh.
+// A failed probe or a stopped collector still revokes readiness immediately.
+const capabilityEvidenceTTL = 3 * programOwnerHeartbeat
+
 // Evidence is collected by the existing execution lifecycle, never by discovery.
 // It proves generic worker/executor preconditions, never a Source connection or deployment.
 type executionEvidence struct {
@@ -41,11 +45,11 @@ func (s *Service) CapabilityReadiness() CapabilityReadiness {
 	s.executionEvidence.mu.Unlock()
 	var until time.Time
 	if !checked.IsZero() {
-		until = checked.Add(programOwnerHeartbeat)
+		until = checked.Add(capabilityEvidenceTTL)
 	}
 	sourceUntil := time.Time{}
 	if !sourceChecked.IsZero() {
-		sourceUntil = sourceChecked.Add(programOwnerHeartbeat)
+		sourceUntil = sourceChecked.Add(capabilityEvidenceTTL)
 	}
 	return CapabilityReadiness{SourceReady: sourceReady && time.Now().Before(sourceUntil), SourceCheckedAt: sourceChecked, SourceValidUntil: sourceUntil, ProtocolSupported: s.runtime != nil, Credentials: s.cipher != nil, ProgramExecution: s.ProgramExecutionReady(),
 		AsyncWorker: s.asyncWorkerReady(), ExecutorSupported: supported,

@@ -4,7 +4,7 @@ import {
   recordLaunchpadAppViewApi,
 } from '@/apis/core-api/launchpad';
 import ComDetailHeader from '@/components/com-detail-header';
-import { useActivate } from '@/contexts/tabs-lifecycle-context';
+import { useActivate, useTabLifecycle } from '@/contexts/tabs-lifecycle-context';
 import { useTranslate } from '@/hooks';
 import type { App } from '@/pages/launchpad/type';
 import type { ProjectItem } from '@/pages/project/types';
@@ -84,6 +84,7 @@ const AppDetailPage: FC<AppDetailPageProps> = ({
   const navigate = useLocationNavigate();
   const routerNavigate = useNavigate();
   const routerLocation = useLocation();
+  const { isCurrent } = useTabLifecycle();
   const location = keepAliveLocation || routerLocation;
   const routeParams = useMemo(() => getLaunchpadAppRouteParams(location.pathname), [location.pathname]);
   const projectName = propProjectName || routeParams.projectName;
@@ -182,7 +183,7 @@ const AppDetailPage: FC<AppDetailPageProps> = ({
   }, [app?.appId, recordAppView]);
 
   useEffect(() => {
-    if (appOnly || !app) return;
+    if (!isCurrent || appOnly || !app) return;
     if (routerLocation.pathname !== location.pathname || routerLocation.search !== location.search) return;
     const tabName = app.displayName || app.appName || appName;
     const tabContextName = location.state?.tabContextName || app.projectDisplayName || app.projectName || projectName;
@@ -196,6 +197,7 @@ const AppDetailPage: FC<AppDetailPageProps> = ({
       },
     });
   }, [
+    isCurrent,
     appOnly,
     app,
     appName,

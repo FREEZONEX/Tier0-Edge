@@ -62,3 +62,6 @@ deploy/certs/*
 .codegraph
 *.tsbuildinfo
 vision-worker/models/*.onnx
+
+# Compose configuration may include local registry settings.
+/.env

@@ -4,7 +4,7 @@ import ComButton from '@/components/com-button';
 import { useTranslate } from '@/hooks';
 import styles from './connect-list.module.scss';
 
-export type ConnectGrouping = 'status' | 'type' | 'none';
+export type ConnectGrouping = 'type' | 'none';
 export default function ConnectDisplay({
   group,
   onGroup,
@@ -13,8 +13,8 @@ export default function ConnectDisplay({
 }: {
   group: ConnectGrouping;
   onGroup: (group: ConnectGrouping) => void;
-  cards?: boolean;
-  onCards?: (cards: boolean) => void;
+  cards: boolean;
+  onCards: (cards: boolean) => void;
 }) {
   const t = useTranslate();
   return (
@@ -23,28 +23,26 @@ export default function ConnectDisplay({
       placement="bottomRight"
       content={
         <div className={styles.display}>
-          {onCards && (
-            <div>
-              <span>{t('ConnectList.view')}</span>
-              <Radio.Group
-                size="small"
-                value={cards}
-                onChange={(event) => onCards(event.target.value)}
-                options={[
-                  { label: t('ConnectList.list'), value: false },
-                  { label: t('ConnectList.cards'), value: true },
-                ]}
-                optionType="button"
-              />
-            </div>
-          )}
+          <div>
+            <span>{t('ConnectList.view')}</span>
+            <Radio.Group
+              size="small"
+              value={cards}
+              onChange={(event) => onCards(event.target.value)}
+              options={[
+                { label: t('ConnectList.list'), value: false },
+                { label: t('ConnectList.cards'), value: true },
+              ]}
+              optionType="button"
+            />
+          </div>
           <div>
             <span>{t('ConnectList.groupBy')}</span>
             <Select
               aria-label={t('ConnectList.groupBy')}
               value={group}
               onChange={onGroup}
-              options={(onCards ? ['status', 'type', 'none'] : ['status', 'none']).map((value) => ({
+              options={['type', 'none'].map((value) => ({
                 value,
                 label: t(`ConnectList.${value}`),
               }))}

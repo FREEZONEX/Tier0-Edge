@@ -12,6 +12,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestDisabledManagedMQTTDoesNotFallThroughToSPA(t *testing.T) {
+	settings := config.Config{}
+	settings.DisableManagedMQTT()
+	g := &HTTPGateway{config: settings.Gateway}
+	for _, path := range []string{"/mqtt", "/emqx/", "/emqx/api/v5/clients"} {
+		w := httptest.NewRecorder()
+		if !g.Handle(w, httptest.NewRequest(http.MethodGet, path, nil)) || w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s did not report the Broker capability as unavailable: %d", path, w.Code)
+		}
+	}
+}
+
 // newMQTTEchoUpstream 启动一个模拟 EMQX WS listener 的 echo 上游：接受 mqtt 子协议，
 // 原样回显消息，并记录收到的 query。
 func newMQTTEchoUpstream(t *testing.T, gotQuery *string) *httptest.Server {
@@ -50,17 +62,17 @@ func TestTryMQTTWebSocketPassthrough(t *testing.T) {
 	upstream := newMQTTEchoUpstream(t, &gotQuery)
 
 	g := &HTTPGateway{config: config.GatewayConf{MqttWsUpstreamUrl: mqttGatewayUpstream(upstream.URL) + "?ignored=1"}}
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !g.tryMQTTWebSocket(w, r) {
-			http.Error(w, "not handled", http.StatusNotFound)
-		}
-	}))
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	WithHTTPGateway(g)(srv)
+	front := httptest.NewTLSServer(srv.Handler)
 	defer front.Close()
 
 	header := http.Header{}
 	header.Set("Origin", front.URL)
 	header.Set("Sec-WebSocket-Protocol", "mqtt")
-	conn, resp, err := websocket.DefaultDialer.Dial(strings.Replace(front.URL, "http", "ws", 1)+"/mqtt?keepalive=30", header)
+	dialer := *websocket.DefaultDialer
+	dialer.TLSClientConfig = front.Client().Transport.(*http.Transport).TLSClientConfig
+	conn, resp, err := dialer.Dial("wss"+strings.TrimPrefix(front.URL, "https")+"/mqtt?keepalive=30", header)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()

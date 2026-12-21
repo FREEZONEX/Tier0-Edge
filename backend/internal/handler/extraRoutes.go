@@ -37,6 +37,7 @@ func RegisterOpenAPIDocumentationHandlers(server *rest.Server) {
 	server.AddRoutes([]rest.Route{
 		{Method: http.MethodGet, Path: "/swagger", Handler: coresystem.OpenapiV2SwaggerUIHandler()},
 		{Method: http.MethodGet, Path: "/swagger.json", Handler: coresystem.OpenapiV2SwaggerJSONHandler()},
+		{Method: http.MethodGet, Path: "/swagger-ui/:asset", Handler: coresystem.OpenapiV2SwaggerAssetHandler()},
 	}, rest.WithPrefix("/openapi/v2"), rest.WithTimeout(0))
 }
 

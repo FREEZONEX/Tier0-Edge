@@ -1,10 +1,7 @@
 import { useState } from 'react';
-import { Alert, App, Button, Input, Space, Tag, Tooltip } from 'antd';
-import { Search, Trash2 } from 'lucide-react';
-import { AuthButton } from '@/components/auth';
-import { ButtonPermission } from '@/common-types/button-permission';
+import { Alert, App, Button, Empty, Input, Pagination, Space, Spin } from 'antd';
+import { Search } from 'lucide-react';
 import { openConfirmModal } from '@/components/confirm-modal';
-import ProTable from '@/components/pro-table';
 import {
   deleteBusinessRole,
   getBusinessRoles,
@@ -13,17 +10,18 @@ import {
 } from '@/apis/core-api/native-app';
 import { useTranslate } from '@/hooks';
 import { useNativeAppRoleAccess, useNativeAppRoleDirectory } from '@/hooks/use-native-app-roles';
-import BusinessRoleAssignmentDialog from './BusinessRoleAssignmentDialog';
-import styles from './UserGroupsPanel.module.scss';
-import pageStyles from '../index.module.scss';
+import { AppRoleCardList } from '@/pages/native-app/components/AppRoleCards';
+import cardStyles from '@/pages/native-app/components/AppRoles.module.scss';
+import roleStyles from './EngineerRolesPanel.module.scss';
 
-export default function BusinessRolesPanel({ appId }: { appId?: string }) {
+export default function BusinessRolesPanel() {
   const t = useTranslate();
   const { modal, message } = App.useApp();
   const allowed = useNativeAppRoleAccess();
   const { directory, loading, error, reload } = useNativeAppRoleDirectory(allowed);
   const [search, setSearch] = useState('');
-  const [editing, setEditing] = useState<WorkspaceRole>();
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [deleting, setDeleting] = useState(false);
   const remove = async (role: WorkspaceRole) => {
     setDeleting(true);
@@ -74,101 +72,67 @@ export default function BusinessRolesPanel({ appId }: { appId?: string }) {
     }
   };
   if (!allowed) return null;
+  const query = search.trim().toLocaleLowerCase();
+  const visibleRoles = directory?.roles.filter(
+    ({ name, key, description }) =>
+      [name, key, description].some((text) => text?.toLocaleLowerCase().includes(query)) ||
+      directory.bindings.some((app) => app.key === key && app.name.toLocaleLowerCase().includes(query))
+  );
+  const currentPage = Math.min(page, Math.max(1, Math.ceil((visibleRoles?.length ?? 0) / pageSize)));
   return (
-    <div className={styles['groups-panel']}>
-      <div className={styles.toolbar}>
+    <>
+      <div className={roleStyles.toolbar}>
+        <h2>{t('fleet.engineer.appRoles')}</h2>
         <Input
-          className={styles.search}
+          className={roleStyles.search}
           prefix={<Search size={16} />}
           allowClear
           aria-label={t('common.search')}
           placeholder={t('common.search')}
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
         />
       </div>
-      {error && (
+      {error ? (
         <Alert
           type="error"
           message={t('nativeApp.roleLoadFailed')}
-          action={<Button onClick={() => void reload()}>{t('common.refresh')}</Button>}
+          action={<Button onClick={reload}>{t('common.refresh')}</Button>}
         />
-      )}
-      {appId && directory && !loading && !error && !directory.bindings.some((b) => b.id === appId) && (
-        <Alert type="info" message={t('nativeApp.noAppRoles')} />
-      )}
-      <ProTable
-        rowKey="key"
-        className={`${pageStyles.accountTable} ${styles['groups-table']}`}
-        loading={loading}
-        scroll={{ x: 760 }}
-        dataSource={directory?.roles.filter(
-          (r) =>
-            (!appId || directory.bindings.some((b) => b.key === r.key && b.id === appId)) &&
-            (r.name + ' ' + r.key + ' ' + r.description).toLowerCase().includes(search.trim().toLowerCase())
-        )}
-        pagination={{ pageSize: 10, hideOnSinglePage: true }}
-        columns={[
-          { title: t('common.name'), dataIndex: 'name', width: 170, ellipsis: true },
-          { title: t('nativeApp.roleKey'), dataIndex: 'key', width: 150, ellipsis: true },
-          { title: t('common.description'), dataIndex: 'description', ellipsis: true },
-          {
-            title: t('nativeApp.members'),
-            width: 100,
-            render: (_: unknown, r: WorkspaceRole) => (
-              <AuthButton
-                auth={ButtonPermission['uns.appManage']}
-                type="text"
-                aria-label={t('nativeApp.assignRoles', { name: r.name })}
-                disabled={loading || error}
-                onClick={() => setEditing(r)}
-              >
-                {directory ? getEffectiveRoleMembers(directory, r).length : 0}
-              </AuthButton>
-            ),
-          },
-          {
-            title: t('nativeApp.appliedApps'),
-            render: (_: unknown, r: WorkspaceRole) => (
-              <Space size={[4, 4]} wrap>
-                {directory?.bindings
-                  .filter((b) => b.key === r.key)
-                  .map((b) => (
-                    <Tag key={b.id} icon={b.trashed ? <Trash2 size={12} /> : undefined}>
-                      {b.name}
-                      {b.trashed ? ` · ${t('nativeApp.trash')}` : ''}
-                    </Tag>
-                  ))}
-              </Space>
-            ),
-          },
-          {
-            title: t('common.operation'),
-            width: 70,
-            render: (_: unknown, r: WorkspaceRole) =>
-              r.canDelete &&
-              !appId && (
-                <Tooltip title={t('common.delete')}>
-                  <AuthButton
-                    auth={ButtonPermission['uns.appManage']}
-                    danger
-                    type="text"
-                    aria-label={t('common.delete')}
-                    icon={<Trash2 size={16} />}
-                    disabled={loading || error || deleting}
-                    onClick={() => void remove(r)}
-                  />
-                </Tooltip>
-              ),
-          },
-        ]}
-      />
-      {editing && (
-        <BusinessRoleAssignmentDialog
-          target={{ kind: 'role', id: editing.key, name: editing.name }}
-          onClose={() => setEditing(undefined)}
+      ) : !directory ? (
+        <Spin />
+      ) : !visibleRoles?.length ? (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={t(query ? 'Launchpad.searchEmptyTitle' : 'common.noData')}
         />
+      ) : (
+        <>
+          <AppRoleCardList
+            directory={directory}
+            roles={visibleRoles.slice((currentPage - 1) * pageSize, currentPage * pageSize)}
+            roleOrder={directory.roles}
+            loading={loading}
+            onDelete={remove}
+            deleting={deleting}
+          />
+          <Pagination
+            align="end"
+            className={cardStyles.pagination}
+            current={currentPage}
+            pageSize={pageSize}
+            total={visibleRoles.length}
+            hideOnSinglePage
+            onChange={(next, size) => {
+              setPage(next);
+              setPageSize(size);
+            }}
+          />
+        </>
       )}
-    </div>
+    </>
   );
 }

@@ -30,9 +30,22 @@ type (
   Mode string `json:"mode,optional"`
   Link string `json:"link,optional"`
   Channels []string `json:"channels,optional"`
+  Source string `json:"source,optional"`
+  WechatEventRef string `json:"wechatEventRef,optional"`
+  Sender interface{} `json:"sender,optional"`
  }
  PlatformV2NotificationStatusGetReq {
   MessageId string `json:"messageId"`
+ }
+ PlatformV2CloudNotificationGetReq {
+  MessageId string `json:"messageId"`
+ }
+ PlatformV2CloudNotificationListReq {
+  Page int64 `json:"page,optional"`
+  Size int64 `json:"size,optional"`
+  MessageId string `json:"messageId,optional"`
+  RecipientUserId string `json:"recipientUserId,optional"`
+  Status string `json:"status,optional"`
  }
  PlatformV2FileUploadCreateReq {
   FileName string `json:"fileName"`
@@ -70,6 +83,98 @@ type (
   FilePath string `json:"filePath"`
   UploadId string `json:"uploadId"`
  }
+ PlatformV2CloudInfoReq {
+
+ }
+ PlatformV2CloudWhoamiReq {
+
+ }
+ PlatformV2CloudMembersListWorkspaceReq {
+  Keyword string `json:"keyword,optional"`
+  RoleKey string `json:"roleKey,optional"`
+  Roles []string `json:"roles,optional"`
+  Statuses []string `json:"statuses,optional"`
+  UpdatedAtStart string `json:"updatedAtStart,optional"`
+  UpdatedAtEnd string `json:"updatedAtEnd,optional"`
+  Page int64 `json:"page,optional"`
+  Size int64 `json:"size,optional"`
+ }
+ PlatformV2CloudMembersListAppReq {
+  AppId string `json:"appId"`
+  RoleKeys []string `json:"roleKeys,optional"`
+  GrantedAtStart int64 `json:"grantedAtStart,optional"`
+  GrantedAtEnd int64 `json:"grantedAtEnd,optional"`
+  Scope string `json:"scope,optional"`
+  Page int64 `json:"page,optional"`
+  Size int64 `json:"size,optional"`
+ }
+ PlatformV2CloudMQTTAuthCreateReq {
+  Name string `json:"name"`
+  Description string `json:"description,optional"`
+  ClientIDRandomSuffixEnabled bool `json:"clientIDRandomSuffixEnabled,optional"`
+ }
+ PlatformV2CloudMQTTAuthDeleteReq {
+  Id int64 `json:"id"`
+ }
+ PlatformV2CloudFileUploadReq {
+  FileName string `json:"fileName"`
+  ContentType string `json:"contentType,optional"`
+  Size int64 `json:"size"`
+  Visibility string `json:"visibility,optional"`
+  Business string `json:"business,optional"`
+  UseBy string `json:"useBy,optional"`
+  AppInstanceId string `json:"appInstanceId,optional"`
+  SessionId string `json:"sessionId,optional"`
+ }
+ PlatformV2CloudAssetUploadReq {
+  FileName string `json:"fileName"`
+  SizeBytes int64 `json:"sizeBytes"`
+  ContentType string `json:"contentType,optional"`
+  Size int64 `json:"size,optional"`
+  Sha256 string `json:"sha256,optional"`
+  StorageKey string `json:"storageKey,optional"`
+  IsPublic bool `json:"isPublic,optional"`
+  Business string `json:"business,optional"`
+  UseBy string `json:"useBy,optional"`
+ }
+ PlatformV2CloudFileURLReq {
+  FilePath string `json:"filePath"`
+  ExpiredSec int64 `json:"expiredSec,optional"`
+  ResponseContentDisposition string `json:"responseContentDisposition,optional"`
+ }
+ PlatformV2CloudFileDownloadReq {
+  FilePath string `json:"filePath"`
+  ResponseContentDisposition string `json:"responseContentDisposition,optional"`
+ }
+ PlatformV2CloudFileDeleteReq {
+  FilePath string `json:"filePath"`
+ }
+ PlatformV2CloudMultipartInitReq {
+  FileName string `json:"fileName"`
+  ContentType string `json:"contentType,optional"`
+  Size int64 `json:"size"`
+  Visibility string `json:"visibility,optional"`
+  Business string `json:"business,optional"`
+  UseBy string `json:"useBy,optional"`
+  AppInstanceId string `json:"appInstanceId,optional"`
+  SessionId string `json:"sessionId,optional"`
+  PartSize int64 `json:"partSize,optional"`
+  BizId string `json:"bizId,optional"`
+ }
+ PlatformV2CloudMultipartPartURLsReq {
+  FileKey string `json:"fileKey"`
+  UploadId string `json:"uploadId"`
+  PartNumbers []int64 `json:"partNumbers"`
+ }
+ PlatformV2CloudMultipartCompleteReq {
+  FileKey string `json:"fileKey"`
+  UploadId string `json:"uploadId"`
+  Parts []PlatformV2CompletedPart `json:"parts"`
+ }
+ PlatformV2CloudMultipartAbortReq {
+  FileKey string `json:"fileKey"`
+  UploadId string `json:"uploadId"`
+ }
  PlatformV2CapabilitiesDiscoverReq {
 
  }
@@ -83,12 +188,8 @@ type (
   Deprecations []PlatformV2DiscoveryDeprecation `json:"deprecations"`
  }
  PlatformV2DiscoveryCapability {
-  ReleaseEnabled bool `json:"releaseEnabled"`
-  Enabled bool `json:"enabled"`
-  Allowed bool `json:"allowed"`
   State interface{} `json:"state"`
-  Availability interface{} `json:"availability"`
-  ReasonCode string `json:"reasonCode,optional"`
+  ReasonCode string `json:"reasonCode"`
   CheckedAt string `json:"checkedAt,optional"`
   ValidUntil string `json:"validUntil,optional"`
   RetryAfterMs int64 `json:"retryAfterMs,optional"`
@@ -97,12 +198,8 @@ type (
   Operations []PlatformV2DiscoveryOperation `json:"operations,optional"`
  }
  PlatformV2DiscoveryOperation {
-  ReleaseEnabled bool `json:"releaseEnabled"`
-  Enabled bool `json:"enabled"`
-  Allowed bool `json:"allowed"`
   State interface{} `json:"state"`
-  Availability interface{} `json:"availability"`
-  ReasonCode string `json:"reasonCode,optional"`
+  ReasonCode string `json:"reasonCode"`
   CheckedAt string `json:"checkedAt,optional"`
   ValidUntil string `json:"validUntil,optional"`
   RetryAfterMs int64 `json:"retryAfterMs,optional"`

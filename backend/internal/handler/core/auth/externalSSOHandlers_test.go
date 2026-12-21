@@ -9,32 +9,41 @@ import (
 	"backend/internal/bootstrap"
 	"backend/internal/config"
 	domainauth "backend/internal/domain/auth"
-	"backend/internal/infra/cache"
 	"backend/internal/svc"
+	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
-// 即使提供方已配置，关闭总开关也必须阻断所有入口；未知提供方不得落入默认适配器。
+// The global switch gates every action. Only configured OIDC connection IDs enter the login flow.
 func TestExternalSSOGatesAllEndpoints(t *testing.T) {
-	service := &domainauth.Service{}
-	service.ConfigureMicrosoft(&cache.Client{}, domainauth.MicrosoftConfig{
-		Enabled: true, ClientID: "test-client", ClientSecret: "test-secret",
-		RedirectURL: "https://example.com/api/core/auth/sso/microsoft/callback",
-	})
-	c := &svc.ServiceContext{App: &bootstrap.App{Auth: service}}
-	for _, enabled := range []bool{false, true} {
-		c.Config.ExternalLogin = config.ExternalLoginConf{Enabled: enabled}
-		provider := "microsoft"
-		if enabled {
-			provider = "unregistered"
-		}
-		for _, action := range []string{"start", "callback", "pending", "username", "complete", "link"} {
-			req := pathvar.WithVars(httptest.NewRequest(http.MethodGet, "/api/core/auth/sso/"+provider+"/"+action, nil), map[string]string{"provider": provider})
-			recorder := httptest.NewRecorder()
-			externalSSOHandler(c, action)(recorder, req)
-			if recorder.Code != http.StatusNotFound || recorder.Header().Get("Location") != "" || len(recorder.Result().Cookies()) != 0 {
-				t.Fatalf("enabled=%v provider=%s action=%s: expected inert 404, got %d", enabled, provider, action, recorder.Code)
-			}
+	c := &svc.ServiceContext{App: &bootstrap.App{Auth: &domainauth.Service{}, OIDC: domainauth.NewOIDCService(nil, nil, true, "https://portal.test")}}
+	for _, tc := range []struct {
+		enabled  bool
+		provider string
+	}{
+		{false, "oidc_company"},
+		{true, "microsoft"},
+		{true, "unregistered"},
+	} {
+		c.Config.ExternalLogin = &config.ExternalLoginConf{Enabled: tc.enabled}
+		for _, action := range []struct {
+			method, path string
+			handler      http.HandlerFunc
+		}{
+			{http.MethodGet, "start", ExternalSSOStartHandler(c)},
+			{http.MethodGet, "callback", ExternalSSOCallbackHandler(c)},
+			{http.MethodGet, "pending", ExternalSSOPendingHandler(c)},
+			{http.MethodGet, "username-availability", ExternalSSOUsernameAvailabilityHandler(c)},
+			{http.MethodPost, "complete", ExternalSSOCompleteHandler(c)},
+			{http.MethodPost, "link", ExternalSSOLinkHandler(c)},
+		} {
+			r := httptest.NewRequest(action.method, "/api/core/auth/sso/"+tc.provider+"/"+action.path, nil)
+			r = pathvar.WithVars(r, map[string]string{"provider": tc.provider})
+			w := httptest.NewRecorder()
+			action.handler(w, r)
+			require.Equal(t, http.StatusNotFound, w.Code, "provider=%s action=%s enabled=%t", tc.provider, action.path, tc.enabled)
+			require.Empty(t, w.Header().Get("Location"))
+			require.Empty(t, w.Result().Cookies())
 		}
 	}
 }

@@ -3,7 +3,9 @@ package project
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -78,8 +80,34 @@ const (
 // reservedContainerPrefixes 容器内平台保留路径（等值或子路径均拒绝映射）
 var reservedContainerPrefixes = []string{"/app/data", "/proc", "/sys", "/dev"}
 
+// sensitiveHostMountRoots 禁止通过项目应用 bind mount 挂载的宿主机敏感路径（含子路径与父级重叠）。
+var sensitiveHostMountRoots = []string{
+	"/",
+	"/var/run",
+	"/run",
+	"/etc",
+	"/root",
+	"/home",
+	"/proc",
+	"/sys",
+	"/dev",
+	"/boot",
+	"/usr",
+	"/bin",
+	"/sbin",
+	"/lib",
+	"/lib64",
+	"/var/lib",
+	"/var/spool",
+	"/var/log",
+	"/opt",
+	"/srv",
+	"/tmp",
+	"/app/data/apps",
+}
+
 // normalizeEnvVars 校验并转换用户提交的环境变量列表为 map。
-// 规则：拒绝重复 key、非法 key 格式、数量/长度/总大小超限；提交平台强制变量直接拒绝（不静默忽略）。
+// 规则：拒绝重复 key、非法 key 格式、控制字符（\r/\n/\x00）、数量/长度/总大小超限；提交平台强制变量直接拒绝（不静默忽略）。
 func normalizeEnvVars(envVars []types.EnvVarItem) (map[string]string, error) {
 	if len(envVars) == 0 {
 		return map[string]string{}, nil
@@ -90,6 +118,9 @@ func normalizeEnvVars(envVars []types.EnvVarItem) (map[string]string, error) {
 	out := make(map[string]string, len(envVars))
 	total := 0
 	for _, item := range envVars {
+		if strings.ContainsAny(item.Key, "\r\n\x00") {
+			return nil, fmt.Errorf("环境变量 key 不允许包含换行或空字符")
+		}
 		key := strings.TrimSpace(item.Key)
 		if key == "" {
 			return nil, fmt.Errorf("环境变量 key 不能为空")
@@ -107,6 +138,9 @@ func normalizeEnvVars(envVars []types.EnvVarItem) (map[string]string, error) {
 			return nil, fmt.Errorf("环境变量 key 重复: %s", key)
 		}
 		value := item.Value
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return nil, fmt.Errorf("环境变量 %s 的值不允许包含换行或空字符", key)
+		}
 		if len(value) > maxEnvVarValueLen {
 			return nil, fmt.Errorf("环境变量 %s 的值超过长度上限", key)
 		}
@@ -130,17 +164,17 @@ func resolveArtifactEnv(pkgEnv map[string]string, policy string, userEnv map[str
 }
 
 // normalizeVolumePath 校验单个挂载路径：非空、绝对路径、Clean 后不变（即不含 ..、.、多余斜杠等非规范形态），
-// 并拒绝冒号/换行/双引号（防 compose YAML 破坏或挂载语法注入）。
+// 并拒绝冒号/换行/回车/空字符/双引号（防 compose YAML 破坏或挂载语法注入）。
 func normalizeVolumePath(p, label string) (string, error) {
+	if strings.ContainsAny(p, ":\r\n\x00\"") {
+		return "", fmt.Errorf("磁盘映射的%s不允许包含冒号、换行、空字符或双引号", label)
+	}
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
 		return "", fmt.Errorf("磁盘映射的%s不能为空", label)
 	}
 	if len(trimmed) > maxVolumePathLen {
 		return "", fmt.Errorf("磁盘映射的%s超过长度上限（%d）: %s", label, maxVolumePathLen, trimmed)
-	}
-	if strings.ContainsAny(trimmed, ":\n\"") {
-		return "", fmt.Errorf("磁盘映射的%s不允许包含冒号、换行或双引号: %s", label, trimmed)
 	}
 	cleaned := path.Clean(trimmed)
 	if !path.IsAbs(cleaned) {
@@ -165,8 +199,57 @@ func isReservedContainerPath(p string) bool {
 	return false
 }
 
+func hostPathOverlapsRoot(hostPath, root string) bool {
+	if root == "" {
+		return false
+	}
+	if root == "/" {
+		return hostPath == "/"
+	}
+	return hostPath == root || strings.HasPrefix(hostPath, root+"/") || strings.HasPrefix(root, hostPath+"/")
+}
+
+func validateProjectHostMountPath(hostPath string) error {
+	if hostPath == "/" {
+		return fmt.Errorf("磁盘映射的宿主机路径不允许为根目录 /")
+	}
+	for _, blocked := range sensitiveHostMountRoots {
+		if hostPathOverlapsRoot(hostPath, blocked) {
+			return fmt.Errorf("磁盘映射的宿主机路径 %s 为系统或平台敏感路径，不允许挂载", hostPath)
+		}
+	}
+	for _, envKey := range []string{"HOST_APPS_ROOT", "TIER0_INSTALL_ROOT", "APP_RUNTIME_ROOT"} {
+		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
+			cleaned := path.Clean(filepath.ToSlash(raw))
+			if path.IsAbs(cleaned) && hostPathOverlapsRoot(hostPath, cleaned) {
+				return fmt.Errorf("磁盘映射的宿主机路径 %s 与平台安装目录重叠，不允许挂载", hostPath)
+			}
+		}
+	}
+	if rawAllowed := strings.TrimSpace(os.Getenv("APP_ALLOWED_HOST_MOUNT_ROOTS")); rawAllowed != "" {
+		allowed := false
+		for _, entry := range strings.Split(rawAllowed, ",") {
+			root := path.Clean(filepath.ToSlash(strings.TrimSpace(entry)))
+			if root == "" || root == "." || !path.IsAbs(root) {
+				continue
+			}
+			if root == "/" {
+				continue
+			}
+			if hostPath == root || strings.HasPrefix(hostPath, root+"/") {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("磁盘映射的宿主机路径 %s 不在允许的挂载根目录范围内", hostPath)
+		}
+	}
+	return nil
+}
+
 // normalizeVolumes 校验并转换用户提交的磁盘映射列表。
-// 规则：hostPath/containerPath 均为非空规范绝对路径且不含非法字符；hostPath 拒绝根目录；
+// 规则：hostPath/containerPath 均为非空规范绝对路径且不含非法字符；hostPath 拒绝根目录与敏感系统/平台目录；
 // 容器路径拒绝平台保留路径（/、/app/data、/proc、/sys、/dev 及其子路径）；按 containerPath 判重；数量超限直接拒绝。
 func normalizeVolumes(volumes []types.AppVolumeItem) ([]artifactVolume, error) {
 	if len(volumes) == 0 {
@@ -182,8 +265,8 @@ func normalizeVolumes(volumes []types.AppVolumeItem) ([]artifactVolume, error) {
 		if err != nil {
 			return nil, err
 		}
-		if hostPath == "/" {
-			return nil, fmt.Errorf("磁盘映射的宿主机路径不允许为根目录 /")
+		if err := validateProjectHostMountPath(hostPath); err != nil {
+			return nil, err
 		}
 		containerPath, err := normalizeVolumePath(item.ContainerPath, "容器路径")
 		if err != nil {

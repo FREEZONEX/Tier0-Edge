@@ -5,7 +5,6 @@ import { useBaseStore } from '@/stores/base';
 export function useNativeAppRoleAccess() {
   return useBaseStore(
     (s) =>
-      s.systemInfo?.runtimeMode === 'native' &&
       s.systemInfo?.capabilities?.app?.enabled === true &&
       s.currentUserInfo?.resourceKeys?.includes('uns.app.manage') === true
   );

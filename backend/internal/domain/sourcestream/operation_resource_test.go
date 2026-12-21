@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -102,15 +103,25 @@ func (e *publisherChangeExecutor) ExecuteProgram(ctx context.Context, req stream
 	return result, err
 }
 
-func TestStreamRequestPublisherRecheckedBeforeIOAndReplay(t *testing.T) {
+func TestStreamRequestPublicationOutlivesPublisherAndRechecksCaller(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)
 	ctx := programV2ServiceContext("uns.source", "uns.read", "uns.stream.manage", "stream.requests.invoke", "stream.requests.write")
-	publisherAvailable := true
 	keys := []string{"uns.source", "uns.read", "uns.stream.manage"}
-	key, _, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "request-publisher", 1, 1, "full_access", "external", "personal", keys)
+	key, publisherSecret, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "request-publisher", 0, 1, "full_access", "internal", "service", keys)
 	require.NoError(t, err)
-	publisher, _ := contextx.SubjectFrom(ctx)
-	publisher.AuthType, publisher.APIKeyID = "apiKey", key.ID
+	// Domain facts use real active Key rows; the Auth resolver is covered by
+	// the external-package recovery integration below without an import cycle.
+	keySubject := func(value repo.APIKeyValidation) contextx.Subject {
+		resources := map[string]struct{}{}
+		for _, key := range value.ResourceKeys {
+			resources[key] = struct{}{}
+		}
+		return contextx.Subject{UserID: value.OwnerID, AuthType: "apiKey", APIKeyID: value.ID, KeyType: value.KeyType,
+			APIKeyUsageType: value.UsageType, APIKeyAppID: value.AppID, APIKeyPermission: value.Permission, ResourceKeys: resources}
+	}
+	publishedKey, err := repo.NewAPIKeyRepo(ctx).ValidateAPIKeyDetail(ctx, publisherSecret)
+	require.NoError(t, err)
+	publisher := keySubject(publishedKey)
 	publishCtx := contextx.WithSubject(ctx, publisher)
 	executor := &publisherChangeExecutor{}
 	s := New(nil, executor, "")
@@ -134,97 +145,104 @@ func TestStreamRequestPublisherRecheckedBeforeIOAndReplay(t *testing.T) {
 	require.NoError(t, err)
 	code := fmt.Sprintf(`module.exports=api=>{const source=api.sources.use({id:%q,resources:[]});
 	 api.stream.onRequest({id:"write",request:{code:"publisher.write",name:"Write",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"write",idempotency:"required",timeoutMs:3000}},async()=>{const response=await source.request({method:"POST",path:"action",json:{}});return response.data;});};`, strconv.FormatInt(source["id"].(int64), 10))
-	view, err := s.SaveStream(publishCtx, 0, 0, map[string]any{"name": "Publisher checks", "script": code, "timeoutMs": 3000})
+	view, err := s.SaveStream(publishCtx, 0, 0, map[string]any{"name": "Publisher checks", "script": map[string]any{"code": code, "timeoutMs": 3000}})
 	require.NoError(t, err)
 	view, err = s.Deploy(publishCtx, view["id"].(int64), view["revision"].(int64), 0, 0)
 	require.NoError(t, err)
-	// A caller with broader current permissions cannot substitute for the Key
-	// that published this immutable release.
-	_, err = s.InvokeStreamRequest(ctx, "publisher.write", "missing-resolver", nil)
-	require.ErrorIs(t, err, ErrForbidden)
-	var reservations int64
-	require.NoError(t, store.UnsDB().Model(&repo.OperationInvocation{}).Count(&reservations).Error)
-	require.Zero(t, reservations)
-	currentPublisher := publisher
-	currentPublisher.KeyType, currentPublisher.APIKeyPermission = "personal", "full_access"
-	s.SetProgramAuthorityResolver(func(_ context.Context, ref repo.ProgramAuthorityRef) (contextx.Subject, error) {
-		require.Equal(t, repo.ProgramAuthorityRef{Kind: "api_key", ID: key.ID}, ref)
-		if !publisherAvailable {
+	version, err := repo.NewSourceStreamRepo(ctx).Version(ctx, view["id"].(int64), view["activeVersion"].(int64))
+	require.NoError(t, err)
+	plan, err := version.ProgramExecutionPlan()
+	require.NoError(t, err)
+	require.Equal(t, repo.ProgramAuthorityRef{Kind: "api_key", ID: key.ID}, plan.Authority)
+	callerKeys := []string{"stream.requests.invoke", "stream.requests.write", "control.read", "control.execute", "control.write", "uns.write", "uns.stream.execute"}
+	caller, secret, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "request-caller", 0, 1, "full_access", "internal", "service", callerKeys)
+	require.NoError(t, err)
+	callerKey, err := repo.NewAPIKeyRepo(ctx).ValidateAPIKeyDetail(ctx, secret)
+	require.NoError(t, err)
+	actor := keySubject(callerKey)
+	require.Zero(t, actor.UserID)
+	require.NotContains(t, actor.ResourceKeys, "uns.source", "调用者不借用发布人的 Source 管理权限")
+	callerCtx := contextx.WithSubject(ctx, actor)
+	var publisherLookups atomic.Int32
+	s.SetProgramAuthorityResolver(func(check context.Context, ref repo.ProgramAuthorityRef) (contextx.Subject, error) {
+		if reflect.DeepEqual(ref, plan.Authority) {
+			publisherLookups.Add(1)
+		}
+		require.Equal(t, "api_key", ref.Kind)
+		current, err := repo.NewAPIKeyRepo(check).ValidateAPIKeyByIDDetail(check, ref.ID)
+		if err != nil {
 			return contextx.Subject{}, ErrForbidden
 		}
-		return currentPublisher, nil
+		return keySubject(current), nil
 	})
-	first, err := s.InvokeStreamRequest(ctx, "publisher.write", "original", nil)
+	// 发布凭据停用不改变已发布版本，也不妨碍合法调用者访问原回执。
+	require.NoError(t, store.CommonDB().Model(&repo.APIKey{}).Where("id=?", key.ID).Update("status", 2).Error)
+	require.NoError(t, s.checkRequestRelease(callerCtx, version, "write"))
+	first, err := s.InvokeStreamRequest(callerCtx, "publisher.write", "original", nil)
 	require.NoError(t, err)
 	require.False(t, first.Replayed)
 	require.EqualValues(t, 1, calls.Load())
-	legacyCaller := programV2ServiceContext("control.read", "control.execute", "control.write")
-	legacyReceipt, err := s.OperationInvocation(legacyCaller, "publisher.write", "original")
+	replay, err := s.InvokeStreamRequest(callerCtx, "publisher.write", "original", nil)
 	require.NoError(t, err)
-	require.Equal(t, first.RunID, legacyReceipt["execution"].(map[string]any)["runId"])
-	checkDenied := func(key string) {
+	require.True(t, replay.Replayed)
+	require.Equal(t, first.RunID, replay.RunID)
+	require.EqualValues(t, 1, calls.Load())
+	receipt, err := s.OperationInvocation(callerCtx, "publisher.write", "original")
+	require.NoError(t, err)
+	require.Equal(t, first.RunID, receipt["execution"].(map[string]any)["runId"])
+	require.Zero(t, publisherLookups.Load(), "发布人仅用于审计，不再作为运行门禁")
+	unchanged, err := repo.NewSourceStreamRepo(ctx).Version(ctx, version.StreamID, version.ID)
+	require.NoError(t, err)
+	require.Equal(t, version.ProgramManifest, unchanged.ProgramManifest)
+
+	setCaller := func(status int, resources []string) {
+		t.Helper()
+		require.NoError(t, store.CommonDB().Model(&repo.APIKey{}).Where("id=?", caller.ID).Updates(map[string]any{"status": status, "resource_keys": strings.Join(resources, ",")}).Error)
+	}
+	denied := func(intent string) {
 		t.Helper()
 		before := calls.Load()
-		_, err := s.InvokeStreamRequest(ctx, "publisher.write", key, nil)
+		_, err := s.InvokeStreamRequest(callerCtx, "publisher.write", intent, nil)
 		require.ErrorIs(t, err, ErrForbidden)
 		require.Equal(t, before, calls.Load())
 	}
-	setStatus := func(status int) {
-		t.Helper()
-		publisherAvailable = status == 1
-	}
-	setStatus(0)
-	checkDenied("original")
-	checkDenied("revoked-new")
-	directCaller := programV2ServiceContext("uns.write", "uns.stream.execute")
-	_, err = s.InvokeEntry(directCaller, view["id"].(int64), view["activeVersion"].(int64), "write", "direct-revoked", nil, 3000)
+	setCaller(2, callerKeys)
+	denied("original")
+	denied("caller-revoked")
+	_, err = s.OperationInvocation(callerCtx, "publisher.write", "original")
 	require.ErrorIs(t, err, ErrForbidden)
-	require.EqualValues(t, 1, calls.Load(), "direct Stream invocation cannot bypass publisher revocation")
-	_, err = s.OperationInvocation(legacyCaller, "publisher.write", "original")
+	setCaller(1, []string{"control.read"})
+	denied("scope-revoked")
+	receipt, err = s.OperationInvocation(callerCtx, "publisher.write", "original")
+	require.NoError(t, err, "历史回执只需当前读取权限，不重新要求调用或写入权限")
+	require.Equal(t, first.RunID, receipt["execution"].(map[string]any)["runId"])
+	_, err = s.InvokeEntry(callerCtx, version.StreamID, version.ID, "write", "direct-revoked", nil, 3000)
 	require.ErrorIs(t, err, ErrForbidden)
-	_, err = s.InvokeOperationResource(legacyCaller, "publisher.write", "legacy-route", nil)
-	require.ErrorIs(t, err, ErrForbidden)
-	setStatus(1)
-	_, err = s.InvokeEntry(directCaller, view["id"].(int64), view["activeVersion"].(int64), "write", "direct-allowed", nil, 3000)
+	setCaller(1, callerKeys)
+	_, err = s.InvokeEntry(callerCtx, version.StreamID, version.ID, "write", "direct-current", nil, 3000)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, calls.Load())
-	setStatus(0)
-	_, err = s.InvokeEntry(directCaller, view["id"].(int64), view["activeVersion"].(int64), "write", "direct-allowed", nil, 3000)
-	require.ErrorIs(t, err, ErrForbidden, "direct receipt replay also requires current publisher authority")
-	setStatus(1)
-	currentPublisher.APIKeyID++
-	checkDenied("wrong-principal")
-	currentPublisher.APIKeyID = key.ID
-	currentPublisher.APIKeyPermission = "read_only"
-	checkDenied("original")
-	checkDenied("read-only")
-	currentPublisher.APIKeyPermission = "full_access"
-	delete(currentPublisher.ResourceKeys, "uns.source")
-	checkDenied("role-removed")
-	currentPublisher.ResourceKeys["uns.source"] = struct{}{}
-	replay, err := s.InvokeStreamRequest(ctx, "publisher.write", "original", nil)
-	require.NoError(t, err)
-	require.True(t, replay.Replayed)
-	require.EqualValues(t, 2, calls.Load())
-	// Revocation after admission is observed by the real host before any HTTP I/O.
-	executor.before = func() { setStatus(0) }
-	_, err = s.InvokeStreamRequest(ctx, "publisher.write", "before-io", nil)
+	executor.before = func() { setCaller(1, []string{"stream.requests.invoke"}) }
+	_, err = s.InvokeStreamRequest(callerCtx, "publisher.write", "before-io", nil)
 	require.Error(t, err)
-	require.EqualValues(t, 2, calls.Load())
+	require.EqualValues(t, 2, calls.Load(), "宿主调用前撤销实际caller写权限不得发送HTTP")
 	executor.before = nil
-	setStatus(1)
-	// A completed device write is not rolled back or reported as safely retryable
-	// when publication authority disappears before output persistence.
-	executor.after = func() { setStatus(0) }
-	_, err = s.InvokeStreamRequest(ctx, "publisher.write", "after-io", nil)
+	setCaller(1, callerKeys)
+	executor.after = func() { setCaller(2, callerKeys) }
+	_, err = s.InvokeStreamRequest(callerCtx, "publisher.write", "after-io", nil)
 	require.ErrorIs(t, err, ErrUnknownResult)
 	require.EqualValues(t, 3, calls.Load())
 	executor.after = nil
-	checkDenied("after-io")
-	setStatus(1)
-	_, err = s.InvokeStreamRequest(ctx, "publisher.write", "after-io", nil)
+	denied("after-io")
+	setCaller(1, callerKeys)
+	_, err = s.InvokeStreamRequest(callerCtx, "publisher.write", "after-io", nil)
 	require.ErrorIs(t, err, ErrUnknownResult)
-	require.EqualValues(t, 3, calls.Load(), "recovery never repeats the device operation")
+	require.EqualValues(t, 3, calls.Load(), "恢复权限不得重放已经发送的设备请求")
+	require.NoError(t, store.UnsDB().Model(&repo.Source{}).Where("id=?", source["id"]).Update("desired_state", "disabled").Error)
+	_, err = s.InvokeStreamRequest(callerCtx, "publisher.write", "source-disabled", nil)
+	require.Error(t, err)
+	require.EqualValues(t, 3, calls.Load(), "发布人解耦不能绕过Source停用")
+	require.Zero(t, publisherLookups.Load())
 }
 
 func (e *lostOperationTerminalExecutor) ExecuteProgram(ctx context.Context, req streamexec.ProgramRequest, host streamexec.ProgramHost) (streamexec.ProgramResult, error) {
@@ -245,8 +263,8 @@ func TestStreamRequestLostTerminalPreservesUnknownAndNeverReexecutes(t *testing.
 	t.Cleanup(s.Close)
 	require.NoError(t, s.StartProgramExecutions(ctx))
 	view, err := s.SaveStream(ctx, 0, 0, map[string]any{
-		"name": "Lost terminal", "timeoutMs": 3000,
-		"script": `module.exports=api=>api.stream.onRequest({id:"send",request:{code:"fixture.lost",name:"Send",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"write",idempotency:"required",timeoutMs:3000}},ctx=>ctx.input);`,
+		"name":   "Lost terminal",
+		"script": map[string]any{"code": `module.exports=api=>api.stream.onRequest({id:"send",request:{code:"fixture.lost",name:"Send",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"write",idempotency:"required",timeoutMs:3000}},ctx=>ctx.input);`, "timeoutMs": 3000},
 	})
 	require.NoError(t, err)
 	view, err = s.Deploy(ctx, view["id"].(int64), view["revision"].(int64), 0, 0)
@@ -275,14 +293,14 @@ func TestStreamRequestLostTerminalPreservesUnknownAndNeverReexecutes(t *testing.
 
 func TestOperationImplicitRequestPublicationReplayAndLegacyRollback(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)
-	ctx := programV2ServiceContext("uns.read", "uns.write", "uns.stream.manage", "uns.stream.execute", "control.read", "control.execute", "control.write")
+	ctx := programV2ServiceContext("uns.read", "uns.write", "uns.stream.manage", "uns.stream.execute", "control.read", "control.execute", "control.write", "stream.requests.read", "stream.requests.invoke", "stream.requests.write")
 	s := New(nil, programV2RealExecutor{}, "")
 	s.SetProgramAuthorityResolver(testProgramAuthority(ctx))
 	t.Cleanup(s.Close)
 	require.NoError(t, s.StartProgramExecutions(ctx))
 	code := `module.exports=api=>api.stream.onRequest({id:"echo"},ctx=>ctx.input);`
-	// An absent timeout exercises the persisted document's default as well.
-	doc := map[string]any{"name": "Implicit request", "script": code}
+	// The generated request freezes the script timeout in its public contract.
+	doc := map[string]any{"name": "Implicit request", "script": map[string]any{"code": code, "timeoutMs": streamexec.DefaultProgramTimeoutMs}}
 	view, err := s.SaveStream(ctx, 0, 0, doc)
 	require.NoError(t, err)
 	id := view["id"].(int64)
@@ -320,8 +338,7 @@ func TestOperationImplicitRequestPublicationReplayAndLegacyRollback(t *testing.T
 	requestReceipt, err := s.InvokeStreamRequest(requestCtx, definition.Code, "cloud-request", map[string]any{"value": 1})
 	require.NoError(t, err)
 	require.False(t, requestReceipt.Replayed)
-	doc["script"] = strings.Replace(code, "ctx=>ctx.input", `()=>({value:2})`, 1)
-	doc["timeoutMs"] = 2000
+	doc["script"] = map[string]any{"code": strings.Replace(code, "ctx=>ctx.input", `()=>({value:2})`, 1), "timeoutMs": 2000}
 	view, err = s.SaveStream(ctx, id, view["revision"].(int64), doc)
 	require.NoError(t, err)
 	view, err = s.Deploy(ctx, id, view["revision"].(int64), 0, 0)
@@ -375,7 +392,7 @@ func TestOperationRequestPublicationAndOptionalIdempotency(t *testing.T) {
 	 api.stream.onRequest({id:"read",request:{code:"fixture.request",name:"请求",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"read",idempotency:"optional",timeoutMs:30000}},ctx=>ctx.input);
 	 api.stream.onRequest({id:"write",request:{code:"fixture.write",name:"写请求",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"write",idempotency:"required",timeoutMs:30000}},ctx=>ctx.input);
 	};`
-	doc := map[string]any{"name": "Request contracts", "script": code, "timeoutMs": 5000}
+	doc := map[string]any{"name": "Request contracts", "script": map[string]any{"code": code, "timeoutMs": 5000}}
 	view, err := s.SaveStream(ctx, 0, 0, doc)
 	require.NoError(t, err)
 	id := view["id"].(int64)
@@ -409,7 +426,7 @@ func TestOperationRequestPublicationAndOptionalIdempotency(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.InvokeOperationResource(ctx, "fixture.write", "", input)
 	require.ErrorIs(t, err, repo.ErrInvalidArgument)
-	doc["script"] = strings.Replace(code, "ctx=>ctx.input", `ctx=>({value:"changed"})`, 1)
+	doc["script"].(map[string]any)["code"] = strings.Replace(code, "ctx=>ctx.input", `ctx=>({value:"changed"})`, 1)
 	view, err = s.SaveStream(ctx, id, view["revision"].(int64), doc)
 	require.NoError(t, err)
 	_, err = s.Deploy(ctx, id, view["revision"].(int64), 0, 0)
@@ -426,7 +443,7 @@ func TestOperationRequestPublicationAndOptionalIdempotency(t *testing.T) {
 	replacement := strings.Replace(code, `sideEffect:"read",idempotency:"optional"`, `sideEffect:"write",idempotency:"required"`, 1)
 	replacement = strings.Replace(replacement, `contractVersion:"1"`, `contractVersion:"2"`, 1)
 	replacement = strings.Replace(replacement, `inputSchema:{}`, `inputSchema:{type:"object",required:["new"],properties:{new:{type:"string"}}}`, 1)
-	doc["script"] = replacement
+	doc["script"].(map[string]any)["code"] = replacement
 	row, err = repo.NewSourceStreamRepo(ctx).Stream(ctx, id)
 	require.NoError(t, err)
 	view, err = s.SaveStream(ctx, id, row.Revision, doc)
@@ -498,7 +515,7 @@ func TestOperationResourceSourceAndReplay(t *testing.T) {
 	  });
 	 }
 	};`, strconv.FormatInt(sourceID, 10))
-	doc := map[string]any{"name": "Three operations", "script": code, "timeoutMs": 3000}
+	doc := map[string]any{"name": "Three operations", "script": map[string]any{"code": code, "timeoutMs": 3000}}
 	view, err := s.SaveStream(ctx, 0, 0, doc)
 	require.NoError(t, err)
 	id := view["id"].(int64)
@@ -528,7 +545,7 @@ func TestOperationResourceSourceAndReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(2), calls.Load())
 	// Deploy the same public contract with a changed implementation.
-	doc["script"] = strings.Replace(code, "return response.data;", `return {accepted:false,operation:"changed"};`, 1)
+	doc["script"] = map[string]any{"code": strings.Replace(code, "return response.data;", `return {accepted:false,operation:"changed"};`, 1), "timeoutMs": 3000}
 	view, err = s.SaveStream(ctx, id, view["revision"].(int64), doc)
 	require.NoError(t, err)
 	view, err = s.Deploy(ctx, id, view["revision"].(int64), 0, 0)
@@ -541,7 +558,7 @@ func TestOperationResourceSourceAndReplay(t *testing.T) {
 	_, err = s.InvokeOperationResource(ctx, "fixture.start", "start-intent", map[string]any{"deviceId": "other"})
 	require.ErrorIs(t, err, ErrIdempotencyConflict)
 	// Restore the original implementation, then exercise invalid external output.
-	doc["script"] = code
+	doc["script"] = map[string]any{"code": code, "timeoutMs": 3000}
 	view, err = s.SaveStream(ctx, id, view["revision"].(int64), doc)
 	require.NoError(t, err)
 	view, err = s.Deploy(ctx, id, view["revision"].(int64), 0, 0)
@@ -596,11 +613,12 @@ func TestOperationResourceSourceAndReplay(t *testing.T) {
 	// Cloud requests report the overall result as unknown when a successful
 	// device write precedes invalid output. Preserve legacy Control behavior.
 	requestCode := strings.ReplaceAll(strings.ReplaceAll(code, "control:", "request:"), `code:"fixture."`, `code:"requestfixture."`)
-	requestView, err := s.SaveStream(ctx, 0, 0, map[string]any{"name": "Request effects", "script": requestCode, "timeoutMs": 3000})
+	requestView, err := s.SaveStream(ctx, 0, 0, map[string]any{"name": "Request effects", "script": map[string]any{"code": requestCode, "timeoutMs": 3000}})
 	require.NoError(t, err)
 	_, err = s.Deploy(ctx, requestView["id"].(int64), requestView["revision"].(int64), 0, 0)
 	require.NoError(t, err)
 	requestCtx := programV2ServiceContext("stream.requests.invoke", "stream.requests.write")
+	s.SetProgramAuthorityResolver(testProgramAuthority(requestCtx))
 	_, err = s.InvokeStreamRequest(requestCtx, "requestfixture.bad", "bad-request", input)
 	require.ErrorIs(t, err, ErrUnknownResult)
 	require.NotErrorIs(t, err, ErrControlOutputInvalid, "completed effects take precedence over output errors")
@@ -696,7 +714,7 @@ func TestAppRequestGrantRechecksExternalEffectsAndRecoveryIdentity(t *testing.T)
 	require.True(t, replay.Replayed)
 	require.EqualValues(t, 1, calls.Load())
 	require.False(t, contextx.HasResource(app, "uns.source"), "the grant never installs publisher Source permissions")
-	checked, err := s.withRequestPublisher(appCtx, version, definition.Binding.EntryID)
+	checked, err := s.withRequestAuthority(appCtx, version, definition.Binding.EntryID, true)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.checkAppRequestCall(checked, version, definition.Binding.EntryID, streamexec.ProgramCall{Kind: "source.request", SourceID: "999999"}), ErrForbidden)
 	run, err := repo.NewSourceStreamRepo(store).Run(ctx, first.RunID)
@@ -706,7 +724,7 @@ func TestAppRequestGrantRechecksExternalEffectsAndRecoveryIdentity(t *testing.T)
 	restoredSubject, _ := contextx.SubjectFrom(restored)
 	require.Equal(t, app.APIKeyAppID, restoredSubject.APIKeyAppID)
 	setActive(false)
-	_, err = s.withRequestPublisher(restored, version, definition.Binding.EntryID)
+	_, err = s.withRequestAuthority(restored, version, definition.Binding.EntryID, false)
 	require.ErrorIs(t, err, ErrForbidden, "frozen-output recovery must retain App revocation")
 	_, err = s.InvokeStreamRequest(appCtx, "app.device", "allowed", nil)
 	require.ErrorIs(t, err, ErrForbidden)

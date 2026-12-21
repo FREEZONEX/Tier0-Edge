@@ -16,10 +16,12 @@ import (
 	"backend/internal/domain/dataingest"
 	domain "backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsmeta"
+	"backend/internal/industrialread"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 	"backend/internal/testkit"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type transientTargetSink struct {
@@ -230,6 +232,79 @@ func TestMQTTWatchScopeKeepsReconciliationSeparateFromInput(t *testing.T) {
 	require.Equal(t, 1, runtime.calls, "deleted Source cannot reconnect through reconciliation")
 }
 
+type watchReadinessFixture struct {
+	protocolFixture
+	watch func(context.Context) error
+}
+
+func (f *watchReadinessFixture) Watch(ctx context.Context, _ int64, _ domain.SourceDefinition, _ domain.Credential, _ func(domain.SourceInput) error) error {
+	return f.watch(ctx)
+}
+
+func TestWatchInputsKeepsProtocolReadinessOnHealthWriteFailure(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programContext()
+	runtime := &watchReadinessFixture{}
+	service := domain.New(runtime, nil, base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Cleanup(service.Close)
+	point := "opcua:ns=2;s=temperature"
+	view, err := service.CreateSource(ctx, domain.SourceDefinition{
+		Name: "Watch readiness", Protocol: domain.OPCUA, Endpoint: "opc.tcp://plc:4840", RuntimeLocation: "local",
+		OPCUA: &domain.OPCUAOptions{SecurityMode: "None", SecurityPolicy: "None", SamplingIntervalMs: 1000, NodeIDs: []string{"ns=2;s=temperature"}},
+	}, 0)
+	require.NoError(t, err)
+	id, revision := view["id"].(int64), view["configRevision"].(int64)
+	callback := "test:fail_watch_health_write"
+	updates := store.UnsDB().Callback().Update()
+	var failHealthWrite func(*gorm.DB)
+	require.NoError(t, updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Table == (repo.Source{}).TableName() {
+			failHealthWrite(tx)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, updates.Remove(callback)) })
+	transportClosed := errors.New("transport closed")
+	for _, tc := range []struct {
+		name        string
+		writeErr    error
+		cancelWatch bool
+		afterWrite  []bool
+	}{
+		{name: "healthy write", afterWrite: []bool{true}},
+		{name: "database error", writeErr: errors.New("health persistence unavailable"), afterWrite: []bool{true}},
+		{name: "health deadline", writeErr: context.DeadlineExceeded, afterWrite: []bool{true}},
+		{name: "stale source configuration", writeErr: repo.ErrConflict, afterWrite: []bool{true, false}},
+		{name: "watch canceled", writeErr: context.Canceled, cancelWatch: true, afterWrite: []bool{true, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			watchCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			var observations []bool
+			var healthWrites int
+			failHealthWrite = func(tx *gorm.DB) {
+				healthWrites++
+				if tc.cancelWatch {
+					cancel()
+				}
+				if tc.writeErr != nil {
+					_ = tx.AddError(tc.writeErr)
+				}
+			}
+			runtime.watch = func(driverCtx context.Context) error {
+				domain.ReportWatchReady(driverCtx, true)
+				require.Equal(t, tc.afterWrite, observations)
+				domain.ReportWatchReady(driverCtx, false)
+				return transportClosed
+			}
+			watched := domain.WithWatchObserver(watchCtx, func(ready bool) { observations = append(observations, ready) })
+			err := service.WatchInputs(watched, id, revision, []string{point}, 0, func(domain.SourceInput) error { return nil })
+			require.ErrorIs(t, err, transportClosed)
+			require.Equal(t, 1, healthWrites)
+			require.Equal(t, append(tc.afterWrite, false), observations)
+		})
+	}
+}
+
 func (f *transientTargetSink) CommitStreamEvent(ctx context.Context, node repo.UnsNode, event dataingest.StreamEvent) (bool, error) {
 	if node.ID == f.failTopic && !f.failed {
 		f.failed = true
@@ -396,11 +471,13 @@ func TestMultiResourceDirectedOutputsAndPartialRetry(t *testing.T) {
 // Capture the actual driver input after database-backed plan assembly.
 type watchPlanFixture struct {
 	protocolFixture
-	definition domain.RuntimeSource
+	definition     domain.RuntimeSource
+	configRevision int64
 }
 
-func (f *watchPlanFixture) Watch(_ context.Context, _ int64, def domain.RuntimeSource, _ domain.Credential, _ func(domain.SourceInput) error) error {
+func (f *watchPlanFixture) Watch(ctx context.Context, _ int64, def domain.RuntimeSource, _ domain.Credential, _ func(domain.SourceInput) error) error {
 	f.definition = def
+	f.configRevision = domain.WatchConfigRevision(ctx)
 	return nil
 }
 
@@ -428,6 +505,97 @@ func TestMQTTWatchPlansPreservesPerFilterQoS(t *testing.T) {
 	require.Equal(t, map[string]byte{"low/#": 0, "shared/+": 0}, fixture.definition.MQTT.Subscriptions)
 }
 
+func TestProgramWatchInputsSupportsSourceOwnedIndustrialProtocols(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	fixture := &watchPlanFixture{}
+	service := domain.New(fixture, nil, base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Cleanup(service.Close)
+	for _, protocol := range []domain.Protocol{"dlt645", "ethernet-ip", "mc-slmp", "fins", "iec104", "serial-line", "mt-sics", "modbus-rtu", "heidenhain-lsv2"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			spec, ok := industrialread.Lookup(string(protocol))
+			require.True(t, ok)
+			var options struct {
+				Points []struct {
+					ID string `json:"id"`
+				} `json:"points"`
+			}
+			require.NoError(t, json.Unmarshal(spec.ExampleOptions, &options))
+			require.NotEmpty(t, options.Points)
+			ref := string(protocol) + ":" + options.Points[0].ID
+			source, err := service.CreateSource(ctx, domain.SourceDefinition{
+				Name: "Industrial watch " + string(protocol), Protocol: protocol,
+				Endpoint:        fmt.Sprintf("%s://127.0.0.1:%d", spec.Network, spec.DefaultPort),
+				RuntimeLocation: "local", Industrial: spec.ExampleOptions,
+			}, 0)
+			require.NoError(t, err)
+			id, revision := source["id"].(int64), source["configRevision"].(int64)
+			fixture.definition = domain.RuntimeSource{}
+			require.NoError(t, service.WatchInputs(ctx, id, revision, []string{ref}, 0, func(domain.SourceInput) error { return nil }))
+			require.Equal(t, []string{options.Points[0].ID}, testIndustrialPointIDs(t, fixture.definition.Industrial))
+			require.Nil(t, fixture.definition.WatchIndustrial)
+			require.ErrorIs(t, service.WatchInputs(ctx, id, revision, []string{string(protocol) + ":missing"}, 0, func(domain.SourceInput) error { return nil }), repo.ErrInvalidArgument)
+		})
+	}
+}
+
+func TestProgramWatchInputsSupportsSourceConfiguredFieldbusPoints(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	fixture := &watchPlanFixture{}
+	service := domain.New(fixture, nil, base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Cleanup(service.Close)
+
+	t.Run("s7", func(t *testing.T) {
+		source, err := service.CreateSource(ctx, domain.SourceDefinition{
+			Name: "S7 points", Protocol: domain.S7, Endpoint: "s7://127.0.0.1:102", RuntimeLocation: "local",
+			S7: &domain.S7Options{Rack: 0, Slot: 1, PollIntervalMs: 1000, Points: []domain.S7Point{
+				{ID: "db", Area: "db", DBNumber: 1, Start: 0, Size: 2, DataType: "uint16", Writable: true},
+				{ID: "input", Area: "input", Start: 0, Size: 2, DataType: "uint16"},
+			}},
+		}, 0)
+		require.NoError(t, err)
+		id, revision := source["id"].(int64), source["configRevision"].(int64)
+		require.NoError(t, service.WatchInputs(ctx, id, revision, []string{"s7:db"}, 0, func(domain.SourceInput) error { return nil }))
+		require.Len(t, fixture.definition.S7.Points, 1)
+		require.Equal(t, "db", fixture.definition.S7.Points[0].ID)
+		require.Equal(t, 1000, fixture.definition.S7.PollIntervalMs)
+		require.ErrorIs(t, service.WatchInputs(ctx, id, revision, []string{"s7:missing"}, 0, func(domain.SourceInput) error { return nil }), repo.ErrInvalidArgument)
+	})
+
+	t.Run("knx", func(t *testing.T) {
+		source, err := service.CreateSource(ctx, domain.SourceDefinition{
+			Name: "KNX points", Protocol: domain.KNXnet, Endpoint: "knxnet-ip://127.0.0.1:3671", RuntimeLocation: "local",
+			KNX: &domain.KNXOptions{PollIntervalMs: 1000, Points: []domain.KNXPoint{
+				{ID: "lamp", GroupAddress: "1/2/3", DPT: "1.001", Writable: true},
+				{ID: "lux", GroupAddress: "1/2/4", DPT: "9.001"},
+			}},
+		}, 0)
+		require.NoError(t, err)
+		id, revision := source["id"].(int64), source["configRevision"].(int64)
+		require.NoError(t, service.WatchInputs(ctx, id, revision, []string{"knx:lamp"}, 0, func(domain.SourceInput) error { return nil }))
+		require.Len(t, fixture.definition.KNX.Points, 1)
+		require.Equal(t, "lamp", fixture.definition.KNX.Points[0].ID)
+		require.ErrorIs(t, service.WatchInputs(ctx, id, revision, []string{"knx:missing"}, 0, func(domain.SourceInput) error { return nil }), repo.ErrInvalidArgument)
+	})
+
+	t.Run("bacnet", func(t *testing.T) {
+		source, err := service.CreateSource(ctx, domain.SourceDefinition{
+			Name: "BACnet points", Protocol: domain.BACnet, Endpoint: "bacnet-ip://127.0.0.1:47808", RuntimeLocation: "local",
+			BACnet: &domain.BACnetOptions{DeviceInstance: 1001, PollIntervalMs: 1000, Points: []domain.BACnetPoint{
+				{ID: "sensor", ObjectType: 0, Instance: 1, Property: 85},
+				{ID: "damper", ObjectType: 1, Instance: 1, Property: 85, Writable: true},
+			}},
+		}, 0)
+		require.NoError(t, err)
+		id, revision := source["id"].(int64), source["configRevision"].(int64)
+		require.NoError(t, service.WatchInputs(ctx, id, revision, []string{"bacnet:sensor"}, 0, func(domain.SourceInput) error { return nil }))
+		require.Len(t, fixture.definition.BACnet.Points, 1)
+		require.Equal(t, "sensor", fixture.definition.BACnet.Points[0].ID)
+		require.ErrorIs(t, service.WatchInputs(ctx, id, revision, []string{"bacnet:missing"}, 0, func(domain.SourceInput) error { return nil }), repo.ErrInvalidArgument)
+	})
+}
+
 func TestProgramWatchAppliesBindingAcquisition(t *testing.T) {
 	testkit.NewTestDB(t)
 	ctx := context.Background()
@@ -438,18 +606,30 @@ func TestProgramWatchAppliesBindingAcquisition(t *testing.T) {
 		resource    string
 		acquisition string
 	}{
-		{domain.SourceDefinition{Name: "bound modbus", Protocol: domain.ModbusTCP, Endpoint: "tcp://plc:502", RuntimeLocation: "local", Modbus: &domain.ModbusOptions{UnitID: 7, PollIntervalMs: 1000, Ranges: []domain.ModbusRange{{ID: "temperature", Table: "holding-register", Address: 0, Quantity: 2}}}}, "modbus:temperature", `{"pollIntervalMs":2500}`},
 		{domain.SourceDefinition{Name: "bound opcua", Protocol: domain.OPCUA, Endpoint: "opc.tcp://plc:4840", RuntimeLocation: "local", OPCUA: &domain.OPCUAOptions{SecurityMode: "None", SecurityPolicy: "None", SamplingIntervalMs: 1000, NodeIDs: []string{"ns=2;s=temp"}}}, "opcua:ns=2;s=temp", `{"samplingIntervalMs":2500}`},
+		{domain.SourceDefinition{Name: "bound modbus", Protocol: domain.ModbusTCP, Endpoint: "tcp://plc:502", RuntimeLocation: "local", Modbus: &domain.ModbusOptions{UnitID: 7, PollIntervalMs: 1000, Ranges: []domain.ModbusRange{{ID: "temperature", Table: "holding-register", Address: 0, Quantity: 2}}}}, "modbus:temperature", `{"pollIntervalMs":2500}`},
 		{domain.SourceDefinition{Name: "bound mqtt", Protocol: domain.MQTT, Endpoint: "mqtt://broker:1883", RuntimeLocation: "local", MQTT: &domain.MQTTOptions{ClientID: "bound", QoS: 0, TopicFilters: []string{"plant/temp"}}}, "mqtt:plant/temp", `{"qos":2}`},
 	} {
 		source, err := service.CreateSource(ctx, tc.source, 0)
 		require.NoError(t, err)
 		id := source["id"].(int64)
+		if tc.source.Protocol == domain.OPCUA {
+			previousRevision := source["configRevision"].(int64)
+			tc.source.Endpoint = "opc.tcp://plc-backup:4840"
+			source, err = service.UpdateSource(ctx, id, source["revision"].(int64), tc.source, "")
+			require.NoError(t, err)
+			require.Greater(t, source["configRevision"].(int64), previousRevision)
+		}
 		var acquisition map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal([]byte(tc.acquisition), &acquisition))
 		binding := domain.ProgramSourceBinding{Alias: "sensor", SourceID: fmt.Sprint(id), ConfigRevision: source["configRevision"].(int64), Resources: []string{tc.resource}, Acquisition: acquisition}
 		plan := domain.ExecutionPlan{ExecutionRef: domain.ExecutionRef{SourceID: id, SourceRevision: binding.ConfigRevision}, Definition: domain.StreamDefinition{ProgramSources: []domain.ProgramSourceBinding{binding}}, Entry: &streamexec.ProgramEntry{ID: "samples", Kind: "source-event", SourceID: binding.SourceID, ResourceRefs: binding.Resources}}
-		require.NoError(t, service.WatchMappedInputs(ctx, id, binding.ConfigRevision, []domain.ExecutionPlan{plan}, func(domain.SourceInput) error { return nil }))
+		emit := func(domain.SourceInput) error { return nil }
+		require.NoError(t, service.WatchInputs(ctx, id, binding.ConfigRevision, binding.Resources, 0, emit))
+		require.Equal(t, binding.ConfigRevision, fixture.configRevision)
+		fixture.configRevision = 0
+		require.NoError(t, service.WatchMappedInputs(ctx, id, binding.ConfigRevision, []domain.ExecutionPlan{plan}, emit))
+		require.Equal(t, binding.ConfigRevision, fixture.configRevision, "mapped and standard watches must pin the same Source configuration")
 		switch tc.source.Protocol {
 		case domain.ModbusTCP:
 			require.Equal(t, 2500, fixture.definition.Modbus.PollIntervalMs)
@@ -466,4 +646,19 @@ func TestProgramWatchAppliesBindingAcquisition(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(stored.Document), &unchanged))
 		require.Equal(t, tc.source, unchanged)
 	}
+}
+
+func testIndustrialPointIDs(t *testing.T, raw json.RawMessage) []string {
+	t.Helper()
+	var options struct {
+		Points []struct {
+			ID string `json:"id"`
+		} `json:"points"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &options))
+	ids := make([]string, 0, len(options.Points))
+	for _, point := range options.Points {
+		ids = append(ids, point.ID)
+	}
+	return ids
 }

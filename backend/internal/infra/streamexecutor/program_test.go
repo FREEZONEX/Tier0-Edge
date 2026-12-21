@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/contextx"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/operationcontract"
 	"backend/internal/streamexec"
@@ -22,8 +23,7 @@ import (
 
 func TestProgramExecutorSubprocess(t *testing.T) {
 	dir, binary := subprocessPaths(t)
-	output, err := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor").CombinedOutput()
-	require.NoError(t, err, string(output))
+	binary = buildSubprocess(t, binary)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	paths := []string{}
@@ -130,7 +130,75 @@ func TestProgramExecutorSubprocess(t *testing.T) {
 	_, err = client.ExecuteProgram(ctx, implicit, nil)
 	require.ErrorIs(t, err, streamexec.ErrExecution)
 	require.NotContains(t, err.Error(), "private script text")
+	fault := streamexec.ScriptFailureOf(err)
+	require.NotNil(t, fault)
+	require.Equal(t, "exception", fault.Kind)
+	require.Positive(t, fault.Line)
 
+}
+
+func TestProgramSampleExecutorSubprocess(t *testing.T) {
+	dir, binary := subprocessPaths(t)
+	binary = buildSubprocess(t, binary)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket := filepath.Join(dir, "sample.sock")
+	server := exec.CommandContext(ctx, binary, "-socket", socket)
+	require.NoError(t, server.Start())
+	t.Cleanup(func() { cancel(); _ = server.Wait() })
+	client := New(socket)
+	require.Eventually(t, func() bool { return client.Ready(ctx) == nil }, 5*time.Second, 25*time.Millisecond)
+	service := sourcestream.New(nil, client, "")
+	t.Cleanup(service.Close)
+	actor := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{"uns.stream.manage": {}}})
+	document := func(code string, timeout int) json.RawMessage {
+		raw, err := json.Marshal(map[string]any{"name": "Sample", "script": map[string]any{"code": code, "timeoutMs": timeout}})
+		require.NoError(t, err)
+		return raw
+	}
+	code := `module.exports=api=>api.stream.onRequest({id:'run'},ctx=>ctx.input);`
+	for _, input := range []string{`null`, `7`, `true`, `"text"`, `[]`, `{"value":7}`} {
+		view, err := service.SampleTest(actor, document(code, 1000), json.RawMessage(input), "run")
+		require.NoError(t, err)
+		require.Equal(t, "completed", view["status"])
+		require.Equal(t, "isolated-sample", view["mode"])
+		require.JSONEq(t, input, string(view["data"].(json.RawMessage)))
+		require.Len(t, view["snapshot"], 64)
+		require.Empty(t, view["writePreview"])
+	}
+	view, err := service.SampleTest(actor, document(`module.exports=api=>api.stream.onRequest({id:'run'},()=>undefined);`, 1000), json.RawMessage(`null`), "run")
+	require.NoError(t, err)
+	require.Equal(t, "completed", view["status"])
+	require.Empty(t, view["data"])
+	view, err = service.SampleTest(actor, document(code, 1000), json.RawMessage(`null`), "missing")
+	require.NoError(t, err)
+	require.Equal(t, "SAMPLE_ENTRY_NOT_FOUND", view["errorCode"])
+	for body, code := range map[string]string{`throw Error("fail");`: "SAMPLE_EXECUTION_FAILED", `while(true){}`: "SAMPLE_TIMEOUT"} {
+		view, err = service.SampleTest(actor, document(`module.exports=api=>api.stream.onRequest({id:'run'},()=>{api.log.info("before failure");`+body+`});`, 300), json.RawMessage(`null`), "run")
+		require.NoError(t, err)
+		require.Equal(t, code, view["errorCode"])
+		require.Equal(t, []streamexec.Log{{Level: "info", Message: "before failure"}}, view["logs"])
+		require.Empty(t, view["writePreview"])
+		require.Empty(t, view["data"])
+	}
+	for _, input := range []string{`9007199254740993`, `{"n":0.100000000000000001}`, `1e100`} {
+		_, err = service.SampleTest(actor, document(code, 1000), json.RawMessage(input), "run")
+		require.Error(t, err)
+	}
+	request := streamexec.ProgramRequest{SourceAliases: map[string]streamexec.ProgramSource{"incoming": {ID: "1", Resources: []string{}}},
+		Code:      `module.exports=api=>api.stream.onRequest({id:'receive',source:api.sources.use('incoming'),method:'POST',path:'/'},async ctx=>{await ctx.reply({status:202,body:ctx.request.body});return {status:500}});`,
+		TimeoutMs: 1000, CheckOnly: true}
+	compiled, err := client.ExecuteProgram(ctx, request, nil)
+	require.NoError(t, err)
+	request.CheckOnly, request.ExpectedManifest, request.EntryID, request.Input, request.AllowHTTPReply = false, &compiled.Manifest, "receive", json.RawMessage(`{"body":{"value":7}}`), true
+	request.Context = json.RawMessage(`{}`)
+	result, err := client.ExecuteProgram(ctx, request, func(_ context.Context, call streamexec.ProgramCall) (json.RawMessage, error) {
+		require.Equal(t, streamexec.HTTPReplyCallKind, call.Kind)
+		return json.RawMessage(`null`), nil
+	})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"status":202,"body":{"value":7}}`, string(result.Data))
+	require.Empty(t, client.admission, "all sample calls release the existing pool admission")
 }
 
 func TestExecutorPoolBoundedAdmission(t *testing.T) {

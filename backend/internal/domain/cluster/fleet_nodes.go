@@ -73,7 +73,6 @@ func (s *Service) CreateFleetNode(ctx context.Context, cmd CreateFleetNodeComman
 		CredentialStatus: "active",
 	})
 	response["accessToken"] = s.edgeToken(created.Client, created.Node)
-	response["tunnel"] = s.fleetTunnelStatus(fleetNodeID)
 	return response, nil
 }
 
@@ -112,7 +111,6 @@ func (s *Service) FleetNodes(ctx context.Context, query ListFleetNodesQuery) (ma
 	}
 	for _, item := range items {
 		response := fleetNodeResponse(item)
-		response["tunnel"] = s.fleetTunnelStatus(item.FleetNodeID)
 		if snapshot, ok := snapshots[item.FleetNodeID]; ok {
 			response["lastSyncAt"] = snapshot.observedAt
 			response["containerCount"] = snapshot.containerCount
@@ -168,7 +166,6 @@ func (s *Service) FleetNode(ctx context.Context, fleetNodeID string, includeDele
 		return nil, err
 	}
 	response := fleetNodeResponse(view)
-	response["tunnel"] = s.fleetTunnelStatus(fleetNodeID)
 	return response, nil
 }
 
@@ -192,7 +189,6 @@ func (s *Service) UpdateFleetNode(ctx context.Context, cmd UpdateFleetNodeComman
 		return nil, err
 	}
 	response := fleetNodeResponse(view)
-	response["tunnel"] = s.fleetTunnelStatus(cmd.FleetNodeID)
 	return response, nil
 }
 
@@ -205,9 +201,7 @@ func (s *Service) DeleteFleetNode(ctx context.Context, fleetNodeID string, userI
 	if err != nil {
 		return nil, err
 	}
-	if s.tunnel != nil {
-		s.tunnel.DisconnectNode(fleetNodeID)
-	}
+	s.disconnectManagement(fleetNodeID)
 	s.fleet.disconnectAndForget(fleetNodeID)
 	return map[string]any{"fleetNodeID": fleetNodeID, "deleted": true}, nil
 }
@@ -236,7 +230,6 @@ func (s *Service) RestoreFleetNode(ctx context.Context, fleetNodeID string, user
 		CredentialStatus: "active",
 	})
 	response["accessToken"] = s.edgeToken(restored.Client, restored.Node)
-	response["tunnel"] = s.fleetTunnelStatus(fleetNodeID)
 	return response, nil
 }
 
@@ -314,9 +307,7 @@ func (s *Service) ReissueFleetToken(ctx context.Context, nodeID string, actorID 
 	if err != nil {
 		return nil, err
 	}
-	if s.tunnel != nil {
-		s.tunnel.DisconnectNode(nodeID)
-	}
+	s.disconnectManagement(nodeID)
 	if s.fleet != nil {
 		s.fleet.disconnectAndForget(nodeID)
 	}

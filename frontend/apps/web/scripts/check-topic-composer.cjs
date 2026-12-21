@@ -19,7 +19,7 @@ vm.runInNewContext(
   ).outputText,
   { module: model, exports: model.exports, require: () => limits.exports }
 );
-const field = { name: 'temperature', kind: 'sample', collectionId: 'machines', recordId: '', fieldPath: 'temp' };
+const field = { name: 'temperature', kind: 'sample', fieldPath: 'temp' };
 const { topicDocument, topicNameTooLong } = model.exports;
 
 test('Topic names use the backend Unicode character limit, not UTF-16 code units', () => {
@@ -39,7 +39,6 @@ test('entire collection remains a live collection reference, even with a previou
     parentId: 'factory',
     collectionId: 'machines',
     fields: [field],
-    records: {},
   });
   assert.deepEqual(JSON.parse(JSON.stringify(document)), {
     name: 'Machines',
@@ -48,17 +47,59 @@ test('entire collection remains a live collection reference, even with a previou
     collectionId: 'machines',
   });
 });
-test('field composition binds chosen records and excludes a previous entire collection selection', () => {
-  const document = topicDocument({
-    mode: 'fields',
-    name: 'Temperature',
-    collectionId: 'unused',
-    fields: [field],
-    records: { machines: { id: 'machine-1' } },
+test('column references need only a table and its schema, even without rows', async () => {
+  const { availableColumns, fieldsValid, columnReader, projectCollection } = model.exports;
+  const data = {
+    name: 'pumps',
+    recordSchema: {
+      type: 'object',
+      properties: {
+        hidden: { type: 'string' },
+        'pump.name': { type: 'string' },
+        sensor: { type: 'object', properties: { active: { type: 'boolean' } } },
+      },
+    },
+    sampleSchema: { type: 'object', properties: { temp: { type: 'number', unit: '°C' } } },
+  };
+  const cols = availableColumns(data);
+  const selected = [cols[1], cols[3], field];
+  assert.equal(fieldsValid(selected), true);
+  assert.equal(fieldsValid([field, field]), false);
+  const doc = topicDocument({ mode: 'fields', name: 'Temperatures', collectionId: 'machines', fields: selected });
+  assert.equal(doc.viewMode, 'records');
+  assert.equal(doc.collectionId, 'machines');
+  assert.equal(doc.fields, undefined);
+  assert.equal(JSON.stringify(doc).includes('recordId'), false);
+  assert.equal(doc.columns[0].fieldPath, 'pump\\.name');
+  const view = projectCollection({ data }, doc.columns);
+  assert.deepEqual(Object.keys(view.data.recordSchema.properties), ['pump.name', 'active', 'temperature']);
+  assert.equal(view.data.recordSchema.properties.temperature.unit, '°C');
+  const rows = [];
+  const read = columnReader(
+    {
+      records: async () => ({ list: rows, total: rows.length, page: 1 }),
+      latestSamples: async (_, ids) => {
+        assert.deepEqual(ids, ['a', 'b']);
+        return [
+          { recordId: 'b', sample: null },
+          { recordId: 'a', sample: { data: { temp: 0 }, time: 20 } },
+        ];
+      },
+    },
+    doc.columns
+  );
+  assert.equal((await read('machines', {})).total, 0);
+  rows.push(
+    { id: 'a', updatedAt: 10, data: { 'pump.name': 'first', sensor: { active: false }, hidden: 'skip' } },
+    { id: 'b', updatedAt: 15, data: { 'pump.name': 'next' } }
+  );
+  const page = await read('machines', {});
+  assert.equal(page.total, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.list[0].data)), {
+    'pump.name': 'first',
+    active: false,
+    temperature: 0,
   });
-  assert.equal(document.collectionId, undefined);
-  assert.equal(document.viewMode, 'fields');
-  assert.equal(document.fields[0].recordId, 'machine-1');
-  assert.equal(document.fields[0].collectionId, 'machines');
-  assert.equal(field.recordId, '');
+  assert.equal(page.list[1].data.temperature, undefined);
+  assert.equal(page.list[1].data['pump.name'], 'next');
 });

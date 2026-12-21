@@ -3,6 +3,7 @@ package repo
 import (
 	"backend/internal/domain/sourcehealth"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 // Source 的配置、期望状态和实际健康分别保存；修改配置不会宣称连接成功。
 type Source struct {
+	Builtin         string               `gorm:"-" json:"builtin,omitempty"`
 	ConnectionCheck *sourcehealth.Result `gorm:"-" json:"connectionCheck,omitempty"`
 	DataCheck       *sourcehealth.Result `gorm:"-" json:"dataCheck,omitempty"`
 	ID              int64                `gorm:"column:id;primaryKey;autoIncrement:false" json:"id"`
@@ -76,18 +78,32 @@ type StreamTopic struct {
 
 func (StreamTopic) TableName() string { return "public.uns_stream_topic" }
 
+type StreamDependency struct {
+	StreamID     int64  `gorm:"column:stream_id;primaryKey"`
+	Kind         string `gorm:"column:kind;primaryKey"`
+	DependencyID string `gorm:"column:dependency_id;primaryKey"`
+	VersionID    int64  `gorm:"column:version_id"`
+}
+
+func (StreamDependency) TableName() string { return "public.uns_stream_dependency" }
+
 type StreamRun struct {
-	ID         string `gorm:"column:id;primaryKey" json:"id"`
-	SourceID   int64  `gorm:"column:source_id;serializer:optional_source" json:"sourceId"`
-	StreamID   int64  `gorm:"column:stream_id" json:"streamId"`
-	VersionID  int64  `gorm:"column:version_id" json:"versionId"`
-	EntryID    string `gorm:"column:entry_id;default:''" json:"entryId"`
-	Model      string `gorm:"column:model" json:"model"`
-	Status     string `gorm:"column:status" json:"status"`
-	MessageID  string `gorm:"column:message_id" json:"messageId"`
-	Summary    string `gorm:"column:summary" json:"-"`
-	DurationMs int64  `gorm:"column:duration_ms" json:"durationMs"`
-	CreatedAt  int64  `gorm:"column:created_at" json:"createdAt"`
+	DiagnosticAt           int64  `gorm:"column:diagnostic_at;->;-:migration" json:"-"`
+	DiagnosticCode         string `gorm:"column:diagnostic_code;->;-:migration" json:"-"`
+	ID                     string `gorm:"column:id;primaryKey" json:"id"`
+	SourceID               int64  `gorm:"column:source_id;serializer:optional_source" json:"sourceId"`
+	StreamID               int64  `gorm:"column:stream_id" json:"streamId"`
+	VersionID              int64  `gorm:"column:version_id" json:"versionId"`
+	EntryID                string `gorm:"column:entry_id;default:''" json:"entryId"`
+	Model                  string `gorm:"column:model" json:"model"`
+	Status                 string `gorm:"column:status" json:"status"`
+	MessageID              string `gorm:"column:message_id" json:"messageId"`
+	InputReceivedAt        int64  `gorm:"column:input_received_at" json:"-"`
+	InputResourceRef       string `gorm:"column:input_resource_ref" json:"-"`
+	RolloutBindingIdentity string `gorm:"column:rollout_binding_identity" json:"-"`
+	Summary                string `gorm:"column:summary" json:"-"`
+	DurationMs             int64  `gorm:"column:duration_ms" json:"durationMs"`
+	CreatedAt              int64  `gorm:"column:created_at" json:"createdAt"`
 }
 
 func (StreamRun) TableName() string { return "public.uns_stream_run" }
@@ -113,6 +129,7 @@ type sourceConfig struct {
 	Streams    map[string]streamConfig `json:"streams"`
 }
 type sourceMetaData struct {
+	Builtin        string       `json:"builtin,omitempty"`
 	Name           string       `json:"name"`
 	Adapter        string       `json:"adapter"`
 	Config         sourceConfig `json:"config"`
@@ -169,6 +186,9 @@ type SourceFilter struct {
 	Page, Size                             int
 }
 type StreamFilter struct {
+	// Authorized IDs for a scoped Fleet listing. A nil slice means unrestricted.
+	AllowedIDs            []string
+	HiddenIDs             []int64
 	Search, Model, Status string
 	SourceID, TopicID     int64
 	Page, Size            int
@@ -176,7 +196,9 @@ type StreamFilter struct {
 type StreamRunFilter struct {
 	SourceID, StreamID, TopicID int64
 	Model, Status               string
+	EntryID, RunID              string
 	Page, Size                  int
+	Cursor                      string
 }
 
 func sourceStreamPage(page, size int) (int, int) {
@@ -233,7 +255,10 @@ func saveMetaData(db *gorm.DB, row *UnsMeta, data any) error {
 }
 func projectSource(row UnsMeta, data sourceMetaData, state sourceStateData) (Source, error) {
 	id, err := strconv.ParseInt(row.ID, 10, 64)
-	return Source{ConnectionCheck: state.ConnectionCheck, DataCheck: state.DataCheck, ID: id, Name: data.Name, Protocol: data.Adapter, Document: string(data.Config.Connection), Revision: row.Revision, ConfigRevision: data.ConfigRevision, DesiredState: data.DesiredState, Health: state.Health, HealthMessage: state.HealthMessage, Resources: string(state.Resources), LastDataAt: state.LastDataAt, CheckedAt: state.CheckedAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt}, err
+	if state.ConnectionCheck != nil && state.ConnectionCheck.CheckedAt < state.CheckedAt {
+		state.ConnectionCheck = nil
+	}
+	return Source{Builtin: data.Builtin, ConnectionCheck: state.ConnectionCheck, DataCheck: state.DataCheck, ID: id, Name: data.Name, Protocol: data.Adapter, Document: string(data.Config.Connection), Revision: row.Revision, ConfigRevision: data.ConfigRevision, DesiredState: data.DesiredState, Health: state.Health, HealthMessage: state.HealthMessage, Resources: string(state.Resources), LastDataAt: state.LastDataAt, CheckedAt: state.CheckedAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt}, err
 }
 func projectStream(sourceID int64, id string, c streamConfig) (Stream, error) {
 	if c.Model == "script" || c.Model == "program" {
@@ -253,17 +278,49 @@ func (r *SourceStreamRepo) Source(ctx context.Context, id int64) (Source, error)
 	}
 	return projectSource(row, data, state)
 }
-func (r *SourceStreamRepo) ListSources(ctx context.Context, f SourceFilter) ([]Source, int64, error) {
+func (r *SourceStreamRepo) inventorySources(ctx context.Context) *gorm.DB {
 	q := metaQuery(r.db.WithContext(ctx), "source").Where("deleted_at=0")
 	// This numeric-ID compatibility API projects the legacy connection format.
 	// Versioned Sources contain reusable Stream bindings and string IDs; read them
 	// through UNS v2 instead. Filter before count/pagination, never drop data or
 	// infer the format from an ID prefix.
 	q = q.Where("COALESCE(data->>'schemaVersion', '') <> '1'")
+	q = q.Where("COALESCE(data->>'adapter','') <> 'edge'")
+	q = q.Where("data->>'builtin' IS DISTINCT FROM ? OR data->>'desiredState' = 'enabled'", LocalBrokerSource)
+	return q
+}
+
+// ResolveNativeSourceID finds exactly one live Source matching the connection inventory.
+func (r *SourceStreamRepo) ResolveNativeSourceID(ctx context.Context, id, name string) (string, error) {
+	if id == "" && name == "" {
+		return "", ErrNotFound
+	}
+	q := r.inventorySources(ctx)
+	if id != "" {
+		q = q.Where("id = ?", id)
+	}
+	if name != "" {
+		q = q.Where("data->>'name' = ?", name)
+	}
+	var ids []string
+	if err := q.Limit(2).Pluck("id", &ids).Error; err != nil {
+		return "", err
+	}
+	if len(ids) != 1 {
+		return "", ErrNotFound
+	}
+	return ids[0], nil
+}
+
+func (r *SourceStreamRepo) ListSources(ctx context.Context, f SourceFilter) ([]Source, int64, error) {
+	q := r.inventorySources(ctx)
 	if f.Search != "" {
 		q = q.Where("data->>'name' ILIKE ?", "%"+f.Search+"%")
 	}
-	if f.Protocol != "" {
+	if f.Protocol == "http-api" {
+		// HTTP is the connection family; keep OAuth's stored adapter unchanged.
+		q = q.Where("data->>'adapter' IN ?", []string{"http-api", "oauth2"})
+	} else if f.Protocol != "" {
 		q = q.Where("data->>'adapter' = ?", f.Protocol)
 	}
 	if f.DesiredState != "" {
@@ -278,7 +335,7 @@ func (r *SourceStreamRepo) ListSources(ctx context.Context, f SourceFilter) ([]S
 	}
 	offset, size := sourceStreamPage(f.Page, f.Size)
 	var rows []UnsMeta
-	if err := q.Order("created_at DESC,id DESC").Offset(offset).Limit(size).Find(&rows).Error; err != nil {
+	if err := q.Order("(data->>'builtin' IS NOT NULL) DESC,created_at DESC,id DESC").Offset(offset).Limit(size).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	items := []Source{}
@@ -303,10 +360,70 @@ func (r *SourceStreamRepo) ListSources(ctx context.Context, f SourceFilter) ([]S
 	}
 	return items, count, nil
 }
+
+const LocalBrokerSource = "local-mqtt-broker"
+
+// Reconcile the singleton under the same exclusive gate as Source mutations.
+// The identity survives disabled installations, upgrades and concurrent starts.
+func (r *SourceStreamRepo) ReconcileLocalBroker(ctx context.Context, document string, enabled bool) error {
+	return streamRuntimeTransaction(ctx, r.db, true, func(tx *gorm.DB) error {
+		var rows []UnsMeta
+		if err := metaQuery(tx, "source").Where("deleted_at=0 AND data->>'builtin'=?", LocalBrokerSource).Limit(1).Find(&rows).Error; err != nil {
+			return err
+		}
+		sources := NewSourceStreamRepo(tx)
+		if len(rows) == 0 {
+			if !enabled {
+				return nil
+			}
+			// Existing installations may already have a user Source named Local Broker.
+			name := "Local Broker"
+			for suffix := 2; ; suffix++ {
+				var exists bool
+				if err := tx.Raw("SELECT EXISTS (SELECT 1 FROM uns_meta WHERE kind='source' AND deleted_at=0 AND lower(data->>'name')=lower(?))", name).Scan(&exists).Error; err != nil {
+					return err
+				}
+				if !exists {
+					break
+				}
+				name = fmt.Sprintf("Local Broker (%d)", suffix)
+			}
+			var connection map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(document), &connection); err != nil {
+				return err
+			}
+			connection["name"], _ = json.Marshal(name)
+			raw, err := json.Marshal(connection)
+			if err != nil {
+				return err
+			}
+			_, err = sources.CreateSource(ctx, Source{Builtin: LocalBrokerSource, Name: name, Protocol: "mqtt", Document: string(raw)})
+			return err
+		}
+		id, err := strconv.ParseInt(rows[0].ID, 10, 64)
+		if err != nil {
+			return err
+		}
+		item, err := sources.Source(ctx, id)
+		if err != nil {
+			return err
+		}
+		desired := "disabled"
+		if enabled {
+			desired = "enabled"
+		}
+		if item.DesiredState == desired {
+			return nil
+		}
+		_, err = sources.changeSource(ctx, id, item.Revision, true, func(_ *gorm.DB, source *Source) error { source.DesiredState = desired; return nil })
+		return err
+	})
+}
+
 func (r *SourceStreamRepo) CreateSource(ctx context.Context, item Source) (Source, error) {
 	ensureID(&item.ID)
 	now := time.Now().UnixMilli()
-	d := sourceMetaData{Name: item.Name, Adapter: item.Protocol, Config: sourceConfig{Connection: json.RawMessage(item.Document), Streams: map[string]streamConfig{}}, ConfigRevision: 1, DesiredState: "enabled"}
+	d := sourceMetaData{Builtin: item.Builtin, Name: item.Name, Adapter: item.Protocol, Config: sourceConfig{Connection: json.RawMessage(item.Document), Streams: map[string]streamConfig{}}, ConfigRevision: 1, DesiredState: "enabled"}
 	s := sourceStateData{Health: "unverified", Resources: json.RawMessage("[]"), Streams: map[string]json.RawMessage{}}
 	err := streamRuntimeTransaction(ctx, r.db, false, func(tx *gorm.DB) error {
 		raw, err := json.Marshal(d)
@@ -328,12 +445,17 @@ func (r *SourceStreamRepo) CreateSource(ctx context.Context, item Source) (Sourc
 	return r.Source(ctx, item.ID)
 }
 func (r *SourceStreamRepo) ChangeSource(ctx context.Context, id, revision int64, change func(*gorm.DB, *Source) error) (Source, error) {
+	return r.changeSource(ctx, id, revision, false, change)
+}
+
+func (r *SourceStreamRepo) changeSource(ctx context.Context, id, revision int64, builtin bool, change func(*gorm.DB, *Source) error) (Source, error) {
 	var item Source
 	err := streamRuntimeTransaction(ctx, r.db, true, func(tx *gorm.DB) error {
 		row, data, err := sourceRow(tx, id, "UPDATE")
 		if err != nil {
 			return err
 		}
+		wasDeleted := row.DeletedAt != 0
 		if row.Revision != revision {
 			return ErrConflict
 		}
@@ -350,6 +472,9 @@ func (r *SourceStreamRepo) ChangeSource(ctx context.Context, id, revision int64,
 		item, err = projectSource(row, data, state)
 		if err != nil {
 			return err
+		}
+		if item.Protocol == "edge" || (item.Builtin != "" && !builtin) {
+			return ErrInvalidArgument
 		}
 		if err = change(tx, &item); err != nil {
 			return err
@@ -368,7 +493,9 @@ func (r *SourceStreamRepo) ChangeSource(ctx context.Context, id, revision int64,
 			state.HealthLeaseUntil = 0
 			item.ConnectionCheck, item.DataCheck = nil, nil
 		}
-		if item.DeletedAt > 0 || item.DesiredState == "disabled" {
+		if item.DeletedAt > 0 {
+			interruptionReason = "STREAM_DEPENDENCY_DELETED"
+		} else if item.DesiredState == "disabled" {
 			interruptionReason = "source-disabled-before-output"
 		}
 		data.Name = item.Name
@@ -382,6 +509,11 @@ func (r *SourceStreamRepo) ChangeSource(ctx context.Context, id, revision int64,
 		}
 		if interruptionReason != "" {
 			if err = interruptUnpreparedSourceRuns(tx, item.ID, interruptionReason); err != nil {
+				return err
+			}
+		}
+		if !wasDeleted && item.DeletedAt != 0 {
+			if err = StopProgramStreamsForDependencies(tx, []StreamDependency{{Kind: "source", DependencyID: sourceKey(item.ID)}}); err != nil {
 				return err
 			}
 		}
@@ -401,6 +533,41 @@ func (r *SourceStreamRepo) ChangeSource(ctx context.Context, id, revision int64,
 	return item, normalizeDBError(err)
 }
 func (r *SourceStreamRepo) ObserveSource(ctx context.Context, id, revision int64, health, message string, resources *string) error {
+	return r.UpdateSourceObservation(ctx, id, revision, health, message, func(prior json.RawMessage) (json.RawMessage, error) {
+		if resources == nil {
+			return prior, nil
+		}
+		return json.RawMessage(*resources), nil
+	})
+}
+
+func (r *SourceStreamRepo) UpdateSourceObservation(ctx context.Context, id, revision int64, health, message string, update func(json.RawMessage) (json.RawMessage, error)) error {
+	return r.updateSourceState(ctx, id, revision, func(state *sourceStateData) error {
+		state.Health = health
+		state.HealthMessage = message
+		state.CheckedAt = time.Now().UnixMilli()
+		var err error
+		state.Resources, err = update(state.Resources)
+		return err
+	})
+}
+
+// MergeSourceDiscovery preserves diagnostics when the driver only enumerated
+// configuration or a newer connection check finished while discovery was running.
+func (r *SourceStreamRepo) MergeSourceDiscovery(ctx context.Context, id, revision int64, verifiedAt time.Time, merge func(json.RawMessage) (json.RawMessage, error)) error {
+	return r.updateSourceState(ctx, id, revision, func(state *sourceStateData) error {
+		if !verifiedAt.IsZero() && verifiedAt.UnixMilli() > state.CheckedAt {
+			state.Health = "healthy"
+			state.HealthMessage = ""
+			state.CheckedAt = verifiedAt.UnixMilli()
+		}
+		var err error
+		state.Resources, err = merge(state.Resources)
+		return err
+	})
+}
+
+func (r *SourceStreamRepo) updateSourceState(ctx context.Context, id, revision int64, update func(*sourceStateData) error) error {
 	return streamRuntimeTransaction(ctx, r.db, false, func(tx *gorm.DB) error {
 		row, _, err := sourceRow(tx, id, "SHARE")
 		if err != nil {
@@ -413,11 +580,8 @@ func (r *SourceStreamRepo) ObserveSource(ctx context.Context, id, revision int64
 		if err != nil {
 			return err
 		}
-		state.Health = health
-		state.HealthMessage = message
-		state.CheckedAt = time.Now().UnixMilli()
-		if resources != nil {
-			state.Resources = json.RawMessage(*resources)
+		if err := update(&state); err != nil {
+			return err
 		}
 		return saveMetaData(tx, &stateRow, state)
 	})
@@ -481,8 +645,17 @@ func readStreamEntries(q *gorm.DB) ([]Stream, error) {
 // Both saved draft and active deployment retain their Topic dependencies.
 const streamTopicPredicate = `(stream.value->'topicIds' @> ?::jsonb OR EXISTS (SELECT 1 FROM jsonb_each(COALESCE(NULLIF(stream.value->'versions','null'::jsonb),'{}'::jsonb)) v WHERE v.key=stream.value->>'activeVersion' AND v.value->'document'->'topicIds' @> ?::jsonb))`
 
-func (r *SourceStreamRepo) ListStreams(ctx context.Context, f StreamFilter) ([]Stream, int64, error) {
-	q := streamQuery(r.db.WithContext(ctx))
+func applyStreamFilter(q *gorm.DB, f StreamFilter) *gorm.DB {
+	if len(f.HiddenIDs) > 0 {
+		ids := make([]string, len(f.HiddenIDs))
+		for i, id := range f.HiddenIDs {
+			ids[i] = sourceKey(id)
+		}
+		q = q.Where("stream.key NOT IN ?", ids)
+	}
+	if f.AllowedIDs != nil {
+		q = q.Where("stream.key IN ?", f.AllowedIDs)
+	}
 	if f.SourceID > 0 {
 		q = q.Where("(source.id=? OR "+scriptSourcePredicate("stream.value")+" OR stream.key IN (SELECT stream_id::text FROM public.uns_stream_source WHERE source_id=?))", sourceKey(f.SourceID), scriptSourceRef(f.SourceID), scriptSourceRef(f.SourceID), f.SourceID)
 	}
@@ -499,6 +672,11 @@ func (r *SourceStreamRepo) ListStreams(ctx context.Context, f StreamFilter) ([]S
 		ref := fmt.Sprintf("[%d]", f.TopicID)
 		q = q.Where("("+streamTopicPredicate+" OR stream.key IN (SELECT stream_id::text FROM public.uns_stream_topic WHERE topic_id=?))", ref, ref, f.TopicID)
 	}
+	return q
+}
+
+func (r *SourceStreamRepo) ListStreams(ctx context.Context, f StreamFilter) ([]Stream, int64, error) {
+	q := applyStreamFilter(streamQuery(r.db.WithContext(ctx)), f)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -799,6 +977,11 @@ func (r *SourceStreamRepo) Versions(ctx context.Context, id int64, page, size in
 	return items[offset:end], total, nil
 }
 func (r *SourceStreamRepo) Version(ctx context.Context, streamID, id int64) (StreamVersion, error) {
+	if version, err := r.standaloneProgramVersion(ctx, streamID, id); err == nil {
+		return version, nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return StreamVersion{}, err
+	}
 	current, config, err := r.streamHistoryConfiguration(ctx, streamID)
 	if err != nil {
 		return StreamVersion{}, err
@@ -856,6 +1039,56 @@ func projectDeployment(streamID, id int64, v streamDeployment) StreamVersion {
 	}
 	return StreamVersion{ID: id, StreamID: streamID, SourceRevision: v.SourceRevision, SourceManifest: sources, ProgramManifest: manifest, ActivatedAt: v.ActivatedAt, Document: string(v.Document), CreatedAt: v.CreatedAt}
 }
+
+// SourceCredentialSnapshot returns connection configuration and its requested
+// encrypted credential from the same stored row, without loading observations.
+func (r *SourceStreamRepo) SourceCredentialSnapshot(ctx context.Context, sourceID int64, credentialID string) (Source, SourceCredential, error) {
+	var row UnsMeta
+	var configuration, encrypted []byte
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT id, revision, created_at, updated_at,
+			jsonb_build_object('name', data->'name', 'adapter', data->'adapter',
+				'desiredState', data->'desiredState', 'configRevision', data->'configRevision',
+				'config', jsonb_build_object('connection', data#>'{config,connection}')),
+			(data->'credentials')->CAST(? AS text)
+		FROM public.uns_meta
+		WHERE kind='source' AND id=? AND deleted_at=0`, credentialID, sourceKey(sourceID)).
+		Row().Scan(&row.ID, &row.Revision, &row.CreatedAt, &row.UpdatedAt, &configuration, &encrypted)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = gorm.ErrRecordNotFound
+	}
+	if err != nil {
+		return Source{}, SourceCredential{}, err
+	}
+	if len(encrypted) == 0 {
+		return Source{}, SourceCredential{}, gorm.ErrRecordNotFound
+	}
+	var data sourceMetaData
+	if err := json.Unmarshal(configuration, &data); err != nil {
+		return Source{}, SourceCredential{}, err
+	}
+	var credential SourceCredential
+	if err := json.Unmarshal(encrypted, &credential); err != nil {
+		return Source{}, SourceCredential{}, err
+	}
+	source, err := projectSource(row, data, sourceStateData{})
+	return source, credential, err
+}
+
+// SourceConfigurationCurrent rechecks the connection generation without
+// reading unrelated protocol health, resources, or encrypted credential data.
+func (r *SourceStreamRepo) SourceConfigurationCurrent(ctx context.Context, sourceID, configRevision int64) (bool, error) {
+	var current bool
+	err := r.db.WithContext(ctx).Raw(`SELECT COALESCE((data->>'configRevision')::bigint,0)=?
+		AND data->>'desiredState' IS DISTINCT FROM 'disabled'
+		FROM public.uns_meta WHERE kind='source' AND id=? AND deleted_at=0`,
+		configRevision, sourceKey(sourceID)).Row().Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = gorm.ErrRecordNotFound
+	}
+	return current, err
+}
+
 func (r *SourceStreamRepo) Credential(ctx context.Context, sourceID int64, id string) (SourceCredential, error) {
 	_, data, err := sourceRow(r.db.WithContext(ctx), sourceID, "")
 	if err != nil {

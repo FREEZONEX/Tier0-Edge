@@ -3,6 +3,7 @@ package main
 import (
 	"backend/internal/appruntime"
 	"backend/internal/runtimeenv"
+	"context"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/windows"
@@ -19,16 +20,27 @@ import (
 type processJob = windows.Handle
 
 func prepareInstallation(root, programRoot string) (func() error, func(error), error) {
+	if finish, fail, handled, err := prepareProgramOnlyInstallation(root, programRoot); handled {
+		return finish, fail, err
+	}
 	return func() error { return nil }, func(error) {}, nil
 }
 
-const nativeHTTPListenHost = "127.0.0.1"
+func resolveNativeNetwork(ctx context.Context, root string) (runtimeenv.NativeNetwork, func() error, error) {
+	network, commit, err := runtimeenv.ResolveWindowsNetwork(ctx, root)
+	if err == nil {
+		err = network.Validate()
+	}
+	return network, commit, err
+}
 
 func productVersion(_ string) string { return runtimeenv.BuildVersion }
 
-func binaryName(s string) string             { return s + ".exe" }
-func terminationSignals() []os.Signal        { return []os.Signal{os.Interrupt} }
-func opcuaSocket(_ string, id string) string { return `\\.\pipe\Tier0-` + id + "-opcua" }
+func binaryName(s string) string      { return s + ".exe" }
+func terminationSignals() []os.Signal { return []os.Signal{os.Interrupt} }
+func runtimeSocket(_ string, id string) string {
+	return `\\.\pipe\Tier0-` + id + "-" + token()[:12] + "-protocol"
+}
 func configureCommand(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }
@@ -62,10 +74,17 @@ func protectState(root string) error {
 	if err != nil {
 		return err
 	}
-	acl := exec.Command("icacls.exe", filepath.Join(root, "state"), "/inheritance:r", "/grant:r", "*"+u.Uid+":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F")
-	acl.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if out, err := acl.CombinedOutput(); err != nil {
-		return fmt.Errorf("protect private state: %s", out)
+	sysDir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return fmt.Errorf("resolve Windows system directory: %w", err)
+	}
+	icacls := filepath.Join(sysDir, "icacls.exe")
+	for _, rel := range []string{"state", "backend", "data", "logs"} {
+		acl := exec.Command(icacls, filepath.Join(root, rel), "/inheritance:r", "/grant:r", "*"+u.Uid+":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F")
+		acl.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if out, err := acl.CombinedOutput(); err != nil {
+			return fmt.Errorf("protect private %s: %s", rel, out)
+		}
 	}
 
 	return nil

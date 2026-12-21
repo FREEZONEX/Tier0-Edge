@@ -54,10 +54,11 @@ func fileCredentialAllowed(d SourceDefinition, c Credential) bool {
 }
 
 type FileSourceOptions struct {
-	Resources     []FileSelection `json:"resources,omitempty"`
-	Directories   []FileDirectory `json:"directories,omitempty"`
-	CACertificate string          `json:"caCertificate,omitempty"`
-	SSHHostKey    string          `json:"sshHostKey,omitempty"`
+	ConnectTimeoutMs int             `json:"connectTimeoutMs,omitempty"`
+	Resources        []FileSelection `json:"resources,omitempty"`
+	Directories      []FileDirectory `json:"directories,omitempty"`
+	CACertificate    string          `json:"caCertificate,omitempty"`
+	SSHHostKey       string          `json:"sshHostKey,omitempty"`
 }
 type FileSelection struct {
 	ID   string `json:"id"`
@@ -69,6 +70,9 @@ type FileSelection struct {
 func (d SourceDefinition) validateFileSource(u *url.URL) error {
 	if d.File == nil || d.Role == ServerRole || d.MQTT != nil || d.Modbus != nil || d.OPCUA != nil || d.HTTP != nil || len(d.File.Resources)+len(d.File.Directories) == 0 || len(d.File.Resources)+len(d.File.Directories) > 128 {
 		return invalid("file", "invalid")
+	}
+	if d.File.ConnectTimeoutMs < 0 || d.File.ConnectTimeoutMs > 45000 {
+		return invalid("file.connectTimeoutMs", "outOfRange")
 	}
 	switch u.Scheme {
 	case "https", "http":
@@ -118,6 +122,15 @@ func (d SourceDefinition) validateFileSource(u *url.URL) error {
 	return nil
 }
 
+func (f *FileSourceOptions) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	if f.ConnectTimeoutMs > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(f.ConnectTimeoutMs)*time.Millisecond)
+		defer cancel()
+	}
+	return dialFileSource(ctx, network, address)
+}
+
 func dialFileSource(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, e := net.SplitHostPort(address)
 	if e != nil {
@@ -129,7 +142,7 @@ func dialFileSource(ctx context.Context, network, address string) (net.Conn, err
 	}
 	for _, ip := range ips {
 		if !httpSourceAddressAllowed(host, ip) {
-			return nil, ErrForbidden
+			return nil, blockedSourceAddress(ip, ErrForbidden)
 		}
 	}
 	return new(net.Dialer).DialContext(ctx, network, net.JoinHostPort(ips[0].Unmap().String(), port))
@@ -183,7 +196,7 @@ func transferSourceFile(ctx context.Context, d SourceDefinition, r FileSelection
 		}
 	}
 	address := net.JoinHostPort(u.Hostname(), port)
-	conn, e := dialFileSource(ctx, "tcp", address)
+	conn, e := d.File.dial(ctx, "tcp", address)
 	if e != nil {
 		return "", e
 	}
@@ -280,7 +293,7 @@ func fileHTTPGet(ctx context.Context, d SourceDefinition, r FileSelection, c Cre
 		u.Path = strings.TrimRight(u.Path, "/") + "/"
 	}
 	u.RawPath = ""
-	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, DialContext: dialFileSource, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, DialContext: d.File.dial, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 	if d.tlsConfig != nil {
 		tr.TLSClientConfig = d.tlsConfig.Clone()
 	}

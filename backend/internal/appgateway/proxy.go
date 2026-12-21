@@ -45,8 +45,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route *repo.Ap
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
 		req.URL.Path = r.URL.Path
-		req.URL.RawQuery = r.URL.RawQuery
+		rawQuery := r.URL.RawQuery
+		if r.Context().Value("token_from_url") != nil && rawQuery != "" {
+			rawQuery = stripTokenQueryParam(rawQuery)
+		}
+		req.URL.RawQuery = rawQuery
 		req.Header = r.Header.Clone()
+		filterPlatformRequestCookies(req, r)
 		req.Header.Set("X-Forwarded-Host", r.Host)
 		req.Header.Set("X-Forwarded-Proto", p.scheme)
 		req.Header.Set("X-Forwarded-Scheme", p.scheme)
@@ -62,6 +67,66 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, route *repo.Ap
 	proxy.ServeHTTP(w, r)
 }
 
+// isPlatformCookie reports whether a cookie name belongs to Tier0 platform
+// authentication or session bridging and must be isolated from deployed apps.
+func isPlatformCookie(name string) bool {
+	return name == "edge_session" ||
+		name == "edge_session_hint" ||
+		name == "app_auth_token" ||
+		strings.HasPrefix(name, "oidc_sso_") ||
+		strings.HasPrefix(name, "microsoft_sso_") ||
+		strings.HasPrefix(name, "tier0_native_")
+}
+
+// filterPlatformRequestCookies removes platform cookies from the forwarded
+// request while preserving all app-owned cookies.
+func filterPlatformRequestCookies(out, orig *http.Request) {
+	out.Header.Del("Cookie")
+	for _, cookie := range orig.Cookies() {
+		if !isPlatformCookie(cookie.Name) {
+			out.AddCookie(cookie)
+		}
+	}
+}
+
+// filterPlatformResponseCookies drops any upstream Set-Cookie attempting to
+// write or overwrite a platform-owned cookie name.
+func filterPlatformResponseCookies(header http.Header) {
+	values := header.Values("Set-Cookie")
+	if len(values) == 0 {
+		return
+	}
+	header.Del("Set-Cookie")
+	for _, value := range values {
+		name, _, ok := strings.Cut(value, "=")
+		if ok && isPlatformCookie(strings.TrimSpace(name)) {
+			continue
+		}
+		header.Add("Set-Cookie", value)
+	}
+}
+
+// stripTokenQueryParam removes the gateway's _token query parameter while
+// keeping all other query parameters in their original order and encoding.
+func stripTokenQueryParam(rawQuery string) string {
+	parts := strings.Split(rawQuery, "&")
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		key, _, _ := strings.Cut(part, "=")
+		if key == "_token" {
+			continue
+		}
+		if decoded, err := url.QueryUnescape(key); err == nil && decoded == "_token" {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "&")
+}
+
 // modifyResponse 修改响应（Location 重写、Cookie 设置）
 func modifyResponse(resp *http.Response, originalHost string, route *repo.AppGatewayRoute, publicScheme ...string) error {
 	scheme := "https"
@@ -74,11 +139,14 @@ func modifyResponse(resp *http.Response, originalHost string, route *repo.AppGat
 		resp.Header.Set("Location", loc)
 	}
 
-	// 2. 设置 app_auth_token cookie（如果从 URL 获取了 _token）
+	// 2. 丢弃上游应用试图写入的平台同名 Cookie（必须在网关写入自有 app_auth_token 之前执行）
+	filterPlatformResponseCookies(resp.Header)
+
+	// 3. 设置 app_auth_token cookie（如果从 URL 获取了 _token）
 	if resp.Request != nil {
 		if token := resp.Request.Context().Value("token_from_url"); token != nil {
 			if tokenStr, ok := token.(string); ok && tokenStr != "" {
-				cookie := fmt.Sprintf("app_auth_token=%s; Path=/; Max-Age=300", tokenStr)
+				cookie := fmt.Sprintf("app_auth_token=%s; Path=/; Max-Age=300; HttpOnly", tokenStr)
 				if scheme == "https" {
 					cookie += "; Secure; SameSite=None"
 				} else {

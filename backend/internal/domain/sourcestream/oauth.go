@@ -25,13 +25,14 @@ var ErrOAuthRequired = errors.New("SourceStream.oauthRequired")
 // Public connection settings only. Secrets and transient authorization state
 // are encrypted with the existing Source credential key.
 type HTTPConnection struct {
-	Headers        map[string]string `json:"headers,omitempty"`
-	Authentication string            `json:"authentication,omitempty"`
-	CACertificate  string            `json:"caCertificate,omitempty"`
-	OAuth          *OAuthConfig      `json:"oauth,omitempty"`
-	Parameters     map[string]any    `json:"parameters,omitempty"`
-	Port           int               `json:"port,omitempty"`
-	Anonymous      bool              `json:"anonymous,omitempty"`
+	ResponseHeaderTimeoutMs int               `json:"responseHeaderTimeoutMs,omitempty"`
+	Headers                 map[string]string `json:"headers,omitempty"`
+	Authentication          string            `json:"authentication,omitempty"`
+	CACertificate           string            `json:"caCertificate,omitempty"`
+	OAuth                   *OAuthConfig      `json:"oauth,omitempty"`
+	Parameters              map[string]any    `json:"parameters,omitempty"`
+	Port                    int               `json:"port,omitempty"`
+	Anonymous               bool              `json:"anonymous,omitempty"`
 }
 type OAuthConfig struct {
 	GrantType            string `json:"grantType,omitempty"`
@@ -55,8 +56,42 @@ type oauthPending struct {
 	Verifier      string `json:"verifier"`
 	RedirectURI   string `json:"redirectUri"`
 	UserID        int64  `json:"userId"`
+	KeyID         int64  `json:"keyId,omitempty"`
+	AuthType      string `json:"authType,omitempty"`
+	MCPGrantID    string `json:"mcpGrantId,omitempty"`
 	ExpiresAt     int64  `json:"expiresAt"`
 	Configuration string `json:"configuration"`
+}
+
+// 授权握手绑定实际调用主体；Source 凭据本身仍只归 Source，不归 Key 的创建人。
+func (p oauthPending) matches(subject contextx.Subject) bool {
+	if p.AuthType == "" {
+		// 旧握手只有 UserID，不能让 Key 或另一种 OAuth 授权接管。
+		return p.KeyID == 0 && p.UserID > 0 && subject.APIKeyID == 0 && subject.AuthType == "session" && subject.UserID == p.UserID
+	}
+	if subject.AuthType != p.AuthType || subject.MCPGrantID != p.MCPGrantID {
+		return false
+	}
+	if p.KeyID > 0 {
+		return subject.AuthType == "apiKey" && subject.APIKeyID == p.KeyID
+	}
+	return p.KeyID == 0 && p.UserID > 0 && subject.APIKeyID == 0 && subject.UserID == p.UserID
+}
+
+func sourceOAuthSubject(ctx context.Context) (contextx.Subject, bool) {
+	subject, ok := contextx.SubjectFrom(ctx)
+	validType := false
+	switch subject.AuthType {
+	case "session", "oauth":
+		validType = subject.APIKeyID == 0 && subject.MCPGrantID == ""
+	case "mcpOAuth":
+		validType = subject.APIKeyID == 0 && subject.MCPGrantID != "" && subject.MCPRestricted
+	case "apiKey":
+		validType = subject.APIKeyID > 0
+	}
+	return subject, ok && validType && contextx.HasIdentity(subject) &&
+		subject.APIKeyAppID == "" && subject.KeyType != "app" && subject.APIKeyUsageType != repo.APIKeyUsageAppData &&
+		contextx.HasResource(subject, "uns.source.credentials")
 }
 
 func (o OAuthConfig) validate() error {
@@ -121,8 +156,8 @@ func (s *Service) changeOAuth(ctx context.Context, id int64, fn func(SourceDefin
 	})
 }
 func (s *Service) OAuthStart(ctx context.Context, id int64, redirect string) (map[string]any, error) {
-	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.UserID <= 0 || !contextx.HasResource(subject, "uns.source.credentials") {
+	subject, ok := sourceOAuthSubject(ctx)
+	if !ok {
 		return nil, ErrForbidden
 	}
 	if !validOAuthRedirect(redirect) {
@@ -131,7 +166,7 @@ func (s *Service) OAuthStart(ctx context.Context, id int64, redirect string) (ma
 	if item, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id); err == nil {
 		var d SourceDefinition
 		if json.Unmarshal([]byte(item.Document), &d) == nil && d.SourceType == "ngp" {
-			return s.ngpAuthorizationStart(ctx, id, subject.UserID, redirect)
+			return s.ngpAuthorizationStart(ctx, id, subject, redirect)
 		}
 	}
 	state, e := oauthRandom()
@@ -155,7 +190,7 @@ func (s *Service) OAuthStart(ctx context.Context, id int64, redirect string) (ma
 			return ErrCredential
 		}
 		c.OAuth.ExchangeState = ""
-		c.OAuth.Pending = &oauthPending{State: state, Verifier: verifier, RedirectURI: redirect, UserID: subject.UserID, ExpiresAt: time.Now().Add(10 * time.Minute).Unix(), Configuration: oauthConfiguration(d)}
+		c.OAuth.Pending = &oauthPending{State: state, Verifier: verifier, RedirectURI: redirect, UserID: subject.UserID, KeyID: subject.APIKeyID, AuthType: subject.AuthType, MCPGrantID: subject.MCPGrantID, ExpiresAt: time.Now().Add(10 * time.Minute).Unix(), Configuration: oauthConfiguration(d)}
 		u, _ := url.Parse(o.AuthorizationURL)
 		q := u.Query()
 		challenge := sha256.Sum256([]byte(verifier))
@@ -173,8 +208,8 @@ func (s *Service) OAuthStart(ctx context.Context, id int64, redirect string) (ma
 	return map[string]any{"authorizationUrl": destination, "state": state}, e
 }
 func (s *Service) OAuthComplete(ctx context.Context, id int64, state, code string) (map[string]any, error) {
-	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.UserID <= 0 || !contextx.HasResource(subject, "uns.source.credentials") {
+	subject, ok := sourceOAuthSubject(ctx)
+	if !ok {
 		return nil, ErrForbidden
 	}
 	if len(code) > 8192 || len(state) != 43 || code == "" {
@@ -185,7 +220,7 @@ func (s *Service) OAuthComplete(ctx context.Context, id int64, state, code strin
 	if item, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id); err == nil {
 		var d SourceDefinition
 		if json.Unmarshal([]byte(item.Document), &d) == nil && d.SourceType == "ngp" {
-			return s.ngpAuthorizationComplete(ctx, id, subject.UserID, state, code)
+			return s.ngpAuthorizationComplete(ctx, id, subject, state, code)
 		}
 	}
 	var definition SourceDefinition
@@ -193,7 +228,7 @@ func (s *Service) OAuthComplete(ctx context.Context, id int64, state, code strin
 	var pending oauthPending
 	err := s.changeOAuth(ctx, id, func(d SourceDefinition, c *Credential) error {
 		p := c.OAuth.Pending
-		if p == nil || p.UserID != subject.UserID || p.ExpiresAt <= time.Now().Unix() || p.Configuration != oauthConfiguration(d) || subtle.ConstantTimeCompare([]byte(p.State), []byte(state)) != 1 {
+		if p == nil || !p.matches(subject) || p.ExpiresAt <= time.Now().Unix() || p.Configuration != oauthConfiguration(d) || subtle.ConstantTimeCompare([]byte(p.State), []byte(state)) != 1 {
 			return ErrOAuthState
 		}
 		definition = d
@@ -234,7 +269,7 @@ func (s *Service) oauthToken(ctx context.Context, d SourceDefinition, secret str
 	}
 	req, e := http.NewRequestWithContext(tokenCtx, http.MethodPost, o.TokenURL, strings.NewReader(form.Encode()))
 	if e != nil {
-		return nil, ErrOAuth
+		return nil, safeHTTPFailureWithFallback(ctx, e, ErrOAuth)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -276,7 +311,10 @@ func (s *Service) oauthToken(ctx context.Context, d SourceDefinition, secret str
 		TokenType    string `json:"token_type"`
 		ExpiresIn    int64  `json:"expires_in"`
 	}
-	if json.Unmarshal(body, &token) != nil || token.AccessToken == "" || !strings.EqualFold(token.TokenType, "bearer") || len(token.AccessToken) > 65536 || len(token.RefreshToken) > 65536 || strings.ContainsAny(token.AccessToken, "\r\n") || token.ExpiresIn < 0 || token.ExpiresIn > 315360000 {
+	if e = json.Unmarshal(body, &token); e != nil {
+		return nil, safeHTTPFailureWithFallback(ctx, e, ErrOAuth)
+	}
+	if token.AccessToken == "" || !strings.EqualFold(token.TokenType, "bearer") || len(token.AccessToken) > 65536 || len(token.RefreshToken) > 65536 || strings.ContainsAny(token.AccessToken, "\r\n") || token.ExpiresIn < 0 || token.ExpiresIn > 315360000 {
 		return nil, ErrOAuth
 	}
 	result := &OAuthCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, Configuration: oauthConfiguration(d), ClientConfiguration: oauthConfiguration(d)}

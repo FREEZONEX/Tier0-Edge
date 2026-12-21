@@ -69,13 +69,18 @@ const TopicStreamRelations: FC<{ topicId: number; topicName?: string }> = ({ top
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('SourceStream.noObjects')} />
         ) : (
           streams.map((stream) => {
-            const dependencies = isProgramDocument(stream.document)
-              ? (stream.manifest ?? stream.draftManifest)?.sources.map((source) => Number(source.id)) || []
-              : stream.model === 'script' && Array.isArray(stream.document.sources)
-                ? stream.document.sources.map((source) => source.sourceId)
-                : stream.sourceId
-                  ? [stream.sourceId]
-                  : [];
+            const dependencies =
+              stream.model === 'program'
+                ? (
+                    (stream.manifest ?? stream.draftManifest)?.sources.map((source) => source.id) ??
+                    stream.collectionFlow?.sourceIds ??
+                    []
+                  ).map(Number)
+                : stream.model === 'script' && Array.isArray(stream.document?.sources)
+                  ? stream.document.sources.map((source) => source.sourceId)
+                  : stream.sourceId
+                    ? [stream.sourceId]
+                    : [];
             const fromTopic =
               stream.model === 'subscribe' ||
               (isProgramDocument(stream.document) &&

@@ -143,3 +143,78 @@
     width: 100%;
   }
 }
+
+.role-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+
+  > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  > strong {
+    color: var(--ui-role-orange-text);
+    font-weight: 500;
+  }
+
+  > span {
+    color: var(--ui-description-card-color);
+    font-size: 12px;
+  }
+}
+
+.role-description {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.role-selection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.role-scope {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.role-options {
+  height: min(300px, 38vh);
+  overflow-y: auto;
+}
+
+.role-option {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  padding: 8px;
+  border-bottom: 1px solid var(--ui-border-color);
+
+  > span:last-child {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.role-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+
+  :global(.ant-tag) {
+    max-width: 100%;
+    overflow: hidden;
+    margin-inline-end: 0;
+    text-overflow: ellipsis;
+  }
+}

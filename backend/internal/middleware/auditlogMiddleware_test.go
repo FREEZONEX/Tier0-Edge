@@ -6,13 +6,54 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"backend/internal/domain/audit"
 	"backend/internal/repo"
 	"backend/internal/testkit"
 	"github.com/stretchr/testify/require"
 )
+
+type auditDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	readDeadline, writeDeadline time.Time
+}
+
+func (w *auditDeadlineRecorder) SetReadDeadline(value time.Time) error {
+	w.readDeadline = value
+	return nil
+}
+
+func (w *auditDeadlineRecorder) SetWriteDeadline(value time.Time) error {
+	w.writeDeadline = value
+	return nil
+}
+
+func TestAuditResponseControllerPreservesDeadlinesAndAccounting(t *testing.T) {
+	base := &auditDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	inner := &auditResponseWriter{ResponseWriter: base}
+	// SourceSafeLog and AuditLog both use this wrapper in the production chain.
+	outer := &auditResponseWriter{ResponseWriter: inner}
+	controller := http.NewResponseController(outer)
+	readDeadline := time.Now().Add(time.Minute)
+	writeDeadline := readDeadline.Add(time.Second)
+	require.NoError(t, controller.SetReadDeadline(readDeadline))
+	require.NoError(t, controller.SetWriteDeadline(writeDeadline))
+	require.Equal(t, readDeadline, base.readDeadline)
+	require.Equal(t, writeDeadline, base.writeDeadline)
+	outer.WriteHeader(http.StatusAccepted)
+	_, err := outer.Write([]byte(`{"msg":"accepted"}`))
+	require.NoError(t, err)
+	require.NoError(t, controller.Flush())
+	require.True(t, base.Flushed)
+	for _, writer := range []*auditResponseWriter{outer, inner} {
+		require.Equal(t, http.StatusAccepted, writer.StatusCode())
+		require.Equal(t, `{"msg":"accepted"}`, string(writer.responseBody))
+	}
+	require.Equal(t, http.StatusAccepted, base.Code)
+}
 
 func TestAuditCorrelationHeaders(t *testing.T) {
 	trace := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -76,5 +117,13 @@ func TestAuditAsyncResponseDetection(t *testing.T) {
 		w := &auditResponseWriter{ResponseWriter: httptest.NewRecorder(), responseBody: []byte(body)}
 		key, _ := w.AsyncJob()
 		require.Empty(t, key)
+	}
+}
+
+func TestAgentModelDraftExcludedFromAuditPayload(t *testing.T) {
+	for _, suffix := range []string{"/settings/model", "/settings/model/probe"} {
+		req := httptest.NewRequest("POST", "/api/core/projects/0/uns-agent"+suffix, strings.NewReader(`{"apiKey":"draft-key"}`))
+		req.Header.Set("Content-Type", "application/json")
+		require.Nil(t, captureJSONRequestPayload(req))
 	}
 }

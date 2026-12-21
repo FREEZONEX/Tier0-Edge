@@ -41,7 +41,7 @@ export function metadataRowForDisplay(row: MetadataRow): MetadataRow {
     }
     // Collection / Topic 的字段定义是用户需要检查的数据契约。
     const contracts =
-      row.kind === 'collection' ? ['recordSchema', 'sampleSchema'] : row.kind === 'topic' ? ['fields'] : [];
+      row.kind === 'collection' ? ['recordSchema', 'sampleSchema'] : row.kind === 'topic' ? ['fields', 'columns'] : [];
     for (const field of contracts) {
       if (row.data?.[field] !== undefined) data[field] = row.data[field];
     }

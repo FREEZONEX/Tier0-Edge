@@ -23,17 +23,65 @@ function cut(source, anchor, replacement) {
 
 const licenseManifest = "Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-native-licenses.json') -Raw | ConvertFrom-Json -AsHashtable";
 const projection = {
+  'archive-linux-native.sh': (s) => s,
+  'build-linux-native-binaries.sh': (s) => {
+    s = cut(s, /^output=.*$/m, 'mkdir -p "${2:?Specify the binary output directory}"\noutput=$(cd "$2" && pwd)');
+    s = cut(s, /^revision=.*$/m, 'revision=${3:-$(git -C "$repo" rev-parse HEAD)}\ncase "$revision" in *[!a-zA-Z0-9._-]*) echo "Invalid build revision" >&2; exit 1;; esac');
+    return cut(s, /\nmkdir -p "\$output"\n/, '\n');
+  },
+  'compile-windows-icon.ps1': (s) => s,
+  'create-macos-dmg.sh': (s) => s,
+  'fetch-linux-native.sh': (s) => s,
+  'fetch-macos-native.sh': (s) => s,
+  'linux-native-dependencies.json': (s) => s,
+  'linux-native-dependencies.mjs': (s) => s,
+  'linux-native-run-header.sh': (s) => s,
+  'macos-applications-alias.swift': (s) => s,
+  'macos-dmg-artwork.swift': (s) => s,
+  'macos-dmg-layout.py': (s) => s,
+  'macos-native-dependencies.json': (s) => s,
+  'macos-native-dependencies.mjs': (s) => s,
+  'package-version.mjs': (s) => s,
+  'prepare-macos-postgres.mjs': (s) => s,
+  'seal-linux-native.mjs': (s) => s,
+  'seal-windows-file-digests.mjs': (s) => s,
+  'stage-native-postgres.mjs': (s) => s,
+  'test-linux-native-platform.mjs': (s) => {
+    s = cut(s, /'darwin\/arm64', 'windows\/amd64'/, "'darwin/arm64', 'darwin/amd64', 'windows/amd64'");
+    return cut(s, /\/Unsupported package combination\//, "edition === 'enterprise' ? /Unknown edition/ : /Unsupported package combination/");
+  },
+  'test-linux-native-uninstall.mjs': (s) => s,
+  'windows-native-dependencies.json': (s) => s,
+  'windows-native-installer.go': (s) => s,
+  'windows-native-installer_test.go': (s) => s,
+  'windows-native-upgrade.go': (s) => cut(s, /nativedesktop\.DefaultSiteProfile/, 'nativedesktop.LegacySiteProfile'),
+  'windows-native.manifest': (s) => s,
+
   'assert-windows-native-payload.ps1': (s) => s,
-  'product-package.mjs': (s) => s,
+  'product-package.mjs': (s) => {
+    s = cut(s, /'ali-prod'/, "'aws-prod'");
+    s = cut(s, /\{ crossMac = false \}/, '{ crossMac = false, sourceRevision }');
+    s = cut(s, /const revision=execFileSync/, `if (sourceRevision !== undefined && (manifest.kind !== 'edge-container' || !/^(local|[0-9a-f]{40})$/.test(sourceRevision))) throw Error('Invalid container source revision');
+  const revision=sourceRevision ?? execFileSync`);
+    return cut(s, /const dirty=Boolean/, "const dirty=sourceRevision !== undefined ? sourceRevision === 'local' : Boolean");
+  },
   'test-windows-native-defender.ps1': (s) => s,
-  'package.mjs': (s) => cut(s, /--edition edge\|enterprise/, '--edition edge'),
+  'package.mjs': (s) => {
+    s = cut(s, /^import .*package-k3s\.mjs';\n/m, '');
+    s = cut(s, /--edition edge\|enterprise/, '--edition edge');
+    s = cut(s, /--deployment native\|k3s/, '--deployment native');
+    s = cut(s, /\\nK3s adds [^']+/, '');
+    s = cut(s, /\|\|key==='--offline'/, '');
+    s = cut(s, /,'--version'.*?'--ignorefile'/, '');
+    return cut(s, / else if\(plan\.packageBackend==='k3s'\) \{[\s\S]*?\n\} else throw/, ' else throw');
+  },
   'package-linux-native.sh': (s) => s,
-  'package-macos-native.sh': (s) => s,
+  'package-macos-native.sh': (s) => cut(s, /:-ali-prod/, ':-aws-prod'),
   'macos-native-app.swift': (s) => s,
   'prepare-macos-cross-cache.sh': (s) => s,
   'seal-macos-native.mjs': (s) => s,
   'verify-macos-cross-dmg.sh': (s) => s,
-  'macos-dmg/applications_alias.go': (s) => s,
+  'macos-dmg/finder_metadata.go': (s) => s,
   'macos-dmg/go.mod': (s) => s,
   'macos-dmg/go.sum': (s) => s,
   'macos-dmg/main.go': (s) => s,

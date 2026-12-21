@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"backend/internal/streamexec"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,7 +42,7 @@ func TestSourceStreamRejectInvalidJSON(t *testing.T) {
 		``, `null`, `[]`, `{}`, `{"expectedRevision":0}`, `{"expectedRevision":0,"document":null}`,
 		`{"expectedRevision":"zero","document":{}}`, `{"expectedRevision":0,"document":{}} {}`,
 		`{"expectedRevision":0,"document":`,
-		`{"expectedRevision":0,"document":{"x":"` + strings.Repeat("x", sourceStreamBodyLimit) + `"}}`,
+		`{"expectedRevision":0,"document":{"x":"` + strings.Repeat("x", streamexec.MaxProgramDataBytes) + `"}}`,
 	} {
 		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -100,5 +101,24 @@ func TestCompleteProgramEntryRequestParsing(t *testing.T) {
 		require.NoError(t, ParseSourceStreamRequest(r, &invoke))
 		require.EqualValues(t, 37, invoke.StreamId)
 		require.Equal(t, "read-device", invoke.EntryId)
+	}
+}
+
+func TestSourceStreamLargePointDocument(t *testing.T) {
+	label := strings.Repeat("a", sourceStreamBodyLimit)
+	good := `{"expectedRevision":0,"document":{"opcua":{"nodeIds":["` + label + `"]}}}`
+	for _, tc := range []struct {
+		body    string
+		allowed bool
+	}{{good, true}, {`{"expectedRevision":0,"extra":"` + label + `","document":{}}`, false}} {
+		r := httptest.NewRequest("POST", "/api/core/uns/streams", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		var req types.StreamSaveReq
+		err := ParseSourceStreamRequest(r, &req)
+		if tc.allowed {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
 	}
 }

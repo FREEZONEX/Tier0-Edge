@@ -1,6 +1,6 @@
 import type { MetaSchema } from '@/apis/core-api/uns-metadata';
-import type { WorkflowTrace, WorkflowValue } from './program-workflow';
-import { outputAt } from './workflow-data';
+import type { WorkflowTrace, WorkflowValue } from './program-workflow.ts';
+import { outputAt } from './workflow-data.ts';
 
 const safe = (key: string) => !['__proto__', 'prototype', 'constructor'].includes(key) && !key.includes('.');
 export const isRecord = (value: unknown): value is Record<string, unknown> =>

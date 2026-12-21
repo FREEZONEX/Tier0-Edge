@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"backend/internal/domain/unsmeta"
 )
@@ -26,16 +27,39 @@ func bindingIndex(path, kind string, size int) (int, bool) {
 }
 
 func validateBindings(c Change) error {
-	seen := map[string]bool{}
+	seen := map[string][]string{}
+	jsonTargets := newJSONStringBindings(c.Data)
 	for _, b := range c.Bindings {
-		if !unsmeta.ValidID(b.Ref) || seen[b.Path] {
+		if err := validateBindingFormat(b); err != nil {
+			return err
+		}
+		if !unsmeta.ValidID(b.Ref) {
 			return invalid("bindings", "valid refs and distinct target paths required")
 		}
-		seen[b.Path] = true
+		for _, prior := range seen[b.Path] {
+			if prior == "" || b.JSONPath == "" || prior == b.JSONPath {
+				return invalid("bindings", "valid refs and distinct target paths required")
+			}
+		}
+		seen[b.Path] = append(seen[b.Path], b.JSONPath)
 		_, data := bindingPath(b.Path)
+		if b.JSONPath != "" {
+			if !data || !contains([]string{"record.create", "record.replace", "sample.append"}, c.Action) {
+				return invalid("bindings/jsonPath", "JSON string bindings require a data field")
+			}
+			if err := jsonTargets.bind(b.Path, b.JSONPath, nil, false); err != nil {
+				return err
+			}
+		}
 		_, operation := bindingIndex(b.Path, "operations", len(c.Operations))
 		_, condition := bindingIndex(b.Path, "conditions", len(c.Conditions))
 		filter := strings.HasPrefix(b.Path, "filter/")
+		update := strings.HasPrefix(b.Path, "update/")
+		if update {
+			if _, err := bindUpdateValue(c.Update, b.Path, nil, false); err != nil {
+				return err
+			}
+		}
 		if filter {
 			if _, err := bindFilterValue(c.Filter, b.Path, nil, false); err != nil {
 				return err
@@ -45,7 +69,7 @@ func validateBindings(c Change) error {
 		if target && (c.ID.ID != "" || c.ID.Ref != "") {
 			return invalid("id", "omit id when a binding supplies the target")
 		}
-		if !(target || filter && contains([]string{"record.check", "record.read", "record.update", "record.modify", "record.replace", "record.delete"}, c.Action) || data && contains([]string{"record.create", "record.replace", "sample.append"}, c.Action) || operation && (c.Action == "record.modify" || c.Action == "record.update") || condition && (c.Action == "record.check" || (c.Action == "record.modify" || c.Action == "record.update"))) {
+		if !(target || update && c.Action == "record.update" || filter && contains([]string{"record.check", "record.read", "record.update", "record.modify", "record.replace", "record.delete"}, c.Action) || data && contains([]string{"record.create", "record.replace", "sample.append"}, c.Action) || operation && (c.Action == "record.modify" || c.Action == "record.update") || condition && (c.Action == "record.check" || (c.Action == "record.modify" || c.Action == "record.update"))) {
 			return invalid("bindings/path", "target must be a data field, field-operation value or existing filter scalar")
 		}
 		_, resultData := bindingPath(b.ResultPath)
@@ -53,9 +77,16 @@ func validateBindings(c Change) error {
 		if target && (!query || queryField != "id") {
 			return invalid("bindings/resultPath", "dynamic target requires query.records.N.id")
 		}
-		if !query && b.ResultPath != "query.total" && !resultData && !contains([]string{"id", "revision", "collectionId"}, b.ResultPath) {
+		if !query && b.ResultPath != "query.total" && !resultData && !contains([]string{"id", "revision", "collectionId", "transactionTime"}, b.ResultPath) {
 			return invalid("bindings/resultPath", "result identity, revision or record.read data field required")
 		}
+	}
+	return nil
+}
+
+func validateBindingFormat(binding ResultBinding) error {
+	if binding.Format != "" && (binding.Format != "iso8601" || binding.ResultPath != "transactionTime") {
+		return invalid("bindings/format", "iso8601 is supported only for transactionTime")
 	}
 	return nil
 }
@@ -68,7 +99,20 @@ func resolveBindings(c Change, results map[string]Result) (Change, error) {
 	}
 	c.Operations = append([]FieldOperation(nil), c.Operations...)
 	c.Conditions = append([]RecordFilter(nil), c.Conditions...)
+	var jsonTargets *jsonStringBindings
+	flushJSON := func() error {
+		if jsonTargets == nil {
+			return nil
+		}
+		var err error
+		c.Data, err = jsonTargets.marshal()
+		jsonTargets = nil
+		return err
+	}
 	for i, binding := range c.Bindings {
+		if err := validateBindingFormat(binding); err != nil {
+			return c, err
+		}
 		fail := func(message string) (Change, error) { return c, invalid("bindings/"+strconv.Itoa(i), message) }
 		result, ok := results[binding.Ref]
 		if !ok {
@@ -86,6 +130,16 @@ func resolveBindings(c Change, results map[string]Result) (Change, error) {
 			path = field
 		}
 		switch path {
+		case "transactionTime":
+			if source.TransactionTime == nil || source.Error != nil ||
+				!(source.Action == "record.check" && source.Status == "checked" || source.Action == "record.read" && source.Status == "read") {
+				return fail("transactionTime requires a successful record.check or record.read")
+			}
+			value = *source.TransactionTime
+			if binding.Format == "iso8601" {
+				// 仅转换同一数据库事务时间的表示形式，不引入额外时钟。
+				value = time.UnixMilli(*source.TransactionTime).UTC().Format("2006-01-02T15:04:05.000Z")
+			}
 		case "query.total":
 			if result.Query == nil || result.Action != "record.query" {
 				return fail("query.total requires a completed query")
@@ -123,6 +177,22 @@ func resolveBindings(c Change, results map[string]Result) (Change, error) {
 		if err != nil {
 			return c, err
 		}
+		if binding.JSONPath != "" {
+			if !contains([]string{"record.create", "record.replace", "sample.append"}, c.Action) {
+				return fail("JSON string bindings require a data field")
+			}
+			if jsonTargets == nil {
+				jsonTargets = newJSONStringBindings(c.Data)
+			}
+			err = jsonTargets.bind(binding.Path, binding.JSONPath, value, true)
+			if err != nil {
+				return c, err
+			}
+			continue
+		}
+		if err := flushJSON(); err != nil {
+			return c, err
+		}
 		if binding.Path == "id" {
 			c.ID, err = validateDynamicTarget(c, result, path, value)
 			if err != nil {
@@ -132,6 +202,11 @@ func resolveBindings(c Change, results map[string]Result) (Change, error) {
 			c.Operations[n].Value = raw
 		} else if n, ok := bindingIndex(binding.Path, "conditions", len(c.Conditions)); ok {
 			c.Conditions[n].Value = raw
+		} else if strings.HasPrefix(binding.Path, "update/") {
+			c.Update, err = bindUpdateValue(c.Update, binding.Path, value, true)
+			if err != nil {
+				return c, err
+			}
 		} else if strings.HasPrefix(binding.Path, "filter/") {
 			c.Filter, err = bindFilterValue(c.Filter, binding.Path, value, true)
 			if err != nil {
@@ -163,7 +238,99 @@ func resolveBindings(c Change, results map[string]Result) (Change, error) {
 			}
 		}
 	}
+	if err := flushJSON(); err != nil {
+		return c, err
+	}
 	return c, nil
+}
+
+// 仅替换序列化 JSON 内已存在的标量；不新增键、不解析表达式，也不修改权限或查询条件。
+func bindJSONStringData(raw json.RawMessage, path, pointer string, value any, write bool) (json.RawMessage, error) {
+	batch := newJSONStringBindings(raw)
+	if err := batch.bind(path, pointer, value, write); err != nil {
+		return nil, err
+	}
+	if !write {
+		return raw, nil
+	}
+	return batch.marshal()
+}
+
+// 同一连续绑定组内，每个 JSON 字符串只解析及序列化一次；普通字段绑定前刷新以保留执行顺序。
+type jsonStringTarget struct {
+	parent map[string]any
+	key    string
+	root   map[string]any
+}
+type jsonStringBindings struct {
+	raw     json.RawMessage
+	data    map[string]any
+	targets map[string]jsonStringTarget
+}
+
+func newJSONStringBindings(raw json.RawMessage) *jsonStringBindings {
+	return &jsonStringBindings{raw: raw, targets: map[string]jsonStringTarget{}}
+}
+func (b *jsonStringBindings) bind(path, pointer string, value any, write bool) error {
+	fail := func() error {
+		return invalid("bindings/jsonPath", "target must be an existing scalar inside a JSON object string")
+	}
+	parts, ok := bindingPath(path)
+	if !ok || !strings.HasPrefix(pointer, "/") {
+		return fail()
+	}
+	if b.data == nil && (decodeNumberJSON(b.raw, &b.data) != nil || b.data == nil) {
+		return fail()
+	}
+	target, found := b.targets[path]
+	if !found {
+		parent := b.data
+		for _, part := range parts[:len(parts)-1] {
+			child, ok := parent[part].(map[string]any)
+			if !ok {
+				return fail()
+			}
+			parent = child
+		}
+		key := parts[len(parts)-1]
+		text, ok := parent[key].(string)
+		if !ok {
+			return fail()
+		}
+		var root map[string]any
+		if decodeNumberJSON(json.RawMessage(text), &root) != nil || root == nil {
+			return fail()
+		}
+		target = jsonStringTarget{parent: parent, key: key, root: root}
+		b.targets[path] = target
+	}
+	if err := bindFilterObject(target.root, "filter"+pointer, value, write); err != nil {
+		return fail()
+	}
+	return nil
+}
+func (b *jsonStringBindings) marshal() (json.RawMessage, error) {
+	for _, target := range b.targets {
+		raw, err := json.Marshal(target.root)
+		if err != nil {
+			return nil, err
+		}
+		target.parent[target.key] = string(raw)
+	}
+	return json.Marshal(b.data)
+}
+
+// 更新绑定仅替换现有标量占位值，不允许注入运算符、新字段或子树。
+func bindUpdateValue(raw json.RawMessage, path string, value any, write bool) (json.RawMessage, error) {
+	parts := strings.Split(path, "/")
+	if len(parts) != 3 || parts[0] != "update" || (parts[1] != "$set" && parts[1] != "$setOnInsert") || parts[2] == "" {
+		return nil, invalid("bindings/path", "update binding requires update/$set/field or update/$setOnInsert/field")
+	}
+	bound, err := bindFilterValue(raw, "filter/"+strings.TrimPrefix(path, "update/"), value, write)
+	if err != nil {
+		return nil, invalid("bindings/path", "update binding requires an existing scalar placeholder and scalar result")
+	}
+	return bound, nil
 }
 
 // Mongo field names contain dots, so predicate bindings use JSON Pointer
@@ -171,11 +338,22 @@ func resolveBindings(c Change, results map[string]Result) (Change, error) {
 // Only existing scalar placeholders can change; no binding can inject an
 // operator, new field, or predicate subtree.
 func bindFilterValue(raw json.RawMessage, path string, value any, write bool) (json.RawMessage, error) {
-	fail := func() (json.RawMessage, error) {
+	var root map[string]any
+	if decodeNumberJSON(raw, &root) != nil || root == nil {
 		return nil, invalid("bindings/path", "filter binding must address an existing scalar using filter/ JSON Pointer segments")
 	}
-	var root map[string]any
-	if !strings.HasPrefix(path, "filter/") || decodeNumberJSON(raw, &root) != nil || root == nil {
+	if err := bindFilterObject(root, path, value, write); err != nil {
+		return nil, err
+	}
+	return json.Marshal(root)
+}
+
+// 只改动现有标量，复用相同的转义、深度及数组索引校验。
+func bindFilterObject(root map[string]any, path string, value any, write bool) error {
+	fail := func() error {
+		return invalid("bindings/path", "filter binding must address an existing scalar using filter/ JSON Pointer segments")
+	}
+	if !strings.HasPrefix(path, "filter/") || root == nil {
 		return fail()
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "filter/"), "/")
@@ -223,5 +401,5 @@ func bindFilterValue(raw json.RawMessage, path string, value any, write bool) (j
 		}
 		current = child
 	}
-	return json.Marshal(root)
+	return nil
 }

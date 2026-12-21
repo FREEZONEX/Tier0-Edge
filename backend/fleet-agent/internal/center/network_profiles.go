@@ -14,6 +14,7 @@ import (
 
 	"backend/fleet-agent/internal/config"
 	"backend/internal/fleetprotocol"
+	"backend/internal/runtimeenv"
 )
 
 // Only explicit configuration changes the complete Tailscale state domain.
@@ -23,6 +24,21 @@ func (c *Client) PrepareConnection(ctx context.Context, candidate config.Config,
 	defer c.networkOperation.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
+	if candidate.FleetBootstrapURL != "" {
+		if candidate.NetworkMode != fleetprotocol.NetworkModeDirect &&
+			!(runtimeenv.IsK3s() && candidate.NetworkMode == fleetprotocol.NetworkModeTailscale) {
+			return errors.New("FLEET_CONNECTION_MODE_MISMATCH")
+		}
+		// The K3s Backend owns its Pod's Fleet HTTPS transport. The host Agent
+		// persists the accepted connection without starting a host network.
+		if err := apply(); err != nil {
+			return err
+		}
+		if candidate.UserspaceNetworkDir != "" {
+			stopNativeNetwork()
+		}
+		return nil
+	}
 	if candidate.UserspaceNetworkDir != "" && candidate.NetworkMode != fleetprotocol.NetworkModeDirect {
 		return prepareUserspaceNetwork(ctx, candidate, apply)
 	}

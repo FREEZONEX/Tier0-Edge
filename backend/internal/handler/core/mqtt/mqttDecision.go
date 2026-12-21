@@ -21,6 +21,9 @@ func writeMqttDecision(w http.ResponseWriter, data any) {
 	if allow {
 		superuser, _ := decision["superuser"].(bool)
 		resp["is_superuser"] = superuser
+		if expires, ok := decision["expire_at"].(int64); ok {
+			resp["expire_at"] = expires
+		}
 		gozerohttpx.OkJson(w, resp)
 		return
 	}

@@ -45,12 +45,19 @@ func (s *supervisor) serveRuntime() error {
 	s.operations = map[string]fleetprotocol.RuntimeOperation{}
 	server := &http.Server{ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodPost || r.URL.Path != "/" {
+		if r.Method != http.MethodPost {
 			http.Error(w, `{"code":"RUNTIME_INVALID_REQUEST"}`, 400)
 			return
 		}
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.runtimeToken)) != 1 {
 			http.Error(w, `{"code":"RUNTIME_UNAUTHORIZED"}`, 401)
+			return
+		}
+		if s.serveUpgrade(w, r) {
+			return
+		}
+		if r.URL.Path != "/" {
+			http.Error(w, `{"code":"RUNTIME_INVALID_REQUEST"}`, 400)
 			return
 		}
 		var request fleetprotocol.RuntimeRequest
@@ -149,6 +156,53 @@ func (s *supervisor) List(ctx context.Context) (fleetprotocol.RuntimeSnapshot, e
 				conn.Close()
 				item.Health = "ready"
 			}
+		}
+		if item.ID == "backend" {
+			base := ""
+			for _, entry := range s.env {
+				if value, ok := strings.CutPrefix(entry, "NATIVE_BACKEND_URL="); ok {
+					base = value
+				}
+			}
+			item.Health = "unavailable"
+			if base != "" {
+				client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+				request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/readyz", nil)
+				if err == nil {
+					response, err := client.Do(request)
+					if err == nil {
+						response.Body.Close()
+						if response.StatusCode == http.StatusOK {
+							item.Health = "ready"
+						}
+					}
+				}
+			}
+		}
+	}
+	// HTTP 仍在响应不代表业务依赖可用：例如 PostgreSQL 退出后，Backend 不应继续报告 ready。
+	// 只关联本监督进程登记的资源；node 等静态制品没有运行进程，不能据此误判为故障。
+	for pass := 0; pass < len(result.Items); pass++ {
+		changed := false
+		for i := range result.Items {
+			item := &result.Items[i]
+			if item.Health == "unavailable" {
+				continue
+			}
+			for _, dependency := range item.Dependencies {
+				if dependency == "timescale" {
+					dependency = "postgres"
+				}
+				for _, candidate := range result.Items {
+					if candidate.ID == dependency && candidate.Health == "unavailable" {
+						item.Health = "unavailable"
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
 		}
 	}
 	return result, nil
@@ -354,18 +408,12 @@ func (s *supervisor) awaitService(id string) error {
 			return errors.New("RUNTIME_PROCESS_EXITED")
 		}
 		if id == "backend" {
-			base := ""
-			for _, e := range s.env {
-				if strings.HasPrefix(e, "NATIVE_BACKEND_URL=") {
-					base = strings.TrimPrefix(e, "NATIVE_BACKEND_URL=")
-				}
-			}
-			client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
-			response, err := client.Get(base + "/readyz")
+			snapshot, err := s.List(s.ctx)
 			if err == nil {
-				response.Body.Close()
-				if response.StatusCode == 200 {
-					return nil
+				for _, item := range snapshot.Items {
+					if item.ID == id && item.Health == "ready" {
+						return nil
+					}
 				}
 			}
 		} else if port := map[string]string{"postgres": "15432", "nats": "14222", "mqtt": "11883"}[id]; port != "" {

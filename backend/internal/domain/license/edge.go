@@ -22,9 +22,7 @@ func (*Service) BranchLimit() int64            { return 0 }
 func (*Service) CheckQuota(string, int64) error { return nil }
 
 func (*Service) Capabilities() map[string]product.Capability {
-	return product.Resolve(runtimeenv.Identity(), true, func(feature string) bool {
-		return feature == "audit" || feature == "launchpad"
-	})
+	return product.Resolve(runtimeenv.Identity(), true, nil)
 }
 
 func (s *Service) CapabilityAllowed(name string) bool {

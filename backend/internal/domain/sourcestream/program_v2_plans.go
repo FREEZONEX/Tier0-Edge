@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"backend/internal/repo"
 )
@@ -25,10 +26,10 @@ func programV2Plans(item repo.StreamExecution, candidate bool) ([]ExecutionPlan,
 	byID := map[string]repo.StreamSourceSnapshot{}
 	for i, source := range manifest.Sources {
 		frozen := snapshots[i]
-		if strconv.FormatInt(frozen.SourceID, 10) != source.ID || frozen.Alias != source.ID || frozen.ConfigRevision <= 0 || !reflect.DeepEqual(frozen.Resources, source.Resources) {
+		if strconv.FormatInt(frozen.SourceID, 10) != source.ID || frozen.Alias != source.Key() || frozen.ConfigRevision <= 0 || !reflect.DeepEqual(frozen.Resources, source.Resources) {
 			return nil, repo.ErrInvalidArgument
 		}
-		byID[source.ID] = frozen
+		byID[source.Key()] = frozen
 	}
 	var def StreamDefinition
 	if decodeStoredProgram([]byte(item.Version.Document), &def) != nil || !def.IsCompleteProgram() || def.ValidateDraft() != nil {
@@ -39,7 +40,7 @@ func programV2Plans(item repo.StreamExecution, candidate bool) ([]ExecutionPlan,
 		entry := entry
 		ref := ExecutionRef{EntryID: entry.ID, StreamID: item.Stream.ID, VersionID: item.Version.ID}
 		if entry.Kind == "source-event" || entry.Kind == "http-request" {
-			frozen, ok := byID[entry.SourceID]
+			frozen, ok := byID[entry.SourceKey()]
 			if !ok {
 				return nil, repo.ErrInvalidArgument
 			}
@@ -57,6 +58,10 @@ func (s *Service) WatchPlans(ctx context.Context) ([]ExecutionPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.watchPlansWithActive(ctx, plans)
+}
+
+func (s *Service) watchPlansWithActive(ctx context.Context, plans []ExecutionPlan) ([]ExecutionPlan, error) {
 	items, err := repo.NewSourceStreamRepo(ctx).PendingProgramV2Executions(ctx)
 	if err != nil {
 		return nil, err
@@ -129,15 +134,96 @@ func (p ExecutionPlan) MatchesSourceInput(sourceID int64, ref string) bool {
 		return false
 	}
 
-	if p.Entry.Kind != "source-event" {
-		return false
+	if p.resourceIndex != nil {
+		return p.resourceIndex.matches(ref)
 	}
 	for _, selected := range p.Entry.ResourceRefs {
-		if selected == ref || strings.HasPrefix(selected, "mqtt:") && strings.HasPrefix(ref, "mqtt:") && mqttFilterMatches(strings.TrimPrefix(selected, "mqtt:"), strings.TrimPrefix(ref, "mqtt:")) {
+		if selected == ref || strings.HasPrefix(ref, "mqtt:") && isMQTTWildcardRef(selected) && mqttFilterMatches(selected[len("mqtt:"):], ref[len("mqtt:"):]) {
 			return true
 		}
 	}
 	return false
+}
+
+type sourceResourceIndex struct {
+	exact       map[string]struct{}
+	mqttFilters []string
+}
+
+func isMQTTWildcardRef(ref string) bool {
+	return strings.HasPrefix(ref, "mqtt:") && strings.ContainsAny(ref, "+#")
+}
+
+func newSourceResourceIndex(refs []string) *sourceResourceIndex {
+	index := &sourceResourceIndex{exact: make(map[string]struct{}, len(refs))}
+	for _, ref := range refs {
+		index.exact[ref] = struct{}{}
+		if isMQTTWildcardRef(ref) {
+			index.mqttFilters = append(index.mqttFilters, ref[len("mqtt:"):])
+		}
+	}
+	return index
+}
+
+func (index *sourceResourceIndex) matches(ref string) bool {
+	if _, ok := index.exact[ref]; ok {
+		return true
+	}
+	if topic, ok := strings.CutPrefix(ref, "mqtt:"); ok {
+		for _, filter := range index.mqttFilters {
+			if mqttFilterMatches(filter, topic) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Preserve lookup indexes and window timestamps for immutable entries.
+func (s *Service) indexActiveSourcePlans(plans []ExecutionPlan) {
+	s.sourceIndexMu.Lock()
+	defer s.sourceIndexMu.Unlock()
+	var active map[ExecutionRef]*sourceResourceIndex
+	var subscribers map[ExecutionRef]*pointMQTTSubscription
+	counts := make(map[int64]int)
+	for i := range plans {
+		p := &plans[i]
+		counts[p.SourceID]++
+		if p.pointMQTT != nil {
+			if subscribers == nil {
+				subscribers = make(map[ExecutionRef]*pointMQTTSubscription)
+			}
+			if old := s.pointSubscribers[p.ExecutionRef]; old != nil && old.version == p.pointMQTT.version &&
+				(p.pointMQTT.pin == nil || old.pin != nil && *old.pin == *p.pointMQTT.pin) {
+				p.pointMQTT = old
+			}
+			subscribers[p.ExecutionRef] = p.pointMQTT
+		}
+		refs, _, watched := p.SourceEventScope()
+		const minIndexedRefs = 16
+		if !watched || (len(refs) < minIndexedRefs && p.pointMQTT == nil) {
+			continue
+		}
+		if active == nil {
+			active = make(map[ExecutionRef]*sourceResourceIndex)
+		}
+		index := s.sourceIndexes[p.ExecutionRef]
+		if index == nil || p.pointMQTT != nil && p.pointMQTT != s.pointSubscribers[p.ExecutionRef] {
+			index = newSourceResourceIndex(refs)
+		}
+		p.resourceIndex = index
+		if sub := p.pointMQTT; sub != nil && sub.resources == nil {
+			// The reader, durable writer and publisher validate against the
+			// same immutable point list. Build its index only on activation.
+			sub.resources = index
+		}
+		active[p.ExecutionRef] = index
+	}
+	for ref, sub := range subscribers {
+		sub.sole.Store(counts[ref.SourceID] == 1)
+	}
+	s.sourceIndexes = active
+	s.pointSubscribers = subscribers
 }
 
 func (s *Service) loadProgramV2Plan(ctx context.Context, stream repo.Stream, version repo.StreamVersion, ref ExecutionRef) (StreamDefinition, error) {
@@ -145,8 +231,18 @@ func (s *Service) loadProgramV2Plan(ctx context.Context, stream repo.Stream, ver
 		return StreamDefinition{}, errInactivePlan
 	}
 	if _, err := repo.NewSourceStreamRepo(ctx).ProgramVersionSources(ctx, version); err != nil {
+		if errors.Is(err, repo.ErrStreamDependencyDeleted) {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			stopErr := repo.NewSourceStreamRepo(stopCtx).FailProgramV2DependencyDeleted(stopCtx, stream.ID, version.ID, "", "", "", 0)
+			cancel()
+			return StreamDefinition{}, errors.Join(err, stopErr)
+		}
 		return StreamDefinition{}, errInactivePlan
 	}
+	return resolveFrozenProgramV2Plan(stream, version, ref)
+}
+
+func resolveFrozenProgramV2Plan(stream repo.Stream, version repo.StreamVersion, ref ExecutionRef) (StreamDefinition, error) {
 	plans, err := programV2Plans(repo.StreamExecution{Stream: stream, Version: version}, false)
 	if err != nil {
 		return StreamDefinition{}, err

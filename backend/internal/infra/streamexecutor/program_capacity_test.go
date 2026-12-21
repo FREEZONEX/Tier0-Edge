@@ -35,14 +35,13 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 		notifications.Add(1)
 		return nil
 	}))
-	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{
+	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{
 		"uns.read": {}, "uns.write": {}, "uns.stream.manage": {}, "uns.stream.execute": {},
 	}})
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	t.Cleanup(cancel)
 	dir, binary := subprocessPaths(t)
-	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor").CombinedOutput()
-	require.NoError(t, err, string(out))
+	binary = buildSubprocess(t, binary)
 	serverCtx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	paths := []string{}
@@ -61,6 +60,13 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 	require.NoError(t, sink.EnsureStreamStorage(ctx))
 	s := domain.New(nil, client, "")
 	t.Cleanup(s.Close)
+	s.SetProgramAuthorityResolver(func(_ context.Context, ref repo.ProgramAuthorityRef) (contextx.Subject, error) {
+		if ref.Kind != "user" || ref.ID != 1 {
+			return contextx.Subject{}, domain.ErrForbidden
+		}
+		subject, _ := contextx.SubjectFrom(ctx)
+		return subject, nil
+	})
 	s.SetAsyncReady(func() bool { return true })
 	barrier := make(chan struct{})
 	var releaseOnce sync.Once
@@ -94,7 +100,7 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 	 api.stream.onRequest({id:'run'},async context=>{await input.read({timeoutMs:15000});
 	 await target.write({recordId:'item-'+context.input.id,record:{value:context.input.id},sample:{value:context.input.id}});
 	 return {id:context.input.id};});};`, strconv.FormatInt(input.ID, 10), collection)
-	view, err := s.SaveStream(ctx, 0, 0, map[string]any{"name": "Capacity test", "script": code, "timeoutMs": 20000})
+	view, err := s.SaveStream(ctx, 0, 0, map[string]any{"name": "Capacity test", "script": map[string]any{"code": code, "timeoutMs": 20000}})
 	require.NoError(t, err)
 	view, err = s.Deploy(ctx, view["id"].(int64), view["revision"].(int64), 0, 0)
 	require.NoError(t, err)
@@ -105,6 +111,9 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 	invoke := func(index int) {
 		defer jobs.Done()
 		_, err := s.InvokeEntry(ctx, id, version, "run", fmt.Sprintf("capacity-%d", index), map[string]any{"id": index}, 20000)
+		if err != nil {
+			t.Logf("execution %d failed: %v", index, err)
+		}
 		results <- err
 	}
 	for index := range 4 {
@@ -118,7 +127,7 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return len(client.admission) == 12 }, 5*time.Second, 10*time.Millisecond)
 	require.EqualValues(t, 4, reads.Load(), "all four holders execute real scripts; queued calls have not run")
-	require.Empty(t, client.available)
+	require.Zero(t, availableSlots(client))
 	require.Eventually(t, func() bool { return db.Stats().InUse == 1 }, 2*time.Second, 10*time.Millisecond,
 		"only the owner holds a DB connection while scripts/queue wait")
 	started := time.Now()
@@ -152,7 +161,7 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 	}
 	require.EqualValues(t, 12, reads.Load())
 	require.Empty(t, client.admission)
-	require.Len(t, client.available, 4)
+	require.Equal(t, 4, availableSlots(client))
 	r := repo.NewSourceStreamRepo(store)
 	runs, count, err := r.Runs(ctx, repo.StreamRunFilter{StreamID: id})
 	require.NoError(t, err)
@@ -171,6 +180,8 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "succeeded", task.Status)
 	}
+	beforeReplayNotifications := notifications.Load()
+	require.EqualValues(t, 12, beforeReplayNotifications, "one combined Record/Sample event per Collection write")
 	for index := range 12 {
 		record, err := repo.NewUnsMetaRepo(store).Record(ctx, collection, fmt.Sprintf("item-%d", index))
 		require.NoError(t, err)
@@ -183,7 +194,7 @@ func TestProgramCapacityActualFourSlotsAndEightWaiters(t *testing.T) {
 	var samples, owners int64
 	require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Where("collection_id=?", collection).Count(&samples).Error)
 	require.EqualValues(t, 12, samples)
-	require.EqualValues(t, 24, notifications.Load(), "committed record/sample notifications must not repeat on replay")
+	require.Equal(t, beforeReplayNotifications, notifications.Load(), "committed record/sample notifications must not repeat on replay")
 	require.NoError(t, store.UnsDB().Table("public.uns_stream_execution_owner").Where("id=?", originalOwner).Count(&owners).Error)
 	require.EqualValues(t, 1, owners)
 	require.Eventually(t, func() bool { return db.Stats().InUse == 1 }, 3*time.Second, 20*time.Millisecond)

@@ -1,6 +1,6 @@
-# Native validation MQTT adapter
+# Native MQTT adapter
 
-Windows 原生验证包专用；当前 Docker 部署继续使用 EMQX。
+Windows、macOS 与 Linux 原生安装包共用的轻量 MQTT 适配器；Docker / K3s 部署继续使用 EMQX。
 
 采用 Aedes 1.2.0 + ws，MQTT 3.1.1，TCP/WS 均仅监听回环地址。内部 Backend
 凭据由安装器随机生成；其他连接调用现有 `/api/core/mqtt/auth`，发布/订阅调用

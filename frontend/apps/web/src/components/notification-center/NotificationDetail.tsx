@@ -1,12 +1,16 @@
 import {
   isNotificationExternalLink,
+  isNativeNotificationTarget,
   isNotificationTargetPath,
   type NotificationItem,
 } from '@/apis/core-api/notifications';
+import { ButtonPermission } from '@/common-types/button-permission';
 import ComButton from '@/components/com-button';
 import ComEmpty from '@/components/com-empty';
+import { ConnectorShare } from '@/components/connector-share';
 import { ChevronLeft, Launch, Time, TrashCan } from '@/components/lucide-icon/carbon';
 import { useTranslate } from '@/hooks';
+import { hasPermission } from '@/utils/auth';
 import { Skeleton } from 'antd';
 import classNames from 'classnames';
 import { renderNotificationSourceIcon } from './notification-source-icon';
@@ -27,6 +31,8 @@ interface NotificationDetailProps {
   openSourceLabel: string;
   sourceUnavailableLabel: string;
   deleteLabel?: string;
+  onToggleRead?: (item: NotificationItem) => void;
+  actionBusy?: boolean;
   showSourceAction?: boolean;
   /** Popover uses the compact Figma detail layout. */
   variant?: 'popover' | 'page' | 'modal';
@@ -51,6 +57,8 @@ const NotificationDetail = ({
   onExpand,
   onBack,
   onDelete,
+  onToggleRead,
+  actionBusy,
   onOpenSource,
 }: NotificationDetailProps) => {
   const formatMessage = useTranslate();
@@ -71,10 +79,15 @@ const NotificationDetail = ({
   }
 
   const isExternalLink = isNotificationExternalLink(item.targetPath);
-  const canOpenSource = item.targetAvailable !== false && (isExternalLink || isNotificationTargetPath(item.targetPath));
+  const isNativeLink = isNativeNotificationTarget(item);
+  const opensWindow = isExternalLink || isNativeLink;
+  const canOpenSource =
+    item.targetAvailable !== false &&
+    (item.targetKind === 'nativeApp' ? isNativeLink : isExternalLink || isNotificationTargetPath(item.targetPath));
   const hasSourceAction = Boolean(item.targetPath?.trim());
   const isSystem = item.sourceType === 'platform';
   const isPopover = variant === 'popover';
+  const canShare = !loading && !actionBusy && hasPermission(ButtonPermission['Connector.send']);
   const timeText = isPopover
     ? formatNotificationPopoverTime(item.createdAt)
     : formatNotificationDetailTime(item.createdAt);
@@ -120,11 +133,22 @@ const NotificationDetail = ({
       <section className={styles['detail-content-section']}>
         <div className={styles['detail-content']}>{item.content}</div>
       </section>
-      {onExpand || onDelete || (showSourceAction && hasSourceAction) ? (
+      {canShare || onExpand || onDelete || onToggleRead || (showSourceAction && hasSourceAction) ? (
         <div className={styles['detail-actions']}>
+          {canShare && <ConnectorShare key={item.id} title={item.title} content={item.content} />}
+          {onToggleRead && (
+            <ComButton disabled={loading || actionBusy} onClick={() => onToggleRead(item)}>
+              {formatMessage(item.readAt ? 'messageCenter.markUnread' : 'messageCenter.markRead')}
+            </ComButton>
+          )}
           {onExpand && <ComButton onClick={onExpand}>{expandLabel}</ComButton>}
           {onDelete && deleteLabel ? (
-            <ComButton danger icon={<TrashCan size={16} />} onClick={() => onDelete(item)}>
+            <ComButton
+              danger
+              disabled={loading || actionBusy}
+              icon={<TrashCan size={16} />}
+              onClick={() => onDelete(item)}
+            >
               {deleteLabel}
             </ComButton>
           ) : null}
@@ -133,10 +157,10 @@ const NotificationDetail = ({
               type="primary"
               disabled={!canOpenSource}
               icon={<Launch size={16} />}
-              href={canOpenSource && isExternalLink ? item.targetPath : undefined}
-              target={isExternalLink ? '_blank' : undefined}
-              rel={isExternalLink ? 'noopener noreferrer' : undefined}
-              onClick={isExternalLink ? undefined : () => onOpenSource?.(item)}
+              href={canOpenSource && opensWindow ? item.targetPath : undefined}
+              target={opensWindow ? '_blank' : undefined}
+              rel={opensWindow ? 'noopener noreferrer' : undefined}
+              onClick={opensWindow ? undefined : () => onOpenSource?.(item)}
             >
               {canOpenSource ? openSourceLabel : sourceUnavailableLabel}
             </ComButton>

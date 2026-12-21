@@ -14,10 +14,10 @@ import (
 	"backend/internal/config"
 	"backend/internal/infra/cache"
 	"backend/internal/infra/eventstream"
+	"backend/internal/infra/loglimit"
 	"backend/internal/repo"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
-	"github.com/zeromicro/go-zero/core/logx"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -25,6 +25,17 @@ const (
 	latestPayloadReadConcurrency = 2
 	latestMetricDBBatchSize      = 500
 	latestEventDBBatchSize       = 100
+)
+
+var (
+	latestCacheReadLog             = loglimit.New("dataingest.latest_cache_read")
+	latestNoDataCacheWriteLog      = loglimit.New("dataingest.latest_no_data_cache_write")
+	latestCacheBackfillLog         = loglimit.New("dataingest.latest_cache_backfill")
+	latestCacheBatchReadLog        = loglimit.New("dataingest.latest_cache_batch_read")
+	latestCacheBatchBackfillLog    = loglimit.New("dataingest.latest_cache_batch_backfill")
+	latestNoDataCacheBatchWriteLog = loglimit.New("dataingest.latest_no_data_cache_batch_write")
+	openAPILatestCacheWriteLog     = loglimit.New("dataingest.openapi_latest_cache_write")
+	latestCacheWriteLog            = loglimit.New("dataingest.latest_cache_write")
 )
 
 type Service struct {
@@ -36,12 +47,15 @@ type Service struct {
 	stop                    chan struct{}
 	done                    chan struct{}
 	client                  mqtt.Client
+	mqttCancel              context.CancelFunc
+	mqttDone                chan struct{}
+	mqttInFlight            sync.WaitGroup
+	closed                  bool
+	closeOnce               sync.Once
 	publishOverride         func(topic string, qos byte, retain bool, payload []byte) error
 	qualityObserver         QualityObserver
 	connectorHealthObserver ConnectorHealthObserver
 	started                 atomic.Bool
-	mqttReady               atomic.Bool
-	subscriptionRetrying    atomic.Bool
 	resourceEvents          atomic.Bool
 	resourceEventPublisher  repo.ResourceEventPublisher
 	written                 atomic.Int64
@@ -162,42 +176,108 @@ func (s *Service) EnsurePhysicalForNodes(ctx context.Context, nodes []repo.UnsNo
 }
 
 func (s *Service) Start(ctx context.Context) error {
+	return s.start(ctx, false)
+}
+
+// StartWithBackgroundMQTT starts the local sink without waiting for the site
+// broker. MQTT connection and subscription health are reported separately.
+func (s *Service) StartWithBackgroundMQTT(ctx context.Context) error {
+	return s.start(ctx, true)
+}
+
+func (s *Service) start(ctx context.Context, backgroundMQTT bool) error {
 	if s == nil {
 		return nil
 	}
-	if !s.started.CompareAndSwap(false, true) {
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("dataingest service is closed")
+	}
+	if s.started.Load() {
+		s.mu.Unlock()
 		return nil
 	}
-	go s.flushLoop()
-	if !s.cfg.Enabled {
-		s.reportMQTTConnector(ConnectorStateDisabled, "dataIngestDisabled")
+	if !s.cfg.Enabled || !s.cfg.MqttEnabled {
+		s.started.Store(true)
+		go s.flushLoop()
+		s.mu.Unlock()
+		reason := "mqttIngestDisabled"
+		if !s.cfg.Enabled {
+			reason = "dataIngestDisabled"
+		}
+		s.reportMQTTConnector(ConnectorStateDisabled, reason)
 		return nil
 	}
-	client, err := s.connectMQTT(ctx)
+
+	options, err := s.mqttClientOptions()
 	if err != nil {
-		s.started.Store(false)
-		close(s.stop)
-		<-s.done
+		s.mu.Unlock()
+		s.reportMQTTConnector(ConnectorStateLost, "mqttConnectFailed")
 		return err
 	}
-	s.client = client
-	return nil
+	mqttCtx, cancel := context.WithCancel(ctx)
+	lost := make(chan error, 1)
+	options.SetClientID(nonEmpty(s.cfg.MqttClientID, "edge-backend-sink")).SetCleanSession(false)
+	options.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
+		select {
+		case lost <- err:
+		case <-mqttCtx.Done():
+		default:
+		}
+	})
+	var initial chan error
+	if !backgroundMQTT {
+		initial = make(chan error, 1)
+	}
+
+	client := mqtt.NewClient(options)
+	s.client, s.mqttCancel, s.mqttDone = client, cancel, make(chan struct{})
+	s.started.Store(true)
+	go s.flushLoop()
+	go s.runMQTT(mqttCtx, client, options, lost, initial, s.mqttDone)
+	s.mu.Unlock()
+
+	if initial == nil {
+		return nil
+	}
+	select {
+	case err = <-initial:
+	case <-mqttCtx.Done():
+		err = mqttCtx.Err()
+	}
+	if err != nil {
+		s.Close()
+	}
+	return err
 }
 
 func (s *Service) Close() {
 	if s == nil {
 		return
 	}
-	if s.started.CompareAndSwap(true, false) {
-		close(s.stop)
-		if s.client != nil {
-			s.client.Disconnect(500)
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		started := s.started.Swap(false)
+		cancel, mqttDone := s.mqttCancel, s.mqttDone
+		s.client = nil
+		s.mu.Unlock()
+
+		if cancel != nil {
+			cancel()
+			<-mqttDone
 		}
-		<-s.done
-	}
-	if s.writer != nil {
-		s.writer.Close()
-	}
+		s.mqttInFlight.Wait()
+		if started {
+			close(s.stop)
+			<-s.done
+		}
+		if s.writer != nil {
+			s.writer.Close()
+		}
+	})
 }
 
 func (s *Service) Stats() Stats {
@@ -217,7 +297,7 @@ func (s *Service) LastPayload(ctx context.Context, node repo.UnsNode) (map[strin
 			return s.withEffectiveQuality(node.ID, payload), nil
 		}
 		if err != nil {
-			logx.WithContext(ctx).Errorf("dataingest latest cache read failed node=%d err=%v", node.ID, err)
+			latestCacheReadLog.Errorf(ctx, "dataingest latest cache read failed node=%d err=%v", node.ID, err)
 		}
 	}
 	payload, err := s.lastPayloadFromDB(ctx, node)
@@ -227,14 +307,14 @@ func (s *Service) LastPayload(ctx context.Context, node repo.UnsNode) (map[strin
 	if len(payload) == 0 {
 		if s.latest != nil {
 			if err := s.latest.MarkNoData(ctx, []int64{node.ID}); err != nil {
-				logx.WithContext(ctx).Errorf("dataingest latest no-data cache write failed node=%d err=%v", node.ID, err)
+				latestNoDataCacheWriteLog.Errorf(ctx, "dataingest latest no-data cache write failed node=%d err=%v", node.ID, err)
 			}
 		}
 		return nil, nil
 	}
 	if s.latest != nil {
 		if err := s.latest.UpsertPayload(ctx, node.ID, payload); err != nil {
-			logx.WithContext(ctx).Errorf("dataingest latest cache backfill failed node=%d err=%v", node.ID, err)
+			latestCacheBackfillLog.Errorf(ctx, "dataingest latest cache backfill failed node=%d err=%v", node.ID, err)
 		}
 	}
 	return s.withEffectiveQuality(node.ID, payload), nil
@@ -265,7 +345,7 @@ func (s *Service) LastPayloads(ctx context.Context, nodes []repo.UnsNode) (map[i
 		cached, err := s.latest.GetMany(ctx, ids)
 		if err != nil {
 			joinedErr = errors.Join(joinedErr, err)
-			logx.WithContext(ctx).Errorf("dataingest latest cache batch read failed nodes=%d err=%v", len(ids), err)
+			latestCacheBatchReadLog.Errorf(ctx, "dataingest latest cache batch read failed nodes=%d err=%v", len(ids), err)
 		}
 		for nodeID, payload := range cached {
 			payloads[nodeID] = payload
@@ -288,13 +368,13 @@ func (s *Service) LastPayloads(ctx context.Context, nodes []repo.UnsNode) (map[i
 	if s.latest != nil && len(backfill) > 0 {
 		if err := s.latest.UpsertPayloads(ctx, backfill); err != nil {
 			joinedErr = errors.Join(joinedErr, err)
-			logx.WithContext(ctx).Errorf("dataingest latest cache batch backfill failed nodes=%d err=%v", len(backfill), err)
+			latestCacheBatchBackfillLog.Errorf(ctx, "dataingest latest cache batch backfill failed nodes=%d err=%v", len(backfill), err)
 		}
 	}
 	if s.latest != nil && len(noData) > 0 {
 		if err := s.latest.MarkNoData(ctx, noData); err != nil {
 			joinedErr = errors.Join(joinedErr, err)
-			logx.WithContext(ctx).Errorf("dataingest latest no-data cache batch write failed nodes=%d err=%v", len(noData), err)
+			latestNoDataCacheBatchWriteLog.Errorf(ctx, "dataingest latest no-data cache batch write failed nodes=%d err=%v", len(noData), err)
 		}
 		for _, nodeID := range noData {
 			payloads[nodeID] = nil
@@ -632,7 +712,7 @@ func (s *Service) WriteOpenAPIValue(
 		}
 	}
 	if err := s.writeLatestCache(ctx, records); err != nil {
-		logx.WithContext(ctx).Errorf("dataingest openapi latest cache write failed node=%d err=%v", node.ID, err)
+		openAPILatestCacheWriteLog.Errorf(ctx, "dataingest openapi latest cache write failed node=%d err=%v", node.ID, err)
 	}
 	var observations []QualityObservation
 	if s.qualityObserver != nil {
@@ -664,10 +744,11 @@ func (s *Service) WriteOpenAPIValue(
 			mqttPayload = []byte(str)
 		}
 	}
-	return s.publishOpenAPIWrite(node.Namespace, qos, retain, mqttPayload)
+	return s.publishOpenAPIWrite(ctx, node.Namespace, qos, retain, mqttPayload)
 }
 
 func (s *Service) publishOpenAPIWrite(
+	ctx context.Context,
 	topic string,
 	qos byte,
 	retain bool,
@@ -680,20 +761,26 @@ func (s *Service) publishOpenAPIWrite(
 	if s.publishOverride != nil {
 		return s.publishOverride(topic, qos, retain, payload)
 	}
-	if s.client == nil {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("dataingest service is closed")
+	}
+	client := s.client
+	if client == nil && (!s.cfg.Enabled || s.cfg.MqttEnabled) {
+		s.mu.Unlock()
 		return errors.New("mqtt client is not initialized")
 	}
-	if !s.client.IsConnectionOpen() {
+	s.mqttInFlight.Add(1)
+	s.mu.Unlock()
+	defer s.mqttInFlight.Done()
+	if client == nil {
+		return s.publishMQTTOnce(ctx, topic, qos, retain, payload)
+	}
+	if !client.IsConnectionOpen() {
 		return errors.New("mqtt broker is not connected")
 	}
-	token := s.client.Publish(topic, qos, retain, payload)
-	if !token.WaitTimeout(5 * time.Second) {
-		return fmt.Errorf("mqtt publish timeout for topic %s", topic)
-	}
-	if err := token.Error(); err != nil {
-		return fmt.Errorf("mqtt publish failed for topic %s: %w", topic, err)
-	}
-	return nil
+	return publishMQTT(ctx, client, topic, qos, retain, payload)
 }
 
 func (s *Service) Consume(ctx context.Context, topic string, payload []byte) error {
@@ -717,7 +804,7 @@ func (s *Service) Consume(ctx context.Context, topic string, payload []byte) err
 		s.qualityObserver.Observe(ctx, observations)
 	}
 	if err := s.writeLatestCache(ctx, records); err != nil {
-		logx.WithContext(ctx).Errorf("dataingest latest cache write failed topic=%s err=%v", topic, err)
+		latestCacheWriteLog.Errorf(ctx, "dataingest latest cache write failed topic=%s err=%v", topic, err)
 	}
 	publishPayloadRecords(records)
 	if !def.SaveToDB || s.writer == nil {
@@ -823,147 +910,12 @@ func liveEventPayloadFromRecord(record Record) map[string]any {
 	}
 }
 
-func (s *Service) connectMQTT(ctx context.Context) (mqtt.Client, error) {
-	topics := splitTopics(nonEmpty(s.cfg.MqttTopic, "#"))
-	if len(topics) == 0 {
-		topics = []string{"#"}
-	}
-	// 参考 share/clients/mqttClient：每次尝试新建 client，失败递增退避重试 5 次，仍失败则返回错误
-	const tryTimes = 5
-	var (
-		client mqtt.Client
-		err    error
-	)
-	for i := tryTimes; i > 0; i-- {
-		client, err = s.newMQTTClient(topics)
-		if err == nil {
-			break
-		}
-		logx.Errorf("dataingest mqtt connect failed, retries left: %d, err: %v", i-1, err)
-		if i > 1 {
-			time.Sleep(time.Second * time.Duration(tryTimes) / time.Duration(i))
-		}
-	}
-	if err != nil {
-		s.reportMQTTConnector(ConnectorStateLost, "mqttConnectFailed")
-		return nil, err
-	}
-	s.mqttReady.Store(true)
-	if err := s.subscribeMQTTTopics(ctx, client, topics); err != nil {
-		s.reportMQTTConnector(ConnectorStateLost, "mqttSubscribeFailed")
-		logx.Errorf("dataingest mqtt initial subscribe failed, retrying after HTTP authorization is ready: %v", err)
-		go s.subscribeMQTTTopicsWithRetry(context.Background(), client, topics)
-		return client, nil
-	}
-	s.reportMQTTConnector(ConnectorStateConnected, "")
-	return client, nil
-}
-
-func (s *Service) newMQTTClient(topics []string) (mqtt.Client, error) {
-	opts := mqtt.NewClientOptions()
-	for _, broker := range splitBrokers(s.cfg.MqttBrokers) {
-		opts.AddBroker(broker)
-	}
-	if len(opts.Servers) == 0 {
-		return nil, errors.New("dataingest mqtt brokers is empty")
-	}
-	opts.SetClientID(nonEmpty(s.cfg.MqttClientID, "edge-backend-sink"))
-	opts.SetUsername(s.cfg.MqttUsername)
-	opts.SetPassword(s.cfg.MqttPassword)
-	opts.SetAutoReconnect(true)
-	opts.SetMaxReconnectInterval(30 * time.Second)
-	opts.SetCleanSession(false)
-	opts.SetConnectRetry(true)
-	opts.SetConnectRetryInterval(5 * time.Second)
-	// 与下方 WaitTimeout(5s) 的单次尝试预算对齐，避免超时后底层 dial 仍在进行，
-	// 旧尝试稍后连上时与同 clientID 的新 client 互相挤占
-	opts.SetConnectTimeout(5 * time.Second)
-	opts.SetOnConnectHandler(func(client mqtt.Client) {
-		if s.mqttReady.Load() {
-			go s.subscribeMQTTTopicsWithRetry(context.Background(), client, topics)
-		}
-	})
-	opts.SetReconnectingHandler(func(_ mqtt.Client, _ *mqtt.ClientOptions) {
-		logx.Infof("dataingest mqtt reconnecting")
-	})
-	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
-		logx.Errorf("dataingest mqtt connection lost: %v", err)
-		s.reportMQTTConnector(ConnectorStateLost, "mqttConnectionLost")
-	})
-	client := mqtt.NewClient(opts)
-	token := client.Connect()
-	if !token.WaitTimeout(5 * time.Second) {
-		client.Disconnect(0)
-		return nil, errors.New("connect mqtt timeout")
-	}
-	if err := token.Error(); err != nil {
-		client.Disconnect(0)
-		return nil, err
-	}
-	return client, nil
-}
-
-func (s *Service) subscribeMQTTTopics(ctx context.Context, client mqtt.Client, topics []string) error {
-	for _, topic := range topics {
-		token := client.Subscribe(topic, 1, func(_ mqtt.Client, msg mqtt.Message) {
-			_ = s.Consume(context.Background(), msg.Topic(), msg.Payload())
-		})
-		if !token.WaitTimeout(10 * time.Second) {
-			return fmt.Errorf("subscribe mqtt %s timeout", topic)
-		}
-		if err := token.Error(); err != nil {
-			return fmt.Errorf("subscribe mqtt %s: %w", topic, err)
-		}
-		subscribeToken, ok := token.(*mqtt.SubscribeToken)
-		if !ok {
-			return fmt.Errorf("subscribe mqtt %s: unexpected token type %T", topic, token)
-		}
-		if err := validateMQTTSubscribeResult(topic, subscribeToken.Result()); err != nil {
-			return err
-		}
-	}
-	_ = ctx
-	return nil
-}
-
-func validateMQTTSubscribeResult(topic string, result map[string]byte) error {
-	grantedQoS, ok := result[topic]
-	if !ok {
-		return fmt.Errorf("subscribe mqtt %s: missing SUBACK result", topic)
-	}
-	if grantedQoS > 2 {
-		return fmt.Errorf("subscribe mqtt %s rejected by broker: code=0x%02x", topic, grantedQoS)
-	}
-	return nil
-}
-
-func (s *Service) subscribeMQTTTopicsWithRetry(ctx context.Context, client mqtt.Client, topics []string) {
-	if !s.subscriptionRetrying.CompareAndSwap(false, true) {
-		return
-	}
-	defer s.subscriptionRetrying.Store(false)
-	for {
-		if err := s.subscribeMQTTTopics(ctx, client, topics); err == nil {
-			s.reportMQTTConnector(ConnectorStateConnected, "")
-			return
-		} else {
-			logx.Errorf("dataingest mqtt subscribe failed, retrying: %v", err)
-			s.reportMQTTConnector(ConnectorStateLost, "mqttSubscribeFailed")
-		}
-		select {
-		case <-s.stop:
-			return
-		case <-time.After(3 * time.Second):
-		}
-	}
-}
-
 func (s *Service) reportMQTTConnector(state, errorCode string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	if s.connectorState == state && s.connectorErrorCode == errorCode {
+	if s.closed || (s.connectorState == state && s.connectorErrorCode == errorCode) {
 		s.mu.Unlock()
 		return
 	}

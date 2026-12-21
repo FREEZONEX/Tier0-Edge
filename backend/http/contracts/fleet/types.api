@@ -15,44 +15,24 @@ type (
   AllowMetadataWrite bool `json:"allowMetadataWrite"`
   ExpectedRevision int64 `json:"expectedRevision"`
  }
- FleetV2AuditRequest {
-  NodeId string `json:"nodeId"`
-  AuditId int64 `json:"auditId,optional"`
-  Page int64 `json:"page,optional"`
-  Size int64 `json:"size,optional"`
+ FleetV2LocalAlarmRulesGetRequest {
+  StreamId string `json:"streamId,optional"`
+  SourceId string `json:"sourceId,optional"`
+  Points interface{} `json:"points,optional"`
  }
- FleetV2RuntimeRequest {
-  NodeId string `json:"nodeId"`
-  Operation string `json:"operation"`
-  Data interface{} `json:"data"`
+ FleetV2LocalAlarmRuleRequest {
+  StreamId string `json:"streamId,optional"`
+  SourceId string `json:"sourceId,optional"`
+  ExpectedRevision int64 `json:"expectedRevision"`
+  Rule interface{} `json:"rule"`
  }
  FleetV2StorageRequest {
   NodeId string `json:"nodeId,optional"`
- }
- FleetV2StorageSaveRequest {
-  NodeId string `json:"nodeId,optional"`
-  ExpectedRevision int64 `json:"expectedRevision"`
-  Mode string `json:"mode"`
+  TargetCollectionId string `json:"targetCollectionId,optional"`
  }
  FleetV2CollectionSyncRequest {
   NodeId string `json:"nodeId"`
   Page int64 `json:"page,optional"`
- }
- FleetV2ControlIntent {
-  NodeId string `json:"nodeId,optional"`
-  ControlCode string `json:"controlCode,optional"`
-  CapabilityVersion string `json:"capabilityVersion,optional"`
-  GrantId string `json:"grantId,optional"`
-  GrantRevision int64 `json:"grantRevision,optional"`
-  DeviceParameter string `json:"deviceParameter,optional"`
-  DeviceId string `json:"deviceId,optional"`
-  Input interface{} `json:"input,optional"`
-  ExpiresAt int64 `json:"expiresAt,optional"`
-  IdempotencyKey string `json:"idempotencyKey,optional"`
-  InvocationId string `json:"invocationId,optional"`
-  ExpectedRevision int64 `json:"expectedRevision,optional"`
-  Page int64 `json:"page,optional"`
-  Size int64 `json:"size,optional"`
  }
  FleetV2ControlGrant {
   AllowAutomatic bool `json:"allowAutomatic,optional"`
@@ -65,86 +45,15 @@ type (
   MinIntervalMs int64 `json:"minIntervalMs,optional"`
   Enabled bool `json:"enabled,optional"`
  }
- FleetV2TerminalRequest {
-  NodeId string `json:"nodeId"`
-  SessionId string `json:"sessionId"`
-  ContainerId string `json:"containerId,optional"`
-  Input string `json:"input,optional"`
-  Sequence int64 `json:"sequence,optional"`
-  Cursor int64 `json:"cursor,optional"`
-  Rows int64 `json:"rows,optional"`
-  Cols int64 `json:"cols,optional"`
- }
- FleetV2SSHSetupRequest {
-  NodeId string `json:"nodeId"`
-  ExpectedRevision int64 `json:"expectedRevision,optional"`
-  Username string `json:"username,optional"`
-  Port int64 `json:"port,optional"`
-  Enabled bool `json:"enabled,optional"`
-  ConnectionMode string `json:"connectionMode,optional"`
-  AuthType string `json:"authType,optional"`
-  Reset bool `json:"reset,optional"`
-  Credentials interface{} `json:"credentials,optional"`
- }
- FleetV2SSHRequest {
-  NodeId string `json:"nodeId"`
-  Profile interface{} `json:"profile,optional"`
-  ExpectedRevision int64 `json:"expectedRevision,optional"`
-  ExecutionId string `json:"executionId,optional"`
-  Script string `json:"script,optional"`
-  TimeoutSeconds int64 `json:"timeoutSeconds,optional"`
-  Cursor int64 `json:"cursor,optional"`
- }
- FleetV2NodeRequest {
-  NodeId string `json:"nodeId"`
- }
- FleetV2CreateNode {
-  Name string `json:"name"`
-  Description string `json:"description,optional"`
- }
- FleetV2ListNodes {
-  Page int64 `json:"page,optional"`
-  Size int64 `json:"size,optional"`
- }
  FleetV2Configure {
   CenterUrl string `json:"centerUrl"`
   NodeId string `json:"nodeId"`
   EnrollmentCode string `json:"enrollmentCode"`
   NetworkNodeId string `json:"networkNodeId,optional"`
  }
- FleetV2ConnectionBootstrap {
-  Action string `json:"action"`
-  ClientId string `json:"clientId"`
-  Proof FleetV2ConnectionProof `json:"proof"`
-  Signature string `json:"signature"`
- }
- FleetV2NetworkBootstrap {
-  Inspect bool `json:"inspect,optional"`
-  NodeId string `json:"nodeId"`
-  ClientId string `json:"clientId"`
-  NetworkNodeId string `json:"networkNodeId,optional"`
-  NeedKey bool `json:"needKey"`
-  Ssh interface{} `json:"ssh,optional"`
- }
- FleetV2EnrollRequest {
-  Proof FleetV2EnrollmentProof `json:"proof"`
-  Signature string `json:"signature"`
- }
- FleetV2ExchangeRequest {
-  Proof FleetV2ExchangeProof `json:"proof"`
-  Signature string `json:"signature"`
- }
  FleetV2TransportRequest {
   ResourceId string `json:"resourceId"`
   Payload interface{} `json:"payload"`
- }
- FleetV2ExchangeProof {
-  ConsumerId string `json:"consumerId,optional"`
-  NodeId string `json:"nodeId"`
-  Scope string `json:"scope"`
-  ResourceId string `json:"resourceId"`
-  Timestamp int64 `json:"timestamp"`
-  Nonce string `json:"nonce"`
  }
  FleetV2Envelope {
   Code int64 `json:"code"`
@@ -153,26 +62,25 @@ type (
   Data interface{} `json:"data"`
   Error interface{} `json:"error,optional"`
  }
- FleetV2EnrollmentProof {
-  TlsFingerprint string `json:"tlsFingerprint,optional"`
-  InstallationId string `json:"installationId"`
-  NodeId string `json:"nodeId"`
-  EnrollmentCode string `json:"enrollmentCode"`
-  PublicKey string `json:"publicKey"`
-  Endpoint string `json:"endpoint"`
-  NetworkNodeId string `json:"networkNodeId,optional"`
-  Timestamp int64 `json:"timestamp"`
-  Nonce string `json:"nonce"`
+ FleetV2LocalAlarmListRequest {
+  Page int64 `json:"page,optional"`
+  Size int64 `json:"size,optional"`
+  Kind string `json:"kind,optional"`
+  Severity string `json:"severity,optional"`
+  State string `json:"state,optional"`
+  Acknowledged bool `json:"acknowledged,optional"`
+  Search string `json:"search,optional"`
+  InstanceId string `json:"instanceId,optional"`
+  SourceId string `json:"sourceId,optional"`
+  StreamId string `json:"streamId"`
+  CollectionId string `json:"collectionId,optional"`
+  RecordId string `json:"recordId,optional"`
+  Field string `json:"field,optional"`
+  From int64 `json:"from,optional"`
+  To int64 `json:"to,optional"`
  }
- FleetV2ConnectionProof {
-  TlsFingerprint string `json:"tlsFingerprint,optional"`
-  InstallationId string `json:"installationId"`
-  NodeId string `json:"nodeId"`
-  EnrollmentCode string `json:"enrollmentCode,optional"`
-  PublicKey string `json:"publicKey"`
-  Endpoint string `json:"endpoint,optional"`
-  NetworkNodeId string `json:"networkNodeId,optional"`
-  Timestamp int64 `json:"timestamp"`
-  Nonce string `json:"nonce"`
+ FleetV2LocalAlarmAckRequest {
+  StreamId string `json:"streamId"`
+  InstanceId string `json:"instanceId"`
  }
 )

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -94,8 +95,21 @@ func (s *Service) boundedBusinessCall(ctx context.Context, row repo.Source, def 
 		Error  json.RawMessage
 		Data   json.RawMessage
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Status < 200 || envelope.Status >= 300 || (len(envelope.Error) > 0 && string(envelope.Error) != "null") || json.Unmarshal(envelope.Data, dst) != nil {
-		return ErrVendorResponse
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return WithNativeError(errors.Join(ErrVendorResponse, err), NativeErrorInfo(err))
+	}
+	if len(envelope.Error) > 0 && string(envelope.Error) != "null" {
+		var detail NativeErrorDetail
+		if json.Unmarshal(envelope.Error, &detail) == nil && detail.Message != "" {
+			return WithNativeError(ErrVendorResponse, &detail)
+		}
+		return httpResponseFailure(ErrVendorResponse, envelope.Status, envelope.Data)
+	}
+	if envelope.Status < 200 || envelope.Status >= 300 {
+		return httpResponseFailure(ErrVendorResponse, envelope.Status, envelope.Data)
+	}
+	if err := json.Unmarshal(envelope.Data, dst); err != nil {
+		return WithNativeError(errors.Join(ErrVendorResponse, err), NativeErrorInfo(err))
 	}
 	return nil
 }

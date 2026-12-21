@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { useTabLifecycle } from '@/contexts/tabs-lifecycle-context';
 
 /**
  * Hook to set dynamic tab name for the current page.
@@ -13,14 +14,14 @@ export function useTabName(
 ) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { isCurrent } = useTabLifecycle();
   const initialPathRef = useRef(location.pathname);
 
   useEffect(() => {
     const nextTabName = options?.displayName || name;
     const nextFullName = options?.fullName || nextTabName;
-    // Only update tabName if we're still on the same page
-    // This prevents updating tabName when navigating away
     if (
+      isCurrent &&
       nextTabName &&
       location.pathname === initialPathRef.current &&
       (location.state?.tabName !== nextTabName ||
@@ -37,7 +38,7 @@ export function useTabName(
         replace: true,
       });
     }
-  }, [name, options?.contextName, options?.displayName, options?.fullName]);
+  }, [isCurrent, name, options?.contextName, options?.displayName, options?.fullName]);
 }
 
 export default useTabName;

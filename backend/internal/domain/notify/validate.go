@@ -35,6 +35,7 @@ type NormalizedRequest struct {
 
 // NormalizeChannels 渠道归一化：仅接受 web/mobile（大小写不敏感），固定序落库；
 // 缺省/空数组=静默消息（空串），对齐云端 2026-08-24 契约修订。
+// Enterprise 保留这两个值作为兼容元数据，只投递本实例站内收件箱，不发起互联网推送；sent 不代表设备送达。
 func NormalizeChannels(in []string) (string, error) {
 	if len(in) == 0 {
 		return "", nil

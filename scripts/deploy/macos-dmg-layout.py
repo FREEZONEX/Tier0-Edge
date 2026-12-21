@@ -1,52 +1,41 @@
-"""Persist Finder layout on the mounted writable image before compression."""
+"""Persist and verify the Finder layout on the macOS-built image."""
 import os
-import sys
-import base64
 import subprocess
+import sys
+
 from ds_store import DSStore
-from mac_alias import Alias
 
-# statfs reports /private/var, while TMPDIR commonly uses /var. Resolve this
-# symlink before mac_alias calculates a volume-relative background path.
 root = os.path.realpath(sys.argv[1])
-if '--verify' in sys.argv[2:]:
-    with DSStore.open(os.path.join(root, '.DS_Store'), 'r') as store:
-        saved = Alias.from_bytes(store['.']['icvp']['backgroundImageAlias'])
-        assert saved.target.posix_path == '/.background/background.png'
-        assert os.path.isfile(root + saved.target.posix_path)
-        assert store['Tier0 Edge.app']['Iloc'] == (185, 205)
-        assert store['Applications']['Iloc'] == (575, 205)
-        assert os.path.isfile(os.path.join(root, 'Applications'))
-        subprocess.run(['swift', os.path.join(os.path.dirname(__file__), 'macos-dmg-verify.swift'),
-                        base64.b64encode(store['.']['icvp']['backgroundImageAlias']).decode(),
-                        root + saved.target.posix_path], check=True)
-    print('Final DMG background and drag targets verified after remount')
-    sys.exit(0)
-background_alias = Alias.for_file(os.path.join(root, '.background', 'background.png'))
-assert background_alias.target.posix_path == b'/.background/background.png'
-background = background_alias.to_bytes()
-with DSStore.open(os.path.join(root, '.DS_Store'), 'w+') as store:
-    store['.']['vstl'] = ('type', b'icnv')
-    store['.']['bwsp'] = {
-        'WindowBounds': '{{180, 100}, {760, 528}}',
-        'ShowToolbar': False, 'ShowStatusBar': False, 'ShowPathbar': False,
-        'ShowSidebar': False, 'ShowTabView': False, 'ContainerShowSidebar': False,
-        'SidebarWidth': 0,
-    }
-    store['.']['icvp'] = {
-        'viewOptionsVersion': 1, 'backgroundType': 2,
-        'backgroundImageAlias': background, 'backgroundColorRed': 1.0,
-        'backgroundColorGreen': 1.0, 'backgroundColorBlue': 1.0,
-        'iconSize': 96.0, 'textSize': 14.0, 'labelOnBottom': True,
-        'showItemInfo': False, 'showIconPreview': True,
-        'arrangeBy': 'none', 'gridOffsetX': 0.0, 'gridOffsetY': 0.0, 'gridSpacing': 100.0,
-    }
-    store['Tier0 Edge.app']['Iloc'] = (185, 205)
-    store['Applications']['Iloc'] = (575, 205)
-    store['安装说明.txt']['Iloc'] = (650, 380)
+legacy = os.path.join(root, 'Tier0 Edge.app')
+setup = os.readlink(legacy).split('/')[0]
+assert os.path.isdir(os.path.join(root, setup))
+assert os.path.isdir(legacy)
+[readme] = [name for name in os.listdir(root) if name.endswith('.txt')]
+locations = {setup: (150, 100), readme: (330, 100)}
+store_path = os.path.join(root, '.DS_Store')
 
-with DSStore.open(os.path.join(root, '.DS_Store'), 'r') as store:
-    assert store['Tier0 Edge.app']['Iloc'] == (185, 205)
-    assert store['Applications']['Iloc'] == (575, 205)
-    assert store['.']['icvp']['backgroundType'] == 2
-print('Finder layout verified: app left, Applications right, instructions below')
+if '--verify' not in sys.argv[2:]:
+    subprocess.run(['chflags', '-h', 'hidden', legacy], check=True)
+    with DSStore.open(store_path, 'w+') as store:
+        store['.']['vstl'] = ('type', b'icnv')
+        store['.']['bwsp'] = {
+            'WindowBounds': '{{180, 100}, {480, 220}}',
+            'ShowToolbar': False, 'ShowStatusBar': False, 'ShowPathbar': False,
+            'ShowSidebar': False, 'ShowTabView': False, 'ContainerShowSidebar': False,
+            'SidebarWidth': 0,
+        }
+        store['.']['icvp'] = {
+            'viewOptionsVersion': 1, 'backgroundType': 1,
+            'backgroundColorRed': 1.0, 'backgroundColorGreen': 1.0, 'backgroundColorBlue': 1.0,
+            'iconSize': 80.0, 'textSize': 14.0, 'labelOnBottom': True,
+            'showItemInfo': False, 'showIconPreview': True,
+            'arrangeBy': 'none', 'gridOffsetX': 0.0, 'gridOffsetY': 0.0, 'gridSpacing': 80.0,
+        }
+        for name, point in locations.items():
+            store[name]['Iloc'] = point
+
+with DSStore.open(store_path, 'r') as store:
+    for name, point in locations.items():
+        assert store[name]['Iloc'] == point
+assert 'hidden' in subprocess.check_output(['ls', '-ldO', legacy], text=True).split()
+print('Verified Finder layout and hidden update compatibility link')

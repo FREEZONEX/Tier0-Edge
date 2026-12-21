@@ -3,7 +3,7 @@ import { Close } from '@carbon/icons-react';
 import ComButton from '@/components/com-button';
 import { useTranslate } from '@/hooks';
 import type { UnsMetadata, UnsRecord } from '@/apis/core-api/uns-metadata';
-import { FieldsTable, recordName } from '@/pages/uns/components/metadata/data-values';
+import { FieldsTable, recordName, visibleRecordData } from '@/pages/uns/components/metadata/data-values';
 import SampleHistory from '@/pages/uns/components/metadata/sample-history';
 import styles from '../index.module.scss';
 
@@ -17,6 +17,17 @@ export default function RecordDetail({
   onClose: () => void;
 }) {
   const t = useTranslate();
+  const recordData = visibleRecordData(collection.data, record);
+  const schema = collection.data.recordSchema;
+  const displayedSchema =
+    collection.data.sampleSchemaMode === 'record' && schema
+      ? {
+          ...schema,
+          properties: Object.fromEntries(
+            Object.entries(schema.properties ?? {}).filter(([name]) => name !== 'sampleSchema')
+          ),
+        }
+      : schema;
   return (
     <section className={styles['record-detail']} aria-label={recordName(record)}>
       <div className={styles['detail-heading']}>
@@ -39,18 +50,13 @@ export default function RecordDetail({
             label: t('Collections.recordDetails'),
             children: (
               <>
-                <FieldsTable
-                  data={record.data}
-                  schema={collection.data.recordSchema}
-                  origin="Record"
-                  time={record.updatedAt}
-                />
+                <FieldsTable data={recordData} schema={displayedSchema} origin="Record" time={record.updatedAt} />
                 <Collapse
                   items={[
                     {
                       key: 'json',
                       label: t('UnsMeta.rawData'),
-                      children: <pre className={styles.code}>{JSON.stringify(record.data, null, 2)}</pre>,
+                      children: <pre className={styles.code}>{JSON.stringify(recordData, null, 2)}</pre>,
                     },
                   ]}
                 />
@@ -63,7 +69,13 @@ export default function RecordDetail({
                   key: 'samples',
                   label: t('Collections.samples'),
                   children: (
-                    <SampleHistory collectionId={collection.id} recordId={record.id} collection={collection} compact />
+                    <SampleHistory
+                      collectionId={collection.id}
+                      recordId={record.id}
+                      record={record}
+                      collection={collection}
+                      compact
+                    />
                   ),
                 },
               ]

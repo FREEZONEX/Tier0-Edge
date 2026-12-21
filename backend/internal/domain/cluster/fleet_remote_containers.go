@@ -41,20 +41,19 @@ func (s *Service) FleetNodeContainers(ctx context.Context, fleetNodeID string, r
 	if s.hasFleetInfrastructure(ctx, fleetNodeID) {
 		result, err := s.fleetInfrastructureSnapshot(ctx, fleetNodeID)
 		if err == nil {
-			response := remoteSnapshotResponse(result.Snapshot, false)
+			snapshot := result.Snapshot
+			stale := false
+			if snapshot.Containers.RuntimeMode == "k3s" && snapshot.Containers.Partial {
+				if cached, ok := s.fleet.latestSnapshot(fleetNodeID); ok && cached.Containers.RuntimeMode == "k3s" {
+					cached.Containers.Partial = true
+					cached.Containers.Errors = snapshot.Containers.Errors
+					snapshot, stale = cached, true
+				}
+			}
+			response := remoteSnapshotResponse(snapshot, stale)
 			response["agentVersion"] = result.Agent.Version
 			response["protocolVersion"] = result.Agent.ProtocolVersion
 			return response, nil
-		}
-		if cached, ok := s.fleet.latestSnapshot(fleetNodeID); ok {
-			return remoteSnapshotResponse(cached, true), nil
-		}
-		return nil, err
-	}
-	if s.fleetTunnelStatus(fleetNodeID).Status == "online" {
-		snapshot, err := s.fleetTunnelSnapshot(ctx, fleetNodeID)
-		if err == nil {
-			return remoteSnapshotResponse(snapshot, false), nil
 		}
 		if cached, ok := s.fleet.latestSnapshot(fleetNodeID); ok {
 			return remoteSnapshotResponse(cached, true), nil
@@ -84,10 +83,10 @@ func (s *Service) FleetNodeContainer(ctx context.Context, fleetNodeID, container
 	if _, err := s.fleetRepo.GetNode(ctx, fleetNodeID, false); err != nil {
 		return nil, err
 	}
-	if s.hasFleetInfrastructure(ctx, fleetNodeID) || s.fleetTunnelStatus(fleetNodeID).Status == "online" {
+	if s.hasFleetInfrastructure(ctx, fleetNodeID) {
 		var detail fleetprotocol.Detail
-		if err := s.callFleetInfrastructure(ctx, fleetNodeID, fleetTunnelRequest{
-			Operation: fleetTunnelOperationDetail, ContainerID: containerID,
+		if err := s.callFleetInfrastructure(ctx, fleetNodeID, fleetInfrastructureRequest{
+			Operation: fleetInfrastructureOperationDetail, ContainerID: containerID,
 		}, &detail); err != nil {
 			return nil, err
 		}
@@ -133,11 +132,11 @@ func (s *Service) FleetNodeContainerLogs(ctx context.Context, command FleetNodeC
 		Tail: command.Tail, Since: command.Since,
 		Timestamps: command.Timestamps, LimitBytes: command.LimitBytes,
 	}
-	if s.hasFleetInfrastructure(ctx, command.FleetNodeID) || s.fleetTunnelStatus(command.FleetNodeID).Status == "online" {
+	if s.hasFleetInfrastructure(ctx, command.FleetNodeID) {
 		var result fleetprotocol.ContainerLogsResult
 		requestID := uuid.NewString()
-		if err := s.callFleetInfrastructure(ctx, command.FleetNodeID, fleetTunnelRequest{
-			Operation: fleetTunnelOperationLogs, ContainerID: command.ContainerID,
+		if err := s.callFleetInfrastructure(ctx, command.FleetNodeID, fleetInfrastructureRequest{
+			Operation: fleetInfrastructureOperationLogs, ContainerID: command.ContainerID,
 			OperationID: requestID, Logs: request,
 		}, &result); err != nil {
 			return nil, err
@@ -178,7 +177,7 @@ func (s *Service) RestartFleetNodeContainer(ctx context.Context, command FleetNo
 	if !container.Restartable || fleetContainerRestartPermanentlyDenied(container) {
 		return nil, &FleetAgentResponseError{StatusCode: http.StatusForbidden, Code: "FLEET_CONTAINER_RESTART_FORBIDDEN"}
 	}
-	if !s.hasFleetInfrastructure(ctx, command.FleetNodeID) && s.fleetTunnelStatus(command.FleetNodeID).Status != "online" {
+	if !s.hasFleetInfrastructure(ctx, command.FleetNodeID) {
 		if _, err := s.fleet.requireSession(command.FleetNodeID); err != nil {
 			return nil, err
 		}

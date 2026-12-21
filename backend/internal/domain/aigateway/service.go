@@ -24,7 +24,6 @@ const (
 	ProviderAnthropic        = "anthropic"
 
 	ServiceNotebook = "notebook"
-	ServiceUNSAgent = "uns-agent"
 
 	EmbeddingModeInherit = "inherit"
 	EmbeddingModeCustom  = "custom"
@@ -63,7 +62,6 @@ type Service struct {
 	systemSettings *repo.SystemSettingRepo
 	cipher         *credentialCipher
 	notebookToken  string
-	unsAgentToken  string
 	operatorHosts  []string
 	privateHosts   []string
 	transport      http.RoundTripper
@@ -114,7 +112,6 @@ func New(ctx context.Context, conf config.AIGatewayConf) (*Service, error) {
 		systemSettings: repo.NewSystemSettingRepo(ctx),
 		cipher:         cipher,
 		notebookToken:  strings.TrimSpace(conf.NotebookToken),
-		unsAgentToken:  strings.TrimSpace(conf.UNSAgentToken),
 		operatorHosts:  operatorHosts,
 		privateHosts:   privateHosts,
 		transport:      newAIGatewayTransport(privateHosts),
@@ -130,15 +127,26 @@ func (s *Service) TrustedHosts(ctx context.Context) (map[string]any, error) {
 }
 
 func (s *Service) SaveTrustedHosts(ctx context.Context, hosts []string) (map[string]any, error) {
+	return saveTrustedHosts(ctx, s.systemSettings, hosts, nil)
+}
+
+func saveTrustedHosts(ctx context.Context, settings *repo.SystemSettingRepo, hosts, ceiling []string) (map[string]any, error) {
 	normalized, err := normalizeTrustedHosts(hosts)
 	if err != nil {
 		return nil, err
+	}
+	if len(ceiling) > 0 {
+		for _, host := range normalized {
+			if !hostAllowed(host, ceiling) {
+				return nil, ErrUpstreamRestricted
+			}
+		}
 	}
 	payload, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.systemSettings.PutSetting(ctx, trustedHostsSettingKey, string(payload)); err != nil {
+	if err := settings.PutSetting(ctx, trustedHostsSettingKey, string(payload)); err != nil {
 		return nil, err
 	}
 	return map[string]any{"hosts": normalized, "customized": true}, nil
@@ -210,6 +218,20 @@ func (s *Service) Update(ctx context.Context, cmd SaveCommand) (map[string]any, 
 		"enabled":    item.Enabled,
 		"updated_by": item.UpdatedBy,
 	}
+	var stored repo.AIProviderConfig
+	var storedLoaded bool
+	loadStored := func() (repo.AIProviderConfig, error) {
+		if storedLoaded {
+			return stored, nil
+		}
+		row, err := s.repo.Get(ctx, cmd.ID)
+		if err != nil {
+			return repo.AIProviderConfig{}, normalizeNotFound(err)
+		}
+		stored = row
+		storedLoaded = true
+		return stored, nil
+	}
 	if apiKey != "" {
 		ciphertext, err := s.cipher.encrypt(apiKey)
 		if err != nil {
@@ -217,6 +239,14 @@ func (s *Service) Update(ctx context.Context, cmd SaveCommand) (map[string]any, 
 		}
 		updates["api_key_ciphertext"] = ciphertext
 		updates["key_suffix"] = secretSuffix(apiKey)
+	} else {
+		row, err := loadStored()
+		if err != nil {
+			return nil, err
+		}
+		if !sameURLOrigin(item.BaseURL, row.BaseURL) {
+			return nil, ErrInvalid
+		}
 	}
 	// 请求完全不带 embedding 字段（旧客户端）时不触碰已存的 embedding 列。
 	if embeddingSet {
@@ -231,12 +261,12 @@ func (s *Service) Update(ctx context.Context, cmd SaveCommand) (map[string]any, 
 			updates["embedding_api_key_ciphertext"] = embeddingCiphertext
 			updates["embedding_key_suffix"] = secretSuffix(embeddingAPIKey)
 		} else if item.EmbeddingMode == EmbeddingModeCustom {
-			// 切到单独配置但没带新 Key 时，必须已有加密保存的 embedding Key。
-			stored, err := s.repo.Get(ctx, cmd.ID)
+			// 切到单独配置但没带新 Key 时，必须已有加密保存的 embedding Key，且同源复用。
+			row, err := loadStored()
 			if err != nil {
-				return nil, normalizeNotFound(err)
+				return nil, err
 			}
-			if stored.EmbeddingAPIKeyCiphertext == "" {
+			if row.EmbeddingAPIKeyCiphertext == "" || !sameURLOrigin(item.EmbeddingBaseURL, row.EmbeddingBaseURL) {
 				return nil, ErrInvalid
 			}
 		}
@@ -270,12 +300,14 @@ func (s *Service) TestConnection(ctx context.Context, cmd SaveCommand) error {
 			return ErrInvalid
 		}
 		stored := items[0]
+		if baseURL == "" {
+			baseURL = stored.BaseURL
+		} else if !sameURLOrigin(baseURL, stored.BaseURL) {
+			return ErrInvalid
+		}
 		apiKey, err = s.cipher.decrypt(stored.APIKeyCiphertext)
 		if err != nil {
 			return err
-		}
-		if baseURL == "" {
-			baseURL = stored.BaseURL
 		}
 		if provider == "" {
 			provider = stored.Provider
@@ -391,6 +423,9 @@ func (s *Service) TestEmbedding(ctx context.Context, cmd SaveCommand) (Embedding
 		}
 		apiKey = strings.TrimSpace(cmd.EmbeddingAPIKey)
 		if apiKey == "" && stored.EmbeddingAPIKeyCiphertext != "" {
+			if !sameURLOrigin(baseURL, stored.EmbeddingBaseURL) {
+				return EmbeddingTestResult{}, ErrInvalid
+			}
 			apiKey, err = s.cipher.decrypt(stored.EmbeddingAPIKeyCiphertext)
 			if err != nil {
 				return EmbeddingTestResult{}, err
@@ -403,6 +438,9 @@ func (s *Service) TestEmbedding(ctx context.Context, cmd SaveCommand) (Embedding
 		}
 		apiKey = strings.TrimSpace(cmd.APIKey)
 		if apiKey == "" && stored.APIKeyCiphertext != "" {
+			if !sameURLOrigin(baseURL, stored.BaseURL) {
+				return EmbeddingTestResult{}, ErrInvalid
+			}
 			apiKey, err = s.cipher.decrypt(stored.APIKeyCiphertext)
 			if err != nil {
 				return EmbeddingTestResult{}, err
@@ -491,9 +529,6 @@ func (s *Service) AuthenticateToken(token string) (string, bool) {
 	token = strings.TrimSpace(token)
 	if constantTimeTokenEqual(token, s.notebookToken) {
 		return ServiceNotebook, true
-	}
-	if constantTimeTokenEqual(token, s.unsAgentToken) {
-		return ServiceUNSAgent, true
 	}
 	return "", false
 }
@@ -649,6 +684,33 @@ func (s *Service) normalizeSave(ctx context.Context, cmd SaveCommand, creating b
 		EmbeddingMode: embeddingMode, EmbeddingBaseURL: embeddingBaseURL, EmbeddingModel: embeddingModel,
 		IsDefault: isDefault, Enabled: enabled, CreatedBy: cmd.UserID, UpdatedBy: cmd.UserID,
 	}, apiKey, embeddingAPIKey, embeddingSet, nil
+}
+
+func urlOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if (scheme != "http" && scheme != "https") || host == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+func sameURLOrigin(a, b string) bool {
+	originA, okA := urlOrigin(a)
+	originB, okB := urlOrigin(b)
+	return okA && okB && originA == originB
 }
 
 func (s *Service) validateBaseURL(ctx context.Context, raw string) (*url.URL, error) {
@@ -921,23 +983,24 @@ func (s *Service) loadTrustedHosts(ctx context.Context) ([]string, bool, error) 
 	if s.systemSettings == nil {
 		return append([]string(nil), defaultTrustedHosts...), false, nil
 	}
-	value, err := s.systemSettings.GetSetting(ctx, trustedHostsSettingKey)
+	hosts, err := savedTrustedHosts(ctx, s.systemSettings)
 	if errors.Is(err, repo.ErrNotFound) {
-		hosts, err := s.initialTrustedHosts(ctx)
+		hosts, err = s.initialTrustedHosts(ctx)
 		return hosts, false, err
 	}
+	return hosts, err == nil, err
+}
+
+func savedTrustedHosts(ctx context.Context, settings *repo.SystemSettingRepo) ([]string, error) {
+	value, err := settings.GetSetting(ctx, trustedHostsSettingKey)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	var hosts []string
 	if err := json.Unmarshal([]byte(value), &hosts); err != nil {
-		return nil, true, err
+		return nil, err
 	}
-	normalized, err := normalizeTrustedHosts(hosts)
-	if err != nil {
-		return nil, true, err
-	}
-	return normalized, true, nil
+	return normalizeTrustedHosts(hosts)
 }
 
 func (s *Service) initialTrustedHosts(ctx context.Context) ([]string, error) {

@@ -140,3 +140,35 @@ func TestMiniEntryRechecksAppAccess(t *testing.T) {
 	_, err = logic.Ticket(request, login.Token)
 	requireHTTPError(t, err, 403)
 }
+
+func TestLogin_BruteForceRateLimitAndResetOnSuccess(t *testing.T) {
+	svcCtx, ctx := newSvcEnv(t)
+	l := NewLoginLogic(ctx, svcCtx)
+
+	// 10 consecutive failed attempts for tier0 -> 11th must return 429 even with correct password.
+	for i := 0; i < loginMaxFailedPerUser; i++ {
+		_, err := l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
+		requireHTTPError(t, err, 401)
+	}
+	_, err := l.Login(&types.LoginReq{Username: "tier0", Password: "tier0"})
+	requireHTTPError(t, err, 429)
+
+	// Clearing cache lets a valid login succeed; partial failures followed by success reset counter.
+	require.NoError(t, svcCtx.App.Cache.Del(ctx, loginFailUserKeyPrefix+"tier0"))
+	for i := 0; i < loginMaxFailedPerUser-1; i++ {
+		_, err := l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
+		requireHTTPError(t, err, 401)
+	}
+	resp, err := l.Login(&types.LoginReq{Username: "tier0", Password: "tier0"})
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.Code)
+
+	// After reset, another failed attempt is 401 (not 429).
+	_, err = l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
+	requireHTTPError(t, err, 401)
+
+	// Nil cache must not panic.
+	svcCtx.App.Cache = nil
+	_, err = l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
+	requireHTTPError(t, err, 401)
+}

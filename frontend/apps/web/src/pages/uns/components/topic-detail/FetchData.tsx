@@ -262,6 +262,7 @@ client.on('message', function (topic, message) {
 
 const FetchData: FC<any> = ({ instanceInfo }) => {
   const formatMessage = useTranslate();
+  const managedMqttEnabled = useBaseStore((state) => state.systemInfo?.managedMqttEnabled);
   return (
     <div className={styles['fetch-data']}>
       <Tabs
@@ -278,7 +279,7 @@ const FetchData: FC<any> = ({ instanceInfo }) => {
             key: '2',
             children: <RealtimeData instanceInfo={instanceInfo} />,
           },
-        ]}
+        ].filter(({ key }) => key !== '2' || managedMqttEnabled)}
       />
     </div>
   );

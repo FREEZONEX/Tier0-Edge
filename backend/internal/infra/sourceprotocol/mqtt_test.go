@@ -319,8 +319,8 @@ func TestRealMQTTCleanSessionsAndIndependentCollectionScopes(t *testing.T) {
 // Wire-level MQTT fixture proves ACK timing independently of any Broker's
 // offline retention policy. This is a real TCP/MQTT exchange, not HTTP Mock.
 func TestMQTTWatchFailureDoesNotSendPubAck(t *testing.T) {
-	for _, canceled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+	for _, test := range []struct{ canceled, deferred bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		t.Run(fmt.Sprintf("canceled=%t/deferred=%t", test.canceled, test.deferred), func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
 			defer listener.Close()
@@ -378,19 +378,32 @@ func TestMQTTWatchFailureDoesNotSendPubAck(t *testing.T) {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
+			if test.deferred {
+				ctx = sourcestream.WithDeferredMQTTAcceptance(ctx)
+			}
 			entered := make(chan struct{}, 1)
 			done := make(chan error, 1)
 			unavailable := errors.New("RAW persistence failed")
 			runtime := New()
 			defer runtime.Close()
 			go func() {
-				done <- runtime.Watch(ctx, 9911, def, sourcestream.Credential{}, func(Input) error {
-					entered <- struct{}{}
-					if canceled {
-						<-ctx.Done()
-						return ctx.Err()
+				done <- runtime.Watch(ctx, 9911, def, sourcestream.Credential{}, func(input Input) error {
+					persist := func(ctx context.Context) error {
+						entered <- struct{}{}
+						if test.canceled {
+							<-ctx.Done()
+							return ctx.Err()
+						}
+						return unavailable
 					}
-					return unavailable
+					if test.deferred {
+						if input.DeferMQTTAcceptance == nil {
+							return ErrProtocol
+						}
+						input.DeferMQTTAcceptance(persist)
+						return nil
+					}
+					return persist(ctx)
 				})
 			}()
 			select {
@@ -398,12 +411,12 @@ func TestMQTTWatchFailureDoesNotSendPubAck(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("real MQTT input missing")
 			}
-			if canceled {
+			if test.canceled {
 				cancel()
 			}
 			select {
 			case err := <-done:
-				if canceled {
+				if test.canceled {
 					require.ErrorIs(t, err, context.Canceled)
 				} else {
 					require.ErrorIs(t, err, unavailable)
@@ -418,5 +431,305 @@ func TestMQTTWatchFailureDoesNotSendPubAck(t *testing.T) {
 				t.Fatal("MQTT fixture did not terminate")
 			}
 		})
+	}
+}
+
+func TestRealMQTTDeferredAcceptancePreparesAheadAndPersistsInOrder(t *testing.T) {
+	def, _, publisher := mqttRecoveryFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx = sourcestream.WithDeferredMQTTAcceptance(ctx)
+	ready := make(chan struct{}, 1)
+	ctx = sourcestream.WithWatchObserver(ctx, func(value bool) {
+		if value {
+			ready <- struct{}{}
+		}
+	})
+	runtime := New()
+	defer runtime.Close()
+	prepared, persisted := make(chan int, 2), make(chan int, 2)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- runtime.Watch(ctx, 9911, def, sourcestream.Credential{}, func(input Input) error {
+			value := int(input.Data.(map[string]any)["value"].(float64))
+			if input.DeferMQTTAcceptance == nil {
+				return ErrProtocol
+			}
+			input.DeferMQTTAcceptance(func(ctx context.Context) error {
+				if value == 1 {
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				persisted <- value
+				return nil
+			})
+			prepared <- value
+			return nil
+		})
+	}()
+	require.Eventually(t, func() bool { return len(ready) == 1 }, 3*time.Second, 5*time.Millisecond)
+	mqttToken(t, publisher.Publish(def.MQTT.TopicFilters[0], 1, false, `{"value":1}`))
+	mqttToken(t, publisher.Publish(def.MQTT.TopicFilters[0], 1, false, `{"value":2}`))
+	require.Eventually(t, func() bool { return len(prepared) == 2 }, 3*time.Second, 5*time.Millisecond)
+	require.Equal(t, 1, <-prepared)
+	require.Equal(t, 2, <-prepared)
+	require.Empty(t, persisted)
+	close(release)
+	require.Eventually(t, func() bool { return len(persisted) == 2 }, 3*time.Second, 5*time.Millisecond)
+	require.Equal(t, 1, <-persisted)
+	require.Equal(t, 2, <-persisted)
+	mqttStopWatch(t, cancel, done)
+}
+
+type mqttAcceptanceTestMessage struct {
+	mqtt.Message
+	ack func()
+}
+
+func (m mqttAcceptanceTestMessage) Ack() { m.ack() }
+
+func TestMQTTOrderedWindowFallsBackWithoutAcknowledgingPastFailure(t *testing.T) {
+	failed := errors.New("RAW write rejected")
+	var starts, awaits, retries, acks []int
+	items := make([]mqttAcceptance, 4)
+	for i := range items {
+		persist := func(context.Context) error {
+			retries = append(retries, i)
+			if i == 2 {
+				return failed
+			}
+			return nil
+		}
+		items[i] = mqttAcceptance{
+			message: mqttAcceptanceTestMessage{ack: func() { acks = append(acks, i) }},
+			persist: persist,
+			ordered: sourcestream.OrderedMQTTAcceptance{
+				ID: fmt.Sprint(i), Persist: persist,
+				Start: func(_ context.Context, previous string) (func(context.Context) error, error) {
+					if i == 0 {
+						require.Empty(t, previous)
+					} else {
+						require.Equal(t, fmt.Sprint(i-1), previous)
+					}
+					require.Empty(t, acks)
+					starts = append(starts, i)
+					return func(context.Context) error {
+						awaits = append(awaits, i)
+						if i == 1 {
+							return failed
+						}
+						return nil
+					}, nil
+				},
+			},
+		}
+	}
+	require.ErrorIs(t, acceptMQTTWindow(context.Background(), items, &atomic.Bool{}), failed)
+	require.Equal(t, []int{0, 1, 2, 3}, starts)
+	require.Equal(t, []int{0, 1}, awaits)
+	require.Equal(t, []int{1, 2}, retries)
+	require.Equal(t, []int{0, 1}, acks)
+}
+
+func TestMQTTDiscoverConnectionOnlyScansWildcardAndCapturesSamplePayload(t *testing.T) {
+	filters, usedDefault := mqttDiscoveryFilters(nil, "")
+	require.True(t, usedDefault)
+	require.Equal(t, []string{"#"}, filters)
+
+	scoped, usedDefaultScoped := mqttDiscoveryFilters(nil, "mqtt:factory/line1/#")
+	require.False(t, usedDefaultScoped)
+	require.Equal(t, []string{"factory/line1/#"}, scoped)
+
+	configured, usedDefaultCfg := mqttDiscoveryFilters([]string{"plant/+"}, "mqtt:other/#")
+	require.False(t, usedDefaultCfg)
+	require.Equal(t, []string{"plant/+"}, configured)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	serverDone := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		pkt, err := packets.ReadPacket(conn)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		if _, ok := pkt.(*packets.ConnectPacket); !ok {
+			serverDone <- errors.New("expected CONNECT")
+			return
+		}
+		if err = packets.NewControlPacket(packets.Connack).Write(conn); err != nil {
+			serverDone <- err
+			return
+		}
+		pkt, err = packets.ReadPacket(conn)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		sub, ok := pkt.(*packets.SubscribePacket)
+		if !ok {
+			serverDone <- errors.New("expected SUBSCRIBE")
+			return
+		}
+		if len(sub.Topics) != 1 || sub.Topics[0] != "#" {
+			serverDone <- fmt.Errorf("expected default # filter, got %v", sub.Topics)
+			return
+		}
+		suback := packets.NewControlPacket(packets.Suback).(*packets.SubackPacket)
+		suback.MessageID = sub.MessageID
+		suback.ReturnCodes = []byte{1}
+		if err = suback.Write(conn); err != nil {
+			serverDone <- err
+			return
+		}
+		// Send one $SYS topic (must be filtered out) and one real JSON device topic.
+		for _, msg := range []struct {
+			topic   string
+			payload string
+		}{
+			{"$SYS/broker/clients/connected", "4"},
+			{"factory/line1/plc1", `{"metrics":{"temp":64.2,"pressure":4.8},"status":"ok"}`},
+		} {
+			pub := packets.NewControlPacket(packets.Publish).(*packets.PublishPacket)
+			pub.TopicName = msg.topic
+			pub.Qos = 0
+			pub.Payload = []byte(msg.payload)
+			if err = pub.Write(conn); err != nil {
+				serverDone <- err
+				return
+			}
+		}
+		// Wait for UNSUBSCRIBE or DISCONNECT while discoverMQTT waits its 1.5s window.
+		for {
+			next, readErr := packets.ReadPacket(conn)
+			if readErr != nil {
+				break
+			}
+			if unsub, ok := next.(*packets.UnsubscribePacket); ok {
+				unsuback := packets.NewControlPacket(packets.Unsuback).(*packets.UnsubackPacket)
+				unsuback.MessageID = unsub.MessageID
+				_ = unsuback.Write(conn)
+			}
+		}
+		serverDone <- nil
+	}()
+
+	rt := New()
+	defer rt.Close()
+	def := sourcestream.SourceDefinition{
+		Name:            "conn-only mqtt",
+		Protocol:        sourcestream.MQTT,
+		Endpoint:        "mqtt://" + listener.Addr().String(),
+		RuntimeLocation: "local",
+		MQTT:            &sourcestream.MQTTOptions{ClientID: "discover-test", QoS: 1, Ephemeral: true},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	items, err := rt.Discover(ctx, 77, def, sourcestream.Credential{}, "")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "mqtt:factory/line1/plc1", items[0].ID)
+	require.Equal(t, true, items[0].Metadata["observed"])
+	require.Equal(t, `{"metrics":{"temp":64.2,"pressure":4.8},"status":"ok"}`, items[0].Metadata["samplePayload"])
+
+	select {
+	case err := <-serverDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("wire stub did not exit")
+	}
+}
+
+func TestMQTTKeepAliveOnConnect(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured *uint16
+		want       uint16
+	}{
+		{"default", nil, 30}, {"disabled", new(uint16), 0}, {"custom", new(uint16(17)), 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer listener.Close()
+			done := make(chan error, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				packet, err := packets.ReadPacket(conn)
+				if err == nil {
+					connect, ok := packet.(*packets.ConnectPacket)
+					if !ok || connect.Keepalive != tc.want {
+						err = fmt.Errorf("unexpected MQTT CONNECT keepalive: %v", packet)
+					} else {
+						err = packets.NewControlPacket(packets.Connack).Write(conn)
+					}
+				}
+				done <- err
+			}()
+			def := sourcestream.SourceDefinition{Protocol: sourcestream.MQTT, Endpoint: "mqtt://" + listener.Addr().String(), MQTT: &sourcestream.MQTTOptions{ClientID: "settings", KeepAliveSeconds: tc.configured}}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			client, err := connectMQTT(ctx, 1, def, sourcestream.Credential{}, false, nil)
+			require.NoError(t, <-done)
+			require.NoError(t, err)
+			client.Disconnect(0)
+		})
+	}
+}
+
+// 自动发现使用管理请求的上下文，正在运行的 Stream 带配置版本。
+// 同一 Source 的上报不能取消扫描，也不能排在 1.5 秒采样窗口之后。
+func TestRealMQTTDiscoveryAlongsideStreamPublish(t *testing.T) {
+	def, _, _ := mqttRecoveryFixture(t)
+	topic := def.MQTT.TopicFilters[0]
+	rt := New()
+	defer rt.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	publishCtx := WithSourceRevision(ctx, 1)
+	type scanResult struct {
+		items []sourcestream.NativeResource
+		err   error
+	}
+	done := make(chan scanResult, 1)
+	go func() {
+		items, err := rt.Discover(ctx, 9911, def, sourcestream.Credential{}, "")
+		done <- scanResult{items, err}
+	}()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case result := <-done:
+			require.NoError(t, result.err)
+			require.Len(t, result.items, 1)
+			require.Equal(t, true, result.items[0].Metadata["observed"])
+			require.Equal(t, `{"reading":42}`, result.items[0].Metadata["samplePayload"])
+			return
+		case <-ticker.C:
+			_, err := rt.Invoke(publishCtx, 9911, def, sourcestream.Credential{}, "mqtt:"+topic, map[string]any{"reading": 42})
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("discovery did not finish")
+		}
 	}
 }

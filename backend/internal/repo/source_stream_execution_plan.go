@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -18,15 +19,35 @@ const programExecutionPlanContract = "enterprise-stream-execution/v2"
 const programExecutionPlanLegacyContract = "enterprise-stream-execution/v1"
 const programExecutionPlanField = "_executionPlan"
 
-// ProgramAuthorityRef stores a refreshable identity, never its permission set.
-// An API Key is its own principal; its owner must not substitute for that Key.
+// ProgramAuthorityRef preserves the publication identity for audit. It is not
+// the release runtime principal and never stores its permission set.
 type ProgramAuthorityRef struct {
-	Kind string `json:"kind"`
-	ID   int64  `json:"id,string"`
+	Kind    string `json:"kind"`
+	ID      int64  `json:"id,string"`
+	GrantID string `json:"grantId,omitempty"`
+	// Scopes bound this publication to the consent used to publish it. They
+	// are an upper bound, never a saved permission set or an access token.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 func (a ProgramAuthorityRef) valid() bool {
-	return a.ID > 0 && (a.Kind == "user" || a.Kind == "api_key")
+	if a.ID <= 0 {
+		return false
+	}
+	if a.Kind == "user" || a.Kind == "api_key" {
+		return a.GrantID == "" && len(a.Scopes) == 0
+	}
+	if a.Kind != "mcp_oauth" || a.GrantID == "" || len(a.GrantID) > 128 || strings.ContainsAny(a.GrantID, " \t\r\n\x00") || len(a.Scopes) == 0 || len(a.Scopes) > 64 {
+		return false
+	}
+	previous := ""
+	for _, scope := range a.Scopes {
+		if scope == "" || len(scope) > 128 || strings.ContainsAny(scope, " \t\r\n\x00") || scope <= previous {
+			return false
+		}
+		previous = scope
+	}
+	return true
 }
 
 // ProgramExecutionPlan is private immutable publication provenance. Its digest
@@ -48,18 +69,28 @@ func freezeProgramExecutionPlan(ctx context.Context, version *StreamVersion, sou
 	subject, ok := contextx.SubjectFrom(ctx)
 	// These callers have no reusable local publication authority. Keep their
 	// own execution boundaries; App delegation must require a stored plan.
-	if !ok || subject.FleetTask != nil || subject.MCPRestricted || subject.APIKeyAppID != "" || subject.APIKeyUsageType == APIKeyUsageAppData {
+	if !ok || subject.FleetTask != nil || subject.APIKeyAppID != "" || subject.APIKeyUsageType == APIKeyUsageAppData || subject.MCPRestricted && subject.AuthType != "mcpOAuth" {
 		return nil
 	}
 	var authority ProgramAuthorityRef
 	switch subject.AuthType {
+	case "mcpOAuth":
+		if !subject.MCPRestricted || subject.UserID <= 0 || subject.APIKeyID != 0 {
+			return ErrInvalidArgument
+		}
+		scopes := append([]string{}, subject.MCPScopes...)
+		sort.Strings(scopes)
+		authority = ProgramAuthorityRef{Kind: "mcp_oauth", ID: subject.UserID, GrantID: subject.MCPGrantID, Scopes: scopes}
+		if !authority.valid() {
+			return ErrInvalidArgument
+		}
 	case "session":
 		if subject.UserID <= 0 || subject.APIKeyID != 0 {
 			return ErrInvalidArgument
 		}
 		authority = ProgramAuthorityRef{Kind: "user", ID: subject.UserID}
 	case "apiKey":
-		if subject.UserID <= 0 || subject.APIKeyID <= 0 {
+		if !contextx.HasIdentity(subject) || subject.APIKeyID <= 0 {
 			return ErrInvalidArgument
 		}
 		authority = ProgramAuthorityRef{Kind: "api_key", ID: subject.APIKeyID}
@@ -91,7 +122,7 @@ func freezeProgramExecutionPlan(ctx context.Context, version *StreamVersion, sou
 		return err
 	}
 	raw, err := json.Marshal(fields)
-	if err != nil || len(raw) > streamexec.MaxJSONBytes {
+	if err != nil || len(raw) > streamexec.MaxProgramDataBytes {
 		return ErrInvalidArgument
 	}
 	version.ProgramManifest = string(raw)
@@ -135,11 +166,28 @@ func (v StreamVersion) ProgramExecutionPlan() (ProgramExecutionPlan, error) {
 	if _, err := v.ProgramV2Manifest(); err != nil {
 		return ProgramExecutionPlan{}, err
 	}
+	if len(v.ProgramManifest) >= 64<<10 {
+		key := executionPlanCacheKey(v)
+		verifiedExecutionPlans.Lock()
+		entry, found := verifiedExecutionPlans.entries[key]
+		verifiedExecutionPlans.Unlock()
+		if found {
+			return cloneProgramExecutionPlan(entry.plan), nil
+		}
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal([]byte(v.ProgramManifest), &fields) != nil {
 		return ProgramExecutionPlan{}, ErrInvalidArgument
 	}
-	return validateProgramExecutionPlan(v, fields)
+	raw, exists := fields[programExecutionPlanField]
+	if !exists {
+		return ProgramExecutionPlan{}, ErrNotFound
+	}
+	var plan ProgramExecutionPlan
+	if json.Unmarshal(raw, &plan) != nil {
+		return ProgramExecutionPlan{}, ErrInvalidArgument
+	}
+	return plan, nil
 }
 
 func programExecutionDigest(version StreamVersion, fields map[string]json.RawMessage, plan ProgramExecutionPlan) (string, error) {

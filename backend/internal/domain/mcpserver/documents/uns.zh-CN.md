@@ -11,8 +11,8 @@
 
 所有接口 ID 使用字符串。API 时间为 Unix 毫秒；最新采样按业务 time 排序，不按 receivedAt 冒充最新值。无采样、null、0、false 是不同状态。
 
-集合定义通过当前目录中的集合读取工具获取；数据通过集合下 records:find/aggregate/count/distinct 和 samples:find/aggregate/latest 读取。工具名称以 api_operations_list 为准。Sample 查询支持多个 recordIds，find/aggregate 必须明确 from/to；latest 必须明确 recordIds。业务条件用裸路径，系统字段用 _id/_meta.*；普通返回的业务值在 data 内，聚合输出由 pipeline 决定。完整路径和结构见[数据接口](tier0://mcp/skill-docs/doc/uns-v2/data-api.md)。
+集合定义通过当前目录中的集合读取工具或 `metadata:find` 获取；数据通过集合下 `records:find/aggregate/count`（去重在 `records:aggregate` 中使用 `$distinct` 阶段，或通过 `records:queryBatch` 的 `op:"distinct"`）和 `samples:find/aggregate/latest` 读取。默认 Code Mode 使用 `search`/`execute`；展开模式（`/mcp?codemode=false`）的工具名称以 `api_operations_list` 为准。Sample 查询支持多个 recordIds，find/aggregate 必须明确 from/to；latest 必须明确 recordIds。业务条件用裸路径，系统字段用 _id/_meta.*；普通返回的业务值在 data 内，聚合输出由 pipeline 决定。需要实时 Sample 时使用有界 `uns_sample_subscribe` 工具或 `GET /uns/samples:subscribe` SSE，事件允许丢失且不支持补传。完整路径和结构见[数据接口](tier0://mcp/skill-docs/doc/uns-v2/data-api.md)。
 
-Topic 字段视图通过 `kind=record/sample + collectionId + recordId + fieldPath` 解析一个对象的字段，支持跨集合固定引用；它不是按同名字段做 JOIN，也不是多行记录表。`uns_references_query` 只读取这些绑定、Source 实例映射、App 授权等显式关联；无权限的关联只标记存在，不返回内容。
+Topic 字段视图通过 `kind=record/sample + collectionId + recordId + fieldPath` 解析一个对象的字段，支持跨集合固定引用；它不是按同名字段做 JOIN，也不是多行记录表。`uns_references_query`（对应 `/openapi/v2/uns/references/query`）只读取这些绑定、Source 实例映射、App 授权等显式关联；无权限的关联只标记存在，不返回内容。
 
-Collection 的 Schema 与 Record/Sample 数据同样需要 `uns.read`。MCP 不返回连接凭据，凭据类业务字段也会脱敏。App 的集合授权通过 `uns_app_query` 查看，需要 `uns.app.read`；不会通过传入一个 App ID 获得更多数据权限。
+Collection 的 Schema 与 Record/Sample 数据同样需要 `uns.read`。MCP 不返回连接凭据，凭据类业务字段也会脱敏。App 的集合授权通过 `/openapi/v2/uns/apps/list` 与 `/openapi/v2/uns/apps/get`（展开模式工具 `uns_app_list` / `uns_app_get`）查看，需要 `uns.app.read`；不会通过传入一个 App ID 获得更多数据权限。

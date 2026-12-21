@@ -12,6 +12,31 @@ import (
 	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
+func TestWhoamiAuthErrorUsesCrossEditionCore(t *testing.T) {
+	for code, status := range map[string]int{"UNAUTHENTICATED": 401, "FORBIDDEN": 403, "INTERNAL_ERROR": 500} {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest("POST", "/openapi/v2/auth/whoami", nil)
+		require.True(t, WriteUnsV2AuthError(response, request, code))
+		require.Equal(t, status, response.Code)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+		require.EqualValues(t, status, body["code"])
+		require.NotEmpty(t, body["requestId"])
+		wire := body["error"].(map[string]any)
+		require.Equal(t, code, wire["code"])
+		require.NotEmpty(t, wire["reason"])
+		require.Equal(t, "notStarted", wire["execution"])
+		require.Equal(t, status >= 500, wire["retry"].(map[string]any)["safe"])
+		require.Equal(t, status >= 500, wire["retryable"], "retain a consistent Enterprise compatibility field")
+		require.Equal(t, status >= 500, wire["retryAdvice"].(map[string]any)["canRetrySameRequest"])
+		require.NotContains(t, response.Body.String(), "notification")
+		require.NotContains(t, response.Body.String(), "queryTransaction")
+	}
+	response := httptest.NewRecorder()
+	require.False(t, WriteWhoamiError(response, httptest.NewRequest("POST", "/openapi/v2/platform/info/get", nil), 500, "INTERNAL_ERROR", "failed"))
+	require.Empty(t, response.Body.String())
+}
+
 func TestStreamRequestStrictWireBody(t *testing.T) {
 	for _, body := range []string{`{"input":null}`, `{"input":{"id":9007199254740993},"idempotencyKey":"持久键"}`} {
 		request := httptest.NewRequest("POST", "/openapi/v2/stream-requests/example.echo/invoke", strings.NewReader(body))

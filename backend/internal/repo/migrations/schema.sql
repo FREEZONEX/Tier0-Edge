@@ -67,8 +67,24 @@ CREATE TABLE IF NOT EXISTS sys_user_config (
     home_page VARCHAR(255) NOT NULL DEFAULT '/home',
     main_language VARCHAR(32) NOT NULL DEFAULT '',
     created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    launchpad_revision BIGINT NOT NULL DEFAULT 0 CHECK (launchpad_revision >= 0),
+    launchpad_ordered_app_ids JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(launchpad_ordered_app_ids) = 'array' AND jsonb_array_length(launchpad_ordered_app_ids) <= 2000),
+    launchpad_pinned_app_ids JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(launchpad_pinned_app_ids) = 'array' AND jsonb_array_length(launchpad_pinned_app_ids) <= 2000),
+    -- Keep the preference owner's cascade without changing the user config contract.
+    launchpad_user_id BIGINT GENERATED ALWAYS AS (
+        CASE WHEN launchpad_revision > 0 OR launchpad_ordered_app_ids <> '[]'::jsonb
+            OR launchpad_pinned_app_ids <> '[]'::jsonb THEN user_id END
+    ) STORED REFERENCES sys_user_info(user_id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS native_app_launchpad_view (
+    user_id BIGINT NOT NULL REFERENCES sys_user_info(user_id) ON DELETE CASCADE,
+    app_id UUID NOT NULL,
+    last_opened_at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, app_id)
+);
+REVOKE ALL ON sys_user_config, native_app_launchpad_view FROM PUBLIC;
 
 CREATE TABLE IF NOT EXISTS sys_setting (
     setting_key VARCHAR(128) PRIMARY KEY,
@@ -238,37 +254,6 @@ CREATE INDEX IF NOT EXISTS idx_sys_api_key_owner_id ON sys_api_key(owner_id);
 CREATE INDEX IF NOT EXISTS idx_sys_api_key_status ON sys_api_key(status);
 CREATE INDEX IF NOT EXISTS idx_sys_api_key_created_time ON sys_api_key(created_time DESC);
 
-CREATE TABLE IF NOT EXISTS sys_ai_provider_config (
-    id BIGSERIAL PRIMARY KEY,
-    workspace_id BIGINT NOT NULL DEFAULT 1,
-    name VARCHAR(100) NOT NULL,
-    provider VARCHAR(32) NOT NULL DEFAULT 'openai_compatible',
-    base_url VARCHAR(512) NOT NULL,
-    model VARCHAR(128) NOT NULL DEFAULT '',
-    api_key_ciphertext TEXT NOT NULL,
-    key_suffix VARCHAR(16) NOT NULL DEFAULT '',
-    embedding_mode VARCHAR(16) NOT NULL DEFAULT 'inherit',
-    embedding_base_url VARCHAR(512) NOT NULL DEFAULT '',
-    embedding_api_key_ciphertext TEXT NOT NULL DEFAULT '',
-    embedding_key_suffix VARCHAR(16) NOT NULL DEFAULT '',
-    embedding_model VARCHAR(128) NOT NULL DEFAULT '',
-    is_default BOOLEAN NOT NULL DEFAULT false,
-    enabled BOOLEAN NOT NULL DEFAULT true,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_sys_ai_provider_config_name
-    ON sys_ai_provider_config(workspace_id, name, deleted_time);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_sys_ai_provider_config_default
-    ON sys_ai_provider_config(workspace_id) WHERE is_default = true AND enabled = true AND deleted_time = 0;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_sys_ai_provider_config_singleton
-    ON sys_ai_provider_config(workspace_id) WHERE deleted_time = 0;
-CREATE INDEX IF NOT EXISTS idx_sys_ai_provider_config_workspace
-    ON sys_ai_provider_config(workspace_id, enabled, deleted_time);
-
 CREATE TABLE IF NOT EXISTS sys_gateway_route (
     id BIGSERIAL PRIMARY KEY,
     route_key VARCHAR(96) NOT NULL,
@@ -433,6 +418,28 @@ CREATE TABLE IF NOT EXISTS sys_async_job (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sys_async_job_job_key ON sys_async_job(job_key);
 
+CREATE TABLE IF NOT EXISTS fleet_security_exception (
+    id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL,
+    installation_id TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    config_digest TEXT NOT NULL CHECK (config_digest ~ '^[0-9a-f]{64}$'),
+    approval_reference TEXT NOT NULL,
+    approving_authority TEXT NOT NULL,
+    first_secure_point TEXT NOT NULL,
+    compensating_measures TEXT NOT NULL,
+    approved_by BIGINT NOT NULL CHECK (approved_by > 0),
+    approved_at BIGINT NOT NULL CHECK (approved_at > 0),
+    expires_at BIGINT NOT NULL CHECK (expires_at > approved_at),
+    revoked_by BIGINT NOT NULL DEFAULT 0,
+    revoked_at BIGINT NOT NULL DEFAULT 0,
+    CHECK ((revoked_at = 0 AND revoked_by = 0) OR (revoked_at >= approved_at AND revoked_by > 0)),
+    UNIQUE (node_id, installation_id, endpoint, config_digest, approval_reference)
+);
+
+CREATE INDEX IF NOT EXISTS idx_fleet_security_exception_node_created
+    ON fleet_security_exception (node_id, approved_at DESC, id);
+
 CREATE TABLE IF NOT EXISTS sys_user_oper_log (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL,
@@ -588,38 +595,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_uns_node_alias ON uns_namespace_node_info(
 CREATE UNIQUE INDEX IF NOT EXISTS idx_uns_node_parent_name ON uns_namespace_node_info(parent_id, name) WHERE deleted_time = 0;
 CREATE INDEX IF NOT EXISTS idx_uns_node_id_path ON uns_namespace_node_info(id_path);
 
-CREATE TABLE IF NOT EXISTS uns_namespace_node_version (
-    id BIGSERIAL PRIMARY KEY,
-    version BIGINT NOT NULL DEFAULT 0,
-    etag VARCHAR(64) NOT NULL DEFAULT '',
-    checksum VARCHAR(64) NOT NULL DEFAULT '',
-    unstree JSONB NOT NULL DEFAULT 'null'::jsonb,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-ALTER TABLE uns_namespace_node_version ADD COLUMN IF NOT EXISTS etag VARCHAR(64) NOT NULL DEFAULT '';
-ALTER TABLE uns_namespace_node_version ADD COLUMN IF NOT EXISTS checksum VARCHAR(64) NOT NULL DEFAULT '';
-ALTER TABLE uns_namespace_node_version ADD COLUMN IF NOT EXISTS unstree JSONB NOT NULL DEFAULT 'null'::jsonb;
-ALTER TABLE uns_namespace_node_version ADD COLUMN IF NOT EXISTS created_by BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE uns_namespace_node_version ADD COLUMN IF NOT EXISTS updated_by BIGINT NOT NULL DEFAULT 0;
-DO $$
-DECLARE
-    max_uns_namespace_node_version_id BIGINT;
-BEGIN
-    CREATE SEQUENCE IF NOT EXISTS uns_namespace_node_version_id_seq OWNED BY uns_namespace_node_version.id;
-    SELECT COALESCE(MAX(id), 0) INTO max_uns_namespace_node_version_id FROM uns_namespace_node_version;
-    PERFORM setval(
-        'uns_namespace_node_version_id_seq',
-        GREATEST(max_uns_namespace_node_version_id, 1),
-        max_uns_namespace_node_version_id > 0
-    );
-    ALTER TABLE uns_namespace_node_version ALTER COLUMN id SET DEFAULT nextval('uns_namespace_node_version_id_seq');
-END $$;
-CREATE INDEX IF NOT EXISTS idx_uns_namespace_node_version_version ON uns_namespace_node_version(version);
-CREATE INDEX IF NOT EXISTS idx_uns_namespace_node_version_etag ON uns_namespace_node_version(etag);
-
 CREATE TABLE IF NOT EXISTS uns_namespace_template_info (
     id BIGINT PRIMARY KEY,
     name VARCHAR(128) NOT NULL,
@@ -752,149 +727,6 @@ CREATE TABLE IF NOT EXISTS uns_connect_client (
 ALTER TABLE uns_connect_client ADD COLUMN IF NOT EXISTS name VARCHAR(128);
 ALTER TABLE uns_connect_client ADD COLUMN IF NOT EXISTS client_id_random_suffix_enabled BOOLEAN NOT NULL DEFAULT false;
 
-CREATE TABLE IF NOT EXISTS uns_dashboard (
-    id VARCHAR(128) PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    type SMALLINT NOT NULL DEFAULT 1,
-    group_id BIGINT NOT NULL DEFAULT 0,
-    node_type INTEGER NOT NULL DEFAULT 2,
-    parent_id VARCHAR(128) NOT NULL DEFAULT '',
-    need_init BOOLEAN NOT NULL DEFAULT false,
-    description TEXT NOT NULL DEFAULT '',
-    creator VARCHAR(128) NOT NULL DEFAULT '',
-    create_time BIGINT NOT NULL DEFAULT 0,
-    update_time BIGINT NOT NULL DEFAULT 0
-);
-ALTER TABLE uns_dashboard ADD COLUMN IF NOT EXISTS node_type INTEGER NOT NULL DEFAULT 2;
-ALTER TABLE uns_dashboard ADD COLUMN IF NOT EXISTS parent_id VARCHAR(128) NOT NULL DEFAULT '';
-CREATE INDEX IF NOT EXISTS idx_uns_dashboard_parent ON uns_dashboard(node_type, parent_id, create_time);
-
-CREATE TABLE IF NOT EXISTS uns_dashboard_ref (
-    dashboard_id VARCHAR(128) NOT NULL,
-    uns_alias VARCHAR(128) NOT NULL,
-    create_time BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY(dashboard_id, uns_alias)
-);
-
-CREATE TABLE IF NOT EXISTS uns_dashboard_top_recodes (
-    id VARCHAR(128) NOT NULL,
-    user_id VARCHAR(128) NOT NULL,
-    mark SMALLINT NOT NULL DEFAULT 0,
-    mark_time BIGINT NOT NULL DEFAULT 0,
-    update_time BIGINT NOT NULL DEFAULT 0
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_uns_dashboard_top_record ON uns_dashboard_top_recodes(id, user_id);
-
-CREATE TABLE IF NOT EXISTS uns_folder (
-    id BIGSERIAL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    parent_id BIGINT NOT NULL DEFAULT 0,
-    path VARCHAR(1024) NOT NULL DEFAULT '',
-    owner VARCHAR(128) NOT NULL DEFAULT '',
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_indexes
-        WHERE schemaname = current_schema()
-          AND indexname = 'idx_uns_folder_name_parent'
-          AND indexdef NOT LIKE '%deleted_time%'
-    ) THEN
-        DROP INDEX idx_uns_folder_name_parent;
-    END IF;
-END $$;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_uns_folder_name_parent ON uns_folder(name, parent_id, deleted_time);
-CREATE INDEX IF NOT EXISTS idx_uns_folder_parent ON uns_folder(parent_id);
-CREATE INDEX IF NOT EXISTS idx_uns_folder_owner ON uns_folder(owner);
-
-CREATE TABLE IF NOT EXISTS uns_notebook (
-    id BIGSERIAL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    folder_id BIGINT NOT NULL DEFAULT 0,
-    file_path VARCHAR(512) NOT NULL DEFAULT '',
-    status VARCHAR(32) NOT NULL DEFAULT 'idle',
-    owner VARCHAR(128) NOT NULL DEFAULT '',
-    file_size BIGINT NOT NULL DEFAULT 0,
-    marimo_url VARCHAR(512) NOT NULL DEFAULT '',
-    last_run_at BIGINT NOT NULL DEFAULT 0,
-    current_version_id BIGINT NOT NULL DEFAULT 0,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-DROP INDEX IF EXISTS idx_uns_notebook_name;
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_indexes
-        WHERE schemaname = current_schema()
-          AND indexname = 'idx_uns_notebook_name_folder'
-          AND indexdef NOT LIKE '%deleted_time%'
-    ) THEN
-        DROP INDEX idx_uns_notebook_name_folder;
-    END IF;
-END $$;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_uns_notebook_name_folder ON uns_notebook(name, folder_id, deleted_time);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_status ON uns_notebook(status);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_owner ON uns_notebook(owner);
-
-CREATE TABLE IF NOT EXISTS uns_notebook_snapshot (
-    id BIGSERIAL PRIMARY KEY,
-    notebook_id BIGINT NOT NULL,
-    version_name VARCHAR(63) NOT NULL,
-    description VARCHAR(512) NOT NULL DEFAULT '',
-    snapshot_type VARCHAR(16) NOT NULL DEFAULT 'manual',
-    content TEXT NOT NULL DEFAULT '',
-    file_size BIGINT NOT NULL DEFAULT 0,
-    creator VARCHAR(128) NOT NULL DEFAULT '',
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_snapshot_notebook ON uns_notebook_snapshot(notebook_id);
-
-CREATE TABLE IF NOT EXISTS uns_notebook_tag (
-    id BIGSERIAL PRIMARY KEY,
-    notebook_id BIGINT NOT NULL,
-    tag VARCHAR(64) NOT NULL,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_uns_notebook_tag_entry ON uns_notebook_tag(notebook_id, tag);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_tag_notebook ON uns_notebook_tag(notebook_id);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_tag_tag ON uns_notebook_tag(tag);
-
-CREATE TABLE IF NOT EXISTS uns_notebook_session (
-    id BIGSERIAL PRIMARY KEY,
-    session_id VARCHAR(128) NOT NULL,
-    notebook_id BIGINT NOT NULL,
-    session_type VARCHAR(32) NOT NULL DEFAULT 'server',
-    compute_profile VARCHAR(64) NOT NULL DEFAULT '',
-    status VARCHAR(32) NOT NULL DEFAULT 'starting',
-    auto_shutdown_minutes INTEGER NOT NULL DEFAULT 0,
-    started_at BIGINT NOT NULL DEFAULT 0,
-    stopped_at BIGINT NOT NULL DEFAULT 0,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_uns_notebook_session_sid ON uns_notebook_session(session_id);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_session_notebook ON uns_notebook_session(notebook_id);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_session_type ON uns_notebook_session(session_type);
-CREATE INDEX IF NOT EXISTS idx_uns_notebook_session_status ON uns_notebook_session(status);
-
 DO $$
 DECLARE
     tbl text;
@@ -915,19 +747,13 @@ BEGIN
         'sys_outbox_event',
         'sys_async_job',
         'uns_namespace_node_info',
-        'uns_namespace_node_version',
         'uns_namespace_template_info',
         'uns_namespace_label_info',
         'uns_namespace_label_nodeid',
         'uns_nodered_flow',
         'uns_nodered_flow_node',
         'uns_nodered_flow_version',
-        'uns_connect_client',
-        'uns_folder',
-        'uns_notebook',
-        'uns_notebook_snapshot',
-        'uns_notebook_tag',
-        'uns_notebook_session'
+        'uns_connect_client'
     ]
     LOOP
         IF EXISTS (
@@ -1126,14 +952,6 @@ CREATE TABLE IF NOT EXISTS project_role_app (
 CREATE INDEX IF NOT EXISTS idx_project_role_app_project_id ON project_role_app(project_id);
 CREATE INDEX IF NOT EXISTS idx_project_role_app_app_id ON project_role_app(app_id);
 
-CREATE TABLE IF NOT EXISTS project_role_permission (
-    project_id BIGINT NOT NULL,
-    role_id BIGINT NOT NULL,
-    action_key VARCHAR(128) NOT NULL,
-    created_time BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY(project_id, role_id, action_key)
-);
-
 CREATE TABLE IF NOT EXISTS project_app (
     id BIGSERIAL PRIMARY KEY,
     app_principal_id UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -1264,12 +1082,6 @@ CREATE INDEX IF NOT EXISTS idx_fleet_operation_node_time ON fleet_operation(flee
 CREATE UNIQUE INDEX IF NOT EXISTS idx_fleet_operation_active_restart ON fleet_operation(fleet_node_id, container_id)
     WHERE operation_type = 'container.restart' AND status IN ('queued', 'running');
 
-CREATE TABLE IF NOT EXISTS fleet_quota_lock (
-    id SMALLINT PRIMARY KEY,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-INSERT INTO fleet_quota_lock(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
-
 CREATE TABLE IF NOT EXISTS fleet_account_assignment (
     id BIGSERIAL PRIMARY KEY,
     fleet_node_id VARCHAR(64) NOT NULL,
@@ -1399,322 +1211,27 @@ BEGIN
     END LOOP;
 END $$;
 
--- Anchor 模型库
-CREATE TABLE IF NOT EXISTS anchor_model (
-    id BIGSERIAL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    origin_file VARCHAR(512) NOT NULL DEFAULT '',
-    file_asset_id BIGINT NOT NULL DEFAULT 0,
-    thumbnail_asset_id BIGINT NOT NULL DEFAULT 0,
-    file_size BIGINT NOT NULL DEFAULT 0,
-    nodes_json JSONB NOT NULL DEFAULT '[]',
-    status SMALLINT NOT NULL DEFAULT 2,
-    error_msg TEXT NOT NULL DEFAULT '',
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_anchor_model_name ON anchor_model(name);
-CREATE INDEX IF NOT EXISTS idx_anchor_model_created ON anchor_model(created_time);
-
-CREATE TABLE IF NOT EXISTS anchor_instance (
-    id BIGSERIAL PRIMARY KEY,
-    model_id BIGINT NOT NULL,
-    name VARCHAR(255) NOT NULL,
-    uns_node_id VARCHAR(128) NOT NULL DEFAULT '',
-    topic VARCHAR(512) NOT NULL DEFAULT '',
-    binding_json JSONB NOT NULL DEFAULT '{}',
-    height REAL NOT NULL DEFAULT 0,
-    status SMALLINT NOT NULL DEFAULT 2,
-    error_msg TEXT NOT NULL DEFAULT '',
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_anchor_instance_model ON anchor_instance(model_id);
-CREATE INDEX IF NOT EXISTS idx_anchor_instance_created ON anchor_instance(created_time);
-
-CREATE TABLE IF NOT EXISTS anchor_scene (
-    id BIGSERIAL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    config_json JSONB NOT NULL DEFAULT '{}',
-    thumbnail_asset_id BIGINT NOT NULL DEFAULT 0,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_anchor_scene_created ON anchor_scene(created_time);
-
-CREATE TABLE IF NOT EXISTS anchor_scene_item (
-    id BIGSERIAL PRIMARY KEY,
-    scene_id BIGINT NOT NULL,
-    instance_id BIGINT NOT NULL,
-    placement_json JSONB NOT NULL DEFAULT '{}',
-    sort INT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_anchor_scene_item_scene ON anchor_scene_item(scene_id);
-CREATE INDEX IF NOT EXISTS idx_anchor_scene_item_instance ON anchor_scene_item(instance_id);
-
--- 视频摄像头与接入通道
-CREATE TABLE IF NOT EXISTS sys_video_camera (
-    id BIGSERIAL PRIMARY KEY,
-    camera_code VARCHAR(128) NOT NULL,
-    name VARCHAR(128) NOT NULL,
-    location VARCHAR(256) NOT NULL DEFAULT '',
-    description TEXT NOT NULL DEFAULT '',
-    status SMALLINT NOT NULL DEFAULT 1,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_video_camera_code_deleted
-    ON sys_video_camera(camera_code, deleted_time);
-CREATE INDEX IF NOT EXISTS idx_sys_video_camera_name ON sys_video_camera(name);
-
-CREATE TABLE IF NOT EXISTS sys_video_channel (
-    id BIGSERIAL PRIMARY KEY,
-    camera_id BIGINT NOT NULL,
-    channel_code VARCHAR(128) NOT NULL,
-    transport VARCHAR(32) NOT NULL,
-    source_url TEXT NOT NULL DEFAULT '',
-    credential_ciphertext TEXT NOT NULL DEFAULT '',
-    rtp_type VARCHAR(16) NOT NULL DEFAULT 'tcp',
-    app VARCHAR(64) NOT NULL DEFAULT 'live',
-    stream VARCHAR(128) NOT NULL,
-    live_status VARCHAR(32) NOT NULL DEFAULT 'unknown',
-    resolution VARCHAR(32) NOT NULL DEFAULT '',
-    last_error TEXT NOT NULL DEFAULT '',
-    last_tested_at TIMESTAMPTZ,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_video_channel_code_deleted
-    ON sys_video_channel(channel_code, deleted_time);
-CREATE INDEX IF NOT EXISTS idx_sys_video_channel_camera_deleted
-    ON sys_video_channel(camera_id, deleted_time);
-
-CREATE TABLE IF NOT EXISTS sys_vision_algorithm (
-    id BIGSERIAL PRIMARY KEY,
-    algorithm_code VARCHAR(128) NOT NULL,
-    name VARCHAR(128) NOT NULL,
-    source VARCHAR(16) NOT NULL DEFAULT 'custom',
-    algo_type VARCHAR(32) NOT NULL DEFAULT 'object_detection',
-    description TEXT NOT NULL DEFAULT '',
-    scene VARCHAR(256) NOT NULL DEFAULT '',
-    labels TEXT NOT NULL DEFAULT '[]',
-    default_output TEXT NOT NULL DEFAULT '[]',
-    model_format VARCHAR(16) NOT NULL DEFAULT 'onnx',
-    model_status VARCHAR(16) NOT NULL DEFAULT 'missing',
-    model_file VARCHAR(256) NOT NULL DEFAULT '',
-    model_key VARCHAR(512) NOT NULL DEFAULT '',
-    model_error TEXT NOT NULL DEFAULT '',
-    model_id BIGINT NOT NULL DEFAULT 0,
-    definition TEXT NOT NULL DEFAULT '{}',
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_vision_algorithm_code_deleted
-    ON sys_vision_algorithm(algorithm_code, deleted_time);
-CREATE INDEX IF NOT EXISTS idx_sys_vision_algorithm_source ON sys_vision_algorithm(source);
-
-CREATE TABLE IF NOT EXISTS sys_vision_task (
-    id BIGSERIAL PRIMARY KEY,
-    name VARCHAR(128) NOT NULL,
-    note TEXT NOT NULL DEFAULT '',
-    camera_ids TEXT NOT NULL DEFAULT '[]',
-    algorithm_id BIGINT NOT NULL DEFAULT 0,
-    output_categories TEXT NOT NULL DEFAULT '[]',
-    config TEXT NOT NULL DEFAULT '{}',
-    status VARCHAR(16) NOT NULL DEFAULT 'stopped',
-    desired_status VARCHAR(16) NOT NULL DEFAULT 'stopped',
-    observed_status VARCHAR(16) NOT NULL DEFAULT 'stopped',
-    observed_reason TEXT NOT NULL DEFAULT '',
-    last_heartbeat_at TIMESTAMPTZ,
-    processed_frames BIGINT NOT NULL DEFAULT 0,
-    detected_objects BIGINT NOT NULL DEFAULT 0,
-    last_error TEXT NOT NULL DEFAULT '',
-    uns_topic VARCHAR(512) NOT NULL DEFAULT '',
-    last_run_at TIMESTAMPTZ,
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_sys_vision_task_status ON sys_vision_task(status);
-CREATE INDEX IF NOT EXISTS idx_sys_vision_task_desired ON sys_vision_task(desired_status);
-CREATE INDEX IF NOT EXISTS idx_sys_vision_task_algorithm ON sys_vision_task(algorithm_id);
-
-CREATE TABLE IF NOT EXISTS sys_vision_worker (
-    id BIGSERIAL PRIMARY KEY,
-    worker_id VARCHAR(128) NOT NULL,
-    url VARCHAR(512) NOT NULL DEFAULT '',
-    capabilities TEXT NOT NULL DEFAULT '{}',
-    status VARCHAR(16) NOT NULL DEFAULT 'offline',
-    last_seen_at TIMESTAMPTZ,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_vision_worker_worker_id ON sys_vision_worker(worker_id);
-
-CREATE TABLE IF NOT EXISTS sys_vision_job_assignment (
-    task_id BIGINT PRIMARY KEY,
-    worker_id VARCHAR(128) NOT NULL DEFAULT '',
-    worker_task_id VARCHAR(128) NOT NULL DEFAULT '',
-    generation INT NOT NULL DEFAULT 1,
-    state VARCHAR(16) NOT NULL DEFAULT 'assigned',
-    last_error TEXT NOT NULL DEFAULT '',
-    assigned_at TIMESTAMPTZ,
-    verified_at TIMESTAMPTZ,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_sys_vision_job_assignment_worker ON sys_vision_job_assignment(worker_id);
-
-CREATE TABLE IF NOT EXISTS sys_vision_latest_result (
-    task_id BIGINT NOT NULL,
-    camera_id BIGINT NOT NULL,
-    event_id VARCHAR(256) NOT NULL DEFAULT '',
-    payload TEXT NOT NULL DEFAULT '{}',
-    object_count INT NOT NULL DEFAULT 0,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (task_id, camera_id)
-);
-
-CREATE TABLE IF NOT EXISTS sys_vision_alarm (
-    id BIGSERIAL PRIMARY KEY,
-    task_id BIGINT NOT NULL DEFAULT 0,
-    camera_id BIGINT NOT NULL DEFAULT 0,
-    algorithm_code VARCHAR(128) NOT NULL DEFAULT '',
-    alarm_type VARCHAR(64) NOT NULL DEFAULT '',
-    message TEXT NOT NULL DEFAULT '',
-    payload TEXT NOT NULL DEFAULT '{}',
-    event_id VARCHAR(256) NOT NULL DEFAULT '',
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_sys_vision_alarm_task ON sys_vision_alarm(task_id);
-CREATE INDEX IF NOT EXISTS idx_sys_vision_alarm_created ON sys_vision_alarm(created_time DESC);
-
-CREATE TABLE IF NOT EXISTS sys_vision_publish_outbox (
-    id BIGSERIAL PRIMARY KEY,
-    topic VARCHAR(512) NOT NULL,
-    payload TEXT NOT NULL DEFAULT '{}',
-    status VARCHAR(16) NOT NULL DEFAULT 'pending',
-    attempts INT NOT NULL DEFAULT 0,
-    last_error TEXT NOT NULL DEFAULT '',
-    event_id VARCHAR(256) NOT NULL DEFAULT '',
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_sys_vision_outbox_status ON sys_vision_publish_outbox(status);
-
-CREATE TABLE IF NOT EXISTS sys_vision_event (
-    id BIGSERIAL PRIMARY KEY,
-    task_id BIGINT NOT NULL DEFAULT 0,
-    camera_id BIGINT NOT NULL DEFAULT 0,
-    algorithm_code VARCHAR(128) NOT NULL DEFAULT '',
-    event_type VARCHAR(16) NOT NULL DEFAULT 'alarm',
-    event_name VARCHAR(128) NOT NULL DEFAULT '',
-    level VARCHAR(16) NOT NULL DEFAULT 'warning',
-    message TEXT NOT NULL DEFAULT '',
-    result_content TEXT NOT NULL DEFAULT '[]',
-    payload TEXT NOT NULL DEFAULT '{}',
-    screenshot_asset_id BIGINT NOT NULL DEFAULT 0,
-    event_id VARCHAR(256) NOT NULL DEFAULT '',
-    uns_topic VARCHAR(512) NOT NULL DEFAULT '',
-    retention VARCHAR(16) NOT NULL DEFAULT 'permanent',
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0,
-    review_status VARCHAR(24) NOT NULL DEFAULT 'pending',
-    review_revision BIGINT NOT NULL DEFAULT 0,
-    reviewed_by BIGINT NOT NULL DEFAULT 0,
-    reviewed_time TIMESTAMPTZ
-);
-
-CREATE INDEX IF NOT EXISTS idx_sys_vision_event_created ON sys_vision_event(created_time DESC);
-CREATE INDEX IF NOT EXISTS idx_sys_vision_event_task ON sys_vision_event(task_id);
-CREATE INDEX IF NOT EXISTS idx_sys_vision_event_camera ON sys_vision_event(camera_id);
-CREATE INDEX IF NOT EXISTS idx_sys_vision_event_name ON sys_vision_event(event_name);
-
-CREATE TABLE IF NOT EXISTS sys_vision_model (
-    id BIGSERIAL PRIMARY KEY,
-    model_code VARCHAR(128) NOT NULL,
-    name VARCHAR(128) NOT NULL DEFAULT '',
-    version VARCHAR(32) NOT NULL DEFAULT '1.0.0',
-    source VARCHAR(16) NOT NULL DEFAULT 'custom',
-    format VARCHAR(16) NOT NULL DEFAULT 'onnx',
-    file_name VARCHAR(256) NOT NULL DEFAULT '',
-    storage_key VARCHAR(512) NOT NULL DEFAULT '',
-    sha256 VARCHAR(64) NOT NULL DEFAULT '',
-    size_bytes BIGINT NOT NULL DEFAULT 0,
-    license VARCHAR(64) NOT NULL DEFAULT '',
-    source_url VARCHAR(512) NOT NULL DEFAULT '',
-    model_type VARCHAR(32) NOT NULL DEFAULT '',
-    input_width INT NOT NULL DEFAULT 640,
-    input_height INT NOT NULL DEFAULT 640,
-    labels TEXT NOT NULL DEFAULT '[]',
-    preprocess TEXT NOT NULL DEFAULT '{}',
-    status VARCHAR(16) NOT NULL DEFAULT 'available',
-    error_message TEXT NOT NULL DEFAULT '',
-    created_by BIGINT NOT NULL DEFAULT 0,
-    updated_by BIGINT NOT NULL DEFAULT 0,
-    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_time BIGINT NOT NULL DEFAULT 0
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_vision_model_code ON sys_vision_model(model_code, deleted_time);
-
-INSERT INTO sys_vision_algorithm
-    (algorithm_code, name, source, algo_type, description, labels, default_output, model_status)
-VALUES
-    ('object_detection', 'Object Detection', 'builtin', 'object_detection',
-     'Detects people and common objects with labels, boxes, and confidence scores.',
-     '["person"]', '["person"]', 'missing'),
-    ('hard_hat', 'Helmet Detection', 'builtin', 'helmet',
-     'Detects whether workers are wearing helmets and outputs violation alerts.',
-     '["person","helmet","no_helmet"]', '["person","helmet","no_helmet"]', 'missing'),
-    ('static_delimitation_area', 'Area Intrusion', 'builtin', 'intrusion',
-     'Detects people entering a restricted ROI and outputs an intrusion alert state.',
-     '["person"]', '["intrusion"]', 'missing'),
-    ('line_counting', 'Line Counting', 'builtin', 'line_counting',
-     'Tracks targets crossing a counting line and reports cumulative in/out counts.',
-     '["person"]', '["in","out"]', 'missing')
-ON CONFLICT (algorithm_code, deleted_time) DO NOTHING;
-
 -- ==================== TASK-030 企业版消息通知（P0） ====================
 -- 语义基线：云端 sys_notify_message_request / sys_message_info / sys_user_message / sys_notification。
 -- 时间列毫秒 BIGINT DEFAULT 0；软删 deleted_time=0 表示活跃（企业版惯例）。
+
+CREATE TABLE IF NOT EXISTS point_alarm_audience (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    recipients JSONB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS point_alarm_local_receipt (
+    event_id TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS source_structure_snapshot (
+    stream_id BIGINT NOT NULL,
+    source_id BIGINT NOT NULL,
+    version_id BIGINT NOT NULL,
+    scanned_at BIGINT NOT NULL,
+    tags JSONB NOT NULL,
+    PRIMARY KEY (stream_id, source_id)
+);
 
 CREATE TABLE IF NOT EXISTS sys_notify_message_request (
     id BIGSERIAL PRIMARY KEY,
@@ -1732,6 +1249,7 @@ CREATE TABLE IF NOT EXISTS sys_notify_message_request (
     -- 服务端按 API Key 解析出的 Launchpad 应用与项目 id（0=非应用来源或解析不到）
     sender_app_id BIGINT NOT NULL DEFAULT 0,
     sender_project_id BIGINT NOT NULL DEFAULT 0,
+    sender_native_app_id VARCHAR(36) NOT NULL DEFAULT '',
     action_type VARCHAR(16) NOT NULL DEFAULT '',
     action_path VARCHAR(500) NOT NULL DEFAULT '',
     status VARCHAR(16) NOT NULL DEFAULT 'accepted',
@@ -1769,6 +1287,7 @@ CREATE TABLE IF NOT EXISTS sys_notify_message (
     -- 服务端按 API Key 解析出的 Launchpad 应用与项目 id（0=非应用来源或解析不到）
     sender_app_id BIGINT NOT NULL DEFAULT 0,
     sender_project_id BIGINT NOT NULL DEFAULT 0,
+    sender_native_app_id VARCHAR(36) NOT NULL DEFAULT '',
     notify_request_id BIGINT NOT NULL DEFAULT 0,
     notification_id BIGINT NOT NULL DEFAULT 0,
     created_time BIGINT NOT NULL DEFAULT 0,
@@ -1933,6 +1452,17 @@ CREATE TABLE IF NOT EXISTS fleet_proof_nonce (
 );
 CREATE INDEX IF NOT EXISTS fleet_proof_nonce_expiry ON fleet_proof_nonce(expires_at);
 
+-- Existing registrations retain the callback path. New outbound registrations
+-- deliberately have no dialable Edge endpoint.
+ALTER TABLE fleet_collaboration_node ADD COLUMN IF NOT EXISTS management_transport TEXT NOT NULL DEFAULT '';
+ALTER TABLE fleet_collaboration_node ADD COLUMN IF NOT EXISTS management_client_id BIGINT NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS fleet_management_receipt (
+    center_id TEXT NOT NULL, installation_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+    digest TEXT NOT NULL, response BYTEA, expires_at BIGINT NOT NULL,
+    PRIMARY KEY(center_id, installation_id, operation_id)
+);
+CREATE INDEX IF NOT EXISTS fleet_management_receipt_expiry ON fleet_management_receipt(expires_at);
+
 ALTER TABLE fleet_collaboration_node ADD COLUMN IF NOT EXISTS installation_id text NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS fleet_collaboration_installation ON fleet_collaboration_node(installation_id) WHERE installation_id <> '';
 -- Retain revoked grants and orphan backlog; a later consumer has its own identity.
@@ -1988,3 +1518,74 @@ BEGIN
  END IF;
  CREATE TABLE public.cluster_sync_config (id bigint PRIMARY KEY);
 END $bridge$;
+
+-- Generic inbound OIDC is independent of Microsoft identities and OAuth clients.
+-- Additive only: existing users, tokens and sys_user_identity remain unchanged.
+CREATE TABLE IF NOT EXISTS sys_identity_provider (
+    id VARCHAR(32) PRIMARY KEY,
+    name VARCHAR(63) NOT NULL,
+    issuer VARCHAR(2048) NOT NULL,
+    client_id VARCHAR(512) NOT NULL,
+    client_secret_encrypted TEXT NOT NULL DEFAULT '',
+    auth_method VARCHAR(32) NOT NULL DEFAULT 'client_secret_basic',
+    scopes VARCHAR(512) NOT NULL DEFAULT 'openid profile email',
+    enabled BOOLEAN NOT NULL DEFAULT false,
+    allow_registration BOOLEAN NOT NULL DEFAULT false,
+    revision BIGINT NOT NULL DEFAULT 1,
+    deleted_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS sys_oidc_identity (
+    id BIGSERIAL PRIMARY KEY,
+    provider_id VARCHAR(32) NOT NULL REFERENCES sys_identity_provider(id),
+    issuer VARCHAR(2048) NOT NULL,
+    subject_id VARCHAR(255) NOT NULL,
+    user_id BIGINT NOT NULL REFERENCES sys_user_info(user_id),
+    created_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_time TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sys_oidc_identity_subject
+    ON sys_oidc_identity(provider_id, issuer, subject_id);
+CREATE INDEX IF NOT EXISTS idx_sys_oidc_identity_user ON sys_oidc_identity(user_id);
+ALTER TABLE sys_identity_provider ADD COLUMN IF NOT EXISTS icon_file_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE sys_identity_provider ADD COLUMN IF NOT EXISTS default_user_group_id BIGINT NOT NULL DEFAULT 0;
+
+-- Outbound connectors. Only the delivery ID is copied to sys_outbox_event.
+CREATE TABLE IF NOT EXISTS sys_connector (
+    id TEXT PRIMARY KEY,
+    revision BIGINT NOT NULL,
+    name VARCHAR(63) NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    sealed_config BYTEA NOT NULL
+);
+
+-- Earlier builds required this column on insert. Keep existing values for
+-- rollback only. Alarm routing now uses explicit notification recipients.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'sys_connector'
+                 AND column_name = 'alarm_enabled' AND column_default IS NULL) THEN
+        ALTER TABLE sys_connector ALTER COLUMN alarm_enabled SET DEFAULT FALSE;
+    END IF;
+END $$;
+
+-- Keep delivery receipts after deletion, but discard sealed content on completion.
+CREATE TABLE IF NOT EXISTS sys_connector_delivery (
+    id TEXT PRIMARY KEY,
+    connector_id TEXT NOT NULL,
+    revision BIGINT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    request_hash TEXT NOT NULL UNIQUE,
+    content_hash TEXT NOT NULL,
+    sealed_message BYTEA,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    error TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_connector_delivery_recent ON sys_connector_delivery(created_at DESC, id DESC);

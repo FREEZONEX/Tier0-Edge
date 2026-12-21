@@ -18,7 +18,9 @@ const InternalResourceSelect: FC<{
   write?: boolean;
   topicsOnly?: boolean;
   single?: boolean;
-}> = ({ value, onChange, write = false, topicsOnly = false, single = false }) => {
+  ariaLabel?: string;
+  disabled?: boolean;
+}> = ({ value, onChange, write = false, topicsOnly = false, single = false, ariaLabel, disabled }) => {
   const { loadMetadata } = useSourceStreamScope();
   const t = useTranslate();
   const [items, setItems] = useState<UnsMetadata[]>([]);
@@ -38,7 +40,8 @@ const InternalResourceSelect: FC<{
   return (
     <Select
       mode={single ? undefined : 'multiple'}
-      aria-label={t('SourceStream.output')}
+      aria-label={ariaLabel ?? t('SourceStream.output')}
+      disabled={disabled}
       value={single ? value?.[0] : value}
       onChange={(next) => onChange(single ? (next ? [String(next)] : []) : (next as string[]))}
       loading={loading}

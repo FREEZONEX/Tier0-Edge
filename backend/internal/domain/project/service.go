@@ -13,6 +13,7 @@ import (
 	"backend/internal/appgateway"
 	"backend/internal/config"
 	"backend/internal/domain/appstatus"
+	"backend/internal/domain/common"
 	domainiam "backend/internal/domain/iam"
 	"backend/internal/domain/license"
 	"backend/internal/httpx"
@@ -160,7 +161,18 @@ func (s *Service) List(ctx context.Context, keyword string, userID int64) (map[s
 }
 
 func (s *Service) CountApps(ctx context.Context) (int64, error) {
-	return s.projects.CountProjectApps(ctx)
+	return s.projects.CountLicensedApps(ctx)
+}
+
+func (s *Service) CheckAppQuota(ctx context.Context) error {
+	if s == nil || s.license == nil {
+		return nil
+	}
+	count, err := s.projects.CountLicensedApps(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to count apps: %w", err)
+	}
+	return s.license.CheckQuota("max_apps", count)
 }
 
 func (s *Service) Detail(ctx context.Context, id, userID int64) (map[string]any, error) {
@@ -176,7 +188,7 @@ func (s *Service) Detail(ctx context.Context, id, userID int64) (map[string]any,
 
 func (s *Service) Create(ctx context.Context, cmd SaveCommand) (map[string]any, error) {
 	name := strings.TrimSpace(cmd.Name)
-	if name == "" {
+	if name == "" || common.ExceedNameLimit(name) || common.ExceedDescLimit(cmd.Description) {
 		return nil, ErrInvalid
 	}
 	req := repo.Project{

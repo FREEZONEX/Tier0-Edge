@@ -1,0 +1,8 @@
+# syntax=docker/dockerfile:1.7
+# Build from an existing Enterprise source-runtime image and a licensed, ABI-matched bundle.
+ARG SOURCE_RUNTIME_IMAGE
+FROM ${SOURCE_RUNTIME_IMAGE}
+COPY --from=focas-bundle --chown=0:0 --chmod=0555 /bin/tier0-focas-reader /opt/tier0/focas/bin/tier0-focas-reader
+COPY --from=focas-bundle --chown=0:0 /lib/ /opt/tier0/focas/lib/
+ENV TIER0_FOCAS_READER=/opt/tier0/focas/bin/tier0-focas-reader \
+    LD_LIBRARY_PATH=/opt/tier0/focas/lib

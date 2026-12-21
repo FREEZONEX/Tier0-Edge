@@ -6,6 +6,9 @@ import (
 	"regexp"
 )
 
+const ErrorCodeK3sRuntimeUnsupported = "RUNTIME_KUBERNETES_UNSUPPORTED"
+const ErrorCodeK3sRuntimeUnavailable = "RUNTIME_KUBERNETES_UNAVAILABLE"
+
 var ErrRuntimeRequest = errors.New("RUNTIME_INVALID_REQUEST")
 var runtimeKey = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 

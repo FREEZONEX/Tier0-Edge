@@ -455,6 +455,7 @@
 .value-input {
   display: flex;
   align-items: flex-start;
+  scroll-margin: 8px;
   gap: 8px;
 
   > :first-child {
@@ -499,8 +500,20 @@
 }
 
 .data-picker {
+  display: flex;
+  flex-direction: column;
   width: min(390px, calc(100vw - 64px));
+  max-height: min(480px, calc(100dvh - 48px));
   color: var(--ui-text-color);
+
+  :global(.ant-tabs) {
+    min-height: 0;
+  }
+
+  :global(.ant-tabs-content-holder) {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 .picker-heading {
@@ -509,9 +522,14 @@
   justify-content: space-between;
 }
 
+.picker-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ui-bg-color);
+}
+
 .picker-results {
-  max-height: 340px;
-  overflow-y: auto;
   margin-top: 8px;
 
   :global(.ant-collapse-content-box) {
@@ -578,5 +596,298 @@
 
   dd {
     margin: 0;
+  }
+}
+
+.source-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+
+  > :global(.ant-btn):not(.source-choice) {
+    flex-shrink: 0;
+  }
+}
+.source-choice:global(.ant-btn) {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+.source-name {
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-health {
+  margin-inline-start: auto;
+  :global(.ant-badge-status-text) {
+    font-size: 12px;
+    color: var(--ui-description-card-color);
+  }
+}
+.request-line {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+}
+.request-options {
+  border: 1px solid var(--ui-line-color);
+  border-radius: 4px;
+  :global(.ant-collapse-item + .ant-collapse-item),
+  > :global(.ant-collapse + .ant-collapse) {
+    border-top: 1px solid var(--ui-line-color);
+  }
+  :global(.ant-collapse .ant-collapse-item > .ant-collapse-header) {
+    align-items: center;
+    padding: 8px 12px;
+  }
+  .schema-summary {
+    border: 0;
+    padding: 2px 0 4px;
+  }
+}
+@media (width <= 480px) {
+  .request-line {
+    grid-template-columns: 1fr;
+  }
+}
+
+.connection-properties {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 16px;
+  margin-top: -10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  > :nth-child(odd) {
+    color: var(--ui-description-card-color);
+  }
+}
+.point-id {
+  display: block;
+  font-size: 12px;
+  color: var(--ui-description-card-color);
+  overflow-wrap: anywhere;
+}
+
+.step-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.test-modal {
+  :global(.ant-modal-content) {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 32px);
+  }
+
+  :global(.ant-modal-header),
+  :global(.ant-modal-footer) {
+    flex: none;
+  }
+
+  :global(.ant-modal-body) {
+    min-height: 0;
+    overflow: auto;
+  }
+
+  &:global(.fullscreen-mode) :global(.ant-modal-content) {
+    max-height: 100dvh;
+  }
+}
+
+.test-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  textarea {
+    font-family: var(--ant-font-family-code, monospace);
+  }
+}
+.test-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inspector-tabs {
+  min-width: 0;
+
+  > :global(.ant-tabs-nav) {
+    margin: 0 0 20px;
+
+    &::before {
+      border-color: var(--ui-line-color);
+    }
+
+    :global(.ant-tabs-tab) {
+      padding: 8px 0 10px;
+      font-size: 13px;
+    }
+
+    :global(.ant-tabs-tab + .ant-tabs-tab) {
+      margin-inline-start: 24px;
+    }
+
+    :global(.ant-tabs-tab-active .ant-tabs-tab-btn) {
+      color: var(--ui-text-color);
+      font-weight: 600;
+    }
+
+    :global(.ant-tabs-ink-bar) {
+      background: var(--ui-text-color);
+    }
+  }
+
+  .field {
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .field > span:first-child,
+  .field-heading > span:first-child {
+    font-weight: 500;
+  }
+
+  .source-choice:global(.ant-btn) {
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+    padding-inline: 10px;
+  }
+
+  .upstream-preview {
+    border: 1px solid var(--ui-line-color);
+    border-radius: 4px;
+    background: var(--ui-fill-tertiary);
+
+    :global(.ant-collapse-header) {
+      padding: 8px 10px !important;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ui-text-color);
+    }
+
+    :global(.ant-collapse-content-box) {
+      padding: 0 8px 8px !important;
+    }
+  }
+
+  .test-panel {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+
+    .inline-row > :global(.ant-select) {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+}
+
+.inspector-form {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+
+  > .form-stack:empty {
+    display: none;
+  }
+}
+
+.field-heading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+
+  :global(.ant-btn-link) {
+    height: auto;
+    padding: 0;
+    color: var(--ui-text-color);
+    font-size: 12px;
+    text-decoration: underline;
+    text-decoration-color: var(--ui-line-color);
+    text-underline-offset: 3px;
+
+    &:hover {
+      text-decoration-color: currentcolor;
+    }
+  }
+}
+
+.acquisition-timing {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.table-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.column-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.column-field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.column-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.column-field-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ui-text-color);
+  overflow-wrap: anywhere;
+}
+
+.field-error {
+  color: var(--ui-error-color);
+  font-size: 12px;
+}
+.required-mark {
+  color: var(--ui-error-color);
+}
+
+.column-type-meta {
+  font-family: var(--ui-font-mono);
+  font-size: 11px;
+  color: var(--ui-description-card-color);
+  flex-shrink: 0;
+}
+
+.add-custom-field:global(.ant-btn) {
+  align-self: flex-start;
+  padding-inline: 4px;
+  color: var(--ui-description-card-color);
+
+  &:hover {
+    color: var(--ui-text-color);
   }
 }

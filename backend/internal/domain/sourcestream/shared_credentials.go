@@ -200,7 +200,7 @@ func validateSharedCredentialKind(def SourceDefinition, credential Credential) e
 			return err
 		}
 		fallthrough
-	case OPCUA:
+	case OPCUA, OPCDA:
 		if credential.Kind != "basic" || len(credential.Values) != 0 {
 			return ErrCredential
 		}

@@ -1,3 +1,4 @@
+import { type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import { useEffect, useRef } from 'react';
 import { App } from 'antd';
 import { useLocation, useNavigate } from 'react-router';
@@ -6,7 +7,7 @@ import { useTranslate } from '@/hooks';
 
 import { fleetNativeSources } from '@/apis/core-api/fleet-native-sources';
 const key = 'tier0-source-oauth';
-export async function authorizeSource(sourceId: number, api = sourceStreamApi, nodeId?: string) {
+export async function authorizeSource(sourceId: RuntimeInt64, api = sourceStreamApi, nodeId?: string) {
   const result = await api.oauthStart(sourceId, window.location.origin + '/uns');
   // The browser tab must have initiated this authorization, even when the
   // callback is opened by another tab logged in as the same user.
@@ -26,7 +27,7 @@ export default function SourceOAuthCallback() {
     started.current = true;
     const stored = sessionStorage.getItem(key);
     sessionStorage.removeItem(key);
-    let pending: { sourceId: number; state: string; nodeId?: string } | undefined;
+    let pending: { sourceId: RuntimeInt64; state: string; nodeId?: string } | undefined;
     try {
       pending = stored ? JSON.parse(stored) : undefined;
     } catch {
@@ -38,9 +39,8 @@ export default function SourceOAuthCallback() {
       message.error(t('SourceStream.oauthStateInvalid'));
       return;
     }
-    const destination = pending.nodeId
-      ? `/edge-connection/nodes/${encodeURIComponent(pending.nodeId)}`
-      : `/connect?view=source&sourceId=${pending.sourceId}&tab=connection`;
+    const sourcePage = pending.nodeId ? `/edge-connection/nodes/${encodeURIComponent(pending.nodeId)}` : '/connect';
+    const destination = `${sourcePage}?view=source&sourceId=${pending.sourceId}&tab=connection`;
     if (params.has('error')) {
       message.error(t('SourceStream.oauth.cancelled'));
       navigate(destination, { replace: true });

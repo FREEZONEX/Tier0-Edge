@@ -66,7 +66,7 @@ func TestKVMStreamHandoffAcrossProtocols(t *testing.T) {
 		require.Equal(t, input, legacy.Data)
 	}
 	require.Empty(t, client.admission)
-	require.Len(t, client.available, 4)
+	require.Equal(t, 4, availableSlots(client))
 }
 
 func TestKVMStreamProgramSlots(t *testing.T) {
@@ -100,7 +100,7 @@ func TestKVMStreamProgramSlots(t *testing.T) {
 		require.JSONEq(t, `{"value":42}`, string(result.Data))
 		t.Log("timeout interrupted child; same execution slot accepted next real program")
 	case "queue":
-		request := kvmProgram(t, client, `return context.input;`, 5000)
+		request := kvmProgram(t, client, `return context.input;`, 1000)
 		observed := time.Now()
 		observe := func(id int, event string, details ...any) {
 			t.Logf("queue timing elapsed=%s waiter=%d event=%s details=%v", time.Since(observed), id, event, details)
@@ -154,6 +154,9 @@ func TestKVMStreamProgramSlots(t *testing.T) {
 		require.ErrorIs(t, err, sourcestream.ErrUnavailable)
 		require.Less(t, time.Since(started), 200*time.Millisecond)
 		observe(-1, "thirteenth-rejected", time.Since(started))
+		// The waiting programs have not executed. Waiting beyond their one
+		// second script budget must not turn their later valid results into timeouts.
+		time.Sleep(1500 * time.Millisecond)
 		unblock()
 		observe(-1, "leases-released")
 		// Retain every waiter's timing before an assertion ends this test.
@@ -166,7 +169,7 @@ func TestKVMStreamProgramSlots(t *testing.T) {
 			require.NoError(t, err)
 		}
 		require.Empty(t, client.admission)
-		require.Len(t, client.available, 4)
+		require.Equal(t, 4, availableSlots(client))
 		t.Log("production Client: 4 leases + 8 waiters; 13th rejected promptly, all 8 actual queued programs completed")
 	case "oom":
 		one, other := New(paths[0]), New(paths[1])

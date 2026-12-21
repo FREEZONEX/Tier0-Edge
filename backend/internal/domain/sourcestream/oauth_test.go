@@ -1,5 +1,7 @@
 package sourcestream
 
+// 独立 PG 与本地 OAuth 服务验证会话和无人员 Key 的同主体握手、一次性交换与凭据隔离。
+
 import (
 	"context"
 	"crypto/sha256"
@@ -23,6 +25,17 @@ import (
 )
 
 func TestOAuthAuthorizationAndScriptRead(t *testing.T) {
+	for _, subject := range []contextx.Subject{
+		{UserID: 1, AuthType: "session"},
+		{UserID: 1, AuthType: "oauth"},
+		{UserID: 1, AuthType: "mcpOAuth", MCPGrantID: "grant-a", MCPRestricted: true},
+		{AuthType: "apiKey", APIKeyID: 601, KeyType: "service", APIKeyUsageType: "internal", APIKeyPermission: "full_access"},
+	} {
+		t.Run(subject.AuthType, func(t *testing.T) { testOAuthAuthorizationAndScriptRead(t, subject) })
+	}
+}
+
+func testOAuthAuthorizationAndScriptRead(t *testing.T, subject contextx.Subject) {
 	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	testkit.NewTestDB(t)
 	evaluator := permission.New(context.Background())
@@ -39,7 +52,8 @@ func TestOAuthAuthorizationAndScriptRead(t *testing.T) {
 		}
 	}
 
-	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{"uns.source": {}, "uns.source.credentials": {}}})
+	subject.ResourceKeys = map[string]struct{}{"uns.source": {}, "uns.source.credentials": {}}
+	ctx := contextx.WithSubject(context.Background(), subject)
 	var challenge string
 	var refreshes atomic.Int32
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,9 +108,21 @@ func TestOAuthAuthorizationAndScriptRead(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "S256", authorization.Query().Get("code_challenge_method"))
 	challenge = authorization.Query().Get("code_challenge")
-	other := contextx.WithSubject(ctx, contextx.Subject{UserID: 2, ResourceKeys: map[string]struct{}{"uns.source.credentials": {}}})
+	otherSubject := subject
+	if otherSubject.APIKeyID > 0 {
+		otherSubject.APIKeyID++
+	} else if otherSubject.MCPGrantID != "" {
+		otherSubject.MCPGrantID = "grant-b"
+	} else {
+		otherSubject.UserID++
+	}
+	other := contextx.WithSubject(ctx, otherSubject)
 	_, err = s.OAuthComplete(other, id, start["state"].(string), "valid")
 	require.ErrorIs(t, err, ErrOAuthState)
+	restrictedSubject := subject
+	restrictedSubject.ResourceKeys = map[string]struct{}{"uns.source": {}}
+	_, err = s.OAuthComplete(contextx.WithSubject(ctx, restrictedSubject), id, start["state"].(string), "valid")
+	require.ErrorIs(t, err, ErrForbidden)
 	_, err = s.OAuthComplete(ctx, id, strings.Repeat("x", 43), "valid")
 	require.ErrorIs(t, err, ErrOAuthState)
 	view, err = s.OAuthComplete(ctx, id, start["state"].(string), "valid")
@@ -168,6 +194,62 @@ func TestOAuthAuthorizationAndScriptRead(t *testing.T) {
 	require.ErrorIs(t, err, ErrForbidden)
 	_, err = s.OAuthStart(ctx, id, "http://evil.example/callback")
 	require.Error(t, err)
+}
+
+func TestOAuthPendingSubjectBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending oauthPending
+		current contextx.Subject
+		want    bool
+	}{
+		{"same session", oauthPending{UserID: 7}, contextx.Subject{UserID: 7, AuthType: "session"}, true},
+		{"different session", oauthPending{UserID: 7}, contextx.Subject{UserID: 8, AuthType: "session"}, false},
+		{"legacy pending cannot become key", oauthPending{UserID: 7}, contextx.Subject{UserID: 7, APIKeyID: 21, AuthType: "apiKey"}, false},
+		{"same key without person", oauthPending{KeyID: 21, AuthType: "apiKey"}, contextx.Subject{APIKeyID: 21, AuthType: "apiKey"}, true},
+		{"key audit owner changed", oauthPending{UserID: 7, KeyID: 21, AuthType: "apiKey"}, contextx.Subject{UserID: 8, APIKeyID: 21, AuthType: "apiKey"}, true},
+		{"same owner different key", oauthPending{UserID: 7, KeyID: 21, AuthType: "apiKey"}, contextx.Subject{UserID: 7, APIKeyID: 22, AuthType: "apiKey"}, false},
+		{"key cannot become owner session", oauthPending{UserID: 7, KeyID: 21, AuthType: "apiKey"}, contextx.Subject{UserID: 7, AuthType: "session"}, false},
+		{"OAuth same user", oauthPending{UserID: 7, AuthType: "oauth"}, contextx.Subject{UserID: 7, AuthType: "oauth"}, true},
+		{"OAuth cannot become session", oauthPending{UserID: 7, AuthType: "oauth"}, contextx.Subject{UserID: 7, AuthType: "session"}, false},
+		{"legacy pending cannot become OAuth", oauthPending{UserID: 7}, contextx.Subject{UserID: 7, AuthType: "oauth"}, false},
+		{"MCP same grant", oauthPending{UserID: 7, AuthType: "mcpOAuth", MCPGrantID: "grant-a"}, contextx.Subject{UserID: 7, AuthType: "mcpOAuth", MCPGrantID: "grant-a"}, true},
+		{"MCP same user different grant", oauthPending{UserID: 7, AuthType: "mcpOAuth", MCPGrantID: "grant-a"}, contextx.Subject{UserID: 7, AuthType: "mcpOAuth", MCPGrantID: "grant-b"}, false},
+		{"MCP cannot become session", oauthPending{UserID: 7, AuthType: "mcpOAuth", MCPGrantID: "grant-a"}, contextx.Subject{UserID: 7, AuthType: "session"}, false},
+		{"empty identity", oauthPending{}, contextx.Subject{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, tc.pending.matches(tc.current)) })
+	}
+}
+
+func TestSourceOAuthRequiresCurrentWorkspaceCredentialPermission(t *testing.T) {
+	base := contextx.Subject{AuthType: "apiKey", APIKeyID: 21, KeyType: "service", ResourceKeys: map[string]struct{}{"uns.source.credentials": {}}}
+	_, allowed := sourceOAuthSubject(contextx.WithSubject(context.Background(), base))
+	require.True(t, allowed)
+	for _, tc := range []struct {
+		name string
+		edit func(*contextx.Subject)
+	}{
+		{"permission removed", func(s *contextx.Subject) { s.ResourceKeys = nil }},
+		{"missing key", func(s *contextx.Subject) { s.APIKeyID = 0 }},
+		{"missing authentication", func(s *contextx.Subject) { s.AuthType = "" }},
+		{"MCP missing grant", func(s *contextx.Subject) { s.AuthType, s.UserID, s.APIKeyID, s.MCPRestricted = "mcpOAuth", 1, 0, true }},
+		{"MCP missing consent constraint", func(s *contextx.Subject) {
+			s.AuthType, s.UserID, s.APIKeyID, s.MCPGrantID = "mcpOAuth", 1, 0, "grant-a"
+		}},
+		{"personal without person", func(s *contextx.Subject) { s.KeyType = "personal" }},
+		{"App runtime", func(s *contextx.Subject) { s.KeyType, s.APIKeyAppID = "app", "app-a" }},
+		{"legacy bound service", func(s *contextx.Subject) { s.UserID, s.APIKeyAppID = 1, "app-a" }},
+		{"legacy App usage", func(s *contextx.Subject) { s.UserID, s.APIKeyUsageType = 1, repo.APIKeyUsageAppData }},
+		{"Fleet task", func(s *contextx.Subject) { s.FleetTask = &contextx.FleetTaskSubject{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := base
+			tc.edit(&current)
+			_, allowed := sourceOAuthSubject(contextx.WithSubject(context.Background(), current))
+			require.False(t, allowed)
+		})
+	}
 }
 
 func TestOAuthTokenClientAuthenticationAndCancellation(t *testing.T) {

@@ -15,6 +15,10 @@ service backend {
     @handler Login
     post /login (LoginReq) returns (Envelope)
 
+    // Public login branding: only the validated icon of an enabled provider is readable.
+    @handler ExternalSSOIcon
+    get /sso/:provider/icon (IdentityProviderPathReq)
+
     @handler ExternalSSOStart
     get /sso/:provider/start (ExternalSSOStartReq)
 

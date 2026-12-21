@@ -3,6 +3,7 @@ package fleetv2
 
 import (
 	"backend/internal/domain/cluster"
+	"backend/internal/domain/collectionalarmcenter"
 	"backend/internal/domain/fleetapi"
 	domainlicense "backend/internal/domain/license"
 	"backend/internal/domain/sourcestream"
@@ -20,6 +21,8 @@ import (
 	zerohttp "github.com/zeromicro/go-zero/rest/httpx"
 	"gorm.io/gorm"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 )
 
@@ -28,7 +31,7 @@ var ErrUnavailable = fleetapi.ErrUnavailable
 var ErrInvalid = fleetapi.ErrInvalid
 
 func Execute(ctx context.Context, svcCtx *svc.ServiceContext, op string, raw []byte) (any, error) {
-	return (&fleetapi.Service{Cluster: svcCtx.App.Cluster, Uns: svcCtx.App.UnsV2, SourceStream: svcCtx.App.SourceStream}).Execute(ctx, op, raw)
+	return (&fleetapi.Service{Cluster: svcCtx.App.Cluster, Uns: svcCtx.App.UnsV2, SourceStream: svcCtx.App.SourceStream, Audit: svcCtx.App.Audit}).Execute(ctx, op, raw)
 }
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, msg := 500, "INTERNAL_ERROR", "Fleet operation failed"
@@ -37,7 +40,10 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	var databaseError *pgconn.PgError
 	var agentError *cluster.FleetAgentResponseError
 	var sshError *cluster.FleetSSHConnectError
+	var streamOutput *cluster.StreamOutputError
 	switch {
+	case errors.As(err, &streamOutput):
+		status, code, msg = streamOutput.Status, streamOutput.Code, streamOutput.Code
 	case errors.Is(err, cluster.ErrFleetCenterType):
 		status, code, msg = 422, "CENTER_TYPE_MISMATCH", err.Error()
 	case errors.Is(err, cluster.ErrHostCannotConnect):
@@ -72,8 +78,10 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, msg = 400, "INVALID_REQUEST", "Invalid Collection definition"
 	case errors.Is(err, repo.ErrStorageOperation):
 		status, code, msg = 400, "UNSUPPORTED_OPERATION", "This operation cannot preserve the Collection storage policy"
-	case errors.Is(err, repo.ErrStorageDefinitionPending):
+	case errors.Is(err, repo.ErrStorageDefinitionPending), errors.Is(err, cluster.ErrFleetDefinitionPending):
 		status, code, msg = 409, "COLLECTION_DEFINITION_PENDING", "Collection definition must synchronize with center before remote writes"
+	case errors.Is(err, cluster.ErrFleetCollectionRevisionChanged):
+		status, code, msg = 409, "COLLECTION_REVISION_CONFLICT", "The Edge Collection changed after preflight"
 	case errors.Is(err, repo.ErrStorageUnavailable):
 		status, code, msg = 503, "CENTER_UNAVAILABLE", "Center query failed; local history is not a fallback"
 	case errors.Is(err, sourcestream.ErrForbidden), errors.Is(err, repo.ErrControlGrant):
@@ -86,6 +94,8 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, msg = 410, "CONTROL_EXPIRED", "The Control request expired before execution"
 	case errors.Is(err, cluster.ErrFleetPeerUnavailable):
 		status, code, msg = 503, "PEER_UNAVAILABLE", "The registered peer is unavailable; retained drafts and active snapshots are unchanged"
+	case errors.Is(err, collectionalarmcenter.ErrUnavailable):
+		status, code, msg = 503, "ALARM_CENTER_STORAGE_UNAVAILABLE", "Center alarm storage is not ready"
 	case errors.Is(err, ErrUnavailable):
 		status, code, msg = 503, "COLLABORATION_DISABLED", "Fleet collaboration is disabled on this installation"
 	case errors.Is(err, ErrInvalid), errors.Is(err, cluster.ErrInvalid), errors.Is(err, repo.ErrInvalidArgument):
@@ -96,10 +106,6 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, msg = 409, "VERSION_CONFLICT", "The authoritative draft changed; refresh and merge your changes explicitly"
 	case errors.Is(err, repo.ErrConflict), errors.As(err, &databaseError) && databaseError.Code == "23505":
 		status, code, msg = 409, "CONFLICT", "Fleet identity or name already exists"
-	case errors.Is(err, repo.ErrFleetStorageFull):
-		status, code, msg = 429, "STORAGE_CAPACITY_REACHED", "Physical storage admission limit reached; preserve the batch and release capacity before retrying"
-	case errors.Is(err, repo.ErrFleetStorageUnobserved):
-		status, code, msg = 503, "STORAGE_MONITORING_UNAVAILABLE", "Physical storage monitoring requires valid limits and PostgreSQL monitoring permissions; preserve the batch"
 	case errors.Is(err, repo.ErrFleetQueueFull):
 		status, code, msg = 429, "QUEUE_FULL", "Durable queue capacity reached; preserve the batch and retry after capacity is available"
 	case errors.Is(err, repo.ErrFleetNodeQuotaExceeded):
@@ -112,14 +118,21 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 			status = 403
 			msg = "Fleet capability not authorized"
 		}
-		if fault.Code == "VERSION_CONFLICT" || fault.Code == "EDGE_SOURCE_REFERENCE_REJECTED" {
+		if fault.Code == "VERSION_CONFLICT" || fault.Code == "DUPLICATE" || fault.Code == "EDGE_SOURCE_REFERENCE_REJECTED" ||
+			fault.Code == "COLLECTION_DEFINITION_PENDING" || fault.Code == "COLLECTION_REVISION_CONFLICT" {
 			status = 409
 		}
 		if fault.Code == "NOT_FOUND" {
 			status = 404
 		}
 		switch fault.Code {
-		case "SOURCE_SQL_FAILED", "SOURCE_SQL_INVALID", "SOURCE_SQL_OBJECT_NOT_FOUND", "SOURCE_SQL_PERMISSION_DENIED", "SOURCE_SQL_AUTH_FAILED", "SOURCE_RESOURCE_LIMIT", "SOURCE_CREDENTIAL_UNAVAILABLE", "SOURCE_PREVIEW_NO_SAMPLE", "SOURCE_PREVIEW_WATCH_FAILED", "SOURCE_READ_TIMEOUT", "SOURCE_NODE_READ_FAILED", "SOURCE_RESPONSE_INVALID", "SOURCE_DEVICE_CONNECT_FAILED", "SOURCE_DEVICE_SESSION_FAILED":
+		case "FLEET_SAMPLE_BATCH_REQUIRED":
+			status, msg = http.StatusBadRequest, "Use appendSampleBatch and sampleBatchAcks for Fleet Samples"
+		case "FLEET_STORAGE_BUSY":
+			status, msg = http.StatusTooManyRequests, "Fleet storage capacity is busy"
+		case unsv2.RuntimeResultUnavailable:
+			status, msg = http.StatusServiceUnavailable, "The runtime result is unavailable"
+		case "SOURCE_ERROR", "SOURCE_SQL_FAILED", "SOURCE_SQL_INVALID", "SOURCE_SQL_OBJECT_NOT_FOUND", "SOURCE_SQL_PERMISSION_DENIED", "SOURCE_SQL_AUTH_FAILED", "SOURCE_RESOURCE_LIMIT", "SOURCE_CREDENTIAL_UNAVAILABLE", "SOURCE_PREVIEW_NO_SAMPLE", "SOURCE_PREVIEW_WATCH_FAILED", "SOURCE_READ_TIMEOUT", "SOURCE_NODE_READ_FAILED", "SOURCE_RESPONSE_INVALID", "SOURCE_DEVICE_CONNECT_FAILED", "SOURCE_DEVICE_SESSION_FAILED":
 			status, msg = 422, fault.Code
 		case "SOURCE_CONNECTION_REFUSED":
 			status, msg = 422, "The upstream Source connection was refused"
@@ -131,10 +144,24 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	}
 	var detail any
-	if errors.As(err, &revisionConflict) {
+	if errors.As(err, &revisionConflict) && revisionConflict.CurrentRevision >= 0 {
 		detail = map[string]any{"currentRevision": revisionConflict.CurrentRevision}
+	} else if code == "VERSION_CONFLICT" && fault != nil && fault.Code == code {
+		// Edge config uses revision locally; Fleet's wire uses currentRevision.
+		// Forward only the authoritative revision, never arbitrary Fault data.
+		fields, _ := fault.Data.(map[string]int64)
+		revision, ok := fields["currentRevision"]
+		if !ok {
+			revision, ok = fields["revision"]
+		}
+		if ok && revision >= 0 {
+			detail = map[string]int64{"currentRevision": revision}
+		}
 	}
 	failure := map[string]any{"code": code}
+	if code == unsv2.RuntimeResultUnavailable {
+		failure["repair"] = unsv2.RuntimeResultReconcile
+	}
 	if fault != nil && fault.Code == code {
 		if diagnostic := sourcestream.SourceReadDiagnosticCode(code); diagnostic != nil {
 			// 仅重建已知 Source 诊断，不透传 Fault 中的上游正文或任意字段。
@@ -145,6 +172,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 				failure["path"], failure["reason"] = validation.Path, validation.Reason
 			}
 		}
+	}
+	if fault != nil && fault.Code == code && fault.Diagnostic != nil {
+		failure["diagnostic"] = fault.Diagnostic
 	}
 	if code == "INVALID_REQUEST" && fault != nil {
 		// Never forward raw validator errors: they may include submitted secrets.
@@ -178,8 +208,10 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 		if err := unsv2.Decode(raw, &req); err != nil {
 			return nil, ErrInvalid
 		}
-		scopes := map[string]string{"FleetNodeRuntimeExecute": "runtime.execute", "FleetNodeInfrastructureSnapshot": "infrastructure.snapshot", "FleetNodeInfrastructureDetail": "infrastructure.detail", "FleetNodeInfrastructureLogs": "infrastructure.logs", "FleetNodeInfrastructureRestart": "infrastructure.restart", "FleetNodeStorageGet": "storage.get", "FleetNodeStorageSave": "storage.save", "FleetNodeStorageDefinition": "storage.definition", "FleetNodeStorageTarget": "storage.target", "FleetNodeCollectionsCatalog": "collections.catalog", "FleetNodeUsersApply": "users.apply", "FleetNodeCapabilitiesGet": "capabilities.get"}
+		scopes := map[string]string{"FleetNodeRuntimeExecute": "runtime.execute", "FleetNodeInfrastructureSnapshot": "infrastructure.snapshot", "FleetNodeInfrastructureDetail": "infrastructure.detail", "FleetNodeInfrastructureLogs": "infrastructure.logs", "FleetNodeInfrastructureRestart": "infrastructure.restart", "FleetNodeStorageGet": "storage.get", "FleetNodeStorageDefinition": "storage.definition", "FleetNodeStorageTarget": "storage.target", "FleetNodeCollectionsCatalog": "collections.catalog", "FleetNodeUsersApply": "users.apply", "FleetNodeCapabilitiesGet": "capabilities.get"}
 		scopes["FleetNodeInfrastructureRuntime"] = "infrastructure.runtime"
+		scopes["FleetNodeAlarmsRulesGet"] = "alarms.rules.get"
+		scopes["FleetNodeAlarmsRulesPut"] = "alarms.rules.put"
 		scope, ok := scopes[handler]
 		if !ok {
 			return nil, ErrInvalid
@@ -199,12 +231,21 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 		if err != nil {
 			return nil, err
 		}
+		if strings.HasPrefix(scope, "alarms.") {
+			return dispatchPeerAlarm(ctx, svcCtx, scope, req.ResourceID, req.Payload, claims)
+		}
+		if scope == cluster.FleetHeartbeatScope {
+			if err := svcCtx.App.Cluster.AcceptFleetHeartbeat(ctx, claims, req.Payload); err != nil {
+				return nil, err
+			}
+			return map[string]bool{"accepted": true}, nil
+		}
 		if scope == "runtime.execute" {
 			var packet unsv2.FleetRuntimePacket
 			if unsv2.Decode(req.Payload, &packet) != nil {
 				return nil, ErrInvalid
 			}
-			if err := svcCtx.App.Cluster.CheckFleetMetadataAccess(packet.Operation); err != nil {
+			if err := svcCtx.App.Cluster.CheckFleetRuntimeAccess(packet); err != nil {
 				return nil, err
 			}
 			return svcCtx.App.UnsV2.ExecuteFleetRuntime(ctx, claims.Subject, req.ResourceID, packet)
@@ -212,7 +253,7 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 		if strings.HasPrefix(scope, "infrastructure.") {
 			return svcCtx.App.Cluster.FleetInfrastructure(ctx, scope, req.ResourceID, req.Payload)
 		}
-		if scope == "storage.get" || scope == "storage.save" {
+		if scope == "storage.get" {
 			var payload cluster.FleetStorageRequest
 			if unsv2.Decode(req.Payload, &payload) != nil || payload.NodeID != "" || req.ResourceID != "node" {
 				return nil, ErrInvalid
@@ -227,6 +268,13 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 			return svcCtx.App.Cluster.AcceptStorageDefinition(ctx, claims, payload)
 		}
 		if scope == "storage.target" {
+			if claims.GrantID == cluster.StreamOutputConsumerID {
+				var payload cluster.FleetStreamOutputRequest
+				if unsv2.Decode(req.Payload, &payload) != nil {
+					return nil, &cluster.StreamOutputError{Status: 400, Code: "STREAM_OUTPUT_INVALID_REQUEST"}
+				}
+				return svcCtx.App.Cluster.AcceptProgramStreamOutput(ctx, claims, payload)
+			}
 			var payload cluster.FleetStorageTargetRequest
 			if unsv2.Decode(req.Payload, &payload) != nil {
 				return nil, ErrInvalid
@@ -259,10 +307,29 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 				return nil, err
 			}
 			identity := runtimeenv.Identity()
-			return map[string]any{"protocolVersion": 1, "businessStatus": "available", "access": access, "runtimeMode": identity.Deployment, "managedRuntime": true, "edition": identity.Edition, "platform": identity.Platform, "deployment": identity.Deployment, "capabilities": domainlicense.Default().Capabilities()}, nil
+			result := map[string]any{
+				"protocolVersion": 1, "businessStatus": "available", "access": access,
+				"runtimeMode": identity.Deployment, "managedRuntime": svcCtx.App.Cluster.ManagedRuntimeAvailable(),
+				"edition": identity.Edition, "platform": identity.Platform, "deployment": identity.Deployment,
+				"productVersion": svcCtx.Config.ProductVersion,
+				"capabilities":   domainlicense.Default().Capabilities(),
+			}
+			if runtimeenv.BuildRevision != "dev" {
+				result["codeVersion"] = runtimeenv.BuildRevision
+			}
+			if identity.Deployment == runtimeenv.Native {
+				if revision, err := strconv.ParseUint(os.Getenv(runtimeenv.NativePackageRevisionEnv), 10, 32); err == nil {
+					result["productRevision"] = revision
+				}
+			}
+			return result, nil
 		}
 		return nil, ErrUnavailable
 	}
 
-	return Execute(ctx, svcCtx, OperationName(handler), raw)
+	op := OperationName(handler)
+	if strings.HasPrefix(op, "alarms") {
+		return dispatchAlarm(ctx, svcCtx, op, raw)
+	}
+	return Execute(ctx, svcCtx, op, raw)
 }

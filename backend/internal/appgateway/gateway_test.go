@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -119,6 +120,33 @@ func TestApplyDefaultsExternalPortTLSUsesHTTPSListener(t *testing.T) {
 	}
 }
 
+func TestApplyDefaultsPreservesDisabledPortMode(t *testing.T) {
+	t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "")
+	t.Setenv("APP_GATEWAY_ACCESS_MODE", "")
+
+	disabled := false
+	got := applyDefaults(config.AppGatewayConfig{PortModeEnabled: &disabled})
+	if got.IsPortModeEnabled() {
+		t.Fatal("applyDefaults overwrote explicit PortModeEnabled=false")
+	}
+	if got.DefaultAccessMode != "path" {
+		t.Fatalf("DefaultAccessMode = %q, want path", got.DefaultAccessMode)
+	}
+	if got.PortRangeStart != 0 || got.PortRangeEnd != 0 {
+		t.Fatalf("PortRange = %d..%d, want 0..0 when disabled", got.PortRangeStart, got.PortRangeEnd)
+	}
+
+	t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "false")
+	t.Setenv("APP_GATEWAY_ACCESS_MODE", "path")
+	fromEnv := applyDefaults(config.AppGatewayConfig{})
+	if fromEnv.IsPortModeEnabled() {
+		t.Fatal("APP_GATEWAY_PORT_MODE_ENABLED=false was not respected")
+	}
+	if fromEnv.DefaultAccessMode != "path" {
+		t.Fatalf("DefaultAccessMode = %q, want path", fromEnv.DefaultAccessMode)
+	}
+}
+
 func TestEnsurePortTLSConfigLoadsOnlyForPortRoutes(t *testing.T) {
 	certFile, keyFile := writeTestTLSKeyPair(t)
 	g := &Gateway{
@@ -199,6 +227,102 @@ func TestServeListenerUsesTLSForEveryPort(t *testing.T) {
 		}
 		_ = conn.Close()
 		_ = ln.Close()
+	}
+}
+
+func TestAppPortHSTS(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Add("Strict-Transport-Security", "max-age=0")
+		w.Header().Add("Strict-Transport-Security", "max-age=60; includeSubDomains")
+		_, _ = w.Write([]byte("<!doctype html><title>App</title>"))
+	}))
+	t.Cleanup(upstream.Close)
+	certFile, keyFile := writeTestTLSKeyPair(t)
+	tlsConfig, err := LoadTLSConfig(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil || !roots.AppendCertsFromPEM(certPEM) {
+		t.Fatalf("load test trust root: %v", err)
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	for _, protocol := range []struct {
+		scheme   string
+		wantHSTS []string
+	}{
+		{"https", []string{"max-age=31536000"}},
+		{"http", nil},
+	} {
+		t.Run(protocol.scheme, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			port := listener.Addr().(*net.TCPAddr).Port
+			conf := config.AppGatewayConfig{
+				ListenerScheme: protocol.scheme,
+				Scheme:         protocol.scheme,
+				PortRangeStart: port,
+				PortRangeEnd:   port,
+				LoginURL:       "https://platform.example.com/login",
+			}
+			router := NewRouter()
+			router.AddRoute(&repo.AppGatewayRoute{
+				AppID:         "app-hsts",
+				AccessMode:    "port",
+				Port:          port,
+				ContainerHost: "127.0.0.1",
+				ContainerPort: upstream.Listener.Addr().(*net.TCPAddr).Port,
+			})
+			gateway := &Gateway{
+				conf:      conf,
+				router:    router,
+				tlsConfig: tlsConfig,
+				auth:      NewAuth(config.Config{AppGateway: conf}),
+				proxy:     NewProxy(router, conf),
+			}
+			gateway.serveListener(listener, port)
+
+			baseURL := protocol.scheme + "://" + listener.Addr().String()
+			for _, request := range []struct {
+				path       string
+				host       string
+				wantStatus int
+			}{
+				{"/login", "", http.StatusOK},
+				{"/", "", http.StatusFound},
+				{"/", "missing-app.example.com", http.StatusNotFound},
+			} {
+				req, err := http.NewRequest(http.MethodGet, baseURL+request.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if request.host != "" {
+					req.Host = request.host
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				hsts := resp.Header.Values("Strict-Transport-Security")
+				t.Logf("%s%s -> %d, HSTS=%v", req.Host, request.path, resp.StatusCode, hsts)
+				if resp.StatusCode != request.wantStatus || !slices.Equal(hsts, protocol.wantHSTS) {
+					t.Errorf("%s%s: got status=%d HSTS=%v, want %d %v", req.Host, request.path, resp.StatusCode, hsts, request.wantStatus, protocol.wantHSTS)
+				}
+			}
+		})
 	}
 }
 

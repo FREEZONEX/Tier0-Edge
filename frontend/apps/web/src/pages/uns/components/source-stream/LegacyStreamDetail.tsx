@@ -184,7 +184,13 @@ const LegacyStreamDetail: FC<{
       content: t('SourceStream.disableHint'),
       okText: t('common.confirm'),
       cancelText: t('common.cancel'),
-      onOk: async () => onChanged(await sourceStreamApi.disable(stream.id, { expectedRevision: stream.revision })),
+      onOk: async () =>
+        onChanged(
+          await sourceStreamApi.disable(stream.id, {
+            expectedRevision: stream.revision,
+            expectedActiveVersion: stream.activeVersion,
+          })
+        ),
     });
   const remove = () =>
     stream &&
@@ -252,6 +258,7 @@ const LegacyStreamDetail: FC<{
     setTestResult(undefined);
     setTestFailed(false);
   };
+  const openEditor = () => go({ view: 'stream', sourceId: source.id, streamId: stream?.id, tab: 'editor' });
   const manageItems: MenuProps['items'] = [
     ...(canEdit
       ? [
@@ -261,7 +268,7 @@ const LegacyStreamDetail: FC<{
                   key: 'edit',
                   label: t('SourceStream.editMapping'),
                   icon: <Settings />,
-                  onClick: () => go({ view: 'stream', sourceId: source.id, streamId: stream.id, tab: 'editor' }),
+                  onClick: openEditor,
                 },
               ]
             : []),
@@ -379,7 +386,11 @@ const LegacyStreamDetail: FC<{
               label: t('SourceStream.versions'),
               children: <Versions key={stream.revision} stream={stream} source={source} onChanged={onChanged} />,
             },
-            { key: 'runs', label: t('SourceStream.runs'), children: <RunsPanel streamId={stream.id} /> },
+            {
+              key: 'runs',
+              label: t('SourceStream.monitoring'),
+              children: <RunsPanel streamId={stream.id} onEditStream={canEdit && !managing ? openEditor : undefined} />,
+            },
           ]}
         />
       ) : (

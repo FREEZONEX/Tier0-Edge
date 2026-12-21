@@ -1,6 +1,7 @@
+import { hasRuntimeID } from '../../../../apis/core-api/runtime-int64.ts';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Select, Table } from 'antd';
-import { Flow } from '@carbon/icons-react';
+import { Alert, Button, Select, Table, Tag } from 'antd';
+import { Renew } from '@carbon/icons-react';
 import type { NativeAppGrant } from '@/apis/core-api/native-app';
 import { unsV2Api } from '@/apis/core-api/uns-v2';
 import type { UnsMetadata, Page } from '@/apis/core-api/uns-metadata';
@@ -12,23 +13,25 @@ import styles from './collection-detail.module.scss';
 
 type Reference = { id: string; kind: string; data: { name?: string; collections?: NativeAppGrant[] } };
 
+type OwnerApp = { id: string; name: string; archived: boolean };
+
 export default function CollectionRelations({
   collection,
   items,
   connections,
-  onFlow,
+  onRefresh,
   onSelect,
 }: {
   collection: UnsMetadata;
   items: UnsMetadata[];
   connections: ReturnType<typeof useConnections>;
-  onFlow?: () => void;
+  onRefresh: () => void;
   onSelect: (id: string) => void;
 }) {
   const t = useTranslate();
   const route = useIntegrationRoute();
   const [kind, setKind] = useState<'apps' | 'streams' | 'namespace'>(route.detail === 'topology' ? 'streams' : 'apps');
-  const [apps, setApps] = useState<Reference[]>();
+  const [apps, setApps] = useState<{ list: Reference[]; owner?: OwnerApp }>();
   const [failure, setFailure] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -37,20 +40,21 @@ export default function CollectionRelations({
     async function load() {
       const apps: Reference[] = [];
       let count = 0;
+      let owner: OwnerApp | undefined;
       for (let page = 1; ; page++) {
-        const result = await unsV2Api.query<{ targets: { references: Page<Reference> }[] }>(
+        const result = await unsV2Api.query<{ targets: { references: Page<Reference>; ownerApp?: OwnerApp }[] }>(
           'references/query',
           [{ queryId: 'apps', targets: [{ kind: 'collection', id: collection.id }], page, size: 200 }],
           controller.signal
         );
-        const refs = result.results[0].targets[0].references;
+        const target = result.results[0].targets[0];
+        if (page === 1) owner = target.ownerApp;
+        const refs = target.references;
         apps.push(...refs.list.filter((row) => row.kind === 'app'));
         count += refs.list.length;
-        if (count >= refs.total || refs.list.length === 0) return apps;
+        if (count >= refs.total || refs.list.length === 0) return { list: apps, owner };
       }
     }
-    setFailure(false);
-    setApps(undefined);
     load()
       .then((rows) => {
         if (!controller.signal.aborted) setApps(rows);
@@ -60,6 +64,11 @@ export default function CollectionRelations({
       });
     return () => controller.abort();
   }, [collection.id, kind, retry]);
+  const refreshApps = () => {
+    setApps(undefined);
+    setFailure(false);
+    setRetry((value) => value + 1);
+  };
   const namespaces = items.filter(
     (item) =>
       item.kind === 'topic' &&
@@ -70,7 +79,7 @@ export default function CollectionRelations({
     ? connections.streams.filter((s) => {
         const target = s.activeDocument?.metadataTarget;
         return (
-          s.activeVersion > 0 &&
+          hasRuntimeID(s.activeVersion) &&
           (target?.collectionId === collection.id ||
             refIds.has(target?.topicId || '') ||
             s.manifest?.topics?.some(
@@ -79,9 +88,13 @@ export default function CollectionRelations({
         );
       })
     : [];
+  const appRows: Reference[] = [...(apps?.list ?? [])];
+  const owner = apps?.owner;
+  if (owner && !appRows.some((app) => app.id === owner.id))
+    appRows.unshift({ id: owner.id, kind: 'app', data: { name: owner.name } });
   const rows =
     kind === 'apps'
-      ? (apps ?? []).map((app) => ({
+      ? appRows.map((app) => ({
           id: app.id,
           name: app.data.name || app.id,
           access:
@@ -99,18 +112,26 @@ export default function CollectionRelations({
         <Select
           aria-label={t('NamespaceView.viewRelations')}
           value={kind}
-          onChange={setKind}
+          onChange={(next) => {
+            if (next === 'apps') refreshApps();
+            setKind(next);
+          }}
           options={[
             { value: 'apps', label: t('Collections.kindApp') },
             { value: 'streams', label: t('SourceStream.stream') },
             { value: 'namespace', label: t('UnsMeta.namespace') },
           ]}
         />
-        {onFlow && (
-          <Button icon={<Flow size={16} />} onClick={onFlow}>
-            {t('NamespaceView.connections')}
-          </Button>
-        )}
+        <Button
+          type="text"
+          icon={<Renew size={16} />}
+          aria-label={t('common.refresh')}
+          title={t('common.refresh')}
+          disabled={
+            kind === 'apps' ? !apps && !failure : kind === 'streams' && (!connections.readable || connections.loading)
+          }
+          onClick={() => (kind === 'apps' ? refreshApps() : onRefresh())}
+        />
       </div>
       {kind === 'streams' && !connections.readable ? (
         <Alert message={t('common.noPermission')} />
@@ -118,7 +139,7 @@ export default function CollectionRelations({
         <Alert
           type="error"
           message={t('UnsMeta.loadFailed')}
-          action={kind === 'apps' && <Button onClick={() => setRetry((n) => n + 1)}>{t('UnsMeta.retry')}</Button>}
+          action={kind === 'apps' && <Button onClick={refreshApps}>{t('UnsMeta.retry')}</Button>}
         />
       ) : (
         <Table
@@ -133,7 +154,15 @@ export default function CollectionRelations({
               dataIndex: 'name',
               render: (name: string, row) =>
                 kind === 'apps' ? (
-                  name
+                  <span>
+                    {name}{' '}
+                    {owner?.id === row.id && (
+                      <Tag>
+                        {t('NamespaceView.ownerApp')}
+                        {owner.archived && ' · ' + t('nativeApp.alreadyTrashed')}
+                      </Tag>
+                    )}
+                  </span>
                 ) : (
                   <Button
                     type="link"

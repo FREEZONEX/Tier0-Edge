@@ -15,6 +15,7 @@ type Store interface {
 	SetString(context.Context, string, string, time.Duration) error
 	SetNX(context.Context, string, string, time.Duration) (bool, error)
 	Del(context.Context, ...string) error
+	DeleteIfValue(ctx context.Context, key, value string, related ...string) error
 	Increment(context.Context, string, time.Duration) (int64, error)
 	UpdateIfNewer(context.Context, string, string, int64) (bool, error)
 }
@@ -50,6 +51,16 @@ func (c *Client) SetNX(ctx context.Context, k, v string, ttl time.Duration) (boo
 	return c.backend().SetNX(ctx, k, v, ttl)
 }
 func (c *Client) Del(ctx context.Context, k ...string) error { return c.backend().Del(ctx, k...) }
+
+// DeleteIfValue atomically removes key and related keys only while key still holds value.
+func (c *Client) DeleteIfValue(ctx context.Context, key, value string, related ...string) error {
+	return c.backend().DeleteIfValue(ctx, key, value, related...)
+}
+func (c *redisStore) DeleteIfValue(ctx context.Context, key, value string, related ...string) error {
+	const script = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', unpack(KEYS)) end; return 0`
+	_, err := c.EvalInt64(ctx, script, append([]string{key}, related...), value)
+	return err
+}
 func (c *Client) Increment(ctx context.Context, k string, ttl time.Duration) (int64, error) {
 	return c.backend().Increment(ctx, k, ttl)
 }

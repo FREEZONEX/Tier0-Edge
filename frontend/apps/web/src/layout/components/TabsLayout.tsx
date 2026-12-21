@@ -15,7 +15,8 @@ const TabsLayout: FC<{
   menuType: MenuTypeProps;
   tabsContextRef: any;
 }> = ({ menuType, tabsContextRef }) => {
-  const { activeTabRoutePath, tabs, onCloseTab, onCloseOtherTab, onRefreshTab, onRemoveTab, setTabs } = useTabs();
+  const { activeTabRoutePath, currentTabKey, tabs, onCloseTab, onCloseOtherTab, onRefreshTab, onRemoveTab, setTabs } =
+    useTabs();
   const [container, setContainer] = useState<HTMLElement | null>(null);
   const navigate = useLocationNavigate();
 
@@ -56,7 +57,11 @@ const TabsLayout: FC<{
         key: tabKey,
         children: (
           <div key={tab.key} style={{ height: '100%', overflow: 'hidden' }}>
-            <TabWrapper isActive={activeTabRoutePath === tabKey}>
+            <TabWrapper
+              isActive={activeTabRoutePath === tabKey}
+              isCurrent={currentTabKey === tabKey}
+              location={tab.location}
+            >
               {injectPropsToRouteNode(tab.children, { location: tab.location, title: tab?.title })}
             </TabWrapper>
           </div>
@@ -64,7 +69,7 @@ const TabsLayout: FC<{
         closable: tab.closable !== false && tabs.length > 1, // 剩最后一个就不能删除了
       };
     });
-  }, [tabs, activeTabRoutePath]);
+  }, [tabs, activeTabRoutePath, currentTabKey]);
   const onTabsChange = useMemoizedFn((tabKey: string) => {
     const tab = tabs.find((o) => getKeepAliveTabKey(o) === tabKey);
     if (tab?.location) {

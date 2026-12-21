@@ -1,0 +1,23 @@
+syntax = "v1"
+
+@server(
+    prefix: /api/core/iam
+    group: core/identityprovider
+    middleware: SessionAuth, Permission
+)
+service backend {
+    @handler IdentityProviderList
+    get /identity-providers returns (Envelope)
+
+    @handler IdentityProviderCreate
+    post /identity-providers (IdentityProviderReq) returns (Envelope)
+
+    @handler IdentityProviderUpdate
+    put /identity-providers/:provider (IdentityProviderReq) returns (Envelope)
+
+    @handler IdentityProviderDelete
+    delete /identity-providers/:provider (IdentityProviderPathReq) returns (Envelope)
+
+    @handler IdentityProviderTest
+    post /identity-providers/:provider/test (IdentityProviderPathReq) returns (Envelope)
+}

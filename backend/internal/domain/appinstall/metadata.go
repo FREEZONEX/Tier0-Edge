@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 
 	"backend/internal/contextx"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/domain/unsv2"
+	"backend/internal/permission"
 	"backend/internal/repo"
 	"github.com/google/uuid"
 )
@@ -26,6 +28,7 @@ type BundleMetadata struct {
 	Streams       []BundleStream     `json:"streams,omitempty"`
 }
 type BundleCollection struct {
+	OwnedByApp  bool                 `json:"ownedByApp,omitempty"`
 	Key         string               `json:"key"`
 	Alias       string               `json:"alias"`
 	Permissions []string             `json:"permissions"`
@@ -95,7 +98,7 @@ func parseBundleMetadata(raw []byte) (*BundleMetadata, error) {
 	return &m, nil
 }
 
-func (m *Management) planMetadata(ctx context.Context, metadata *BundleMetadata) ([]MetadataPlanItem, []unsv2.Change, []unsv2.Grant, error) {
+func (m *Management) planMetadata(ctx context.Context, appID string, metadata *BundleMetadata) ([]MetadataPlanItem, []unsv2.Change, []unsv2.Grant, error) {
 	if metadata == nil {
 		return nil, nil, nil, nil
 	}
@@ -108,6 +111,9 @@ func (m *Management) planMetadata(ctx context.Context, metadata *BundleMetadata)
 	grants := []unsv2.Grant{}
 	for _, c := range metadata.Collections {
 		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("native-app-metadata/"+metadata.Namespace+"/"+c.Key)).String()
+		if c.OwnedByApp {
+			id = uuid.NewSHA1(uuid.NameSpaceOID, []byte("native-app-owned/"+appID+"/"+metadata.Namespace+"/"+c.Key)).String()
+		}
 		action := "reuse"
 		doc := c.Definition.document()
 		row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, true, "collection")
@@ -122,7 +128,14 @@ func (m *Management) planMetadata(ctx context.Context, metadata *BundleMetadata)
 			decodeErr := unsv2.Decode(row.Data, &existing)
 			oldJSON, _ := json.Marshal(existing)
 			newJSON, _ := json.Marshal(doc)
-			if row.DeletedAt != 0 || row.MountID != nil || decodeErr != nil || !bytes.Equal(oldJSON, newJSON) {
+			reuse := false
+			if c.OwnedByApp && decodeErr == nil && !bytes.Equal(oldJSON, newJSON) {
+				reuse, err = reusableInstalledOwnedCollection(ctx, appID, row, existing, doc)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+			}
+			if row.DeletedAt != 0 || row.MountID != nil || row.NativeAppTrashRevision != 0 || existing.PurgeJobID != "" || decodeErr != nil || !bytes.Equal(oldJSON, newJSON) && !reuse {
 				return nil, nil, nil, invalidRequest(fmt.Sprintf("metadata conflict for %s (%s): existing definition differs, is archived or mounted; no data was overwritten", c.Alias, id))
 			}
 		}
@@ -136,14 +149,20 @@ func (m *Management) planMetadata(ctx context.Context, metadata *BundleMetadata)
 // installation may subsequently fail; definitions and business data are retained
 // so an explicit retry can reuse them without overwriting a shared Collection.
 func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallRequest, bundle Bundle) error {
-	_, grants, err := m.importMetadata(ctx, bundle.Metadata)
+	_, grants, err := m.importMetadata(ctx, request.AppID, bundle.Metadata)
 	if err != nil {
 		return err
 	}
-	if bundle.Metadata != nil && len(request.Collections) != 0 {
+	if bundle.CloudCollections != nil {
+		grants, err = m.importCloudCollections(ctx, request.AppID, bundle.CloudCollections)
+		if err != nil {
+			return err
+		}
+	}
+	if (bundle.Metadata != nil || bundle.CloudCollections != nil) && len(request.Collections) != 0 {
 		return invalidRequest("metadata.json defines the App grants; do not also supply collections")
 	}
-	if bundle.Metadata == nil {
+	if bundle.Metadata == nil && bundle.CloudCollections == nil {
 		grants = request.Collections
 	}
 	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, request.AppID, true, "app")
@@ -153,6 +172,7 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 	if errors.Is(err, repo.ErrNotFound) {
 		data = unsv2.AppData{Header: unsv2.Header{SchemaVersion: 1, Name: bundle.Name, Description: bundle.Description}, Entry: &unsv2.AppEntry{BasePath: "/apps/" + request.AppID, Path: "/"}, Roles: []unsv2.Role{}, Members: []unsv2.Member{}, Collections: []unsv2.Grant{}, Status: "active"}
 		data.Navigation.TopicIDs = []string{}
+		data.PlatformPermissions = installedPlatformPermissions(ctx)
 	} else if err != nil {
 		return err
 	} else {
@@ -193,7 +213,23 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 		}
 		grants = nil // Preserve duplicate validation in the UNS domain for manual grants.
 	}
+	installed, err := installedPackageDefinition(ctx, request.AppID)
+	if err != nil {
+		return err
+	}
 	for _, grant := range grants {
+		// An unchanged release declaration does not authorize restoring a grant
+		// or permission an administrator removed after the original install.
+		if installed != nil && packageIdentity(*installed) == packageIdentity(bundle) {
+			if previous, exists := packageCollectionGrant(*installed, request.AppID, grant.Alias); exists && equalCollectionGrant(previous, grant) {
+				for _, current := range data.Collections {
+					if strings.EqualFold(current.Alias, grant.Alias) && current.CollectionID != grant.CollectionID {
+						return invalidRequest("existing App grant conflicts with metadata alias: " + grant.Alias)
+					}
+				}
+				continue
+			}
+		}
 		found := false
 		for _, old := range data.Collections {
 			if old.Alias != grant.Alias {
@@ -217,4 +253,130 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 	changes := []unsv2.Change{{OpID: "app", Action: action, Kind: "app", ID: unsv2.Identity{ID: request.AppID}, ExpectedRevision: revision, Data: raw}}
 	_, err = m.uns.Apply(ctx, unsv2.Batch{Mode: "sync", Items: changes})
 	return err
+}
+
+// An App written against the shared SDK expects the platform capabilities a
+// Cloud App always has: member names, notifications and files. A first install
+// grants those the installer holds; later installs keep whatever an
+// administrator left, like any other grant.
+func installedPlatformPermissions(ctx context.Context) []string {
+	subject, ok := contextx.SubjectFrom(ctx)
+	if !ok || subject.MCPRestricted {
+		return nil
+	}
+	var granted []string
+	for _, key := range unsv2.CloudAppPlatformPermissions() {
+		if permission.AllowsResource(subject, key) {
+			granted = append(granted, key)
+		}
+	}
+	return granted
+}
+
+// Only a previously published install manifest is provenance for reusing runtime
+// evolution. Names, deterministic IDs and current data grants do not prove it.
+func installedPackageDefinition(ctx context.Context, appID string) (*Bundle, error) {
+	installation, err := repo.NewAppInstallationRepo(ctx).Get(ctx, appID)
+	if errors.Is(err, repo.ErrNotFound) || err == nil && (installation.ReleaseID == "" || installation.Stage == "uninstalled" || len(installation.Manifest) == 0) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var bundle Bundle
+	decoder := json.NewDecoder(bytes.NewReader(installation.Manifest))
+	decoder.UseNumber()
+	if err := decoder.Decode(&bundle); err != nil {
+		return nil, err
+	}
+	return &bundle, nil
+}
+
+func equalCollectionGrant(a, b unsv2.Grant) bool {
+	left, right := append([]string(nil), a.Permissions...), append([]string(nil), b.Permissions...)
+	sort.Strings(left)
+	sort.Strings(right)
+	return strings.EqualFold(a.Alias, b.Alias) && a.CollectionID == b.CollectionID && reflect.DeepEqual(left, right)
+}
+
+func packageCollectionGrant(bundle Bundle, appID, alias string) (unsv2.Grant, bool) {
+	if bundle.CloudCollections != nil {
+		for _, c := range bundle.CloudCollections.Collections {
+			if !strings.EqualFold(c.Alias, alias) {
+				continue
+			}
+			return unsv2.Grant{Alias: c.Alias, CollectionID: cloudResourceID(appID, "collection", c.CollectionID), Permissions: c.grantPermissions()}, true
+		}
+	}
+	if bundle.Metadata != nil {
+		for _, c := range bundle.Metadata.Collections {
+			if !strings.EqualFold(c.Alias, alias) {
+				continue
+			}
+			key := "native-app-metadata/" + bundle.Metadata.Namespace + "/" + c.Key
+			if c.OwnedByApp {
+				key = "native-app-owned/" + appID + "/" + bundle.Metadata.Namespace + "/" + c.Key
+			}
+			return unsv2.Grant{Alias: c.Alias, CollectionID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String(), Permissions: c.Permissions}, true
+		}
+	}
+	return unsv2.Grant{}, false
+}
+
+func reusableInstalledOwnedCollection(ctx context.Context, appID string, row repo.UnsMeta, current, declaration unsmeta.Document) (bool, error) {
+	if row.NativeOwnerApp != appID || row.MountID != nil || row.DeletedAt != 0 || row.NativeAppTrashRevision != 0 || current.PurgeJobID != "" {
+		return false, nil
+	}
+	installed, err := installedPackageDefinition(ctx, appID)
+	if err != nil || installed == nil {
+		return false, err
+	}
+	var original *unsmeta.Document
+	if installed.CloudCollections != nil {
+		for _, c := range installed.CloudCollections.Collections {
+			if !c.OwnedBySourceApp || c.OwnerAppID != installed.CloudCollections.Source.AppID || row.ID != cloudResourceID(appID, "collection", c.CollectionID) {
+				continue
+			}
+			parent := cloudResourceID(appID, "root-directory", "")
+			if len(c.DirectoryPath) > 0 {
+				parent = cloudResourceID(appID, "directory", strings.Join(c.DirectoryPath, "/"))
+			}
+			doc := unsmeta.Document{SchemaVersion: 1, Name: c.Name, Description: c.Description, ParentID: parent, RecordSchema: c.RecordSchema, SampleSchema: c.SampleSchema, Indexes: c.Indexes}
+			original = &doc
+		}
+	}
+	if installed.Metadata != nil {
+		for _, c := range installed.Metadata.Collections {
+			id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("native-app-owned/"+appID+"/"+installed.Metadata.Namespace+"/"+c.Key)).String()
+			if c.OwnedByApp && row.ID == id {
+				doc := c.Definition.document()
+				original = &doc
+			}
+		}
+	}
+	if original == nil {
+		return false, nil
+	}
+	before, _ := json.Marshal(original)
+	proposed, _ := json.Marshal(declaration)
+	if !bytes.Equal(before, proposed) || !unsmeta.SchemaWidens(declaration.RecordSchema, current.RecordSchema) {
+		return false, nil
+	}
+	for _, required := range declaration.Indexes {
+		found := false
+		for _, actual := range current.Indexes {
+			if unsmeta.IndexDefinitionKey(actual) == unsmeta.IndexDefinitionKey(required) && actual.ExpireAfterSeconds >= required.ExpireAfterSeconds && (actual.ExpireAfterSeconds == 0) == (required.ExpireAfterSeconds == 0) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, nil
+		}
+	}
+	// Runtime evolution may change only Record schema/indexes and their retired
+	// history. Namespace, names, Sample configuration and other metadata stay exact.
+	current.RecordSchema, current.Indexes, current.Retired = declaration.RecordSchema, declaration.Indexes, declaration.Retired
+	stored, _ := json.Marshal(current)
+	return bytes.Equal(stored, proposed), nil
 }

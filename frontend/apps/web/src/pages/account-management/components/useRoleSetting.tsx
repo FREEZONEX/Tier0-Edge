@@ -3,7 +3,7 @@ import { isRemovedFeaturePath } from '@/utils/removed-feature-pages';
 import { useEffect, useRef, useState } from 'react';
 import { App, Button, ConfigProvider, Divider, Flex, Form, Input, Popover, Tabs } from 'antd';
 import styles from './RoleSetting.module.scss';
-import { getRoleList } from '@/apis/core-api/user-manage.ts';
+import type { IamRole } from '@/apis/core-api/user-manage';
 import { Add, Close, UserAvatar } from '@carbon/icons-react';
 import { produce } from 'immer';
 import Permission from '@/pages/account-management/components/Permission.tsx';
@@ -22,14 +22,23 @@ export const BuilderRoleId = '7ca9f922-0d35-44cf-8747-8dcfd5e66f8e';
 const operatorRoleId = '71dd6dc2-6b12-4273-9ec0-b44b86e5b500';
 const disabledRoleList = [BuilderRoleId, operatorRoleId];
 
-const isSystemRole = (role?: any) =>
+export const isSystemRole = (role?: any) =>
   disabledRoleList.includes(role?.roleId) || ['admin', 'builder', 'operator'].includes(role?.roleCode || role?.code);
 
-const AddRoleContent = ({ successBack, disabled }: { successBack: (data: any) => void; disabled?: boolean }) => {
+const AddRoleContent = ({
+  successBack,
+  disabled,
+  open,
+  setOpen,
+}: {
+  successBack: (data: any) => void;
+  disabled: boolean;
+  open: boolean;
+  setOpen: (value: boolean) => void;
+}) => {
   const formatMessage = useTranslate();
   const { message } = App.useApp();
   const [loading, setLoading] = useState(false);
-  const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
 
   useEffect(() => {
@@ -39,6 +48,7 @@ const AddRoleContent = ({ successBack, disabled }: { successBack: (data: any) =>
   }, [open]);
 
   const onSave = async () => {
+    if (disabled) return;
     const info = await form.validateFields();
     setLoading(true);
     addRole({ name: info?.roleName })
@@ -46,7 +56,7 @@ const AddRoleContent = ({ successBack, disabled }: { successBack: (data: any) =>
         setOpen(false);
         message.success(formatMessage('common.optsuccess'));
         successBack?.({
-          roleId: data?.roleId,
+          roleId: String(data.roleId),
           roleName: info?.roleName,
           roleCode: data?.roleCode,
           defaultHomePage: data?.defaultHomePage,
@@ -153,7 +163,6 @@ export interface PermissionNode {
   actionPermissionChecked?: boolean;
   actionPermissionCheckedDisabled?: boolean;
   resourceIds?: string[];
-  skipAutoCheckChildren?: boolean;
   children?: PermissionNode[];
 }
 
@@ -173,6 +182,7 @@ const permissionFallbackExcludedPaths = new Set(['/routing-management', '/edge-c
 const permissionFallbackExcludedCodes = new Set(['route.routingManagement', 'menu.cloudSync']);
 const homePageByResourceId: Record<string, string> = {
   'resource:home.page': '/home',
+  'resource:uns.connect.page': '/connect',
   'resource:uns.page': '/uns',
   'resource:flow.collection.page': '/flow',
   'resource:flow.event.page': '/flow',
@@ -184,12 +194,19 @@ const homePageByResourceId: Record<string, string> = {
 
 const getButtonGroup = (allButtonGroup: ResourceProps[], menuGroup: ResourceProps[]) => {
   const result: ResourceProps[] = [];
+  const actionById = new Map(allButtonGroup.map((action) => [String(action.id), action]));
   allButtonGroup.forEach((item) => {
     if (item.parentId) {
-      let parent = result.find((p) => String(p.id) === String(item.parentId));
+      let parentId = String(item.parentId);
+      const visited = new Set<string>();
+      while (actionById.has(parentId) && !visited.has(parentId)) {
+        visited.add(parentId);
+        parentId = String(actionById.get(parentId)?.parentId);
+      }
+      let parent = result.find((p) => String(p.id) === parentId);
       if (!parent) {
-        const menuParent = menuGroup.find((p) => String(p.id) === String(item.parentId));
-        if (!menuParent && String(item.parentId) !== flowRootResourceId) {
+        const menuParent = menuGroup.find((p) => String(p.id) === parentId);
+        if (!menuParent && parentId !== flowRootResourceId) {
           return;
         }
         // 如果父项不存在，创建并添加到结果
@@ -328,13 +345,28 @@ const ensureDefaultHomePage = (
   return options.find((option) => option.value === launchpadHomePage)?.value || options[0]?.value || launchpadHomePage;
 };
 
-const useRoleSetting = ({ onSaveBack }: any) => {
+const useRoleSetting = ({
+  onSaveBack,
+  loadRoles,
+  canCreate,
+  canUpdate,
+  canDelete,
+}: {
+  onSaveBack: () => void;
+  loadRoles: () => Promise<IamRole[]>;
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
+}) => {
   const formatMessage = useTranslate();
   const { originMenu, allButtonGroup } = useBaseStore((state) => ({
     allButtonGroup: state.allButtonGroup,
     originMenu: state.originMenu,
   }));
   const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const requestedRole = useRef<string | undefined>(undefined);
   const [items, setItems] = useState<any[]>([]);
   const { message } = App.useApp();
   // 初始数据
@@ -348,7 +380,10 @@ const useRoleSetting = ({ onSaveBack }: any) => {
   const permissionRefs = useRef<Map<string, PermissionRefProps | null>>(new Map());
 
   const { modal } = App.useApp();
-  const onRoleModalOpen = () => {
+  const onRoleModalOpen = (target?: { roleId?: string; create?: boolean }) => {
+    requestedRole.current = target?.roleId;
+    setCreating(target?.create === true && canCreate);
+    setLoaded(false);
     setOpen(true);
   };
 
@@ -379,37 +414,59 @@ const useRoleSetting = ({ onSaveBack }: any) => {
   };
   useEffect(() => {
     if (open) {
+      let canceled = false;
       const menuGroup = originMenu?.filter((i) => i.type !== 3 && i.enable);
       const menuTree = getAllMenuTree(menuGroup);
-      getRoleList().then((role) => {
-        const buttons = getButtonGroup(
-          allButtonGroup.filter((item) => String(item.id || '').startsWith('resource:')),
-          menuGroup
-        );
-        initialRolePermissionData.current = mapInitialRolePermissionData(menuTree, buttons);
-        const info =
-          role?.map?.((i: any) => {
-            const permissionData = updatePermissionData(
-              initialRolePermissionData.current,
-              i?.resourceList?.map((item: any) => item.uri) ?? []
-            );
-            return {
-              ...i,
-              defaultHomePage: ensureDefaultHomePage(i?.defaultHomePage, permissionData, formatMessage),
-              resourceList: permissionData,
-            };
-          }) || [];
-        setItems(info);
-        initItems.current = info;
-        setActiveKey(role?.[0]?.roleId);
-      });
+      loadRoles()
+        .then((role) => {
+          if (canceled) return;
+          if (requestedRole.current && !role.some((item) => item.roleId === requestedRole.current)) {
+            message.error(formatMessage('account.platformRoleMissing'));
+            setOpen(false);
+            return;
+          }
+          const buttons = getButtonGroup(
+            allButtonGroup.filter((item) => String(item.id || '').startsWith('resource:')),
+            menuGroup
+          );
+          initialRolePermissionData.current = mapInitialRolePermissionData(menuTree, buttons);
+          const { editableResources } = filterMenuAndButtonItems(initialRolePermissionData.current);
+          const info =
+            role?.map?.((i: any) => {
+              const permissionData = updatePermissionData(
+                initialRolePermissionData.current,
+                i?.resourceList?.map((item: any) => item.uri) ?? []
+              );
+              return {
+                ...i,
+                defaultHomePage: ensureDefaultHomePage(i?.defaultHomePage, permissionData, formatMessage),
+                retainedResources: (i.resourceList || []).filter(
+                  ({ uri }: { uri: string }) => uri.startsWith('resource:') && !editableResources.has(uri)
+                ),
+                resourceList: permissionData,
+              };
+            }) || [];
+          setItems(info);
+          initItems.current = info;
+          setActiveKey(requestedRole.current || role[0]?.roleId || '');
+          setLoaded(true);
+        })
+        .catch(() => {
+          if (canceled) return;
+          message.error(formatMessage('account.platformRolesLoadFailed'));
+          setOpen(false);
+        });
+      return () => {
+        canceled = true;
+      };
     }
-  }, [open, originMenu]);
+  }, [open, originMenu, loadRoles]);
 
   const onSave = () => {
+    const roleItem = items?.find((i: any) => i.roleId === activeKey);
+    if (!canUpdate || !loaded || !roleItem || isSystemRole(roleItem)) return;
     setLoading(true);
     const newValue = permissionRefs.current.get(activeKey)?.getValue?.();
-    const roleItem = items?.find((i: any) => i.roleId === activeKey);
     const defaultHomePage = ensureDefaultHomePage(roleItem?.defaultHomePage, newValue, formatMessage);
     const { checkedResources } = filterMenuAndButtonItems(newValue);
     putRole({
@@ -417,7 +474,7 @@ const useRoleSetting = ({ onSaveBack }: any) => {
       name: roleItem?.roleName,
       defaultHomePage,
       denyResourceList: [],
-      allowResourceList: checkedResources?.map?.((item) => ({ uri: item })) ?? [],
+      allowResourceList: [...(roleItem.retainedResources || []), ...checkedResources.map((uri) => ({ uri }))],
     })
       .then(() => {
         message.success(formatMessage('common.optsuccess'));
@@ -442,6 +499,7 @@ const useRoleSetting = ({ onSaveBack }: any) => {
           }
         });
         unsavedChanges.current.set(activeKey, false);
+        onSaveBack();
       })
       .finally(() => {
         setLoading(false);
@@ -492,28 +550,33 @@ const useRoleSetting = ({ onSaveBack }: any) => {
       title={
         <Flex justify="space-between" align="center" gap={24} className={styles['role-modal-title']}>
           <span>{formatMessage('account.roleSettings')}</span>
-          <AddRoleContent
-            successBack={(data) => {
-              setItems((items) => {
-                const resourceUris = data?.resourceList?.map?.((item: any) => item.uri)?.filter(Boolean) || [
-                  launchpadResourceId,
-                ];
-                const permissionData = updatePermissionData(initialRolePermissionData.current, resourceUris);
-                const newItems = [
-                  ...items,
-                  {
-                    ...data,
-                    defaultHomePage: ensureDefaultHomePage(data?.defaultHomePage, permissionData, formatMessage),
-                    resourceList: permissionData,
-                  },
-                ];
-                initItems.current = newItems;
-                return newItems;
-              });
-              setActiveKey(data?.roleId);
-            }}
-            disabled={items?.length >= 10}
-          />
+          {canCreate && (
+            <AddRoleContent
+              open={creating && loaded && items.length < 10}
+              setOpen={setCreating}
+              successBack={(data) => {
+                onSaveBack();
+                setItems((items) => {
+                  const resourceUris = data?.resourceList?.map?.((item: any) => item.uri)?.filter(Boolean) || [
+                    launchpadResourceId,
+                  ];
+                  const permissionData = updatePermissionData(initialRolePermissionData.current, resourceUris);
+                  const newItems = [
+                    ...items,
+                    {
+                      ...data,
+                      defaultHomePage: ensureDefaultHomePage(data?.defaultHomePage, permissionData, formatMessage),
+                      resourceList: permissionData,
+                    },
+                  ];
+                  initItems.current = newItems;
+                  return newItems;
+                });
+                setActiveKey(data?.roleId);
+              }}
+              disabled={!loaded || items?.length >= 10}
+            />
+          )}
         </Flex>
       }
     >
@@ -543,7 +606,7 @@ const useRoleSetting = ({ onSaveBack }: any) => {
                 label: (
                   <Flex justify="space-between" align="center" gap={8}>
                     {item.roleName}
-                    {!isSystemRole(item) && (
+                    {canDelete && !isSystemRole(item) && (
                       <Close
                         className={styles['role-tab-close']}
                         size={14}
@@ -557,6 +620,7 @@ const useRoleSetting = ({ onSaveBack }: any) => {
                               formatMessage,
                             }),
                             onOk: async () => {
+                              if (!canDelete || isSystemRole(item)) return;
                               return await deleteRole(item?.roleId).then(() => {
                                 message.success(formatMessage('common.deleteSuccessfully'));
                                 onSaveBack?.();
@@ -581,7 +645,7 @@ const useRoleSetting = ({ onSaveBack }: any) => {
                 ),
                 key: item.roleId,
                 children: (() => {
-                  const roleDisabled = isSystemRole(item);
+                  const roleDisabled = !canUpdate || isSystemRole(item);
                   const homePageOptions = getDefaultHomePageOptions(item.resourceList, formatMessage);
                   return (
                     <Flex vertical gap={12}>
@@ -644,7 +708,9 @@ const useRoleSetting = ({ onSaveBack }: any) => {
             })}
           />
           <Button
-            disabled={isSystemRole(items?.find((item: any) => item.roleId === activeKey))}
+            disabled={
+              !canUpdate || !loaded || !activeKey || isSystemRole(items?.find((item: any) => item.roleId === activeKey))
+            }
             onClick={onSave}
             style={{ height: 32, marginTop: 20 }}
             block
@@ -765,7 +831,6 @@ const mergeFlowPermissionRows = (permissionData: PermissionNode[], buttonGroup: 
       code: 'common.flow',
       checked: false,
       resourceIds: mergedResourceIds,
-      skipAutoCheckChildren: true,
       sort: Math.min(...flowMenus.map((menu) => Number(menu.sort || 0))),
       children: flowActions,
     };
@@ -779,22 +844,16 @@ const mergeFlowPermissionRows = (permissionData: PermissionNode[], buttonGroup: 
 
 // 角色只保存 resource 节点，button/API 由 resource_action 绑定。
 function filterMenuAndButtonItems(data: PermissionNode[] = []) {
-  const result = {
-    checkedResources: [] as string[],
-  };
-  const addResource = (id: string) => {
-    if (String(id || '').startsWith('resource:') && !result.checkedResources.includes(id)) {
-      result.checkedResources.push(id);
-    }
-  };
+  const editableResources = new Set<string>();
+  const checkedResources = new Set<string>([launchpadResourceId]);
 
   function traverse(items: PermissionNode[]) {
     items.forEach((item: PermissionNode) => {
-      if ((item.type === 2 || item.type === 3) && item.checked) {
-        if (item.resourceIds?.length) {
-          item.resourceIds.forEach(addResource);
-        } else {
-          addResource(item.id);
+      if (item.type === 2 || item.type === 3) {
+        for (const id of item.resourceIds?.length ? item.resourceIds : [item.id]) {
+          if (!id?.startsWith('resource:')) continue;
+          editableResources.add(id);
+          if (item.checked) checkedResources.add(id);
         }
       }
 
@@ -806,8 +865,7 @@ function filterMenuAndButtonItems(data: PermissionNode[] = []) {
   }
 
   traverse(data);
-  addResource(launchpadResourceId);
-  return result;
+  return { editableResources, checkedResources: [...checkedResources] };
 }
 
 // 回显值
@@ -819,9 +877,6 @@ function updatePermissionData(data: any, idArray: string[]) {
     items.forEach((item: any) => {
       if (idArray?.includes(item.id) || item.resourceIds?.some((id: string) => idArray?.includes(id))) {
         item.checked = true;
-      }
-      if (item.type === 2 && item.checked && item.children?.length && !item.skipAutoCheckChildren) {
-        item.children = item.children.map((child: any) => ({ ...child, checked: true }));
       }
 
       if (item.children && item.children.length) {

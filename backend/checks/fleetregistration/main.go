@@ -3,16 +3,16 @@
 package main
 
 import (
-	"backend/internal/repo"
 	"context"
 	"fmt"
-	"github.com/google/uuid"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 	"os"
 	"strings"
 	"time"
+
+	"backend/internal/config"
+	"backend/internal/repo"
+
+	"github.com/google/uuid"
 )
 
 func must(err error) {
@@ -25,31 +25,18 @@ func main() {
 	if dsn == "" {
 		panic("FLEET_SMOKE_DATABASE_URL required; isolated database only")
 	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	ctx := context.Background()
+	dbConfig := config.DatabaseConf{UnsDbUrl: dsn}
+	store, err := repo.Open(ctx, dbConfig)
 	must(err)
 	var database string
-	must(db.Raw("SELECT current_database()").Scan(&database).Error)
+	must(store.CommonDB().Raw("SELECT current_database()").Scan(&database).Error)
 	if !strings.HasPrefix(database, "fleet_p1") {
 		panic("refusing non-smoke database")
 	}
-	schema, err := os.ReadFile("internal/repo/migrations/schema.sql")
-	must(err)
-	text := string(schema)
-	a := strings.Index(text, "CREATE TABLE IF NOT EXISTS fleet_node (")
-	b := strings.Index(text[a:], "CREATE TABLE IF NOT EXISTS fleet_container_snapshot (") + a
-	must(db.Exec(text[a:b]).Error)
-	a = strings.Index(text, "CREATE TABLE IF NOT EXISTS fleet_quota_lock (")
-	b = strings.Index(text[a:], "ON CONFLICT (id) DO NOTHING;") + a + len("ON CONFLICT (id) DO NOTHING;")
-	must(db.Exec(text[a:b]).Error)
-	migration, err := os.ReadFile("internal/repo/migrations/versions/common/V3.0.0_003__fleet_collaboration.sql")
-	must(err)
-	must(db.Exec(string(migration)).Error)
-	must(db.Exec(string(migration)).Error)
-	grantMigration, err := os.ReadFile("internal/repo/migrations/versions/common/V3.0.0_004__fleet_service_grants.sql")
-	must(err)
-	must(db.Exec(string(grantMigration)).Error)
-	ctx := context.Background()
-	r := repo.NewFleetRepo(db)
+	must(store.Migrate(ctx))
+	must(store.Migrate(ctx))
+	r := repo.NewFleetRepo(store)
 	id := "fn_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	node, err := r.CreateCollaborationNode(ctx, repo.CreateFleetNodeInput{FleetNodeID: id, Name: id, BranchLimit: -1})
 	must(err)
@@ -92,12 +79,11 @@ func main() {
 	}
 
 	// Reconnect to prove persistence is not a process-local registry.
-	sqlDB, err := db.DB()
+	store.Close()
+	store, err = repo.Open(ctx, dbConfig)
 	must(err)
-	must(sqlDB.Close())
-	db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	must(err)
-	persisted, err := repo.NewFleetRepo(db).CollaborationNode(ctx, id)
+	defer store.Close()
+	persisted, err := repo.NewFleetRepo(store).CollaborationNode(ctx, id)
 	must(err)
 	if persisted.RegistrationStatus != "registered" || persisted.PublicKey != registered.PublicKey {
 		panic("identity not durable")

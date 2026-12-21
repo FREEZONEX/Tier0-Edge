@@ -10,6 +10,7 @@ import (
 	"backend/internal/domain/unsmeta"
 	"backend/internal/domain/unsv2"
 	"backend/internal/repo"
+	"backend/internal/testkit"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -152,6 +153,27 @@ func TestMetadataMCPActionPermissions(t *testing.T) {
 	row, err := repo.NewUnsMetaRepo(context.Background()).Get(context.Background(), "mcp-created", false, "directory")
 	require.NoError(t, err)
 	require.Zero(t, row.DeletedAt)
+}
+
+func TestMetadataFiltersCenterCopiesByOrigin(t *testing.T) {
+	nativeEdgeTestProduct(t)
+	testkit.NewTestDB(t)
+	ctx := contextx.WithSubject(t.Context(), contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.write": {}}})
+	meta := unsmeta.New()
+	for _, id := range []string{"remote-copy", "local-table"} {
+		_, err := meta.Save(ctx, id, "collection", 0, unsmeta.Document{Name: id, SchemaVersion: 1, RecordSchema: &unsmeta.Schema{Type: "object"}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, repo.GetUnsConn(ctx).Exec("UPDATE public.uns_meta SET origin_node_id=? WHERE kind='collection' AND id=?", "site-a", "remote-copy").Error)
+	service := unsv2.New(meta, nil)
+	t.Cleanup(service.Close)
+	result, err := service.Execute(ctx, "metadataFind", []byte(`{"kind":"collection","filter":{"_meta.originNodeId":"site-a"}}`))
+	require.NoError(t, err)
+	rows := result.(map[string]any)["items"].([]any)
+	require.Len(t, rows, 1)
+	row := rows[0].(map[string]any)
+	require.Equal(t, "remote-copy", row["id"])
+	require.Equal(t, "site-a", row["originNodeId"])
 }
 
 func TestMetadataMountedObjectsRemainReadOnly(t *testing.T) {

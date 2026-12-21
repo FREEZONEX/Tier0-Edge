@@ -151,36 +151,118 @@
   max-width: none;
 }
 
-.license-section {
-  padding: 22px 0;
+.license-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--ui-home-border-color);
+}
+
+.license-section-title {
+  margin: 0;
+  color: var(--ui-text-color);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+.license-section {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px 0 8px;
 }
 
 .license-row {
-  display: grid;
-  gap: 10px;
-  padding: 18px 0;
-  border-bottom: 1px solid var(--ui-home-border-color);
-
-  &:last-child {
-    border-bottom: 0;
-  }
+  display: flex;
+  align-items: center;
+  gap: 48px;
 }
 
 .license-label {
+  width: 180px;
+  flex-shrink: 0;
   color: var(--ui-text-color);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 22px;
   font-weight: 500;
 }
 
 .license-value {
+  flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   color: var(--ui-text-color);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.license-key-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.license-empty {
+  color: var(--ui-text-secondary, #8d8d8d);
+}
+
+.change-license-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 3px;
+  border-color: var(--ui-home-border-color, #d9d9d9);
+  background: var(--ui-fill-tertiary, #f4f4f4);
+  color: var(--ui-text-color, #161616);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+
+  &:hover,
+  &:focus-visible {
+    border-color: color-mix(in srgb, var(--ui-text-color, #161616) 24%, transparent) !important;
+    background: color-mix(in srgb, var(--ui-text-color, #161616) 8%, var(--ui-fill-tertiary, #f4f4f4)) !important;
+    color: var(--ui-text-color, #161616) !important;
+  }
+
+  &:active {
+    border-color: color-mix(in srgb, var(--ui-text-color, #161616) 32%, transparent) !important;
+    background: color-mix(in srgb, var(--ui-text-color, #161616) 14%, var(--ui-fill-tertiary, #f4f4f4)) !important;
+    color: var(--ui-text-color, #161616) !important;
+  }
+}
+
+.valid-until-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trial-days-note {
+  color: var(--ui-text-secondary, #525252);
+  font-size: 13px;
+}
+
+.license-footer-action {
+  padding-top: 8px;
+}
+
+@media (width <= 640px) {
+  .license-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .license-label {
+    width: auto;
+  }
 }
 
 .license-form {
@@ -258,21 +340,47 @@
 .status {
   display: inline-flex;
   align-items: center;
+  height: 24px;
   gap: 6px;
-  padding: 2px 8px;
+  padding: 0 10px 0 8px;
   color: var(--ui-text-color);
   background: var(--ui-fill-tertiary);
-  border: 1px solid var(--ui-home-border-color);
-  border-radius: 3px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   font-size: 12px;
-  line-height: 18px;
+  line-height: 16px;
+  letter-spacing: 0.32px;
 }
 
-.status-dot {
-  width: 6px;
-  height: 6px;
-  background: currentcolor;
-  border-radius: 50%;
+.status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.status-active {
+  color: #0e6027;
+  background: #a7f0ba;
+  border-color: transparent;
+}
+
+.status-trial {
+  color: #0043ce;
+  background: #d0e2ff;
+  border-color: transparent;
+}
+
+.status-warning {
+  color: #8a3800;
+  background: #ffd9be;
+  border-color: transparent;
+}
+
+.status-expired {
+  color: #a2191f;
+  background: #ffd7d9;
+  border-color: transparent;
 }
 
 :global(.dark),
@@ -299,6 +407,12 @@
     color: var(--ui-status-active-text);
     background: var(--ui-status-active-bg);
     border-color: var(--ui-status-active-border);
+  }
+
+  .status-trial {
+    color: #78a9ff;
+    background: rgb(120 169 255 / 16%);
+    border-color: rgb(120 169 255 / 35%);
   }
 
   .status-warning {
@@ -367,7 +481,7 @@
   }
 }
 
-@media (max-width: 768px) {
+@media (width <= 768px) {
   .settings-panel {
     max-width: none;
   }

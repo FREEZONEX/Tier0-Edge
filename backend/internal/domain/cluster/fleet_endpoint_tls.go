@@ -18,15 +18,19 @@ import (
 
 	"backend/internal/domain/license"
 	"backend/internal/repo"
+	"backend/internal/runtimeenv"
 	"gorm.io/gorm"
 )
 
 type fleetTLSTargetKey struct{}
 type fleetTLSTarget struct{ origin, pin string }
+type fleetBootstrapTLSKey struct{}
 
 func (s *Service) connectionEndpoint(ctx context.Context) (string, string, error) {
 	mode := fleetprotocol.NetworkModeDirect
-	if !license.Default().IsHost() {
+	if license.Default().IsHost() && s.cfg.HeadscaleOrigin != "" {
+		mode = fleetprotocol.NetworkModeTailscale
+	} else if !license.Default().IsHost() {
 		if current, err := s.storageConnection(); err == nil && current.NetworkMode != "" {
 			mode = current.NetworkMode
 		}
@@ -58,6 +62,28 @@ func (s *Service) connectionEndpointForMode(ctx context.Context, mode string) (s
 	}
 	if mode != fleetprotocol.NetworkModeTailscale {
 		return "", "", ErrInvalid
+	}
+
+	if runtimeenv.IsK3s() {
+		endpoint := ""
+		if s.cfg.HeadscaleOrigin != "" {
+			var err error
+			endpoint, err = s.centerFleetOverlay(ctx)
+			if err != nil {
+				return "", "", err
+			}
+		} else {
+			s.overlay.mu.Lock()
+			if s.overlay.server != nil {
+				endpoint = "https://" + net.JoinHostPort(s.overlay.ip.String(), fleetOverlayPort)
+			}
+			s.overlay.mu.Unlock()
+		}
+		if endpoint == "" {
+			return "", "", ErrFleetPeerUnavailable
+		}
+		pin, err := s.fleetIngressPin()
+		return endpoint, pin, err
 	}
 
 	if s.cfg.IngressPort == 0 {
@@ -111,12 +137,38 @@ func (s *Service) validateNetworkEndpoint(_ context.Context, p FleetEnrollmentPr
 	return nil
 }
 func (s *Service) pinFleetEndpointTLS(ctx context.Context, endpoint string, conf *tls.Config) error {
+	if ctx.Value(fleetBootstrapTLSKey{}) != nil {
+		return nil
+	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return err
 	}
+	requirePKI := s.cfg.ManagedFleetTLS()
+	setPin := func(pin string) {
+		if runtimeenv.IsK3s() && isFleetOverlayAddress(u.Host) {
+			// Headscale addresses are assigned after certificate issuance. The
+			// authenticated registration binds the address and pinned key. Still
+			// validate the certificate's issuer, validity, and server purpose.
+			setFleetTLSPin(conf, pin, false)
+			verifyPin := conf.VerifyConnection
+			conf.VerifyConnection = func(state tls.ConnectionState) error {
+				if err := verifyPin(state); err != nil {
+					return err
+				}
+				chain := x509.NewCertPool()
+				for _, cert := range state.PeerCertificates[1:] {
+					chain.AddCert(cert)
+				}
+				_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: conf.RootCAs, Intermediates: chain})
+				return err
+			}
+			return
+		}
+		setFleetTLSPin(conf, pin, requirePKI)
+	}
 	if target, ok := ctx.Value(fleetTLSTargetKey{}).(fleetTLSTarget); ok && target.origin == u.Scheme+"://"+u.Host && target.pin != "" {
-		setFleetTLSPin(conf, target.pin)
+		setPin(target.pin)
 		return nil
 	}
 	if !license.Default().IsHost() {
@@ -132,7 +184,7 @@ func (s *Service) pinFleetEndpointTLS(ctx context.Context, endpoint string, conf
 			return ErrInvalid
 		}
 		if c.BusinessEndpoint == u.Scheme+"://"+u.Host && c.CenterTLSFingerprint != "" {
-			setFleetTLSPin(conf, c.CenterTLSFingerprint)
+			setPin(c.CenterTLSFingerprint)
 		}
 		return nil
 	}
@@ -146,11 +198,12 @@ func (s *Service) pinFleetEndpointTLS(ctx context.Context, endpoint string, conf
 		}
 		return err
 	}
-	setFleetTLSPin(conf, node.TLSFingerprint)
+	setPin(node.TLSFingerprint)
 	return nil
 }
-func setFleetTLSPin(conf *tls.Config, pin string) {
-	conf.InsecureSkipVerify = true // explicit authenticated SPKI pin replaces public DNS PKI on tailnet IPs
+func setFleetTLSPin(conf *tls.Config, pin string, requirePKI bool) {
+	// On legacy tailnet IPs the authenticated SPKI pin replaces DNS PKI.
+	conf.InsecureSkipVerify = !requirePKI
 	conf.VerifyConnection = func(state tls.ConnectionState) error {
 		if len(state.PeerCertificates) == 0 {
 			return ErrUnauthorized

@@ -29,9 +29,9 @@ const items = [
 ];
 assert.equal((await data.transact(items, {idempotencyKey: 'sdk-batch'})).status, 'committed');
 assert.equal((await data.transact(items, {idempotencyKey: 'sdk-batch'})).replayed, true);
-const appended = await collection.append('sdk-sensor', [{id:'sdk-sample',time,data:{temperature:25}}], {idempotencyKey:'sdk-sample-append'});
+const appended = await collection.append('sdk-sensor', [{time,data:{temperature:25}}], {idempotencyKey:'sdk-sample-append'});
 assert.equal(appended.status,'committed');
-assert.equal((await collection.append('sdk-sensor', [{id:'sdk-sample',time,data:{temperature:25}}], {idempotencyKey:'sdk-sample-append'})).replayed,true);
+assert.equal((await collection.append('sdk-sensor', [{time,data:{temperature:25}}], {idempotencyKey:'sdk-sample-append'})).replayed,true);
 assert.equal((await collection.latest(['sdk-sensor']))[0].sample.data.temperature, 25);
 assert.equal((await collection.samplesFind({recordIds:['sdk-sensor'],from:time,to:time+1,filter:{temperature:{$gt:20}}})).items.length, 1);
 assert.equal((await collection.find({sort:[['priority',-1]],limit:1})).items[0].id, 'sdk-sensor');

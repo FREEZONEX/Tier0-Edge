@@ -1,0 +1,27 @@
+module.exports = function (api) {
+  const source = api.sources.use("points");
+  const outputs = [{{outputs}}];
+  const routes = {{routes}};
+  const folderRoutes = {{folderRoutes}};
+  const aliases = {{aliases}};
+  api.stream.onMessage({id: "collect", source: source, resourceRefs: {{resources}}}, async function (context) {
+    const point = context.input;
+    if (!point.recordId || !point.sampleSchema) return;
+    const good = !!point.good && !!point.sample;
+    if (point.good && !point.sample) return;
+    const sample = good ? point.sample : {};
+    const quality = point.statusCode || (good ? "Good" : "Bad");
+    const key = JSON.stringify([point.namespaceUri, point.nodeId.replace(/^ns=\d+;/, "")]);
+    let index = routes[key];
+    if (index === undefined) {
+      if (!Array.isArray(point.folderPath) || !point.folderPath.length) return;
+      const path = {{ancestors}}.concat(point.folderPath.map(f => [f.namespaceUri, f.id.replace(/^ns=\d+;/, "")]));
+      if (path.length > 1 && path[0][0] === "http://opcfoundation.org/UA/" && path[0][1] === "i=85") path.shift();
+      index = folderRoutes[JSON.stringify(path.slice(0, {{depth}}))];
+    }
+    const output = outputs[index];
+    if (!output) return;
+    const record = {name: aliases[key] || point.name || point.nodeId, nodeId: point.nodeId, namespaceUri: point.namespaceUri, dataType: point.dataType, valueRank: point.valueRank, unit: point.engineeringUnit?.symbol || "", sampleSchema: point.sampleSchema};
+    await output.write({recordId: point.recordId, mode: "upsert", unset: ["current","quality"], record, sample, time: point.sampleTime, quality});
+  });
+};

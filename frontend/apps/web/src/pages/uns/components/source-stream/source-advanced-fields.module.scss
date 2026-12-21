@@ -1,0 +1,31 @@
+.mqtt-async-publish {
+  display: flex;
+  align-self: end;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+
+    &:has(:disabled) {
+      color: var(--ui-description-card-color);
+      cursor: default;
+    }
+  }
+
+  input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--ui-theme-color);
+    cursor: inherit;
+  }
+
+  svg {
+    cursor: default;
+  }
+}

@@ -68,7 +68,7 @@ func normalizeProgramOptions(collectionID string, options *ProgramOptions) (stri
 	}
 	if options.Kind == "sample" {
 		if options.TimeRange == nil || options.TimeRange.From < 0 || options.TimeRange.To <= options.TimeRange.From || options.TimeRange.To > 8640000000000000 || len(options.Filters) != 0 || len(options.OrderBy) != 0 {
-			return "", programCursor{}, invalid("query", "sample requires millisecond [from,to) and fixed time/ID order")
+			return "", programCursor{}, invalid("query", "sample requires millisecond [from,to) and fixed time/Record ID order")
 		}
 	} else if options.TimeRange != nil {
 		return "", programCursor{}, invalid("timeRange", "record query does not accept a time range")
@@ -89,15 +89,22 @@ func normalizeProgramOptions(collectionID string, options *ProgramOptions) (stri
 	cursor := programCursor{}
 	if options.Cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(options.Cursor)
-		if err != nil || unsmeta.Parse(json.RawMessage(raw), &cursor) != nil || cursor.Revision != 1 || cursor.Binding != binding {
+		if err != nil || unsmeta.Parse(json.RawMessage(raw), &cursor) != nil || cursor.Revision != programCursorRevision(options.Kind) || cursor.Binding != binding {
 			return "", cursor, invalid("cursor", "cursor belongs to a different resource or query")
 		}
 	}
 	return binding, cursor, nil
 }
 
-func encodeProgramCursor(cursor programCursor) string {
-	cursor.Revision = 1
+func programCursorRevision(kind string) int {
+	if kind == "sample" {
+		return 2
+	}
+	return 1
+}
+
+func encodeProgramCursor(kind string, cursor programCursor) string {
+	cursor.Revision = programCursorRevision(kind)
 	raw, _ := json.Marshal(cursor)
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
@@ -231,18 +238,18 @@ func QueryProgramCollection(ctx context.Context, collectionID string, options Pr
 				for _, order := range orders {
 					values = append(values, programRecordValue(last, order.Field))
 				}
-				page.NextCursor = encodeProgramCursor(programCursor{Binding: binding, Values: values})
+				page.NextCursor = encodeProgramCursor(options.Kind, programCursor{Binding: binding, Values: values})
 			}
 		} else {
 			if doc.SampleSchema == nil {
 				return invalid("kind", "Collection has no sample schema")
 			}
-			q = q.Model(&repo.UnsSample{}).Where("time>=? AND time<?", time.UnixMilli(options.TimeRange.From), time.UnixMilli(options.TimeRange.To)).Order("time ASC,id ASC,record_id ASC")
+			q = q.Model(&repo.UnsSample{}).Where("time>=? AND time<?", time.UnixMilli(options.TimeRange.From), time.UnixMilli(options.TimeRange.To)).Order("time ASC,record_id ASC")
 			if options.Cursor != "" {
-				if !unsmeta.ValidID(cursor.ID) || !unsmeta.ValidID(cursor.RecordID) || len(cursor.Values) != 0 || cursor.Time < options.TimeRange.From || cursor.Time >= options.TimeRange.To {
+				if cursor.ID != "" || !unsmeta.ValidID(cursor.RecordID) || len(cursor.Values) != 0 || cursor.Time < options.TimeRange.From || cursor.Time >= options.TimeRange.To {
 					return invalid("cursor", "invalid sample anchor")
 				}
-				q = q.Where("(time,id,record_id)>(?,?,?)", time.UnixMilli(cursor.Time), cursor.ID, cursor.RecordID)
+				q = q.Where("(time,record_id)>(?,?)", time.UnixMilli(cursor.Time), cursor.RecordID)
 			}
 			if err := preflightProgramQuery(tx, q, options.Limit); err != nil {
 				return err
@@ -256,11 +263,11 @@ func QueryProgramCollection(ctx context.Context, collectionID string, options Pr
 				rows = rows[:options.Limit]
 			}
 			for _, row := range rows {
-				page.Items = append(page.Items, map[string]any{"id": row.ID, "collectionId": row.CollectionID, "recordId": row.RecordID, "time": row.Time.UnixMilli(), "receivedAt": row.ReceivedAt.UnixMilli(), "quality": row.Quality, "data": row.Data, "sourceId": row.SourceID, "streamId": row.StreamID, "epoch": row.Epoch, "seq": row.Seq, "producerId": row.ProducerID})
+				page.Items = append(page.Items, map[string]any{"collectionId": row.CollectionID, "recordId": row.RecordID, "time": row.Time.UnixMilli(), "receivedAt": row.ReceivedAt.UnixMilli(), "quality": row.Quality, "data": row.Data, "sourceId": row.SourceID, "streamId": row.StreamID, "epoch": row.Epoch, "seq": row.Seq, "producerId": row.ProducerID})
 			}
 			if page.HasMore {
 				last := rows[len(rows)-1]
-				page.NextCursor = encodeProgramCursor(programCursor{Binding: binding, Time: last.Time.UnixMilli(), ID: last.ID, RecordID: last.RecordID})
+				page.NextCursor = encodeProgramCursor(options.Kind, programCursor{Binding: binding, Time: last.Time.UnixMilli(), RecordID: last.RecordID})
 			}
 		}
 		raw, err := json.Marshal(page)

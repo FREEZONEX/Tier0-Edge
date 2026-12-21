@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"backend/internal/contextx"
+	"backend/internal/mcpaccess"
 	"backend/internal/operationcontract"
+	"backend/internal/permission"
 	"backend/internal/repo"
 )
 
@@ -25,22 +27,22 @@ func streamRequestContext(ctx context.Context) context.Context {
 
 func (s *Service) streamRequestAccess(ctx context.Context, permissions ...string) error {
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.FleetTask != nil || subject.MCPRestricted {
+	if !ok || subject.FleetTask != nil {
 		return ErrForbidden
 	}
 	invoking := false
 	for _, permission := range permissions {
 		invoking = invoking || permission == "control.execute"
 	}
-	for _, permission := range permissions {
+	for _, requested := range permissions {
 		key := ""
-		switch permission {
+		switch requested {
 		case "control.read":
 			if invoking {
 				continue
 			}
 			key = "stream.requests.read"
-			if !contextx.HasResource(subject, key) && contextx.HasResource(subject, "stream.requests.manage") {
+			if !permission.AllowsResource(subject, key) && permission.AllowsResource(subject, "stream.requests.manage") {
 				key = "stream.requests.manage"
 			}
 		case "control.execute":
@@ -50,7 +52,10 @@ func (s *Service) streamRequestAccess(ctx context.Context, permissions ...string
 		default:
 			return ErrForbidden
 		}
-		if !contextx.HasResource(subject, key) {
+		if !permission.AllowsResource(subject, key) {
+			return ErrForbidden
+		}
+		if subject.MCPRestricted && !mcpaccess.Has(subject, key) {
 			return ErrForbidden
 		}
 		if subject.APIKeyUsageType == repo.APIKeyUsageAppData {

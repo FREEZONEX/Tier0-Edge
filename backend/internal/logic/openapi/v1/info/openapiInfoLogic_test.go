@@ -1,10 +1,8 @@
 // openapiInfoLogic_test.go — OpenapiInfoLogic 测试。
 //
 // 测试目标：OpenAPI 服务信息（产品名/版本/能力列表/MQTT broker 地址）入口。
-// 正常路径：svcCtx 携带 ProductVersion 与 ExternalMqttBrokerHost 时返回对应值，
-//   未配置时版本回退 "dev"、broker 回退 "emqx"。
-// 异常情况：纯函数 openapiProductVersion / openapiMqttBrokerHost 的 nil svcCtx
-//   与环境变量回退路径。
+// 正常路径：返回配置的产品版本和已启用的 MQTT 地址，未配置时分别回退到 "dev" 和 "emqx"。
+// 异常情况：关闭内置 MQTT 后忽略残留地址，覆盖 nil svcCtx 与环境变量回退路径。
 package info
 
 import (
@@ -12,14 +10,48 @@ import (
 	"testing"
 
 	"backend/internal/config"
+	"backend/internal/runtimeenv"
 	"backend/internal/svc"
 	"backend/internal/svc/svctest"
 	"backend/internal/types"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenapiInfo_ManagedMQTT(t *testing.T) {
+	deployment := runtimeenv.BuildDeployment
+	t.Cleanup(func() { runtimeenv.BuildDeployment = deployment })
+	for _, tc := range []struct {
+		deployment, setting, broker, wantBroker string
+	}{
+		{runtimeenv.K3s, "", "", ""},
+		{runtimeenv.K3s, "false", "stale.example:1883", ""},
+		{runtimeenv.K3s, "true", "mqtt.example:1883", "mqtt.example:1883"},
+		{runtimeenv.Docker, "", "", "emqx"},
+		{runtimeenv.Native, "", "", "emqx"},
+	} {
+		t.Run(tc.deployment+"/"+tc.setting, func(t *testing.T) {
+			runtimeenv.BuildDeployment = tc.deployment
+			t.Setenv("TIER0_MANAGED_MQTT_ENABLED", tc.setting)
+			svcCtx := &svc.ServiceContext{}
+			svcCtx.Config.Cluster.ExternalMqttBrokerHost = tc.broker
+			resp, err := NewOpenapiInfoLogic(svctest.CtxWithUser(1), svcCtx).OpenapiInfo()
+			require.NoError(t, err)
+			data := resp.Data.(types.InfoResp)
+			assert.Equal(t, tc.wantBroker, data.MqttBroker)
+			assert.Contains(t, data.Capabilities, "uns.read")
+			if tc.wantBroker == "" {
+				assert.NotContains(t, data.Capabilities, "mqtt")
+			} else {
+				assert.Contains(t, data.Capabilities, "mqtt")
+			}
+		})
+	}
+}
+
 func TestOpenapiInfo_Configured(t *testing.T) {
+	t.Setenv("TIER0_MANAGED_MQTT_ENABLED", "true")
 	svcCtx := svctest.NewTestServiceContext(t)
 	svcCtx.Config.ProductVersion = "v1.2.3"
 	svcCtx.Config.Cluster.ExternalMqttBrokerHost = "mqtt.example.com:1883"
@@ -37,6 +69,7 @@ func TestOpenapiInfo_Configured(t *testing.T) {
 }
 
 func TestOpenapiInfo_Defaults(t *testing.T) {
+	t.Setenv("TIER0_MANAGED_MQTT_ENABLED", "true")
 	svcCtx := svctest.NewTestServiceContext(t)
 	svcCtx.Config.ProductVersion = ""
 	svcCtx.Config.Cluster.ExternalMqttBrokerHost = ""

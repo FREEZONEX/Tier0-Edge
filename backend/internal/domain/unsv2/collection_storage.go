@@ -24,7 +24,7 @@ func storageRead(ctx context.Context, id, operation string, body any) (map[strin
 // grant. It exposes bounded reads of that target, never arbitrary peer queries.
 func (s *Service) CollectionStorageRead(ctx context.Context, id, operation string, body json.RawMessage) (any, error) {
 	ctx = contextx.WithSubject(ctx, contextx.Subject{ResourceKeys: map[string]struct{}{"uns.read": {}}})
-	if err := repo.RequireLocalCollection(ctx, id); err != nil {
+	if err := repo.RequireLocalCollectionStorage(ctx, id); err != nil {
 		return nil, err
 	}
 	switch operation {

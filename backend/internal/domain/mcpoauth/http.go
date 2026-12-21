@@ -10,7 +10,6 @@ import (
 
 	"backend/internal/contextx"
 	"backend/internal/httpx"
-	"backend/internal/mcpaccess"
 	"backend/internal/permission"
 	"backend/internal/types"
 	zerox "github.com/zeromicro/go-zero/rest/httpx"
@@ -209,10 +208,10 @@ func (s *Service) Protect(evaluator *permission.Evaluator, next http.HandlerFunc
 			s.challenge(w, r, 401, "invalid_token")
 			return
 		}
-		raw := r.Header.Get("X-API-Key")
-		bearer := r.Header.Get("Authorization")
-		if raw == "" && strings.HasPrefix(bearer, "Bearer ") {
-			raw = strings.TrimPrefix(bearer, "Bearer ")
+		raw := strings.TrimSpace(r.Header.Get("X-API-Key"))
+		bearer := strings.TrimSpace(r.Header.Get("Authorization"))
+		if raw == "" && len(bearer) > len("Bearer ") && strings.EqualFold(bearer[:len("Bearer ")], "Bearer ") {
+			raw = strings.TrimSpace(bearer[len("Bearer "):])
 		}
 		if raw == "" {
 			s.challenge(w, r, 401, "")
@@ -223,10 +222,9 @@ func (s *Service) Protect(evaluator *permission.Evaluator, next http.HandlerFunc
 		if strings.HasPrefix(raw, "mcat_") {
 			subject, err = s.Authenticate(r, raw)
 		} else {
+			// A raw Key carries its own platform/service/App identity. MCP is
+			// only its transport; OAuth consent must not replace its real scope.
 			subject, err = s.auth.AuthenticateAPIKey(r.Context(), raw)
-			if err == nil {
-				subject = mcpaccess.Constrain(subject, mcpaccess.Available(subject))
-			}
 		}
 		if err != nil {
 			s.challenge(w, r, 401, "invalid_token")

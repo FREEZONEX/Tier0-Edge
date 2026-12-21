@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,8 +26,12 @@ type BusinessRole struct {
 	Description string   `json:"description"`
 	UserIDs     []string `gorm:"column:user_ids;serializer:json" json:"userIds,omitempty"`
 	GroupIDs    []string `gorm:"column:group_ids;serializer:json" json:"groupIds,omitempty"`
-	Revision    int64    `json:"revision"`
-	CanDelete   bool     `gorm:"-" json:"canDelete"`
+	// Assignment times are server-owned event facts, not client-editable data.
+	// Missing entries identify historical grants with no trustworthy timestamp.
+	UserGrantedAt  map[string]int64 `gorm:"column:user_granted_at;serializer:json" json:"-"`
+	GroupGrantedAt map[string]int64 `gorm:"column:group_granted_at;serializer:json" json:"-"`
+	Revision       int64            `json:"revision"`
+	CanDelete      bool             `gorm:"-" json:"canDelete"`
 }
 
 func (BusinessRole) TableName() string { return "workspace_business_role" }
@@ -89,6 +94,15 @@ func SaveBusinessRole(ctx context.Context, r BusinessRole) error {
 		if err := LockBusinessRoles(tx); err != nil {
 			return err
 		}
+		var previous BusinessRole
+		if r.Revision != 0 {
+			if err := tx.Where("role_key=?", r.Key).Take(&previous).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrConflict
+				}
+				return err
+			}
+		}
 		for _, entry := range []struct {
 			ids                  []string
 			table, id, condition string
@@ -117,11 +131,14 @@ func SaveBusinessRole(ctx context.Context, r BusinessRole) error {
 		}
 		users, _ := json.Marshal(r.UserIDs)
 		groups, _ := json.Marshal(r.GroupIDs)
+		now := repoNowMilli()
+		userTimes, _ := json.Marshal(businessRoleGrantTimes(previous.UserIDs, r.UserIDs, previous.UserGrantedAt, now))
+		groupTimes, _ := json.Marshal(businessRoleGrantTimes(previous.GroupIDs, r.GroupIDs, previous.GroupGrantedAt, now))
 		var q *gorm.DB
 		if r.Revision == 0 {
-			q = tx.Exec(`INSERT INTO workspace_business_role (role_key,name,description,user_ids,group_ids) VALUES (?,?,?,?::jsonb,?::jsonb) ON CONFLICT DO NOTHING`, r.Key, r.Name, r.Description, string(users), string(groups))
+			q = tx.Exec(`INSERT INTO workspace_business_role (role_key,name,description,user_ids,group_ids,user_granted_at,group_granted_at) VALUES (?,?,?,?::jsonb,?::jsonb,?::jsonb,?::jsonb) ON CONFLICT DO NOTHING`, r.Key, r.Name, r.Description, string(users), string(groups), string(userTimes), string(groupTimes))
 		} else {
-			q = tx.Exec(`UPDATE workspace_business_role SET name=?,description=?,user_ids=?::jsonb,group_ids=?::jsonb,revision=revision+1 WHERE role_key=? AND revision=?`, r.Name, r.Description, string(users), string(groups), r.Key, r.Revision)
+			q = tx.Exec(`UPDATE workspace_business_role SET name=?,description=?,user_ids=?::jsonb,group_ids=?::jsonb,user_granted_at=?::jsonb,group_granted_at=?::jsonb,revision=revision+1 WHERE role_key=? AND revision=?`, r.Name, r.Description, string(users), string(groups), string(userTimes), string(groupTimes), r.Key, r.Revision)
 		}
 		if q.Error != nil {
 			return q.Error
@@ -133,12 +150,28 @@ func SaveBusinessRole(ctx context.Context, r BusinessRole) error {
 	})
 }
 
+// Preserve uninterrupted grants, including their unknown legacy timestamps.
+// Removing and re-adding an assignment is the only way to create a new event.
+func businessRoleGrantTimes(previous, next []string, recorded map[string]int64, now int64) map[string]int64 {
+	result := make(map[string]int64, len(next))
+	for _, id := range next {
+		if !slices.Contains(previous, id) {
+			result[id] = now
+		} else if at := recorded[id]; at > 0 {
+			result[id] = at
+		}
+	}
+	return result
+}
+
 // Replace one member's or group's direct grants atomically. Other principals and
 // inherited grants are untouched. Compare the observed set to reject stale forms.
 func ReplaceBusinessRoleAssignments(ctx context.Context, kind, id string, keys, expected []string) error {
 	field := "user_ids"
+	timeField := "user_granted_at"
 	if kind == "group" {
 		field = "group_ids"
+		timeField = "group_granted_at"
 	}
 	return GetUnsConn(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := LockBusinessRoles(tx); err != nil {
@@ -184,10 +217,13 @@ func ReplaceBusinessRoleAssignments(ctx context.Context, kind, id string, keys, 
 		if !slices.ContainsFunc(targets, func(t BusinessRoleOption) bool { return t.ID == id }) {
 			return ErrNotFound
 		}
+		now := repoNowMilli()
 		for _, role := range roles {
 			ids := role.UserIDs
+			times := role.UserGrantedAt
 			if kind == "group" {
 				ids = role.GroupIDs
+				times = role.GroupGrantedAt
 			}
 			has := slices.Contains(ids, id)
 			if has == wanted[role.Key] {
@@ -201,7 +237,8 @@ func ReplaceBusinessRoleAssignments(ctx context.Context, kind, id string, keys, 
 			if err != nil {
 				return err
 			}
-			if err := tx.Model(&BusinessRole{}).Where("role_key=?", role.Key).Updates(map[string]any{field: string(raw), "revision": gorm.Expr("revision+1")}).Error; err != nil {
+			grantTimes, _ := json.Marshal(businessRoleGrantTimes(ids, next, times, now))
+			if err := tx.Model(&BusinessRole{}).Where("role_key=?", role.Key).Updates(map[string]any{field: string(raw), timeField: string(grantTimes), "revision": gorm.Expr("revision+1")}).Error; err != nil {
 				return err
 			}
 		}

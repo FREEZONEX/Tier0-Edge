@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -10,13 +11,28 @@ import (
 	"sync"
 	"time"
 
+	"backend/internal/infra/loglimit"
 	"backend/internal/repo"
+	"backend/internal/streamexec"
+)
 
-	"github.com/zeromicro/go-zero/core/logx"
+var (
+	cleanupErrorLog   = loglimit.New("outbox.cleanup")
+	drainErrorLog     = loglimit.New("outbox.drain")
+	markDoneErrorLog  = loglimit.New("outbox.mark_done")
+	markRetryErrorLog = loglimit.New("outbox.mark_retry")
+	handlerErrorLog   = loglimit.New("outbox.handler")
 )
 
 type EventHandler func(ctx context.Context, event repo.OutboxEvent) error
 type BatchHandler func(context.Context, []repo.OutboxEvent) map[string]error
+
+// ErrWaitingForPriorDelivery indicates that a Collection storage event was
+// deferred behind an earlier delivery.
+var ErrWaitingForPriorDelivery = errors.New(repo.CollectionStorageWaitingForPriorDelivery)
+
+// ErrYieldStorageBatch releases the unattempted tail for the next queue turn.
+var ErrYieldStorageBatch = errors.New("yield storage batch")
 
 type Worker struct {
 	store              *repo.OutboxRepo
@@ -42,6 +58,23 @@ func WithBatchSize(size int) Option {
 	return func(w *Worker) {
 		if size > 0 {
 			w.batchSize = size
+		}
+	}
+}
+
+func WithPollInterval(interval time.Duration) Option {
+	return func(w *Worker) {
+		if interval > 0 {
+			w.interval = interval
+		}
+	}
+}
+
+// WithLease controls how long a claimed event remains exclusive to the worker.
+func WithLease(timeout time.Duration) Option {
+	return func(w *Worker) {
+		if timeout > 0 {
+			w.lockTimeout = timeout
 		}
 	}
 }
@@ -136,7 +169,7 @@ func (w *Worker) loop(ctx context.Context) {
 			// 每批最多 1,000 条，即使持续有待消费事件也按时清理。
 			nextCleanup = time.Now().Add(time.Minute)
 			if count, err := w.pruneCompleted(ctx); err != nil {
-				logx.WithContext(ctx).Errorf("outbox completed cleanup failed: %v", err)
+				cleanupErrorLog.Errorf(ctx, "outbox completed cleanup failed: %v", err)
 			} else if count == 1000 {
 				// 满批说明仍可能有积压，下一轮消费后继续清理。
 				nextCleanup = time.Time{}
@@ -144,7 +177,7 @@ func (w *Worker) loop(ctx context.Context) {
 		}
 		claimed, err := w.drain(ctx)
 		if err != nil {
-			logx.WithContext(ctx).Errorf("outbox worker drain failed: %v", err)
+			drainErrorLog.Errorf(ctx, "outbox worker drain failed: %v", err)
 		}
 		if claimed > 0 {
 			continue
@@ -172,22 +205,34 @@ func (w *Worker) drain(ctx context.Context) (int, error) {
 	if len(eventTypes) == 0 {
 		return 0, nil
 	}
+	claimStart := time.Now()
 	events, err := w.store.ClaimOutboxByTypes(ctx, w.workerID, eventTypes, w.batchSize, int64(w.lockTimeout/time.Millisecond))
+	streamexec.ObservePhase(ctx, "outbox.claim", claimStart, len(events))
 	if err != nil {
 		return 0, err
 	}
-	sort.SliceStable(events, func(i, j int) bool {
-		if events[i].CreatedTime.Equal(events[j].CreatedTime) {
-			return events[i].ID < events[j].ID
-		}
-		return events[i].CreatedTime.Before(events[j].CreatedTime)
-	})
 	w.mu.Lock()
 	batchHandlers := map[string]BatchHandler{}
 	for k, h := range w.batchHandlers {
 		batchHandlers[k] = h
 	}
 	w.mu.Unlock()
+	if len(events) != 0 {
+		first := events[0].EventType
+		if handler := batchHandlers[first]; handler != nil {
+			same := true
+			for _, row := range events[1:] {
+				if row.EventType != first {
+					same = false
+					break
+				}
+			}
+			if same {
+				w.handleBatch(ctx, events, handler)
+				return len(events), nil
+			}
+		}
+	}
 	for eventType, handler := range batchHandlers {
 		batch := []repo.OutboxEvent{}
 		for _, e := range events {
@@ -236,44 +281,133 @@ func (w *Worker) handle(ctx context.Context, event repo.OutboxEvent, handler Eve
 		w.markRetry(ctx, event, err)
 		return
 	}
-	if err := w.store.MarkOutboxDone(ctx, event.EventID); err != nil {
-		logx.WithContext(ctx).Errorf("outbox mark done failed eventID=%s err=%v", event.EventID, err)
+	if err := w.store.MarkClaimedOutboxDone(ctx, event); err != nil {
+		markDoneErrorLog.Errorf(ctx, "outbox mark done failed eventID=%s err=%v", event.EventID, err)
 	}
 }
 
 func (w *Worker) markRetry(ctx context.Context, event repo.OutboxEvent, err error) {
 	attempts := event.Attempts + 1
-	next := NextRetryTime(attempts, time.Now().UTC())
+	now := time.Now().UTC()
+	next := NextRetryTime(attempts, now)
 	message := ""
-	if err != nil {
+	deferred := event.EventType == repo.CollectionStorageEvent && errors.Is(err, ErrWaitingForPriorDelivery)
+	switch {
+	case deferred:
+		attempts, next, message = event.Attempts, now.UnixMilli(), repo.CollectionStorageWaitingForPriorDelivery
+	case err != nil:
 		message = err.Error()
 	}
-	if markErr := w.store.MarkOutboxRetry(ctx, event.EventID, attempts, next, message); markErr != nil {
-		logx.WithContext(ctx).Errorf("outbox mark retry failed eventID=%s err=%v", event.EventID, markErr)
+	if markErr := w.store.MarkClaimedOutboxRetry(ctx, event, attempts, next, message); markErr != nil {
+		markRetryErrorLog.Errorf(ctx, "outbox mark retry failed eventID=%s err=%v", event.EventID, markErr)
 	}
-	logx.WithContext(ctx).Errorf("outbox handler failed eventID=%s eventType=%s attempts=%d err=%v", event.EventID, event.EventType, attempts, err)
+	if !deferred {
+		handlerErrorLog.Errorf(ctx, "outbox handler failed eventID=%s eventType=%s attempts=%d err=%v", event.EventID, event.EventType, attempts, err)
+	}
 }
 
 func (w *Worker) handleBatch(ctx context.Context, events []repo.OutboxEvent, handler BatchHandler) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if !w.materializeHeadLease(ctx, events) {
+				return
+			}
 			for _, e := range events {
 				w.markRetry(ctx, e, fmt.Errorf("batch handler panic"))
 			}
 		}
 	}()
+	var pages *collectionPageAcks
+	if len(events) != 0 && events[0].EventType == repo.CollectionStorageEvent {
+		pages = &collectionPageAcks{store: w.store}
+		ctx = context.WithValue(ctx, collectionPageKey{}, pages)
+		defer pages.wait()
+	}
+	deliveryStart := time.Now()
 	results := handler(ctx, events)
+	streamexec.ObservePhase(ctx, "outbox.deliver", deliveryStart, len(events))
+	if pages != nil {
+		pages.wait()
+	}
+	if len(events) != 0 && events[0].HeadLeaseID != 0 {
+		for _, row := range events {
+			if result, ok := results[row.EventID]; !ok || result != nil {
+				// Install individual leases before completion can retire the
+				// head. Retry, parking and release then use their normal fences.
+				if !w.materializeHeadLease(ctx, events) {
+					return
+				}
+				break
+			}
+		}
+	}
+	confirmed := make([]repo.OutboxEvent, 0, len(events))
+	type failedEvent struct {
+		event repo.OutboxEvent
+		err   error
+	}
+	var failed []failedEvent
+	var deferred []repo.OutboxEvent
+	var yielded []repo.OutboxEvent
+	parked := make(map[repo.CollectionMemberFailure][]repo.OutboxEvent)
 	for _, e := range events {
+		if pages != nil && pages.persisted[e.EventID] {
+			continue
+		}
+		var memberFailure repo.CollectionMemberFailure
 		err, ok := results[e.EventID]
 		if !ok {
 			err = fmt.Errorf("batch receipt missing")
 		}
-		if err != nil {
+		switch {
+		case err == nil:
+			confirmed = append(confirmed, e)
+		case errors.Is(err, ErrYieldStorageBatch):
+			yielded = append(yielded, e)
+		case e.EventType != repo.CollectionStorageEvent:
 			w.markRetry(ctx, e, err)
-			continue
-		}
-		if err := w.store.MarkOutboxDone(ctx, e.EventID); err != nil {
-			logx.WithContext(ctx).Errorf("outbox mark done failed eventID=%s err=%v", e.EventID, err)
+		case errors.Is(err, ErrWaitingForPriorDelivery):
+			deferred = append(deferred, e)
+		case errors.As(err, &memberFailure):
+			parked[memberFailure] = append(parked[memberFailure], e)
+		default:
+			failed = append(failed, failedEvent{event: e, err: err})
 		}
 	}
+	// Persist Collection receipts while the lease is live, before retrying or
+	// releasing the unconfirmed events.
+	ackStart := time.Now()
+	count, err := w.store.CompleteClaimedOutboxBatch(ctx, confirmed)
+	if err != nil {
+		markDoneErrorLog.Errorf(ctx, "outbox mark batch done failed count=%d err=%v", len(confirmed), err)
+		return
+	}
+	streamexec.ObservePhase(ctx, "outbox.ack", ackStart, int(count))
+	if pages != nil && pages.onComplete != nil {
+		pages.onComplete(len(pages.persisted) + int(count))
+	}
+	if err := w.store.ParkCollectionStorageMembers(ctx, parked); err != nil {
+		markRetryErrorLog.Errorf(ctx, "outbox park collection members failed: %v", err)
+		return
+	}
+	for _, retry := range failed {
+		w.markRetry(ctx, retry.event, retry.err)
+	}
+	if err := w.store.MarkClaimedCollectionStorageBatchDeferred(ctx, deferred); err != nil {
+		markRetryErrorLog.Errorf(ctx, "outbox mark batch deferred failed count=%d err=%v", len(deferred), err)
+	}
+	if err := w.store.ReleaseClaimedStorageBatch(ctx, yielded); err != nil {
+		markRetryErrorLog.Errorf(ctx, "outbox release unattempted batch failed count=%d err=%v", len(yielded), err)
+	}
+}
+
+func (w *Worker) materializeHeadLease(ctx context.Context, events []repo.OutboxEvent) bool {
+	if len(events) == 0 || events[0].HeadLeaseID == 0 {
+		return true
+	}
+	if err := w.store.MaterializeCollectionHeadLease(ctx, events); err != nil {
+		markRetryErrorLog.Errorf(ctx, "outbox materialize collection head lease failed: %v", err)
+		return false
+	}
+	return true
 }

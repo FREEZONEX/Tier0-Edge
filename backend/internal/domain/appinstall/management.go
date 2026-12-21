@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"backend/internal/contextx"
 	"backend/internal/domain/asset"
+	domainlicense "backend/internal/domain/license"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsv2"
 	"backend/internal/repo"
@@ -21,36 +23,42 @@ import (
 )
 
 type InstallRequest struct {
-	SkipInvalidRoles bool          `json:"skipInvalidRoles,omitempty"`
-	RolePlanDigest   string        `json:"rolePlanDigest,omitempty"`
-	RenameRoleKeys   []string      `json:"renameRoleKeys,omitempty"`
-	FileID           string        `json:"fileId"`
-	AppID            string        `json:"appId,omitempty"`
-	IdempotencyKey   string        `json:"idempotencyKey"`
-	Collections      []unsv2.Grant `json:"collections,omitempty"`
-	AllowReplace     bool          `json:"allowReplace,omitempty"`
-	PackageIdentity  string        `json:"packageIdentity,omitempty"`
+	Configuration    *DeploymentConfiguration `json:"configuration,omitempty"`
+	ConfigurationRef string                   `json:"configurationRef,omitempty"`
+	SkipInvalidRoles bool                     `json:"skipInvalidRoles,omitempty"`
+	RolePlanDigest   string                   `json:"rolePlanDigest,omitempty"`
+	RenameRoleKeys   []string                 `json:"renameRoleKeys,omitempty"`
+	FileID           string                   `json:"fileId"`
+	AppID            string                   `json:"appId,omitempty"`
+	IdempotencyKey   string                   `json:"idempotencyKey"`
+	Collections      []unsv2.Grant            `json:"collections,omitempty"`
+	AllowReplace     bool                     `json:"allowReplace,omitempty"`
+	PackageIdentity  string                   `json:"packageIdentity,omitempty"`
 }
 type Management struct {
-	runtime      *Service
-	credentials  *Credentials
-	uns          *unsv2.Service
-	sources      *sourcestream.Service
-	assets       *asset.Service
-	root         string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	mu           sync.Mutex
-	metadataMu   sync.Mutex
-	closed       bool
-	jobs         sync.WaitGroup
-	installLocks map[string]*sync.Mutex
-	installSlots chan struct{}
+	runtime              *Service
+	credentials          *Credentials
+	uns                  *unsv2.Service
+	sources              *sourcestream.Service
+	assets               *asset.Service
+	initialStorageTarget func(centerID, collectionID string) (string, error)
+	root                 string
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	mu                   sync.Mutex
+	metadataMu           sync.Mutex
+	closed               bool
+	jobs                 sync.WaitGroup
+	installLocks         map[string]*sync.Mutex
+	installSlots         chan struct{}
 }
 
 func NewManagement(ctx context.Context, runtime *Service, credentials *Credentials, uns *unsv2.Service, assets *asset.Service, root string, sources ...*sourcestream.Service) (*Management, error) {
 	if runtime == nil || credentials == nil || uns == nil || assets == nil {
 		return nil, errors.New("native App management unavailable")
+	}
+	if err := recoverCollectionOwners(ctx); err != nil {
+		return nil, err
 	}
 	if err := repo.NewAsyncJobRepo(ctx).RecoverNativeAppJobs(ctx); err != nil {
 		return nil, err
@@ -60,6 +68,11 @@ func NewManagement(ctx context.Context, runtime *Service, credentials *Credentia
 	if len(sources) > 0 {
 		m.sources = sources[0]
 	}
+	if err := m.recoverActivations(ctx); err != nil {
+		cancel()
+		return nil, err
+	}
+	m.runtime.options.ActivateConfiguration = m.activateConfiguration
 	return m, nil
 }
 
@@ -67,6 +80,13 @@ func NewManagement(ctx context.Context, runtime *Service, credentials *Credentia
 // are served. NativeApps itself must exist earlier when the gateway is wired.
 func (m *Management) SetSourceRuntime(sources *sourcestream.Service) {
 	m.sources = sources
+}
+
+// BindInitialStorageTarget connects the Fleet deterministic target-collection
+// resolver so first-time Cloud App imports on member nodes can atomically queue
+// collection definitions before their initial snapshot records in the same FIFO.
+func (m *Management) BindInitialStorageTarget(target func(centerID, collectionID string) (string, error)) {
+	m.initialStorageTarget = target
 }
 
 func (m *Management) snapshot(ctx context.Context, fileID string) (string, error) {
@@ -127,11 +147,10 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 	if err != nil {
 		return Bundle{}, invalidRequest(err.Error())
 	}
-	bundle.RolePlan, err = previewRolePlan(ctx, bundle.Roles)
-	if err != nil {
-		return Bundle{}, err
+	if err := ValidateRuntimeTarget(bundle.Runtime.Target, m.runtime.runtimeEnvironment()); err != nil {
+		return Bundle{}, invalidRequest(err.Error())
 	}
-	bundle.MetadataPlan, err = m.previewMetadata(ctx, bundle.Metadata)
+	bundle.RolePlan, err = previewRolePlan(ctx, bundle.Roles)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -145,7 +164,54 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 	}
 	if existing != nil {
 		bundle.ExistingApp = &ExistingApp{AppID: existing.AppID, Name: existing.Name, Version: existing.Version, SamePackage: existing.PackageSHA256 == digest}
+		if existing.PackageSHA256 != digest {
+			old, err := m.installedBundle(*existing)
+			if err != nil {
+				return Bundle{}, err
+			}
+			if err := validateCloudSnapshotReplacement(old.CloudCollections, bundle.CloudCollections); err != nil {
+				return Bundle{}, err
+			}
+		}
 	}
+	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("nativeApp/package/"+packageIdentity(bundle))).String()
+	if existing != nil {
+		id = existing.AppID
+	}
+	if bundle.CloudCollections != nil {
+		bundle.MetadataPlan, err = m.previewCloudCollections(ctx, id, bundle.CloudCollections)
+	} else {
+		bundle.MetadataPlan, err = m.previewMetadata(ctx, id, bundle.Metadata)
+	}
+	if err != nil {
+		return Bundle{}, err
+	}
+	configuration := defaultConfiguration(bundle)
+	if existing == nil {
+		m.runtime.initialAccess(uuid.NewSHA1(uuid.NameSpaceOID, []byte("nativeApp/package/"+packageIdentity(bundle))).String(), configuration)
+	}
+	if existing != nil {
+		old, err := m.installedBundle(*existing)
+		if err != nil {
+			return Bundle{}, err
+		}
+		if err = m.runtime.loadConfiguration(&old, existing.AppID); err != nil {
+			return Bundle{}, err
+		}
+		configuration = old.Configuration
+		definition, err := repo.NewUnsMetaRepo(ctx).Get(ctx, existing.AppID, false, "app")
+		if err != nil {
+			return Bundle{}, err
+		}
+		var header commonAppHeader
+		if json.Unmarshal(definition.Data, &header) != nil {
+			return Bundle{}, errors.New("App definition invalid")
+		}
+		configuration.Name, configuration.Description = header.Name, header.Description
+		mergeDeclaredEnvironment(configuration, defaultConfiguration(bundle))
+	}
+	bundle.PreviewConfiguration = maskedConfiguration(configuration)
+	bundle.Capabilities = m.runtime.configurationCapabilities()
 	return bundle, nil
 }
 func (m *Management) Install(ctx context.Context, request InstallRequest) (map[string]any, error) {
@@ -157,6 +223,14 @@ func (m *Management) Install(ctx context.Context, request InstallRequest) (map[s
 		return nil, invalidRequest("valid App idempotency key required")
 	}
 	request.AllowReplace = request.AppID != ""
+	// Fail early for explicit targets. A package without an App ID may
+	// resolve to an installed App, so check it after resolving the package.
+	jobKey := repo.NativeAppJobKey(subject.UserID, request.IdempotencyKey)
+	if request.AppID != "" || strings.TrimSpace(request.FileID) == "" {
+		if err := m.checkInstallJobQuota(ctx, jobKey, request.AppID); err != nil {
+			return nil, err
+		}
+	}
 	if err := m.resolveInstall(ctx, &request); err != nil {
 		return nil, err
 	}
@@ -166,7 +240,28 @@ func (m *Management) Install(ctx context.Context, request InstallRequest) (map[s
 	if _, err := uuid.Parse(request.AppID); err != nil {
 		return nil, invalidRequest("invalid App identity")
 	}
-	// Creating the job before any metadata side effect makes replay deterministic.
+	configurationLock := m.appLock("configuration/" + request.AppID)
+	configurationLock.Lock()
+	defer configurationLock.Unlock()
+	if row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, request.AppID, true, "app"); err == nil && row.DeletedAt != 0 {
+		return nil, repo.ErrConflict
+	} else if err != nil && !errors.Is(err, repo.ErrNotFound) {
+		return nil, err
+	}
+	err := m.prepareInstallConfiguration(ctx, &request)
+	if err != nil {
+		return nil, err
+	}
+	// Persist only an immutable encrypted configuration reference in the job.
+	// Creating the job before App/Collection definition changes makes replay deterministic.
+	// Serialize quota checks and job creation under quotaLock so concurrent
+	// requests cannot race past max_apps while installations are still pending.
+	quotaLock := m.appLock("configuration/quota")
+	quotaLock.Lock()
+	defer quotaLock.Unlock()
+	if err := m.checkInstallJobQuota(ctx, jobKey, request.AppID); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -216,6 +311,52 @@ func (m *Management) install(ctx context.Context, request InstallRequest) (repo.
 	defer lock.Unlock()
 	return m.installLocked(ctx, request)
 }
+func (m *Management) isInstalledApp(ctx context.Context, appID string) (bool, error) {
+	if strings.TrimSpace(appID) == "" {
+		return false, nil
+	}
+	row, err := repo.NewAppInstallationRepo(ctx).Get(ctx, appID)
+	if errors.Is(err, repo.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return row.ReleaseID != "" && row.Stage != "uninstalled", nil
+}
+func (m *Management) checkAppQuota(ctx context.Context) error {
+	count, err := repo.NewProjectRepo(ctx).CountLicensedApps(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to count installed Apps: %w", err)
+	}
+	return domainlicense.Default().CheckQuota("max_apps", count)
+}
+
+func (m *Management) checkInstallJobQuota(ctx context.Context, jobKey, appID string) error {
+	// CreateNativeAppJob validates the user and normalized request on replay.
+	// Replaying even a failed job does not start another installation.
+	if _, err := repo.NewAsyncJobRepo(ctx).GetAsyncJob(ctx, jobKey); !errors.Is(err, repo.ErrNotFound) {
+		return err
+	}
+	installed, err := m.isInstalledApp(ctx, appID)
+	if err != nil || installed {
+		return err
+	}
+	return m.checkAppQuotaForNewInstall(ctx, appID)
+}
+
+func (m *Management) checkAppQuotaForNewInstall(ctx context.Context, targetAppID string) error {
+	projectApps, err := repo.NewProjectRepo(ctx).CountProjectApps(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to count project Apps: %w", err)
+	}
+	nativeApps, err := repo.NewAsyncJobRepo(ctx).CountReservedNativeApps(ctx, targetAppID)
+	if err != nil {
+		return fmt.Errorf("failed to count native App installations: %w", err)
+	}
+	return domainlicense.Default().CheckQuota("max_apps", projectApps+nativeApps)
+}
+
 func (m *Management) appLock(id string) *sync.Mutex {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -227,6 +368,16 @@ func (m *Management) appLock(id string) *sync.Mutex {
 	return lock
 }
 func (m *Management) installLocked(ctx context.Context, request InstallRequest) (repo.AppInstallation, error) {
+	quotaLock := m.appLock("configuration/quota")
+	quotaLock.Lock()
+	installed, qerr := m.isInstalledApp(ctx, request.AppID)
+	if qerr == nil && !installed {
+		qerr = m.checkAppQuota(ctx)
+	}
+	quotaLock.Unlock()
+	if qerr != nil {
+		return repo.AppInstallation{}, qerr
+	}
 	path, err := m.snapshot(ctx, request.FileID)
 	if err != nil {
 		return repo.AppInstallation{}, err
@@ -235,6 +386,17 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 	bundle, err := InspectBundle(path)
 	if err != nil {
 		return repo.AppInstallation{}, err
+	}
+	if err := ValidateRuntimeTarget(bundle.Runtime.Target, m.runtime.runtimeEnvironment()); err != nil {
+		return repo.AppInstallation{}, invalidRequest(err.Error())
+	}
+	if request.ConfigurationRef != "" {
+		configuration, err := m.runtime.configurationForRef(request.ConfigurationRef, request.AppID)
+		if err != nil {
+			return repo.AppInstallation{}, err
+		}
+		bundle.Configuration = configuration
+		bundle.ConfigurationRef = request.ConfigurationRef
 	}
 	if bundle.InvalidRoles && !request.SkipInvalidRoles {
 		return repo.AppInstallation{}, invalidRequest("Confirm the roles.json warning before importing")
@@ -258,6 +420,11 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 		if packageIdentity(old) != request.PackageIdentity {
 			return repo.AppInstallation{}, invalidRequest("replacement package belongs to a different App")
 		}
+		if target.PackageSHA256 != digest {
+			if err := validateCloudSnapshotReplacement(old.CloudCollections, bundle.CloudCollections); err != nil {
+				return repo.AppInstallation{}, err
+			}
+		}
 	}
 	existing, err := m.matchingInstall(ctx, bundle, digest)
 	if err != nil {
@@ -267,7 +434,12 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 		if existing.AppID != request.AppID {
 			return repo.AppInstallation{}, invalidRequest("this App is already installed; use the existing installation")
 		}
-		if existing.PackageSHA256 == digest && existing.Stage == "ready" {
+		old, err := m.installedBundle(*existing)
+		if err != nil {
+			return repo.AppInstallation{}, err
+		}
+		sameRuntime := !m.runtime.ContainerSupported() || old.Runtime.Driver == "docker"
+		if existing.PackageSHA256 == digest && existing.Stage == "ready" && old.ConfigurationRef == request.ConfigurationRef && sameRuntime {
 			if len(request.Collections) > 0 {
 				return repo.AppInstallation{}, invalidRequest("existing App grants cannot be changed by a repeated install")
 			}
@@ -276,24 +448,38 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 					return repo.AppInstallation{}, err
 				}
 			}
+			if err := waitCloudCollectionIndexes(ctx, request.AppID, bundle.CloudCollections); err != nil {
+				return repo.AppInstallation{}, err
+			}
 			return *existing, nil
 		}
 		if !request.AllowReplace && existing.PackageSHA256 != digest {
 			return repo.AppInstallation{}, invalidRequest("this App is already installed; confirm replacement to update it")
 		}
 	}
-	m.metadataMu.Lock()
-	err = m.provisionDefinition(ctx, request, bundle)
-	m.metadataMu.Unlock()
-	if err != nil {
-		return repo.AppInstallation{}, err
+	var runtimeConfiguration *DeploymentConfiguration
+	if request.ConfigurationRef != "" {
+		runtimeConfiguration = bundle.Configuration
 	}
-	if row, e := repo.NewAppInstallationRepo(ctx).Get(ctx, request.AppID); e == nil && row.Stage == "uninstalled" {
-		if err = m.setDefinitionEnabled(ctx, request.AppID, true); err != nil {
-			return repo.AppInstallation{}, err
+	result, err := m.runtime.install(ctx, request.AppID, path, func(ctx context.Context, id string) error {
+		m.metadataMu.Lock()
+		err := m.provisionDefinition(ctx, request, bundle)
+		m.metadataMu.Unlock()
+		if err != nil {
+			return err
 		}
+		if err := waitCloudCollectionIndexes(ctx, id, bundle.CloudCollections); err != nil {
+			return err
+		}
+		if err := m.setDefinitionEnabled(ctx, id, true); err != nil {
+			return err
+		}
+		return m.credentials.Ensure(ctx, id)
+	}, runtimeConfiguration)
+	if err != nil {
+		return result, err
 	}
-	return m.runtime.install(ctx, request.AppID, path, m.credentials.Ensure)
+	return result, nil
 }
 func (m *Management) Job(ctx context.Context, id string) (map[string]any, error) {
 	subject, _ := contextx.SubjectFrom(ctx)
@@ -339,7 +525,7 @@ func (m *Management) Action(ctx context.Context, id, action string) error {
 	case "refreshCredentials":
 		return m.credentials.Refresh(ctx, id)
 	case "start":
-		return m.runtime.Start(ctx, id)
+		return m.runtime.StartWithPrepare(ctx, id, m.credentials.HealNativeWriteScope)
 	case "uninstall":
 		if err := m.runtime.Stop(ctx, id); err != nil {
 			return err
@@ -357,7 +543,7 @@ func (m *Management) Action(ctx context.Context, id, action string) error {
 		if err := m.runtime.Stop(ctx, id); err != nil {
 			return err
 		}
-		return m.runtime.Start(ctx, id)
+		return m.runtime.StartWithPrepare(ctx, id, m.credentials.HealNativeWriteScope)
 	default:
 		return invalidRequest("unsupported native App action")
 	}

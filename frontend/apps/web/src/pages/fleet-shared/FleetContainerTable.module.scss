@@ -24,6 +24,10 @@
   width: 220px;
 }
 
+.toolbar-action {
+  margin-inline-start: auto;
+}
+
 @media (width <= 640px) {
   .search,
   .stateFilter,

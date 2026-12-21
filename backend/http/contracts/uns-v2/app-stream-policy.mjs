@@ -31,8 +31,8 @@ export function appStreamPolicyContract(schemas) {
   return ['Get','Update'].map(action => ({
     name:`appStreamPolicy${action}`, handler:`UnsV2AppStreamPolicy${action}`,
     suffix:`/uns/app-stream-policy/${action.toLowerCase()}`, request:`UnsV2AppStreamPolicy${action}Req`, response:`UnsV2AppStreamPolicy${action}Response`,
-    resource:'app', resourceId:3383, permission:'stream.requests.manage', mcp:false, appAllowed:false,
+    resource:'app', resourceId:3383, permission:'stream.requests.manage', mcp:true, appAllowed:false,
     mutation:action === 'Update' ? 'meta.resourcePatch' : '',
-    summary:`${action} native App Stream policy; current manager session or full_access personal/Agent key requires uns.write and stream.requests.manage; preserves data grants and does not upgrade credentials or enable message transport`,
+    summary:`${action} native App Stream policy; current manager session or full_access personal/Agent/service key requires uns.write and stream.requests.manage; restricted MCP OAuth and App runtime credentials cannot manage policy; preserves data grants and does not upgrade credentials or enable message transport`,
   }));
 }

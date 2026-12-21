@@ -39,7 +39,7 @@ export const operationExamples = {
   namespace:{queries:[{queryId:'tree',page:1,size:20}]},
   collections:{queries:[{queryId:'definition',mode:'detail',collectionId:'example-work-orders',include:['definition']}]},
   records:{queries:[{queryId:'latestOrder',collectionId:'example-work-orders',pipeline:[{$match:{'data.status':'running'}},{$sort:[{field:'createdAt',direction:'desc'},{field:'id',direction:'asc'}]}],resultMode:'first'},{queryId:'orders',collectionId:'example-work-orders',pipeline:[],page:{size:20}},{queryId:'statuses',collectionId:'example-work-orders',pipeline:[{$distinct:{by:{status:'$data.status'}}}]},{queryId:'statusFrequency',collectionId:'example-work-orders',pipeline:[{$frequencies:{by:{status:'$data.status'}}},{$sort:[{field:'count',direction:'desc'},{field:'status',direction:'asc'}]}]},{queryId:'hasRunning',collectionId:'example-work-orders',pipeline:[{$match:{'data.status':'running'}},{$exists:'exists'}],resultMode:'first'},{queryId:'distinctStatusCount',collectionId:'example-work-orders',pipeline:[{$distinct:{by:{status:'$data.status'}}},{$count:'count'}],resultMode:'first'}]},
-  samples:{queries:[{queryId:'latest',collectionId:'example-equipment',recordId:'example-equipment-record',resultMode:'first',pipeline:[{$match:{time:{$gte:1791936000000,$lt:1792022400000}}},{$sort:[{field:'time',direction:'desc'},{field:'id',direction:'desc'}]}]}]},
+  samples:{queries:[{queryId:'latest',collectionId:'example-equipment',recordId:'example-equipment-record',resultMode:'first',pipeline:[{$match:{time:{$gte:1791936000000,$lt:1792022400000}}},{$sort:[{field:'time',direction:'desc'}]}]}]},
   topics:{queries:[{queryId:'view',topicId:'example-topic',include:['records'],records:{page:1,size:20}}]},
   references:{queries:[{queryId:'references',targets:[{kind:'collection',id:'example-work-orders'}],page:1,size:20}]},
   apply:{...transactionExample,dryRun:true},
@@ -113,10 +113,10 @@ for(const [scope,example,title] of [['meta',metaBatchExample,'元数据'],['reco
  explicit[scope+'BatchValidate']=[scope==='meta'?'configuration':'query','预检'+title+'批次','按执行时相同的权限和领域规则回滚预检。不保留锁、不占用执行键，提交时重新检查。'];
  explicit[scope+'BatchStatus']=[scope==='meta'?'configuration':'query','查询'+title+'批次状态','使用原始 idempotencyKey。状态只对应此类型入口；unknown 不是回滚证明。'];
 }
-operationExamples.sampleAppendBatch={collectionId:'devices',recordId:'device-1',idempotencyKey:'samples-001',dryRun:false,samples:[{id:'sample-001',time:1760000000000,quality:'good',data:{temperature:25.5}}]};
+operationExamples.sampleAppendBatch={collectionId:'devices',recordId:'device-1',idempotencyKey:'samples-001',dryRun:false,samples:[{time:1760000000000,quality:'good',data:{temperature:25.5}}]};
 operationExamples.sampleAppendBatchStatus={idempotencyKey:'samples-001'};
 operationExamples.recordUpdate={collectionId:'orders',filter:{id:'order-1'},idempotencyKey:'update-order-001',dryRun:false,operations:[{op:'set',path:'data.status',value:'completed'}]};
-explicit.sampleAppendBatch=['sample','批量追加采样 · 整批原子提交','请求外层必填 collectionId、recordId，samples[] 中填写 time/data 和可选 id/quality，禁止逐项 recordId。要求 Record 已存在；不修改 Record 或 Meta。dryRun=true 仅预检。沿用动态批次上限和 auto/sync/async；结果 opId=sample-0、sample-1 对应输入下标。重试保留同一路径与幂等键。'];
+explicit.sampleAppendBatch=['sample','批量追加采样 · 整批原子提交','请求外层必填 collectionId、recordId，samples[] 中填写 time/data 和可选 quality，禁止逐项 recordId。要求 Record 已存在；不修改 Record 或 Meta。dryRun=true 仅预检。沿用动态批次上限和 auto/sync/async；结果 opId=sample-0、sample-1 对应输入下标。重试保留同一路径与幂等键。'];
 explicit.sampleAppendBatchStatus=['sample','查询采样批量追加状态','使用 append-batch 的原始幂等键，accepted 后查询直至终态。'];
 explicit.recordUpdate=['query','局部更新一条业务记录','operations 支持 set/unset/increment/append/addToSet/pull，只允许已声明的 data.* 字段。默认 exactOne；显式 selection:first 可配 sort，returnDocument:before/after 返回文档。expectedRevision 可选；filter 在写入事务内检查，Schema/唯一键/来源保护保持不变。'];
 for(const name of ['transactionExecute','transactionValidate','transactionStatus','apply'])explicit[name]=['compatibility','已弃用 · '+explicit[name][1].replace(/^已弃用 · /,''),'保留原有跨类型批次语义供既有客户端恢复请求。新调用按对象选择 meta/batch、/uns/records:transact 或普通 Record/Sample 资源接口 items 数组；不得把未决旧请求换入口重放。'];
@@ -129,7 +129,7 @@ explicit.metaBatchExecute=['configuration','元数据批量操作','仅元数据
 explicit.metaBatchValidate=['configuration','预检元数据批次','按当前权限和领域规则执行后回滚；版本号可选，提供时校验；不接受 allowPartial。'];
 for(const name of ['recordBatchExecute','recordBatchValidate','recordBatchStatus','sampleAppendBatch','sampleAppendBatchStatus','metaBatchStatus']) explicit[name]=['compatibility','兼容旧接口 · '+name,'仅用于旧请求恢复。普通 Record CUD 和 Sample 追加使用资源接口 items 数组；业务事务使用 /uns/records:transact。新调用可按需传幂等键。'];
 for(const [name,label] of [['recordCreate','新增'],['recordUpdate','局部更新'],['recordReplace','完整替换'],['recordDelete','删除'],['sampleAppend','追加采样']]) explicit[name]=[name==='sampleAppend'?'sample':'query',label+' · 支持一条或多条', '统一 collectionId、dryRun、items 数组和可选 mode。默认整批回滚；allowPartial=true 按项独立提交，results 按输入顺序返回，每项失败包含 error.code/path/reason/repair。部分成功为 partiallyCommitted，检查 summary 和 jobId；dryRun 仅校验。幂等键和 Record 版本均可选。accepted 按 jobId 查询，结果不明不得自动重复提交。'];
-explicit.sampleAppend[2]+=' Sample 请求外层必须提供 recordId，与 collectionId、items 同级；items 只填写 time/data 和可选 id/quality，不允许逐项覆盖父 Record。';
+explicit.sampleAppend[2]+=' Sample 请求外层必须提供 recordId，与 collectionId、items 同级。items 填写 time/data 和可选 quality。企业版原子追加同步最多 8192 项，auto 超出时转异步，单请求最多 10000 项。allowPartial=true 的同步上限为 200 项。';
 for(const name of ['recordUpdate','recordReplace','recordDelete']) explicit[name][2]+=' 每项 filter 与查询 $match 共用语法，必须精确选择一条记录；0 条或多条均拒绝写入，expectedRevision 可追加版本保护。';
 const novaSystemFields = new Set(['createdAt','updatedAt','revision','time','receivedAt','recordId','quality','sourceId','streamId','bindingId']);
 const novaField = p => p.startsWith('data.') ? p.slice(5) : p === 'id' ? '_id' : novaSystemFields.has(p) ? '_meta.'+p : p;
@@ -180,7 +180,7 @@ const descriptions = {
   time:'业务采样时间，Unix 毫秒；不是服务器接收时间。', from:'时间范围起点，Unix 毫秒。', to:'时间范围终点，Unix 毫秒。',
   recordIds:'记录 ID 列表，不是集合 ID。', recordId:'采样所属业务记录 ID。',
   archived:'true 只列出已归档对象；false 只列出活动对象。',
-  atomic:'true 整批原子提交，文档动作最多 200 项；false 为逐文档提交。' ,
+  atomic:'true 整批原子提交。企业版 bulkWrite 最多 2048 项，条件 updateMany/deleteMany 最多 200 项。false 按非原子语义提交。' ,
   relational:'结构化联表和聚合计划；不可与根 filters/orderBy/search/recordIds/includeLatestSample 混用。',
   groupBy:'使用来源字段，如 base.data.stationId；所有非聚合投影须满足分组规则。',
   having:'聚合结果过滤，field 引用 select.as 输出名。',

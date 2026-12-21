@@ -10,9 +10,9 @@ import (
 
 	"backend/internal/contextx"
 	"backend/internal/domain/common"
+	"backend/internal/domain/unsmeta"
 	"backend/internal/domain/unsv2"
 	"backend/internal/repo"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -22,6 +22,29 @@ var businessKey = regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 func sessionPermission(ctx context.Context, key string) bool {
 	actor, ok := contextx.SubjectFrom(ctx)
 	return ok && actor.AuthType == "session" && !actor.MCPRestricted && contextx.HasResource(actor, key)
+}
+
+// The App trash holds every App definition of this workspace: installed Apps
+// and data identities, which exist only as a definition with grants and keys.
+// As in Tier0 Cloud, both leave through the same trash and permanent deletion.
+// Mounted definitions belong to their Edge and are excluded.
+const trashableAppDefinitions = "kind='app' AND mount_id IS NULL"
+
+// lockTrashableApp locks one definition for a trash operation. A Project App
+// principal is owned by its project and never leaves through the App trash.
+func lockTrashableApp(ctx context.Context, tx *gorm.DB, id string) (repo.UnsMeta, error) {
+	var row repo.UnsMeta
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(trashableAppDefinitions).Where("id=?", id).Take(&row).Error; err != nil {
+		return row, err
+	}
+	reserved, err := repo.NewProjectRepo(ctx).ProjectAppPrincipalReserved(ctx, id)
+	if err != nil {
+		return row, err
+	}
+	if reserved {
+		return row, forbiddenRequest("Project App identities are managed by their project")
+	}
+	return row, nil
 }
 
 func (m *Management) Catalog(ctx context.Context, archived, launchable bool) (any, error) {
@@ -34,11 +57,9 @@ func (m *Management) Catalog(ctx context.Context, archived, launchable bool) (an
 	if actor.AuthType != "session" || actor.MCPRestricted || !member || archived && !manage {
 		return nil, forbiddenRequest("App access is forbidden")
 	}
-	db := repo.GetUnsConn(ctx).Where(repo.NativeAppDefinitions)
+	db := repo.GetUnsConn(ctx).Where(repo.NativeAppDefinitions).Where("deleted_at=0")
 	if archived {
-		db = db.Where("deleted_at<>0")
-	} else {
-		db = db.Where("deleted_at=0")
+		db = repo.GetUnsConn(ctx).Where(trashableAppDefinitions).Where("deleted_at<>0")
 	}
 	var definitions []repo.UnsMeta
 	if err := db.Order("updated_at DESC,id").Find(&definitions).Error; err != nil {
@@ -62,7 +83,14 @@ func (m *Management) Catalog(ctx context.Context, archived, launchable bool) (an
 		if err := json.Unmarshal(row.Data, &app); err != nil {
 			return nil, err
 		}
-		_, allowed := unsv2.NativeAppRoles(app, workspace)
+		if archived && !unsv2.IsNativeAppEntry(row.ID, app) {
+			if reserved, err := repo.NewProjectRepo(ctx).ProjectAppPrincipalReserved(ctx, row.ID); err != nil {
+				return nil, err
+			} else if reserved {
+				continue
+			}
+		}
+		matchedRoles, allowed := unsv2.NativeAppRoles(app, workspace)
 		runtime, ok := installed[row.ID]
 		if !manage && (!allowed || !ok) {
 			continue
@@ -79,9 +107,50 @@ func (m *Management) Catalog(ctx context.Context, archived, launchable bool) (an
 			continue
 		}
 		item := map[string]any{"appId": row.ID, "name": app.Name, "description": app.Description, "version": runtime.Version, "status": status, "entryPath": "/apps/" + row.ID + "/", "canOpen": allowed && status == "running" && !archived}
+		item["updatedAt"] = max(row.UpdatedAt, runtime.UpdatedAt)
+		if launchable {
+			item["roles"] = matchedRoles
+		}
+		if len(runtime.Manifest) > 0 {
+			var bundle Bundle
+			if err := json.Unmarshal(runtime.Manifest, &bundle); err != nil {
+				return nil, err
+			}
+			if err := m.runtime.loadConfiguration(&bundle, row.ID); err != nil {
+				return nil, err
+			}
+			if bundle.Configuration != nil {
+				entryURLs, urlErr := m.runtime.configurationEntryURLs(row.ID, bundle.Configuration, "")
+				item["accessUrls"] = entryURLs
+				item["openUrl"] = "/api/core/app-runtime/apps/" + row.ID + "/open"
+				if urlErr == nil && len(entryURLs) > 0 {
+					item["entryUrl"] = entryURLs[0]
+				} else {
+					item["entryUrl"] = ""
+					item["canOpen"] = false
+				}
+				item["iconAssetId"] = bundle.Configuration.IconAssetID
+				item["coverAssetId"] = bundle.Configuration.CoverAssetID
+				if bundle.Configuration.IconAssetID != "" {
+					item["iconUrl"] = "/api/core/app-runtime/apps/" + row.ID + "/media/icon"
+				}
+				if bundle.Configuration.CoverAssetID != "" {
+					item["coverUrl"] = "/api/core/app-runtime/apps/" + row.ID + "/media/cover"
+				}
+			}
+			if bundle.CloudCollections != nil {
+				for _, collection := range bundle.CloudCollections.Collections {
+					if collection.Truncated {
+						item["importTruncated"] = true
+						break
+					}
+				}
+			}
+		}
 		if manage {
 			item["revision"] = runtime.Revision
 			item["definitionRevision"] = row.Revision
+			item["purgePending"] = row.NativePurgeJobs != nil
 			item["roles"] = app.Roles
 			item["lastError"] = runtime.LastError
 			item["stage"] = runtime.Stage
@@ -92,14 +161,14 @@ func (m *Management) Catalog(ctx context.Context, archived, launchable bool) (an
 	return map[string]any{"items": items, "total": len(items)}, nil
 }
 
-func (m *Management) SetTrashed(ctx context.Context, id string, revision int64, trash bool) error {
+func (m *Management) SetTrashed(ctx context.Context, id string, revision int64, trash bool, impactDigest string) error {
 	if !sessionPermission(ctx, "uns.app.manage") {
 		return forbiddenRequest("App management permission required")
 	}
 	if revision <= 0 {
 		return invalidRequest("App revision required")
 	}
-	if _, err := uuid.Parse(id); err != nil {
+	if !unsmeta.ValidID(id) {
 		return invalidRequest("Invalid App identity")
 	}
 	lock := m.appLock(id)
@@ -107,12 +176,20 @@ func (m *Management) SetTrashed(ctx context.Context, id string, revision int64, 
 	defer lock.Unlock()
 	return metadataTransaction(ctx, func(ctx context.Context) error {
 		tx := repo.GetUnsConn(ctx)
-		var row repo.UnsMeta
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(repo.NativeAppDefinitions).Where("id=?", id).Take(&row).Error; err != nil {
+		row, err := lockTrashableApp(ctx, tx, id)
+		if err != nil {
 			return err
 		}
-		if row.Revision != revision || trash != (row.DeletedAt == 0) {
+		if row.NativePurgeJobs != nil || row.Revision != revision || trash != (row.DeletedAt == 0) {
 			return repo.ErrConflict
+		}
+		if trash {
+			if err := checkTrashImpact(ctx, id, impactDigest); err != nil {
+				return err
+			}
+		}
+		if _, err := m.changeOwnedNamespace(ctx, id, !trash); err != nil {
+			return err
 		}
 		var deletedAt int64
 		if trash {

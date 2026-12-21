@@ -14,9 +14,19 @@ import (
 	"time"
 
 	"backend/internal/domain/sourcestream"
+	"backend/internal/infra/sourceruntime"
 	"github.com/simonvetter/modbus"
 	"github.com/stretchr/testify/require"
 )
+
+// mountedModbus puts the adapter behind the real source-runtime routing, so the
+// driver's prefixed paths and the isolation wrapper are what gets exercised.
+func mountedModbus(t *testing.T, runtime *ModbusRuntime) http.Handler {
+	t.Helper()
+	routed, err := sourceruntime.New(sourceruntime.Protocol{Name: "modbus", Handler: runtime})
+	require.NoError(t, err)
+	return routed
+}
 
 func remoteModbusFixture(t *testing.T) (*ModbusRuntime, *RemoteModbusDriver, sourcestream.SourceDefinition, *registerFixture) {
 	t.Helper()
@@ -34,7 +44,7 @@ func remoteModbusFixture(t *testing.T) (*ModbusRuntime, *RemoteModbusDriver, sou
 	socket := filepath.Join(t.TempDir(), "r.sock")
 	listener, err := net.Listen("unix", socket)
 	require.NoError(t, err)
-	server := &http.Server{Handler: runtime, ReadHeaderTimeout: time.Second}
+	server := &http.Server{Handler: mountedModbus(t, runtime), ReadHeaderTimeout: time.Second}
 	go func() { _ = server.Serve(listener) }()
 	client := NewRemoteModbus(socket)
 	t.Cleanup(func() { client.Close(); runtime.Close(); _ = server.Close() })
@@ -116,6 +126,29 @@ func TestRemoteModbusWatchFailure(t *testing.T) {
 	require.False(t, ready, "socket acceptance is not durable ingress acceptance")
 }
 
+func TestRemoteModbusReadPreservesDeviceTransportFailure(t *testing.T) {
+	_, client, def, _ := remoteModbusFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	read := map[string]any{"operation": "read"}
+	_, err := client.Invoke(ctx, 7, def, sourcestream.Credential{}, "modbus:temperature", read)
+	require.NoError(t, err)
+
+	badPoint := def.Connection()
+	badPoint.Modbus.Ranges[0].Address = 20
+	_, err = client.Invoke(ctx, 8, badPoint, sourcestream.Credential{}, "modbus:temperature", read)
+	require.ErrorIs(t, err, ErrProtocol)
+	require.NotErrorIs(t, err, sourcestream.ErrSourceTransportDisconnected)
+	require.ErrorIs(t, err, sourcestream.ErrSourcePointRejected)
+
+	disconnect, connections := startDisconnectProxy(t, def.Endpoint, "disconnect")
+	def.Endpoint = disconnect
+	_, err = client.Invoke(ctx, 9, def, sourcestream.Credential{}, "modbus:temperature", read)
+	require.ErrorIs(t, err, ErrProtocol)
+	require.ErrorIs(t, err, sourcestream.ErrSourceTransportDisconnected)
+	require.EqualValues(t, 2, connections.Load(), "IPC reports failure only after the existing single reconnect")
+}
+
 func TestRemoteModbusUnavailable(t *testing.T) {
 	client := NewRemoteModbus(filepath.Join(t.TempDir(), "absent.sock"))
 	defer client.Close()
@@ -131,4 +164,38 @@ func TestRemoteModbusUnavailable(t *testing.T) {
 		<-runtime.ops
 	}
 	require.NoError(t, live.Probe(context.Background(), 1, def, sourcestream.Credential{}))
+}
+
+func TestModbusManualPollCompletesOneRound(t *testing.T) {
+	_, client, def, _ := remoteModbusFixture(t)
+	runtime := New()
+	runtime.Register(sourcestream.ModbusTCP, client)
+	defer runtime.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var seen []string
+	require.NoError(t, runtime.PollOnce(ctx, 1, def, sourcestream.Credential{}, func(in Input) error { seen = append(seen, in.ResourceRef); return nil }))
+	require.Len(t, seen, 2)
+	require.NotEqual(t, seen[0], seen[1])
+	require.NoError(t, ctx.Err())
+}
+
+func TestRemoteModbusDeadlineBeforeFirstSample(t *testing.T) {
+	_, driver, def, fixture := remoteModbusFixture(t)
+	def.WatchOnce = true
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	// Hold the first response. Neither an event nor an ACK is available.
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	result := make(chan error, 1)
+	go func() {
+		result <- driver.Watch(ctx, 7, def, sourcestream.Credential{}, func(Input) error { return errors.New("unexpected event") })
+	}()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadline did not unblock the pending Modbus request")
+	}
 }

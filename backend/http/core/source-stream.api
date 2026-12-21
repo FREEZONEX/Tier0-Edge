@@ -51,6 +51,7 @@ type SourceDiscoverReq {
 	sourceId          int64  `path:"sourceId"`
 	expectedRevision  int64  `json:"expectedRevision"`
 	parentResourceRef string `json:"parentResourceRef,optional"`
+	resourceRefs []string `json:"resourceRefs,optional"`
 	cursor            string `json:"cursor,optional"`
 	limit             int    `json:"limit,optional"`
 }
@@ -158,6 +159,27 @@ type StreamRunListReq {
 
 type StreamRunIDReq {
 	runId string `path:"runId"`
+}
+
+type StreamTraceReadReq {
+	streamId int64 `path:"streamId"`
+	cursor string `json:"cursor,optional"`
+}
+
+type StreamPointListReq {
+	streamId      int64  `path:"streamId"`
+	activeVersion string `json:"activeVersion"`
+	entryId       string `json:"entryId"`
+	page          int    `json:"page"`
+	size          int    `json:"size"`
+	search        string `json:"search,optional"`
+}
+
+type StreamPointSubscribeReq {
+	streamId      int64    `path:"streamId"`
+	activeVersion string   `json:"activeVersion"`
+	entryId       string   `json:"entryId"`
+	keys          []string `json:"keys"`
 }
 
 type StreamTopicRelationsReq {
@@ -505,6 +527,30 @@ service backend {
 	get /stream-runs (StreamRunListReq) returns (SourceStreamEnvelope)
 
 	@doc (
+		summary:       "短时追踪 Stream 执行"
+		description:   "读取当前发布版本在短时追踪窗口内新增的运行和采集回执摘要；仅返回脱敏字段"
+		authType:      "admin"
+		resource:      "uns.stream"
+		action:        "view"
+		group:         "core/sourcestream"
+		recordLogMode: "1"
+	)
+	@handler StreamTraceRead
+	post /streams/:streamId/trace/read (StreamTraceReadReq) returns (SourceStreamEnvelope)
+
+	@doc (
+		summary:       "查看 Stream 订阅点位"
+		description:   "按生效版本和采集入口分页读取本机目录订阅清单，每页最多 200 个点位"
+		authType:      "admin"
+		resource:      "uns.stream"
+		action:        "view"
+		group:         "core/sourcestream"
+		recordLogMode: "1"
+	)
+	@handler StreamPointList
+	post /streams/:streamId/points/list (StreamPointListReq) returns (SourceStreamEnvelope)
+
+	@doc (
 		summary:       "查看 Stream 运行详情"
 		description:   "查看转换结果、目标逐项状态、错误位置及收到、接受、执行完成等不同回执"
 		authType:      "admin"
@@ -527,6 +573,27 @@ service backend {
 	)
 	@handler StreamTopicRelations
 	get /topics/:topicId/streams (StreamTopicRelationsReq) returns (SourceStreamEnvelope)
+}
+
+@server (
+	prefix:     /api/core/uns/streams
+	timeout:    16m
+	group:      core/sourcestream
+	middleware: SessionAuth,Permission
+	sse:        true
+)
+service backend {
+	@doc (
+		summary:       "订阅 Stream 点位输出"
+		description:   "使用 Accept: text/event-stream 订阅本机生效版本指定入口的 1 到 200 个点位。需同时具备 Stream 和 UNS 读取权限。snapshot 替换当前快照，change 更新变化点位，heartbeat 保活，reset 结束订阅。"
+		authType:      "admin"
+		resource:      "uns.stream"
+		action:        "view"
+		group:         "core/sourcestream"
+		recordLogMode: "1"
+	)
+	@handler StreamPointSubscribe
+	post /:streamId/points/subscribe (StreamPointSubscribeReq) returns (string)
 }
 
 type SourceValidateReq {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -55,9 +56,10 @@ func (r *SourceStreamRepo) BindEventMatch(ctx context.Context, id string, refs s
 }
 
 type StreamExecution struct {
-	Stream  Stream
-	Source  Source
-	Version StreamVersion
+	Stream         Stream
+	Source         Source
+	Version        StreamVersion
+	ProgramSources []Source `json:"-"`
 }
 
 func (r *SourceStreamRepo) ActiveExecutions(ctx context.Context) ([]StreamExecution, error) {
@@ -65,25 +67,47 @@ func (r *SourceStreamRepo) ActiveExecutions(ctx context.Context) ([]StreamExecut
 	if err != nil {
 		return nil, err
 	}
+	versions, err := r.activeProgramVersions(ctx, streams)
+	if err != nil {
+		return nil, err
+	}
+	// This map lives for one discovery call, never across inputs or SDK calls.
+	// Execution admission and host operations keep their live database fences.
+	sources := map[int64]Source{}
+	sourceByID := func(id int64) (Source, error) {
+		if source, ok := sources[id]; ok {
+			return source, nil
+		}
+		source, err := r.Source(ctx, id)
+		if err == nil {
+			sources[id] = source
+		}
+		return source, err
+	}
 	items := []StreamExecution{}
 	for _, stream := range streams {
 		if stream.SourceID == 0 {
-			version, err := r.Version(ctx, stream.ID, stream.ActiveVersion)
-			if err != nil {
-				return nil, err
+			version, ok := versions[activeProgramVersionKey{stream.ID, stream.ActiveVersion}]
+			if !ok {
+				version, err = r.Version(ctx, stream.ID, stream.ActiveVersion)
+				if err != nil {
+					return nil, err
+				}
 			}
+			var programSources []Source
 			if stream.Model == "program" {
-				if _, err := r.ProgramVersionSources(ctx, version); err != nil {
-					if err == ErrConflict || IsSourceStreamMissing(err) {
+				programSources, err = programVersionSources(version, sourceByID)
+				if err != nil {
+					if errors.Is(err, ErrConflict) || IsSourceStreamMissing(err) || errors.Is(err, ErrStreamDependencyDeleted) {
 						continue
 					}
 					return nil, err
 				}
 			}
-			items = append(items, StreamExecution{Stream: stream, Version: version})
+			items = append(items, StreamExecution{Stream: stream, Version: version, ProgramSources: programSources})
 			continue
 		}
-		source, err := r.Source(ctx, stream.SourceID)
+		source, err := sourceByID(stream.SourceID)
 		if err != nil {
 			return nil, err
 		}
@@ -92,7 +116,7 @@ func (r *SourceStreamRepo) ActiveExecutions(ctx context.Context) ([]StreamExecut
 			return nil, err
 		}
 		if source.ConfigRevision == version.SourceRevision {
-			items = append(items, StreamExecution{stream, source, version})
+			items = append(items, StreamExecution{Stream: stream, Source: source, Version: version})
 		}
 	}
 	return items, nil
@@ -227,33 +251,29 @@ func (r *SourceStreamRepo) ObserveSourceData(ctx context.Context, id, revision, 
 		if data.ConfigRevision != revision {
 			return ErrConflict
 		}
-		row, state, err := stateRow(tx, id, true)
-		if err != nil {
-			return err
+		// A heartbeat only changes these four fields. Keep discovery metadata
+		// in PostgreSQL instead of round-tripping the entire point catalog.
+		now := time.Now().UnixMilli()
+		result := tx.Exec(`UPDATE public.uns_meta SET revision=revision+1, updated_at=?,
+			data=data || jsonb_build_object('health','healthy','healthMessage','',
+				'checkedAt',?::bigint,'lastDataAt',greatest(coalesce((data->>'lastDataAt')::bigint,0),?::bigint))
+			WHERE kind='source_state' AND id=?`, now, now, at, sourceKey(id))
+		if result.Error == nil && result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
 		}
-		if at > state.LastDataAt {
-			state.LastDataAt = at
-		}
-		state.Health = "healthy"
-		state.HealthMessage = ""
-		state.CheckedAt = time.Now().UnixMilli()
-		return saveMetaData(tx, &row, state)
+		return result.Error
 	})
 }
 
-// A dedicated PostgreSQL session owns the single active async worker. Pull
-// consumers alone do not provide application ownership or source ordering.
+// A watch confirms connectivity without advancing the last data time.
+// Updating the Source view also rewrites the connection definition and
+// invalidates the subscription while its initial values are arriving.
 func (r *SourceStreamRepo) ObserveSourceWatch(ctx context.Context, id, configRevision int64) error {
-	result := r.db.WithContext(ctx).Model(&Source{}).
-		Where("id=? AND config_revision=? AND deleted_at=0", id, configRevision).
-		Updates(map[string]any{"health": "healthy", "health_message": "", "checked_at": time.Now().UnixMilli()})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
+	err := r.ObserveSourceData(ctx, id, configRevision, 0)
+	if err == gorm.ErrRecordNotFound {
 		return ErrConflict
 	}
-	return nil
+	return err
 }
 
 // A dedicated PostgreSQL session owns the single active async worker. Pull

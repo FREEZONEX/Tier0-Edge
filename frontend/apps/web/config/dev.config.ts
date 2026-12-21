@@ -40,16 +40,29 @@ export const proxyList = [
   'agent-svc',
 ];
 
+const shouldChangeOrigin = (target?: string) => {
+  if (!target) return true;
+  try {
+    const parsed = new URL(target);
+    const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname.toLowerCase());
+    // 本地 HTTP 代理保留浏览器原始 Host，匹配后端 CheckBrowserOrigin 的同源端口校验。
+    return !(parsed.protocol === 'http:' && isLoopback);
+  } catch {
+    return true;
+  }
+};
+
 export const getProxy = (baseUrl?: string, singleList?: string, singleUrl?: string, secure?: boolean) => {
   const proxyConfig: any = {};
   const resolveSecure = (target?: string) => (target?.startsWith('https://') ? (secure ?? false) : undefined);
 
   if (singleList) {
     const targetUrl = singleUrl || baseUrl;
+    const changeOrigin = shouldChangeOrigin(targetUrl);
     singleList?.split(',')?.forEach?.((name) => {
       proxyConfig[`/${name}`] = {
         target: targetUrl,
-        changeOrigin: true,
+        changeOrigin,
         ws: true,
         secure: resolveSecure(targetUrl),
       };
@@ -57,10 +70,11 @@ export const getProxy = (baseUrl?: string, singleList?: string, singleUrl?: stri
   }
 
   if (baseUrl) {
+    const changeOrigin = shouldChangeOrigin(baseUrl);
     proxyList.forEach((name) => {
       proxyConfig[`/${name}`] = {
         target: baseUrl,
-        changeOrigin: true,
+        changeOrigin,
         ws: true,
         secure: resolveSecure(baseUrl),
         // vpn代理

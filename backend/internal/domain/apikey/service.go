@@ -32,11 +32,12 @@ func (s *Service) List(ctx context.Context, userID int64, keyType, keyword strin
 
 func (s *Service) Create(ctx context.Context, name string, userID int64, permission, usageType, keyType string, resourceKeys []string) (map[string]any, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || domaincommon.ExceedMaxLength(name, domaincommon.APIKeyNameMaxLen) {
+	// 普通管理入口只能签发本人的委托 Key；无人员工作负载由平台内部直接签发。
+	if userID <= 0 || name == "" || domaincommon.ExceedMaxLength(name, domaincommon.APIKeyNameMaxLen) {
 		return nil, ErrInvalid
 	}
 	permission = repo.NormalizeAPIKeyPermission(permission)
-	if len(resourceKeys) == 0 {
+	if resourceKeys == nil {
 		resourceKeys = repo.APIKeyResourceKeysForPermission(permission)
 	}
 	item, raw, err := s.keys.CreateAPIKey(
@@ -60,10 +61,11 @@ func (s *Service) Update(ctx context.Context, id, userID int64, name, permission
 	if name != "" && domaincommon.ExceedMaxLength(name, domaincommon.APIKeyNameMaxLen) {
 		return nil, ErrInvalid
 	}
-	permission = repo.NormalizeAPIKeyPermission(permission)
-	resourceKeys := repo.APIKeyResourceKeysForPermission(permission)
-	// 修改名称或保持原权限档位时，不能丢掉 MCP 等显式选择的只读范围。
-	item, err := s.keys.UpdateAPIKey(ctx, id, userID, name, permission, resourceKeys, true)
+	if strings.TrimSpace(permission) != "" {
+		permission = repo.NormalizeAPIKeyPermission(permission)
+	}
+	// 档位只调整权限上限。编辑档位或名称不能替换已持久化的授权。
+	item, err := s.keys.UpdateAPIKey(ctx, id, userID, name, permission, nil, true)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
 			return nil, ErrNotFound

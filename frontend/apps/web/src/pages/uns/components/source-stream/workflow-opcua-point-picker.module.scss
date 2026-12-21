@@ -1,0 +1,63 @@
+.trigger:global(.ant-btn) {
+  width: 100%;
+  justify-content: space-between;
+}
+.panel {
+  width: min(360px, calc(100vw - 52px));
+  max-height: min(420px, 65dvh);
+  overflow: auto;
+  display: grid;
+  gap: 8px;
+}
+.node,
+.search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.node {
+  svg {
+    flex-shrink: 0;
+  }
+  span,
+  small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  small {
+    color: var(--ui-description-card-color);
+  }
+}
+.empty {
+  min-height: 40px;
+  display: grid;
+  place-items: center;
+  color: var(--ui-description-card-color);
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 4px;
+  max-height: 88px;
+  overflow: auto;
+  :global(.ant-tag) {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    margin: 0;
+  }
+}
+.tagName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tagName[data-qualified] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

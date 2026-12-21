@@ -138,6 +138,15 @@ func NewTestServiceContext(t *testing.T) *svc.ServiceContext {
 	return svc.NewServiceContext(cfg, app)
 }
 
+// NewRetiredComponentTestServiceContext also installs the schema used by
+// historical AI, Anchor and Vision services.
+func NewRetiredComponentTestServiceContext(t *testing.T) *svc.ServiceContext {
+	t.Helper()
+	service := NewTestServiceContext(t)
+	testkit.AddRetiredComponentSchema(t, service.App.Store.CommonDB())
+	return service
+}
+
 // CtxWithUser 返回携带登录用户 Subject 的 context（logicx.UserID 读取的字段）。
 func CtxWithUser(userID int64) context.Context {
 	return contextx.WithSubject(context.Background(), contextx.Subject{

@@ -91,15 +91,15 @@ func metadataTransaction(ctx context.Context, action func(context.Context) error
 	})
 }
 
-func (m *Management) previewMetadata(ctx context.Context, metadata *BundleMetadata) ([]MetadataPlanItem, error) {
+func (m *Management) previewMetadata(ctx context.Context, appID string, metadata *BundleMetadata) ([]MetadataPlanItem, error) {
 	if metadata == nil || len(metadata.Sources)+len(metadata.Streams) == 0 {
-		plan, _, _, err := m.planMetadata(ctx, metadata)
+		plan, _, _, err := m.planMetadata(ctx, appID, metadata)
 		return plan, err
 	}
 	var plan []MetadataPlanItem
 	err := metadataTransaction(ctx, func(ctx context.Context) error {
 		var err error
-		plan, _, err = m.importMetadata(ctx, metadata)
+		plan, _, err = m.importMetadata(ctx, appID, metadata)
 		if err != nil {
 			return err
 		}
@@ -123,8 +123,8 @@ func (m *Management) provisionDefinition(ctx context.Context, request InstallReq
 	})
 }
 
-func (m *Management) importMetadata(ctx context.Context, metadata *BundleMetadata) ([]MetadataPlanItem, []unsv2.Grant, error) {
-	plan, changes, grants, err := m.planMetadata(ctx, metadata)
+func (m *Management) importMetadata(ctx context.Context, appID string, metadata *BundleMetadata) ([]MetadataPlanItem, []unsv2.Grant, error) {
+	plan, changes, grants, err := m.planMetadata(ctx, appID, metadata)
 	if err != nil || metadata == nil {
 		return plan, grants, err
 	}
@@ -143,7 +143,12 @@ func (m *Management) importMetadata(ctx context.Context, metadata *BundleMetadat
 		}
 	}
 	collectionIDs, sourceIDs := map[string]string{}, map[string]string{}
-	for _, item := range plan {
+	for i, item := range plan {
+		if metadata.Collections[i].OwnedByApp {
+			if err := bindOwnedCollection(ctx, appID, item.CollectionID, item.Action == "create"); err != nil {
+				return nil, nil, err
+			}
+		}
 		collectionIDs[item.Key] = item.CollectionID
 	}
 	for _, source := range metadata.Sources {

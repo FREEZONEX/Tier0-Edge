@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import ComFilterPopover from '@/components/com-filter-popover';
 import { Button, DatePicker, Input, InputNumber, Select, Space, Tag } from 'antd';
 import dayjs from 'dayjs';
 import { useTranslate } from '@/hooks';
 import type { AuditFilterOption } from '@/apis/core-api/audit-log';
 import { getAuditActionLabel, getAuditModuleLabel } from './presentation';
-import { type AuditFilters, filterKeys } from './filters';
+import { type AuditFilters, cleanFilters, filterKeys } from './filters';
 import styles from './index.module.scss';
 
 type Props = {
@@ -12,13 +12,25 @@ type Props = {
   applied: AuditFilters;
   options: AuditFilterOption[];
   onChange: (value: AuditFilters) => void;
-  onApply: (value: AuditFilters) => void;
+  onApply: (value: AuditFilters, draft?: AuditFilters) => void;
   onReset: () => void;
 };
 
+const advancedFields = ({
+  resourceKeyword,
+  scopeType,
+  scopeName,
+  operatorId,
+  requestId,
+  ip,
+  resId,
+  scopeId,
+}: AuditFilters) => ({ resourceKeyword, scopeType, scopeName, operatorId, requestId, ip, resId, scopeId });
+const emptyAdvanced = advancedFields({});
+
 export const AuditFilterBar = ({ value, applied, options, onChange, onApply, onReset }: Props) => {
   const t = useTranslate();
-  const [expanded, setExpanded] = useState(false);
+  const advanced = advancedFields(applied);
   const update = (key: keyof AuditFilters, next: string | number | undefined) => onChange({ ...value, [key]: next });
   const modules = [...new Set(options.map((item) => item.resType))].filter(Boolean);
   const actions = [
@@ -37,18 +49,6 @@ export const AuditFilterBar = ({ value, applied, options, onChange, onApply, onR
     return raw;
   };
   const label = (key: string) => t(`auditLog.filter.${key}`);
-  const input = (key: 'resourceKeyword' | 'scopeName' | 'requestId' | 'ip' | 'resId') => (
-    <label className={styles['filter-field']} key={key}>
-      <span>{label(key)}</span>
-      <Input
-        aria-label={label(key)}
-        allowClear
-        value={value[key] || ''}
-        onChange={(e) => update(key, e.target.value)}
-        onPressEnter={() => onApply(value)}
-      />
-    </label>
-  );
   return (
     <div className={styles['filters']}>
       <div className={styles['filter-grid']}>
@@ -127,44 +127,78 @@ export const AuditFilterBar = ({ value, applied, options, onChange, onApply, onR
           />
         </label>
       </div>
-      {expanded && (
-        <div className={styles['filter-grid']}>
-          {input('resourceKeyword')}
-          <label className={styles['filter-field']}>
-            <span>{label('scopeType')}</span>
-            <Select
-              aria-label={label('scopeType')}
-              allowClear
-              value={value.scopeType}
-              placeholder={t('auditLog.all')}
-              options={[-1, 1, 2].map((item) => ({ value: item, label: t(`auditLog.filter.scope${item}`) }))}
-              onChange={(next) => update('scopeType', next)}
-            />
-          </label>
-          {input('scopeName')}
-          <label className={styles['filter-field']}>
-            <span>{label('operatorId')}</span>
-            <InputNumber
-              aria-label={label('operatorId')}
-              min={1}
-              precision={0}
-              value={value.operatorId}
-              onChange={(next) => update('operatorId', next ?? undefined)}
-            />
-          </label>
-          {input('requestId')}
-          {input('ip')}
-        </div>
-      )}
       <div className={styles['filter-actions']}>
         <Space wrap>
           <Button type="primary" onClick={() => onApply(value)}>
             {t('auditLog.query')}
           </Button>
           <Button onClick={onReset}>{t('auditLog.reset')}</Button>
-          <Button type="link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            {t(expanded ? 'auditLog.lessFilters' : 'auditLog.moreFilters')}
-          </Button>
+          <ComFilterPopover
+            className={styles.advancedPanel}
+            value={advanced}
+            emptyValue={emptyAdvanced}
+            count={Object.keys(cleanFilters(advanced)).length}
+            onApply={(next) => {
+              const fields = advancedFields(cleanFilters(next));
+              onApply({ ...applied, ...fields }, { ...value, ...fields });
+            }}
+          >
+            {(draft, setDraft) => {
+              const input = (key: 'resourceKeyword' | 'scopeName' | 'requestId' | 'ip' | 'resId') => (
+                <label className={styles['filter-field']} key={key}>
+                  <span>{label(key)}</span>
+                  <Input
+                    aria-label={label(key)}
+                    allowClear
+                    value={draft[key] || ''}
+                    onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                  />
+                </label>
+              );
+              return (
+                <div className={styles.advancedGrid}>
+                  {input('resourceKeyword')}
+                  <label className={styles['filter-field']}>
+                    <span>{label('scopeType')}</span>
+                    <Select
+                      aria-label={label('scopeType')}
+                      getPopupContainer={(trigger) => trigger.parentElement!}
+                      allowClear
+                      value={draft.scopeType}
+                      placeholder={t('auditLog.all')}
+                      options={[-1, 1, 2].map((item) => ({ value: item, label: t(`auditLog.filter.scope${item}`) }))}
+                      onChange={(next) => setDraft({ ...draft, scopeType: next })}
+                    />
+                  </label>
+                  {input('scopeName')}
+                  <label className={styles['filter-field']}>
+                    <span>{label('operatorId')}</span>
+                    <InputNumber
+                      aria-label={label('operatorId')}
+                      min={1}
+                      precision={0}
+                      value={draft.operatorId}
+                      onChange={(next) => setDraft({ ...draft, operatorId: next ?? undefined })}
+                    />
+                  </label>
+                  {input('requestId')}
+                  {input('ip')}
+                  {advanced.resId !== undefined && input('resId')}
+                  {advanced.scopeId !== undefined && (
+                    <label className={styles['filter-field']}>
+                      <span>{label('scopeId')}</span>
+                      <InputNumber
+                        aria-label={label('scopeId')}
+                        precision={0}
+                        value={draft.scopeId}
+                        onChange={(next) => setDraft({ ...draft, scopeId: next ?? undefined })}
+                      />
+                    </label>
+                  )}
+                </div>
+              );
+            }}
+          </ComFilterPopover>
         </Space>
         <Space wrap size={[0, 6]} className={styles['filter-tags']}>
           {tags.map((key) => (
@@ -173,7 +207,7 @@ export const AuditFilterBar = ({ value, applied, options, onChange, onApply, onR
               closable
               onClose={(e) => {
                 e.preventDefault();
-                onApply({ ...applied, [key]: undefined });
+                onApply({ ...applied, [key]: undefined }, { ...value, [key]: undefined });
               }}
             >
               {label(key)}: {tagValue(key)}

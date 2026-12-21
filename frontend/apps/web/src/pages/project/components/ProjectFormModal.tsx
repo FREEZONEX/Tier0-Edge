@@ -3,11 +3,12 @@ import ComButton from '@/components/com-button';
 import OperationForm from '@/components/operation-form';
 import ProModal from '@/components/pro-modal';
 import { useTranslate } from '@/hooks';
+import { MAX_LENGTHS } from '@/utils/limits';
 import { App, Flex, Form } from 'antd';
 import { forwardRef, useImperativeHandle, useState } from 'react';
 
 export interface ProjectFormModalRef {
-  onOpen: (type: number, props?: any) => void;
+  onOpen: (props?: Record<string, unknown>) => void;
   onClose: () => void;
 }
 
@@ -32,7 +33,7 @@ const ProjectFormModal = forwardRef<ProjectFormModalRef, ProjectFormModalProps>(
 
   const renderLabel = (messageKey: string) => <span style={labelStyle}>{formatMessage(messageKey)}</span>;
 
-  const onOpen = (props: any) => {
+  const onOpen = (props?: Record<string, unknown>) => {
     form.setFieldsValue({
       ...(props || {}),
     });
@@ -97,7 +98,7 @@ const ProjectFormModal = forwardRef<ProjectFormModalRef, ProjectFormModalProps>(
                   disabled: !!form.getFieldValue('id'),
                   placeholder: formatMessage('project.namePlaceholder'),
                   allowClear: true,
-                  maxLength: 63,
+                  maxLength: MAX_LENGTHS.name,
                 },
               },
               {
@@ -107,7 +108,11 @@ const ProjectFormModal = forwardRef<ProjectFormModalRef, ProjectFormModalProps>(
                 properties: {
                   placeholder: formatMessage('project.descriptionPlaceholder'),
                   allowClear: true,
-                  maxLength: 255,
+                  count: {
+                    max: MAX_LENGTHS.description,
+                    strategy: (value: string) => Array.from(value).length,
+                    exceedFormatter: (value: string, { max }: { max: number }) => Array.from(value).slice(0, max).join(''),
+                  },
                 },
               },
             ]}

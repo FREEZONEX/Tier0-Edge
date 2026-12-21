@@ -1,16 +1,25 @@
 import localZhCN from '@/locale/zh-CN.json';
 import localEnUS from '@/locale/en-US.json';
+import localJaJP from '@/locale/ja-JP.json';
+import localKoKR from '@/locale/ko-KR.json';
+import localThTH from '@/locale/th-TH.json';
+import localRuRU from '@/locale/ru-RU.json';
+import { I18nEnum } from './languages';
+import { getSessionHint } from '@/utils/auth-token';
 import { LOGIN_URL } from '@/common-types/constans.ts';
 
-type I18n = 'zh-CN' | 'en-US';
 export type I18nData = { [x: string]: string };
 
-const localSources: { [x: string]: any } = {
+export const localSources: Record<I18nEnum, I18nData> = {
   'zh-CN': localZhCN,
   'en-US': localEnUS,
+  'ja-JP': localJaJP,
+  'ko-KR': localKoKR,
+  'th-TH': localThTH,
+  'ru-RU': localRuRU,
 };
 
-const publicI18nPaths = new Set(['/', '/403', '/404', '/share', LOGIN_URL, '/license-activation']);
+const publicI18nPaths = new Set(['/', '/403', '/404', '/share', '/cli-auth', LOGIN_URL, '/license-activation']);
 
 // antd 所有语言包
 const antSources: Record<string, () => Promise<any>> = {
@@ -92,37 +101,15 @@ export const loadAntdLocale = async (locale: string) => {
   return module.default as I18nData; // 返回默认导出
 };
 
-// 动态加载语言包并转换为react-intl期望的格式
-export const loadMessages = async (lang: I18n, options?: { skipRemoteMessages?: boolean }) => {
+// 公共页面只取本地启动词条。远端请求失败时由 store 决定是否可复用同语种缓存。
+export const loadMessages = async (lang: I18nEnum, options?: { skipRemoteMessages?: boolean }) => {
+  const pathname = window.location.pathname;
+  const authenticatedErrorPage = (pathname === '/403' || pathname === '/404') && Boolean(getSessionHint());
+  if (options?.skipRemoteMessages || (publicI18nPaths.has(pathname) && !authenticatedErrorPage)) return {};
   try {
-    // 加载本地语言包
-    const localMessages = localSources[lang];
-
-    // 尝试从 服务器加载语言包
-    let backEndMessages = {};
-    const skipRemoteMessages = options?.skipRemoteMessages || publicI18nPaths.has(window.location.pathname);
-    if (!skipRemoteMessages) {
-      try {
-        const { getSystemI18Api } = await import('@/apis/core-api/i18n.ts');
-        const content = await getSystemI18Api(lang);
-        backEndMessages = content?.messages || {};
-        // backEndMessages = content;
-      } catch (e) {
-        console.log(e);
-      }
-    }
-    // 前端 locale 仅作为 fallback；普通业务词条在所有环境都以后端语言包为准。
-    const messages = { ...localMessages, ...backEndMessages };
-    // 如果两个来源都没有加载到语言包，则抛出错误
-    if (Object.keys(messages).length === 0) {
-      throw new Error(`Failed to load any language file for ${lang}`);
-    }
-
-    const data: I18nData = messages; // 初始值可以是默认语言包
-
-    return data;
-  } catch (error) {
-    console.error(`Error loading language file for ${lang}:`, error);
-    return {};
+    const { getSystemI18Api } = await import('@/apis/core-api/i18n.ts');
+    return (await getSystemI18Api(lang))?.messages;
+  } catch {
+    return undefined;
   }
 };

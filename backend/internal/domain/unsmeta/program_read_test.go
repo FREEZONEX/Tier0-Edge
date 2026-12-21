@@ -68,7 +68,7 @@ func TestProgramCanonicalReadBindingAndLimits(t *testing.T) {
 	require.Equal(t, "machine", page["records"].([]repo.UnsRecord)[0].ID)
 	_, err = unsmeta.ReadProgramCollection(ctx, collectionID, unsmeta.ProgramReadOptions{})
 	require.ErrorIs(t, err, unsmeta.ErrData, "aggregate read must stay inside executor JSON limit")
-	_, err = s.AppendSamples(ctx, collectionID, []unsmeta.SampleInput{{ID: "large-sample", RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{"value": 3, "payload": strings.Repeat("x", 150000)}}})
+	_, err = s.AppendSamples(ctx, collectionID, []unsmeta.SampleInput{{RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{"value": 3, "payload": strings.Repeat("x", 150000)}}})
 	require.NoError(t, err)
 	for _, kind := range []string{"record", "sample"} {
 		recordID := "large-a"

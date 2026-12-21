@@ -1,6 +1,7 @@
 package edgesql
 
 import (
+	"backend/internal/infra/oracleread"
 	"context"
 	"crypto/tls"
 	"database/sql"
@@ -23,6 +24,9 @@ import (
 func OpenNamed(endpoint *url.URL, username, password, mode string, trust *tls.Config) (*sql.DB, error) {
 	if mode != "" && mode != "disable" && mode != "verify-full" {
 		return nil, errors.New("invalid TLS mode")
+	}
+	if endpoint.Scheme == "oracle" {
+		return oracleread.Open(endpoint, username, password, mode, trust, nil)
 	}
 	if endpoint.Scheme == "sqlserver" {
 		if mode != "disable" {
@@ -81,12 +85,19 @@ func ReadNamed(ctx context.Context, db *sql.DB, query string, limit int, dialect
 	if limit < 1 || limit > 100 {
 		return nil, nil, false, errors.New("invalid row limit")
 	}
-	readOnly := len(dialect) == 0 || dialect[0] != "sqlserver"
+	oracle := len(dialect) > 0 && dialect[0] == "oracle"
+	readOnly := !oracle && (len(dialect) == 0 || dialect[0] != "sqlserver")
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: readOnly})
 	if err != nil {
 		return nil, nil, false, err
 	}
 	defer tx.Rollback()
+	if oracle {
+		query, err = oracleread.Select(ctx, tx, query, limit)
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
 	if deadline, ok := ctx.Deadline(); ok && (len(dialect) == 0 || dialect[0] == "postgresql") {
 		remaining := time.Until(deadline).Milliseconds()
 		if remaining < 1 {

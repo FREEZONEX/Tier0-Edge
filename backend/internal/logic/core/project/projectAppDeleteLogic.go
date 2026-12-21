@@ -168,9 +168,13 @@ func (l *ProjectAppDeleteLogic) cleanupDynamicApp(app repo.ProjectApp, userID in
 		// 1.1 兜底清理：容器、默认网络、命名卷可能在 compose down 失败后残留，强制再删一次。
 		// 按 fleet service label 过滤，兼容旧格式 app-<shortID> 与新格式 app-<slug>-<shortID> 的容器。
 		shortAppID := shortID(dockerAppID)
-		if output, err := exec.Command("sh", "-c",
-			fmt.Sprintf("docker rm -f $(docker ps -aq --filter label=com.tier0.fleet.service=app-%s)", shortAppID)).CombinedOutput(); err != nil {
-			logx.Infof("[ProjectAppDelete] 强制删除容器失败或不存在: %v, output: %s", err, string(output))
+		if psOut, psErr := exec.Command("docker", "ps", "-aq", "--filter", "label=com.tier0.fleet.service=app-"+shortAppID).CombinedOutput(); psErr != nil {
+			logx.Infof("[ProjectAppDelete] 查询残留容器失败: %v, output: %s", psErr, string(psOut))
+		} else if containerIDs := strings.Fields(string(psOut)); len(containerIDs) > 0 {
+			rmArgs := append([]string{"rm", "-f"}, containerIDs...)
+			if rmOut, rmErr := exec.Command("docker", rmArgs...).CombinedOutput(); rmErr != nil {
+				logx.Infof("[ProjectAppDelete] 强制删除容器失败或不存在: %v, output: %s", rmErr, string(rmOut))
+			}
 		}
 		if output, err := exec.Command("docker", "network", "rm", "-f", dockerAppID+"_default").CombinedOutput(); err != nil {
 			logx.Infof("[ProjectAppDelete] 强制删除网络 %s_default 失败或不存在: %v, output: %s", dockerAppID, err, string(output))

@@ -1,12 +1,15 @@
 package sourcestream
 
 import (
+	"backend/internal/readprofiles"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 )
 
 type vendorNativeInput struct {
+	Cursor    *readprofiles.MTCursor     `json:"cursor,omitempty"`
 	Params    map[string]string          `json:"params,omitempty"`
 	Query     map[string]json.RawMessage `json:"query,omitempty"`
 	Data      json.RawMessage            `json:"data,omitempty"`
@@ -53,6 +57,41 @@ func vendorNativeRequest(d SourceDefinition, call streamexec.ProgramCall) (HTTPR
 	if len(input.Params) > 32 || len(input.Query) > 100 || len(input.Headers) > 64 {
 		return HTTPRequestOptions{}, streamexec.ErrSourceDenied
 	}
+	if mutation, ok := readprofiles.MutationByID(d.SourceType, operation.ID); ok {
+		if call.Kind != "source.invoke" || len(parts) != 3 || len(input.Query) > 0 || input.Next != "" || input.Cursor != nil {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+		profile, _ := readprofiles.Lookup(d.SourceType)
+		settings := map[string]string{}
+		for _, key := range profile.Parameters {
+			settings[key] = vendorParameter(d, key)
+		}
+		plan, e := mutation.Build(d.SourceType, settings, input.Params, input.Headers, input.Data)
+		if e != nil {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+		return HTTPRequestOptions{Method: operation.Method, Path: plan.Path, QueryValues: plan.Query, Headers: plan.Headers, Binary: &plan.Body, TimeoutMs: input.TimeoutMs}, nil
+	}
+	if readprofiles.IsDataProfile(d.SourceType) {
+		if len(parts) != 3 || len(input.Headers) > 0 || len(input.Data) > 0 || len(input.Query) > 0 || input.Cursor != nil || input.Next != "" {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+		profile, _ := readprofiles.Lookup(d.SourceType)
+		params := map[string]string{}
+		for _, k := range profile.Parameters {
+			params[k] = vendorParameter(d, k)
+		}
+		plan, e := readprofiles.BuildData(d.SourceType, operation.ID, params, input.Params)
+		if e != nil {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+		opts := HTTPRequestOptions{TimeoutMs: input.TimeoutMs, Method: operation.Method, Path: plan.Path, JSON: plan.Body, QueryValues: plan.Query, Headers: plan.Headers}
+		raw, e := json.Marshal(opts)
+		if e != nil {
+			return HTTPRequestOptions{}, e
+		}
+		return parseHTTPRequest(raw)
+	}
 	if input.Params == nil {
 		input.Params = map[string]string{}
 	}
@@ -72,7 +111,14 @@ func vendorNativeRequest(d SourceDefinition, call streamexec.ProgramCall) (HTTPR
 			input.Params["object"] = parts[3]
 		}
 	}
-	options := HTTPRequestOptions{TimeoutMs: input.TimeoutMs, Method: operation.Method, Path: operation.Path, JSON: input.Data, Headers: input.Headers, QueryValues: map[string][]string{}}
+	path := operation.Path
+	if key, ok := strings.CutPrefix(path, "@"); ok {
+		path, err = readprofiles.BindPath(path, map[string]string{key: vendorParameter(d, key)})
+		if err != nil {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+	}
+	options := HTTPRequestOptions{TimeoutMs: input.TimeoutMs, Method: operation.Method, Path: path, JSON: input.Data, Headers: input.Headers, QueryValues: map[string][]string{}}
 	for key, value := range input.Params {
 		if len(key) > 128 || len(value) > 2048 || strings.ContainsAny(value, "\\\x00\r\n/?#") || value == "." || value == ".." {
 			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
@@ -93,6 +139,32 @@ func vendorNativeRequest(d SourceDefinition, call streamexec.ProgramCall) (HTTPR
 			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
 		}
 	}
+	if input.Cursor != nil {
+		if d.SourceType != "mtconnect" || operation.ID != "sample" || input.Cursor.Validate() != nil || input.Next != "" || len(options.QueryValues["from"]) > 0 {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+		options.QueryValues["from"] = []string{input.Cursor.NextSequence}
+	}
+	if d.SourceType == "mtconnect" {
+		if options.Headers == nil {
+			options.Headers = map[string]string{}
+		}
+		options.Headers["Accept"] = "application/xml"
+		if _, ok := options.QueryValues["interval"]; ok {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+		if _, ok := options.QueryValues["heartbeat"]; ok {
+			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+		}
+		if operation.ID == "sample" {
+			v := options.QueryValues["count"]
+			if len(v) == 0 {
+				options.QueryValues["count"] = []string{"100"}
+			} else if n, e := strconv.Atoi(v[0]); len(v) != 1 || e != nil || n < 1 || n > 1000 {
+				return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+			}
+		}
+	}
 	if input.Next != "" {
 		if !operation.ReadOnly || operation.Method != http.MethodGet {
 			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
@@ -102,7 +174,16 @@ func vendorNativeRequest(d SourceDefinition, call streamexec.ProgramCall) (HTTPR
 		if err != nil || next.User != nil || next.Fragment != "" || len(input.Next) > 8192 {
 			return HTTPRequestOptions{}, streamexec.ErrSourceDenied
 		}
-		if !next.IsAbs() {
+		if _, ok := readprofiles.Lookup(d.SourceType); ok {
+			opURL, resolveErr := base.Parse(options.Path)
+			if resolveErr != nil {
+				return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+			}
+			next = opURL.ResolveReference(next)
+			if next.EscapedPath() != opURL.EscapedPath() {
+				return HTTPRequestOptions{}, streamexec.ErrSourceDenied
+			}
+		} else if !next.IsAbs() {
 			next = base.ResolveReference(next)
 		}
 		if next.Scheme != base.Scheme || next.Host != base.Host || !strings.HasPrefix(next.Path, base.Path) {
@@ -145,23 +226,45 @@ func (s *Service) vendorNativeCall(ctx context.Context, row repo.Source, d Sourc
 		return nil, err
 	}
 	var result map[string]json.RawMessage
-	if json.Unmarshal(raw, &result) != nil {
-		return nil, ErrVendorResponse
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, WithNativeError(errors.Join(ErrVendorResponse, err), NativeErrorInfo(err))
 	}
 	var data any
 	decoder := json.NewDecoder(strings.NewReader(string(result["data"])))
 	decoder.UseNumber()
-	if decoder.Decode(&data) != nil {
-		return nil, ErrVendorResponse
+	if err := decoder.Decode(&data); err != nil {
+		return nil, WithNativeError(errors.Join(ErrVendorResponse, err), NativeErrorInfo(err))
 	}
-	if pagination := vendorPagination(data); pagination != nil {
+	if d.SourceType == "mtconnect" {
+		var opts vendorNativeInput
+		input := call.Options
+		if call.Kind == "source.invoke" {
+			input = call.Input
+		}
+		if len(input) > 0 {
+			if err := json.Unmarshal(input, &opts); err != nil {
+				return nil, err
+			}
+		}
+		if opts.Cursor != nil {
+			h := vendorObject(vendorObject(data)["header"])
+			if err := opts.Cursor.CheckHeader(vendorString(h["instanceId"]), vendorString(h["firstSequence"]), vendorString(h["nextSequence"])); err != nil {
+				return nil, err
+			}
+		}
+	}
+	pagination := vendorPagination(data)
+	if pagination == nil {
+		pagination = readprofiles.Pagination(d.SourceType, data)
+	}
+	if pagination != nil {
 		result["pagination"], err = json.Marshal(pagination)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if business := vendorBusinessError(d.SourceType, data); business != "" {
-		result["error"], err = json.Marshal(map[string]string{"code": business, "message": "厂商接口返回业务错误；请检查 data 中的原生状态。"})
+		result["error"], err = json.Marshal(httpResponseDetail(business, result["data"]))
 		if err != nil {
 			return nil, err
 		}
@@ -187,6 +290,9 @@ func vendorPagination(value any) map[string]any {
 	return nil
 }
 func vendorBusinessError(sourceType string, value any) string {
+	if readprofiles.DataFailure(sourceType, value) {
+		return "business_rejected"
+	}
 	// ExecuteBillQuery wraps a single business rejection as [[{Result:...}]].
 	// Unwrap only this vendor's exact envelope; ordinary rows and COUNT remain data.
 	if sourceType == "kingdee-k3cloud" {
@@ -296,7 +402,14 @@ func vendorProbeRequest(d SourceDefinition) (HTTPRequestOptions, error) {
 	case "hikvision-isapi":
 		op = "device"
 	default:
-		return HTTPRequestOptions{}, ErrVendorResponse
+		p, ok := readprofiles.Lookup(d.SourceType)
+		if !ok {
+			return HTTPRequestOptions{}, ErrVendorResponse
+		}
+		op = p.Probe
+		for key, v := range p.ProbeQuery {
+			putQuery(key, v)
+		}
 	}
 	raw, _ := json.Marshal(input)
 	return vendorNativeRequest(d, streamexec.ProgramCall{Kind: "source.read", ResourceRef: "vendor:" + d.SourceType + ":" + op, Options: raw})
@@ -336,7 +449,13 @@ func (s *Service) vendorDiscover(ctx context.Context, id int64, d SourceDefiniti
 	if err != nil {
 		return nil, err
 	}
-	resources := vendorResources(d.SourceType)
+	settings := map[string]string{}
+	if p, ok := readprofiles.Lookup(d.SourceType); ok {
+		for _, k := range p.Parameters {
+			settings[k] = vendorParameter(d, k)
+		}
+	}
+	resources := vendorResources(d.SourceType, settings)
 	for index := range resources {
 		resources[index].Metadata["metadataVerifiedAt"] = time.Now().UnixMilli()
 	}

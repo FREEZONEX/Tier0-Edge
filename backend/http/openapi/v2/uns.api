@@ -452,6 +452,19 @@ service backend {
     post /uns/sources/credentials/list (UnsV2SourceCredentialsListReq) returns (UnsV2Envelope)
 
     @doc (
+        summary: "UNS sourceOpcuaPointsDiscover"
+        canonicalPath: "/uns/sources/opcua/points/discover"
+        description: "Browse child nodes or describe up to 100 explicit OPC UA Variable references on the selected Source. The selectors are mutually exclusive.. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2SourceOpcuaPointsDiscover
+    post /uns/sources/opcua/points/discover (UnsV2SourceOpcuaPointsDiscoverReq) returns (UnsV2Envelope)
+
+    @doc (
         summary: "UNS sourceValidate"
         canonicalPath: "/uns/sources/validate"
         description: "validate: reuse the existing Source/Stream runtime lifecycle; runtime IDs are positive decimal strings; no shared release is implicitly deployed. Authentication and operation-specific permissions are required."
@@ -933,6 +946,45 @@ service backend {
     post /uns/sources/devices/list (CloudSourceDevicesListReq) returns (UnsV2Envelope)
 
     @doc (
+        summary: "UNS sourceOpcuaEndpoints"
+        canonicalPath: "/uns/sources/opcua/endpoints"
+        description: "Discover SignAndEncrypt with Basic256Sha256 at the supplied OPC UA address. Does not create a Source or device session, accept certificates or write device data.. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SourceOpcuaEndpoints
+    post /uns/sources/opcua/endpoints (UnsV2SourceOpcuaEndpointsReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sourceOpcdaServers"
+        canonicalPath: "/uns/sources/opcda/servers"
+        description: "Enumerate OPC DA servers registered on the target Windows host through OPCEnum. Does not create a Source or connect to an OPC DA server.. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SourceOpcdaServers
+    post /uns/sources/opcda/servers (UnsV2SourceOpcdaServersReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sourceOpcdaPointsDiscover"
+        canonicalPath: "/uns/sources/opcda/points/discover"
+        description: "Browse OPC DA address-space children without persisting them. Pass opcda: for the root or opcda:<itemId> for a branch.. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SourceOpcdaPointsDiscover
+    post /uns/sources/opcda/points/discover (UnsV2SourceOpcdaPointsDiscoverReq) returns (UnsV2Envelope)
+
+    @doc (
         summary: "UNS recordFind"
         canonicalPath: "/uns/collections/:collectionId/records:find"
         description: "查询业务记录. Authentication and operation-specific permissions are required."
@@ -974,7 +1026,7 @@ service backend {
     @doc (
         summary: "UNS recordExplain"
         canonicalPath: "/uns/collections/:collectionId/records:explain"
-        description: "评估查询与写入范围. Authentication and operation-specific permissions are required."
+        description: "评估查询与写入范围。aggregate 使用实际聚合的 pipeline 与分页，只返回数据库计划，不执行聚合或写入。. Authentication and operation-specific permissions are required."
         authType: "admin"
         resource: "uns"
         action: "view"
@@ -1104,7 +1156,7 @@ service backend {
     @doc (
         summary: "UNS appStreamPolicyGet"
         canonicalPath: "/uns/app-stream-policy/get"
-        description: "Get native App Stream policy; current manager session or full_access personal/Agent key requires uns.write and stream.requests.manage; preserves data grants and does not upgrade credentials or enable message transport. Authentication and operation-specific permissions are required."
+        description: "Get native App Stream policy; current manager session or full_access personal/Agent/service key requires uns.write and stream.requests.manage; restricted MCP OAuth and App runtime credentials cannot manage policy; preserves data grants and does not upgrade credentials or enable message transport. Authentication and operation-specific permissions are required."
         authType: "admin"
         resource: "uns"
         action: "view"
@@ -1117,7 +1169,7 @@ service backend {
     @doc (
         summary: "UNS appStreamPolicyUpdate"
         canonicalPath: "/uns/app-stream-policy/update"
-        description: "Update native App Stream policy; current manager session or full_access personal/Agent key requires uns.write and stream.requests.manage; preserves data grants and does not upgrade credentials or enable message transport. Authentication and operation-specific permissions are required."
+        description: "Update native App Stream policy; current manager session or full_access personal/Agent/service key requires uns.write and stream.requests.manage; restricted MCP OAuth and App runtime credentials cannot manage policy; preserves data grants and does not upgrade credentials or enable message transport. Authentication and operation-specific permissions are required."
         authType: "admin"
         resource: "uns"
         action: "update"
@@ -1130,7 +1182,7 @@ service backend {
     @doc (
         summary: "UNS streamRequestGrantGet"
         canonicalPath: "/uns/stream-requests/grants/get"
-        description: "Manage an App grant for one frozen Request release and its exact targets. Local App identity and current Collection grants remain independent. Snapshot tokens are concurrency versions, never authority.. Authentication and operation-specific permissions are required."
+        description: "Inspect user RBAC eligibility or manage an App grant for a frozen Request release. Provide the native snapshot token or Cloud code and target revisions. User identities cannot activate per-Request grants.. Authentication and operation-specific permissions are required."
         authType: "admin"
         resource: "uns"
         action: "view"
@@ -1143,12 +1195,12 @@ service backend {
     @doc (
         summary: "UNS streamRequestGrantSet"
         canonicalPath: "/uns/stream-requests/grants/set"
-        description: "Manage an App grant for one frozen Request release and its exact targets. Local App identity and current Collection grants remain independent. Snapshot tokens are concurrency versions, never authority.. Authentication and operation-specific permissions are required."
+        description: "Inspect user RBAC eligibility or manage an App grant for a frozen Request release. Provide the native snapshot token or Cloud code and target revisions. User identities cannot activate per-Request grants.. Authentication and operation-specific permissions are required."
         authType: "admin"
         resource: "uns"
-        action: "view"
+        action: "update"
         group: "openapi/v2/unsv2"
-        recordLogMode: "1"
+        recordLogMode: "3"
     )
     @handler UnsV2StreamRequestGrantSet
     post /uns/stream-requests/grants/set (UnsV2StreamRequestGrantSetReq) returns (UnsV2Envelope)
@@ -1156,7 +1208,7 @@ service backend {
     @doc (
         summary: "UNS appStreamAccessList"
         canonicalPath: "/uns/app-stream-access/list"
-        description: "List configured App Request grants with current blockers. includeInactive=1 retains revoked or missing-publication grants for review and revocation.. Authentication and operation-specific permissions are required."
+        description: "List configured App Request grants with current platform management authority. includeInactive=1 retains revoked or missing-publication grants for review and revocation.. Authentication and operation-specific permissions are required."
         authType: "admin"
         resource: "uns"
         action: "view"
@@ -1165,6 +1217,71 @@ service backend {
     )
     @handler UnsV2AppStreamAccessList
     post /uns/app-stream-access/list (UnsV2AppStreamAccessListReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS edgeConfigGet"
+        canonicalPath: "/uns/edges/config/get"
+        description: "Read an Edge configuration section and its revision. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2EdgeConfigGet
+    post /uns/edges/config/get (UnsV2EdgeConfigGetReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS edgeConfigUpdate"
+        canonicalPath: "/uns/edges/config/update"
+        description: "Save an Edge configuration section with revision checking. uploadPolicy sets the delivery cadence for newly queued Collection replication. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2EdgeConfigUpdate
+    post /uns/edges/config/update (UnsV2EdgeConfigUpdateReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS edgeCollectionSyncValidate"
+        canonicalPath: "/uns/edges/collection-sync/validate"
+        description: "Validate this Edge Collection mapping, current center grant and target schema. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2EdgeCollectionSyncValidate
+    post /uns/edges/collection-sync/validate (UnsV2EdgeCollectionSyncValidateReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS autoIndexPin"
+        canonicalPath: "/uns/auto-indexes/pin"
+        description: "固定或取消固定自动索引. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2AutoIndexPin
+    post /uns/auto-indexes/pin (CloudAutoIndexPinReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS autoIndexDisable"
+        canonicalPath: "/uns/auto-indexes/disable"
+        description: "禁用或启用自动索引规格. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2AutoIndexDisable
+    post /uns/auto-indexes/disable (CloudAutoIndexDisableReq) returns (UnsV2Envelope)
 
     @doc (
         summary: "UNS sampleFind"
@@ -1479,6 +1596,149 @@ service backend {
     post /uns/apps-replace (UnsV2AppReplaceReq) returns (UnsV2Envelope)
 
     @doc (
+        summary: "UNS appCollectionsEnsure"
+        canonicalPath: "/uns/app/collections/ensure"
+        description: "解析已有集合或为当前 App 创建、拓宽自有集合. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2AppCollectionsEnsure
+    post /uns/app/collections/ensure (UnsV2AppCollectionsEnsureReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS appCollectionsList"
+        canonicalPath: "/uns/app/collections/list"
+        description: "List Collections owned by a local App, including archived Collections. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2AppCollectionsList
+    post /uns/app/collections/list (UnsV2AppCollectionsListReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS appCollectionsSchemaReplace"
+        canonicalPath: "/uns/app/collections/schema:replace"
+        description: "显式替换当前 App 自有集合的 Schema 和索引. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2AppCollectionsSchemaReplace
+    post /uns/app/collections/schema-replace (UnsV2AppCollectionsSchemaReplaceReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS appCollectionsArchive"
+        canonicalPath: "/uns/app/collections/archive"
+        description: "归档当前 App 自有集合并撤销对应数据授权. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2AppCollectionsArchive
+    post /uns/app/collections/archive (UnsV2AppCollectionAliasReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS appCollectionsRestore"
+        canonicalPath: "/uns/app/collections/restore"
+        description: "恢复当前 App 自有集合及本次归档撤销的数据授权. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2AppCollectionsRestore
+    post /uns/app/collections/restore (UnsV2AppCollectionAliasReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS dataAppContext"
+        canonicalPath: "/uns/app/context"
+        description: "Execute UNS dataAppContext using the shared versioned contract. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2DataAppContext
+    post /uns/app/context (UnsV2AppContextReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS edgeNodesList"
+        canonicalPath: "/uns/edges/list"
+        description: "查询 Cluster 中心管理的 Fleet 节点目录. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2EdgeNodesList
+    post /uns/edges/list (UnsV2EdgeNodesListReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sourceHistory"
+        canonicalPath: "/uns/sources/history"
+        description: "读取本机 Source 的持久修订历史. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SourceHistory
+    post /uns/sources/history (UnsV2SourceHistoryReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS streamSampleTest"
+        canonicalPath: "/uns/streams/sample/test"
+        description: "在隔离 Worker 中测试 Stream 入口. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2StreamSampleTest
+    post /uns/streams/sample/test (UnsV2StreamSampleTestReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sampleDeleteExact"
+        canonicalPath: "/uns/collections/:collectionId/samples:deleteExact"
+        description: "Delete explicit Sample identities atomically. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2SampleDeleteExact
+    post /uns/collections/:collectionId/samples-deleteExact (UnsV2SampleDeleteExactReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS recordUpdateManyAtomic"
+        canonicalPath: "/uns/records:updateManyAtomic"
+        description: "Update all matching Records in one serializable transaction. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "update"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "3"
+    )
+    @handler UnsV2RecordUpdateManyAtomic
+    post /uns/records-updateManyAtomic (UnsV2RecordUpdateManyAtomicReq) returns (UnsV2Envelope)
+
+    @doc (
         summary: "UNS recordQueryBatch"
         canonicalPath: "/uns/records:queryBatch"
         description: "批量查询业务记录. Authentication and operation-specific permissions are required."
@@ -1503,4 +1763,82 @@ service backend {
     )
     @handler UnsV2RecordSubscribe
     get /uns/records-subscribe (UnsV2RecordSubscribeReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sampleSubscriptionCreate"
+        canonicalPath: "/uns/sample-subscriptions"
+        description: "Create a temporary Sample subscription. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SampleSubscriptionCreate
+    post /uns/sample-subscriptions (UnsV2SampleSubscriptionCreateReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sampleSubscriptionGet"
+        canonicalPath: "/uns/sample-subscriptions:get"
+        description: "Read an authorized Sample subscription. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SampleSubscriptionGet
+    post /uns/sample-subscriptions-get (UnsV2SampleSubscriptionIDReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sampleSubscriptionRegister"
+        canonicalPath: "/uns/sample-subscriptions:register"
+        description: "Add authorized Record IDs to a Sample subscription. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SampleSubscriptionRegister
+    post /uns/sample-subscriptions-register (UnsV2SampleSubscriptionUpdateReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sampleSubscriptionUnregister"
+        canonicalPath: "/uns/sample-subscriptions:unregister"
+        description: "Remove Record IDs from a Sample subscription. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SampleSubscriptionUnregister
+    post /uns/sample-subscriptions-unregister (UnsV2SampleSubscriptionUpdateReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sampleSubscriptionDelete"
+        canonicalPath: "/uns/sample-subscriptions:delete"
+        description: "Delete a Sample subscription. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SampleSubscriptionDelete
+    post /uns/sample-subscriptions-delete (UnsV2SampleSubscriptionIDReq) returns (UnsV2Envelope)
+
+    @doc (
+        summary: "UNS sampleSubscribe"
+        canonicalPath: "/uns/samples:subscribe"
+        description: "Subscribe to live Sample values using a temporary subscription. Authentication and operation-specific permissions are required."
+        authType: "admin"
+        resource: "uns"
+        action: "view"
+        group: "openapi/v2/unsv2"
+        recordLogMode: "1"
+    )
+    @handler UnsV2SampleSubscribe
+    get /uns/samples-subscribe (UnsV2SampleSubscribeReq) returns (UnsV2Envelope)
 }

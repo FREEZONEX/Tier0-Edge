@@ -123,6 +123,7 @@ func runDuplexCancellationCase(t *testing.T, path, failure string) {
 		if err := streamexec.RunControlledChild(r.Context(), r.Body, duplexFlushWriter{w}); err != nil {
 			t.Errorf("real recovery executor: %v", err)
 		}
+		_, _ = io.Copy(io.Discard, r.Body)
 	})
 	serverDone := make(chan struct{})
 	go func() { _ = server.Serve(listener); close(serverDone) }()
@@ -142,10 +143,13 @@ func runDuplexCancellationCase(t *testing.T, path, failure string) {
 		}
 	})
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), time.Second)
-	require.NoError(t, client.Ready(readyCtx))
+	// Health probes use a separate transport so a busy slot cannot starve them.
+	// Warm the execution transport to exercise its reused connection failure.
+	require.NoError(t, executorReady(readyCtx, client.slots[0]))
 	readyCancel()
 
-	invoke := duplexTestInvoker(t, client, path, 50)
+	const requestTimeoutMs = 50
+	invoke := duplexTestInvoker(t, client, path, requestTimeoutMs)
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if failure == "deadline-before-headers" {
@@ -169,14 +173,25 @@ func runDuplexCancellationCase(t *testing.T, path, failure string) {
 	}
 	bound := 700 * time.Millisecond
 	if failure == "reused-connection-close" {
-		// The execution request owns a timeout + 1s IPC grace period.
-		bound = 1700 * time.Millisecond
+		// The HTTP transport may wait for its body writer after peer closure.
+		// Bound that wait by the configured transport budget plus scheduler slack.
+		grace := streamexec.ExecutorFinalizationGrace
+		if path == "program-v2" {
+			grace = streamexec.ExecutorTransportGrace
+		}
+		bound = time.Duration(requestTimeoutMs)*time.Millisecond + grace + 650*time.Millisecond
 	}
 	select {
 	case err := <-done:
 		require.Error(t, err)
 		if failure != "reused-connection-close" {
-			require.ErrorIs(t, err, streamexec.ErrTimeout)
+			if path == "program-v2" {
+				// The server read the dispatched request but sent no terminal
+				// frame. Preserve uncertainty rather than inviting a retry.
+				require.ErrorIs(t, err, sourcestream.ErrUnknownResult)
+			} else {
+				require.ErrorIs(t, err, streamexec.ErrTimeout)
+			}
 		}
 	case <-time.After(bound):
 		t.Error("duplex call exceeded its cancellation/deadline bound")
@@ -189,13 +204,13 @@ func runDuplexCancellationCase(t *testing.T, path, failure string) {
 		}
 	}
 	require.Empty(t, client.admission, "failed call must release admission")
-	require.Len(t, client.available, 1, "failed call must return the prebuilt slot")
+	require.Equal(t, 1, availableSlots(client), "failed call must return the prebuilt slot")
 	recovery, recoveryCancel := context.WithTimeout(context.Background(), time.Second)
 	defer recoveryCancel()
 	// The deliberately tiny failure budget is not the recovery VM's budget.
 	require.NoError(t, duplexTestInvoker(t, client, path, 500)(recovery), "same client must execute a real recovery request")
 	require.Empty(t, client.admission)
-	require.Len(t, client.available, 1)
+	require.Equal(t, 1, availableSlots(client))
 }
 
 func duplexTestInvoker(t *testing.T, client *Client, path string, timeoutMs int) func(context.Context) error {
@@ -333,7 +348,7 @@ func TestDuplexFinalResultRetiresRequestPipe(t *testing.T) {
 					t.Fatal("completed request retained the server-side body")
 				}
 				require.Empty(t, client.admission)
-				require.Len(t, client.available, 1)
+				require.Equal(t, 1, availableSlots(client))
 				require.NoError(t, duplexTestInvoker(t, client, path, 1000)(context.Background()), "same client accepts a real recovery execution")
 			})
 		}
@@ -420,7 +435,7 @@ func TestDuplexCompletionWaitsForServerSlotRelease(t *testing.T) {
 				t.Error("client returned its local slot before server completion")
 			case <-time.After(100 * time.Millisecond):
 				require.Len(t, client.admission, 1)
-				require.Empty(t, client.available)
+				require.Zero(t, availableSlots(client))
 			}
 			release()
 			if !returned {

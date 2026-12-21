@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,17 +110,67 @@ func httpSourcePublicURL(port int) string {
 	return (&url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))}).String()
 }
 
+// HTTPIngressSettings describes the deployed Source listener pool without assuming external reachability.
+func HTTPIngressSettings() map[string]any {
+	first, last, err := HTTPServerPortRange()
+	info := map[string]any{"enabled": httpServerEnabled()}
+	if err == nil {
+		info["firstPort"], info["lastPort"] = first, last
+		if address, err := url.Parse(httpSourcePublicURL(first)); err == nil && address.Hostname() != "" {
+			info["host"], info["scheme"] = address.Hostname(), address.Scheme
+		}
+	}
+	return info
+}
+
 func (m *HTTPServerManager) View(id int64, port int) map[string]any {
+	return m.ingressView(context.Background(), id, port, false, false)
+}
+
+type httpIngressRoute struct {
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	StreamID   int64  `json:"streamId,omitempty"`
+	StreamName string `json:"streamName,omitempty"`
+}
+
+func (m *HTTPServerManager) ingressView(ctx context.Context, id int64, port int, includeRoutes, showStream bool) map[string]any {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	var routes []httpIngressRoute
 	state, message := "stopped", ""
 	if entry := m.listeners[id]; entry != nil && time.Since(entry.snapshot.renewed) < 15*time.Second {
 		state = "listening"
+		if includeRoutes {
+			for _, r := range entry.snapshot.routes {
+				if repo.StreamHidden(ctx, r.stream.ID) {
+					continue
+				}
+				route := httpIngressRoute{Method: r.entry.Method, Path: r.entry.Path}
+				if showStream {
+					route.StreamID, route.StreamName = r.stream.ID, r.stream.Name
+				}
+				routes = append(routes, route)
+			}
+			sort.Slice(routes, func(i, j int) bool {
+				if routes[i].Path == routes[j].Path {
+					return routes[i].Method < routes[j].Method
+				}
+				return routes[i].Path < routes[j].Path
+			})
+		}
 	}
 	if failure := m.errors[id]; failure != "" {
 		state, message = "failed", failure
 	}
-	return map[string]any{"port": port, "state": state, "message": message, "url": httpSourcePublicURL(port)}
+	view := map[string]any{"port": port, "state": state, "message": message, "url": httpSourcePublicURL(port)}
+	if includeRoutes {
+		if routes == nil || state != "listening" {
+			routes = []httpIngressRoute{}
+		}
+		view["routes"] = routes
+	}
+	return view
 }
 
 func (m *HTTPServerManager) CloseSource(id int64) {

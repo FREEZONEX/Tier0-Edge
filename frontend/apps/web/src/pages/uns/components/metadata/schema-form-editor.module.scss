@@ -1,0 +1,70 @@
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.row,
+.details,
+.range {
+  display: grid;
+  gap: 6px;
+  align-items: center;
+
+  > * {
+    min-width: 0;
+  }
+}
+
+.row {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.7fr) 28px 32px;
+
+  > :global(.ant-btn) {
+    width: 100%;
+    padding-inline: 0;
+  }
+}
+
+.details {
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--ui-fill-tertiary);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.required {
+  grid-column: 1 / -1;
+}
+
+.range {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+
+  > * {
+    width: 100%;
+  }
+}
+
+.addField {
+  background: var(--ui-fill-tertiary);
+}
+
+.toggle {
+  align-self: flex-end;
+  color: var(--ui-description-card-color);
+}
+
+.json {
+  font-family: monospace;
+}
+
+.error {
+  color: var(--ui-error-color);
+  font-size: 12px;
+}
+
+@media (width <= 480px) {
+  .details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

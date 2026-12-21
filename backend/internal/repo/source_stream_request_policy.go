@@ -21,6 +21,7 @@ type ProgramRequestTarget struct {
 	Action           string `json:"action"`
 	Effect           string `json:"effect"`
 	SourceID         int64  `json:"sourceId,string,omitempty"`
+	SourceAlias      string `json:"sourceAlias,omitempty"`
 	ConfigRevision   int64  `json:"configRevision,omitempty"`
 	ResourceRef      string `json:"resourceRef,omitempty"`
 	ConfigDigest     string `json:"configDigest,omitempty"`
@@ -152,7 +153,7 @@ func decodeProgramRequestPolicies(raw []byte, manifest streamexec.ProgramManifes
 				}
 				class = "device"
 			} else if target.Kind == "data" {
-				if target.SourceID != 0 || target.ConfigRevision != 0 || target.ResourceRef != "" || target.ConfigDigest != "" || target.ResourceDigest != "" || versionID <= 0 || target.VersionID != versionID || !programRequestDataTarget(target, bindings) {
+				if target.SourceID != 0 || target.SourceAlias != "" || target.ConfigRevision != 0 || target.ResourceRef != "" || target.ConfigDigest != "" || target.ResourceDigest != "" || versionID <= 0 || target.VersionID != versionID || !programRequestDataTarget(target, bindings) {
 					return nil, ErrInvalidArgument
 				}
 				if class == "compute" {
@@ -174,9 +175,9 @@ func programRequestTargetsComplete(policy ProgramRequestPolicy, manifest streame
 		genericHTTP := false
 		resources := map[string]bool{}
 		for _, target := range policy.Targets {
-			if target.Kind == "source" && target.SourceID == source.SourceID {
+			if target.Kind == "source" && target.SourceID == source.SourceID && target.SourceAlias == source.SourceAlias {
 				resources[target.ResourceRef] = true
-				genericHTTP = genericHTTP || target.ResourceRef == "http:request" && target.Action == "invoke" && (source.Protocol == "http-api" || source.Protocol == "oauth2")
+				genericHTTP = genericHTTP || target.ResourceRef == "http:request" && (target.Action == "read" || target.Action == "invoke") && (source.Protocol == "http-api" || source.Protocol == "oauth2")
 			}
 		}
 		if genericHTTP {
@@ -185,7 +186,7 @@ func programRequestTargetsComplete(policy ProgramRequestPolicy, manifest streame
 		if len(source.Resources) == 0 {
 			ingress := false
 			for _, entry := range manifest.Entries {
-				ingress = ingress || source.Protocol == "http-api" && entry.Kind == "http-request" && entry.SourceID == strconv.FormatInt(source.SourceID, 10)
+				ingress = ingress || source.Protocol == "http-api" && entry.Kind == "http-request" && entry.SourceKey() == streamexec.SourceKey(strconv.FormatInt(source.SourceID, 10), source.SourceAlias)
 			}
 			if !ingress {
 				return false
@@ -219,10 +220,10 @@ func programRequestTargetsComplete(policy ProgramRequestPolicy, manifest streame
 
 func programRequestSourceTarget(target ProgramRequestTarget, contracts []ProgramSourceContract) bool {
 	for _, source := range contracts {
-		if source.SourceID != target.SourceID || source.ConfigRevision != target.ConfigRevision || source.ConfigDigest != target.ConfigDigest {
+		if source.SourceID != target.SourceID || source.SourceAlias != target.SourceAlias || source.ConfigRevision != target.ConfigRevision || source.ConfigDigest != target.ConfigDigest {
 			continue
 		}
-		if target.ResourceRef == "http:request" && target.Action == "invoke" && (source.Protocol == "http-api" || source.Protocol == "oauth2") {
+		if target.ResourceRef == "http:request" && (target.Action == "read" || target.Action == "invoke") && (source.Protocol == "http-api" || source.Protocol == "oauth2") {
 			return target.ResourceDigest == source.ConfigDigest
 		}
 		for _, resource := range source.Resources {

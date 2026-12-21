@@ -7,6 +7,7 @@ import {
   useMemo,
   isValidElement,
   type MouseEvent,
+  type HTMLAttributes,
   type ReactNode,
 } from 'react';
 import { Button, Dropdown, Table } from 'antd';
@@ -20,7 +21,7 @@ import { commonLabelRender } from '../operation-buttons/utils.tsx';
 import expandIcon from '@/assets/icons/expand.svg';
 import collapseIcon from '@/assets/icons/collapse.svg';
 import { ResizableTitle } from './ResizableTitle.tsx';
-import type { ATableProps } from './types.ts';
+import type { ATableProps, TitlePropsType } from './types.ts';
 import { fitColumnsToContainer, getColumnMax, getColumnMin, SELECTION_COL_WIDTH } from './column-fit.ts';
 import './index.scss';
 import { Pin } from '@/components/lucide-icon/carbon';
@@ -221,16 +222,14 @@ const ProTable: FC<ATableProps> = ({
 
   const mergedColumns = resizeColumns.map<TableColumnsType[number]>((col, index) => ({
     ...col,
-    onHeaderCell: (column: TableColumnsType[number]) =>
+    onHeaderCell: (column: TableColumnsType[number]): HTMLAttributes<HTMLTableCellElement> & TitlePropsType =>
       useColumnFit
         ? {
-            width: column.width,
             minWidth: getColumnMin(column),
             maxWidth: getColumnMax(column),
             changeWidth: handleResize(index),
           }
         : {
-            width: column.width,
             minWidth: column.minWidth,
             changeWidth: handleResize(index),
           },

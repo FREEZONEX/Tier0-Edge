@@ -5,7 +5,7 @@ import (
 	"runtime"
 )
 
-// BuildVersion and BuildRevision identify the source used by the package build.
+// BuildVersion and BuildRevision identify the packaged source.
 var BuildVersion = "dev"
 var BuildRevision = "dev"
 
@@ -21,4 +21,8 @@ func ProductName() string {
 func Identity() product.Identity {
 	return product.Identity{Edition: Edition(), Platform: runtime.GOOS + "/" + runtime.GOARCH, Deployment: Mode()}
 }
+func SupportsK3sInstallation() bool {
+	return IsK3s() && product.SupportsInstallation(Identity())
+}
+
 func ActivationRequired() bool { return product.ProfileFor(Edition()).ActivationRequired }

@@ -1,34 +1,35 @@
 import { type FC, useState } from 'react';
-import { DatePicker, Form, Popover, Select, Space, Tag, Tooltip } from 'antd';
-import { Filter, Renew } from '@carbon/icons-react';
+import { DatePicker, Form, Input, Select, Tag, Tooltip } from 'antd';
+import { Renew } from '@carbon/icons-react';
 import dayjs from 'dayjs';
+import ComFilterPopover from '@/components/com-filter-popover';
 import ComButton from '@/components/com-button';
-import ProSearch from '@/components/pro-search';
 import { useTranslate } from '@/hooks';
 import type { MessageHistoryListParams, MessageHistorySource, NotificationRecipientUser } from '@/apis/core-api/notify';
 import styles from './MessageHistoryTable.module.scss';
 
+type AdvancedFilters = Pick<
+  MessageHistoryListParams,
+  'type' | 'status' | 'recipientUserId' | 'startTime' | 'endTime'
+> & {
+  source?: Pick<MessageHistorySource, 'sourceType' | 'sourceId'>;
+};
+export type HistoryFilters = Pick<MessageHistoryListParams, 'keyword' | 'sourceType'> & AdvancedFilters;
+
 type Props = {
-  value: MessageHistoryListParams;
+  value: HistoryFilters;
   sources: MessageHistorySource[];
   users: NotificationRecipientUser[];
   loading: boolean;
-  onApply: (value: MessageHistoryListParams) => void;
+  onApply: (value: HistoryFilters) => void;
   onRefresh: () => void;
 };
 
 const MessageHistoryFilters: FC<Props> = ({ value, sources, users, loading, onApply, onRefresh }) => {
   const t = useTranslate('notificationManage');
   const common = useTranslate();
-  const [open, setOpen] = useState(false);
   const [keyword, setKeyword] = useState(value.keyword || '');
-  const [draft, setDraft] = useState(value);
-  const apply = (next: MessageHistoryListParams) => {
-    const cleaned = { ...next, keyword: next.keyword?.trim() || undefined };
-    setKeyword(cleaned.keyword || '');
-    setDraft(cleaned);
-    onApply(cleaned);
-  };
+  const { keyword: appliedKeyword, sourceType, ...advanced } = value;
   const sourceOptions = sources
     .filter((source) => !value.sourceType || source.sourceType === value.sourceType)
     .map((source) => ({
@@ -40,6 +41,7 @@ const MessageHistoryFilters: FC<Props> = ({ value, sources, users, loading, onAp
             ? `${source.sourceName} (${source.sourceId})`
             : source.sourceId,
     }));
+  const sourceKey = value.source && JSON.stringify([value.source.sourceType, value.source.sourceId]);
   const userOptions = users.map((user) => ({
     value: user.userId,
     label:
@@ -63,11 +65,10 @@ const MessageHistoryFilters: FC<Props> = ({ value, sources, users, loading, onAp
       text: value.sourceType ? t(value.sourceType === 'app' ? 'sourceApp' : 'sourcePlatform') : undefined,
     },
     {
-      key: 'sourceId',
+      key: 'source',
       label: t('filterSource'),
-      text: value.sourceId
-        ? sourceOptions.find((option) => option.value === JSON.stringify([value.sourceType, value.sourceId]))?.label ||
-          value.sourceId
+      text: value.source
+        ? sourceOptions.find((option) => option.value === sourceKey)?.label || value.source.sourceId
         : undefined,
     },
     { key: 'type', label: t('colType'), text: typeOptions.find((option) => option.value === value.type)?.label },
@@ -93,7 +94,7 @@ const MessageHistoryFilters: FC<Props> = ({ value, sources, users, loading, onAp
     },
   ].filter((tag) => tag.text);
   const advancedCount = [
-    value.sourceId,
+    value.source?.sourceId,
     value.type,
     value.status,
     value.recipientUserId,
@@ -106,129 +107,117 @@ const MessageHistoryFilters: FC<Props> = ({ value, sources, users, loading, onAp
       delete next.endTime;
     } else if (key === 'sourceType') {
       delete next.sourceType;
-      delete next.sourceId;
+      delete next.source;
     } else {
-      delete next[key as keyof MessageHistoryListParams];
+      delete next[key as keyof HistoryFilters];
     }
-    apply(next);
+    if (key === 'keyword') setKeyword('');
+    onApply(next);
   };
-  const panel = (
-    <Form layout="vertical" className={styles['filter-panel']}>
-      <div className={styles['filter-grid']}>
-        <Form.Item label={t('filterSource')}>
-          <Select
-            aria-label={t('filterSource')}
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            placeholder={t('filterAll')}
-            options={sourceOptions}
-            value={draft.sourceId ? JSON.stringify([draft.sourceType, draft.sourceId]) : undefined}
-            onChange={(key?: string) => {
-              const source = key ? (JSON.parse(key) as [MessageHistorySource['sourceType'], string]) : undefined;
-              setDraft({ ...draft, sourceType: source?.[0] || value.sourceType, sourceId: source?.[1] });
-            }}
-          />
-        </Form.Item>
-        <Form.Item label={t('colStatus')}>
-          <Select
-            aria-label={t('colStatus')}
-            allowClear
-            placeholder={t('filterAll')}
-            options={statusOptions}
-            value={draft.status}
-            onChange={(status) => setDraft({ ...draft, status })}
-          />
-        </Form.Item>
-        <Form.Item label={t('colType')}>
-          <Select
-            aria-label={t('colType')}
-            allowClear
-            placeholder={t('filterAll')}
-            options={typeOptions}
-            value={draft.type}
-            onChange={(type) => setDraft({ ...draft, type })}
-          />
-        </Form.Item>
-        <Form.Item label={t('filterRecipient')}>
-          <Select
-            aria-label={t('filterRecipient')}
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            placeholder={t('filterAll')}
-            options={userOptions}
-            value={draft.recipientUserId}
-            onChange={(recipientUserId) => setDraft({ ...draft, recipientUserId })}
-          />
-        </Form.Item>
-        <Form.Item label={t('filterTime')} className={styles['time-filter']}>
-          <DatePicker.RangePicker
-            aria-label={t('filterTime')}
-            showTime
-            allowEmpty={[true, true]}
-            format="YYYY-MM-DD HH:mm:ss"
-            value={[draft.startTime ? dayjs(draft.startTime) : null, draft.endTime ? dayjs(draft.endTime) : null]}
-            onChange={(range) =>
-              setDraft({ ...draft, startTime: range?.[0]?.valueOf(), endTime: range?.[1]?.valueOf() })
-            }
-          />
-        </Form.Item>
-      </div>
-      <Space className={styles['filter-actions']}>
-        <ComButton
-          onClick={() => {
-            apply({});
-            setOpen(false);
-          }}
-        >
-          {t('filterReset')}
-        </ComButton>
-        <ComButton
-          type="primary"
-          onClick={() => {
-            apply({ ...draft, keyword });
-            setOpen(false);
-          }}
-        >
-          {t('filterSearch')}
-        </ComButton>
-      </Space>
-    </Form>
-  );
-
   return (
     <div className={styles['history-filters']}>
       <div className={styles.toolbar}>
         <div className={styles['toolbar-filters']}>
-          <Popover
-            trigger="click"
-            placement="bottomLeft"
-            open={open}
-            onOpenChange={(next) => {
-              if (next) setDraft(value);
-              setOpen(next);
-            }}
-            content={panel}
+          <ComFilterPopover<AdvancedFilters>
+            value={advanced}
+            emptyValue={{}}
+            count={advancedCount}
+            className={styles['filter-panel']}
+            onApply={(next) => onApply({ keyword: appliedKeyword, sourceType, ...next })}
           >
-            <ComButton
-              icon={<Filter size={16} />}
-              aria-expanded={open}
-              className={advancedCount ? styles['filter-active'] : undefined}
-            >
-              {common('messageCenter.filters')}
-              {advancedCount ? ` (${advancedCount})` : ''}
-            </ComButton>
-          </Popover>
-          <ProSearch
-            size="sm"
+            {(draft, setDraft) => (
+              <Form component="div" layout="vertical">
+                <div className={styles['filter-grid']}>
+                  <Form.Item label={t('filterSource')}>
+                    <Select
+                      getPopupContainer={(trigger) => trigger.closest('form')!}
+                      aria-label={t('filterSource')}
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder={t('filterAll')}
+                      options={sourceOptions}
+                      value={
+                        draft.source ? JSON.stringify([draft.source.sourceType, draft.source.sourceId]) : undefined
+                      }
+                      onChange={(key?: string) => {
+                        const source = key
+                          ? (JSON.parse(key) as [MessageHistorySource['sourceType'], string])
+                          : undefined;
+                        setDraft({
+                          ...draft,
+                          source: source ? { sourceType: source[0], sourceId: source[1] } : undefined,
+                        });
+                      }}
+                    />
+                  </Form.Item>
+                  <Form.Item label={t('colStatus')}>
+                    <Select
+                      getPopupContainer={(trigger) => trigger.closest('form')!}
+                      aria-label={t('colStatus')}
+                      allowClear
+                      placeholder={t('filterAll')}
+                      options={statusOptions}
+                      value={draft.status}
+                      onChange={(status) => setDraft({ ...draft, status })}
+                    />
+                  </Form.Item>
+                  <Form.Item label={t('colType')}>
+                    <Select
+                      getPopupContainer={(trigger) => trigger.closest('form')!}
+                      aria-label={t('colType')}
+                      allowClear
+                      placeholder={t('filterAll')}
+                      options={typeOptions}
+                      value={draft.type}
+                      onChange={(type) => setDraft({ ...draft, type })}
+                    />
+                  </Form.Item>
+                  <Form.Item label={t('filterRecipient')}>
+                    <Select
+                      getPopupContainer={(trigger) => trigger.closest('form')!}
+                      aria-label={t('filterRecipient')}
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder={t('filterAll')}
+                      options={userOptions}
+                      value={draft.recipientUserId}
+                      onChange={(recipientUserId) => setDraft({ ...draft, recipientUserId })}
+                    />
+                  </Form.Item>
+                  <Form.Item label={t('filterTime')} className={styles['time-filter']}>
+                    <DatePicker.RangePicker
+                      getPopupContainer={(trigger) => trigger.closest('form')!}
+                      aria-label={t('filterTime')}
+                      showTime
+                      allowEmpty={[true, true]}
+                      format="YYYY-MM-DD HH:mm:ss"
+                      value={[
+                        draft.startTime ? dayjs(draft.startTime) : null,
+                        draft.endTime ? dayjs(draft.endTime) : null,
+                      ]}
+                      onChange={(range) =>
+                        setDraft({ ...draft, startTime: range?.[0]?.valueOf(), endTime: range?.[1]?.valueOf() })
+                      }
+                    />
+                  </Form.Item>
+                </div>
+              </Form>
+            )}
+          </ComFilterPopover>
+          <Input.Search
+            allowClear
             className={styles['keyword-filter']}
             aria-label={t('filterKeyword')}
             placeholder={t('filterKeywordHint')}
-            closeButtonLabelText={t('filterReset')}
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
-            onSearch={(next) => apply({ ...value, keyword: next })}
+            onSearch={(next) => {
+              const trimmed = next.trim();
+              setKeyword(trimmed);
+              onApply({ ...value, keyword: trimmed || undefined });
+            }}
           />
           <Select
             className={styles['source-filter']}
@@ -240,7 +229,7 @@ const MessageHistoryFilters: FC<Props> = ({ value, sources, users, loading, onAp
               { value: 'platform', label: t('sourcePlatform') },
               { value: 'app', label: t('sourceApp') },
             ]}
-            onChange={(sourceType) => apply({ ...value, keyword, sourceType, sourceId: undefined })}
+            onChange={(next) => onApply({ ...value, sourceType: next, source: undefined })}
           />
         </div>
         <Tooltip title={common('common.refresh')}>
@@ -268,7 +257,14 @@ const MessageHistoryFilters: FC<Props> = ({ value, sources, users, loading, onAp
               </span>
             </Tag>
           ))}
-          <ComButton type="link" size="small" onClick={() => apply({})}>
+          <ComButton
+            type="link"
+            size="small"
+            onClick={() => {
+              setKeyword('');
+              onApply({});
+            }}
+          >
             {t('filterReset')}
           </ComButton>
         </div>

@@ -5,7 +5,7 @@ import { Connect } from '@carbon/icons-react';
 import HelpTooltip from '@/components/help-tooltip';
 import { getMcpOAuthRequest, decideMcpOAuth, type McpOAuthRequest } from '@/apis/core-api/mcp';
 import { LOGIN_URL } from '@/common-types/constans';
-import { getToken } from '@/utils/auth';
+import { hasSession } from '@/utils/auth';
 import { useTranslate } from '@/hooks';
 import { mcpPresetScopes, type McpAccessPreset } from '@/utils/mcp-scopes';
 import styles from './index.module.scss';
@@ -22,7 +22,7 @@ export default function McpAuthorizePage() {
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
-    if (!getToken()) {
+    if (!hasSession()) {
       window.location.replace(
         `${LOGIN_URL}?redirectUri=${encodeURIComponent(window.location.pathname + window.location.search)}`
       );

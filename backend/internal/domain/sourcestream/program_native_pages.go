@@ -12,7 +12,7 @@ import (
 )
 
 func programNativePageRef(ref string) bool {
-	for _, prefix := range []string{"sql:", "file:", "file-directory:", "qc2000:", "edi:", "openprotocol:"} {
+	for _, prefix := range []string{"sql:", "file:", "file-directory:", "qc2000:", "edi:", "openprotocol:", piRefPrefix + "value:", piRefPrefix + "recorded:"} {
 		if strings.HasPrefix(ref, prefix) {
 			return true
 		}
@@ -32,6 +32,21 @@ func programDeclaredResources(def SourceDefinition, row repo.Source, resources [
 		return resources
 	}
 	out := append([]NativeResource{}, resources...)
+	if def.SQL != nil {
+		for _, w := range sqlInsertResources(def) {
+			found := false
+			for i, r := range out {
+				if r.ID == w.ID {
+					out[i] = w
+					found = true
+					break
+				}
+			}
+			if !found {
+				out = append(out, w)
+			}
+		}
+	}
 	seen := map[string]bool{}
 	for _, resource := range out {
 		seen[resource.ID] = true

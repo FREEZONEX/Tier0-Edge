@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"backend/internal/domain/fleettunnel"
 	"backend/internal/domain/license"
 	"backend/internal/fleetprotocol"
 	"backend/internal/repo"
@@ -30,16 +29,23 @@ func (s *Service) FleetNetworkBootstrap(ctx context.Context, authorization strin
 	if !ok {
 		return nil, ErrUnauthorized
 	}
-	if _, err := s.AuthorizeFleetTunnel(ctx, fleettunnel.Identity{Username: username, Password: password, ClientID: req.ClientID, NodeID: req.NodeID}); err != nil {
+	if err := s.authorizeFleetConnection(ctx, username, password, req.ClientID, req.NodeID); err != nil {
 		return nil, ErrUnauthorized
 	}
 	result := fleetprotocol.NetworkBootstrapResponse{CenterType: "enterprise", NetworkMode: fleetprotocol.NetworkModeDirect}
-	if req.Inspect || req.SSH == nil {
+	// TLS ingress only changes how the Center terminates transport; a registered
+	// node still advertises SSH facts and needs its bootstrap reconciled.
+	if skipSSHReconcile(req) {
 		return result, nil
 	}
 	node, err := s.fleetRepo.CollaborationNode(ctx, req.NodeID)
 	if err != nil && !errors.Is(err, repo.ErrNotFound) {
 		return nil, err
+	}
+	if node.ManagementTransport != "" || !s.legacyCallbackAllowed() || node.RegistrationStatus != "registered" && !s.legacyEnrollmentAllowed() {
+		// A pre-registration advertisement is not permission to provision
+		// inbound SSH for an outbound-only installation.
+		return result, nil
 	}
 	if errors.Is(err, repo.ErrNotFound) || node.RegistrationStatus != "registered" {
 		// Prepare trust before registration. Never probe an address supplied only by
@@ -65,4 +71,10 @@ func (s *Service) fleetNetworkStatus(ctx context.Context, nodeID string, _ *stri
 	}
 	endpoint, _ := url.Parse(node.Endpoint)
 	return "direct", []string{endpoint.Hostname()}
+}
+
+// skipSSHReconcile keeps inspection and host-only bootstraps free of SSH work,
+// while a registered node's advertisement is always reconciled.
+func skipSSHReconcile(req FleetNetworkRequest) bool {
+	return req.Inspect || req.SSH == nil
 }

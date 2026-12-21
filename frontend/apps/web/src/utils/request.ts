@@ -42,6 +42,7 @@ export enum CustomAxiosConfigEnum {
  * 扩展 AxiosRequestConfig ，增加自定义的配置字段
  */
 export interface AxiosWrapperRequestConfig extends AxiosRequestConfig {
+  errorMessageKeys?: Record<string, string>;
   [CustomAxiosConfigEnum.BusinessResponse]?: boolean;
   [CustomAxiosConfigEnum.NoMessage]?: boolean;
   [CustomAxiosConfigEnum.NoCode]?: boolean;
@@ -52,21 +53,49 @@ export type EventStreamSubscription = {
 };
 
 type EventStreamOptions<T> = {
-  onMessage: (data: T) => void;
+  /** Supplying a JSON body uses POST. Existing event streams use GET. */
+  body?: object;
+  onMessage: (data: T, event: string) => void;
   onError: (error: unknown) => void;
   onClose?: () => void;
 };
 
-const readEventBlock = <T>(block: string, onMessage: (data: T) => void) => {
-  const data = block
-    .split(/\r?\n/)
+const readEventBlock = <T>(block: string, onMessage: EventStreamOptions<T>['onMessage']) => {
+  const lines = block.split(/\r?\n/);
+  const data = lines
     .filter((line) => line.startsWith('data:'))
     .map((line) => line.slice(5).trimStart())
     .join('\n');
   if (data) {
-    onMessage(JSON.parse(data) as T);
+    const event = lines
+      .find((line) => line.startsWith('event:'))
+      ?.slice(6)
+      .trim();
+    onMessage(JSON.parse(data) as T, event || 'message');
   }
 };
+
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return token ? { 'X-Sa-Token': token, Authorization: `Bearer ${token}` } : {};
+}
+
+// pagehide 回调必须在第一次 await 前发出请求，才能在文档卸载后继续传输。
+export async function postKeepalive(url: string, data: unknown): Promise<void> {
+  const response = await window.fetch(url, {
+    method: 'POST',
+    mode: 'same-origin',
+    credentials: 'same-origin',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) throw new Error(`Keepalive request failed (${response.status})`);
+  const { code, msg } = await response.json();
+  if (code !== BusinessCodeEnum.Success && code !== BusinessCodeEnum.Success_Two) {
+    throw new Error(msg || `Keepalive request failed (${code})`);
+  }
+}
 
 /**
  * 原生 EventSource 无法携带当前登录态使用的 Authorization / X-Sa-Token 请求头。
@@ -74,7 +103,7 @@ const readEventBlock = <T>(block: string, onMessage: (data: T) => void) => {
  */
 export const subscribeAuthenticatedEventStream = <T>(
   url: string,
-  { onMessage, onError, onClose }: EventStreamOptions<T>
+  { body, onMessage, onError, onClose }: EventStreamOptions<T>
 ): EventStreamSubscription => {
   const controller = new AbortController();
   let closed = false;
@@ -82,19 +111,14 @@ export const subscribeAuthenticatedEventStream = <T>(
   const consume = async () => {
     let failed = false;
     try {
-      const headers = new Headers({ Accept: 'text/event-stream' });
-      const token = getToken();
-      if (token) {
-        headers.set('X-Sa-Token', token);
-        headers.set('Authorization', `Bearer ${token}`);
-      }
       const response = await window.fetch(url, {
-        headers,
+        ...(body && { method: 'POST', body: JSON.stringify(body) }),
+        headers: { Accept: 'text/event-stream', ...(body && { 'Content-Type': 'application/json' }), ...authHeaders() },
         credentials: 'same-origin',
         signal: controller.signal,
       });
       if (!response.ok) {
-        throw new Error(`Event stream request failed (${response.status})`);
+        throw Object.assign(new Error(`Event stream request failed (${response.status})`), { status: response.status });
       }
       if (!response.body) {
         throw new Error('Event stream response body is unavailable');
@@ -109,10 +133,13 @@ export const subscribeAuthenticatedEventStream = <T>(
         buffer += decoder.decode(value, { stream: true });
         const blocks = buffer.split(/\r?\n\r?\n/);
         buffer = blocks.pop() || '';
-        blocks.forEach((block) => readEventBlock<T>(block, onMessage));
+        for (const block of blocks) {
+          if (closed) return;
+          readEventBlock<T>(block, onMessage);
+        }
       }
       buffer += decoder.decode();
-      if (buffer.trim()) {
+      if (!closed && buffer.trim()) {
         readEventBlock<T>(buffer, onMessage);
       }
     } catch (error) {
@@ -178,11 +205,7 @@ service.defaults.paramsSerializer = function (params) {
 // request interceptor
 service.interceptors.request.use(
   (config) => {
-    const token = getToken();
-    if (token) {
-      config.headers['X-Sa-Token'] = token;
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+    Object.assign(config.headers, authHeaders());
     return config;
   },
   (error) => {
@@ -277,9 +300,10 @@ service.interceptors.response.use(
         } else if (error.response.status === 404 && showDefaultMessage) {
           message.error(getIntl('common.interfaceNotExist', {}, 'Interface does not exist'));
         } else if (showDefaultMessage) {
+          const messageKey = config?.errorMessageKeys?.[err.error?.code] || responseMsg;
           message.error(
-            responseMsg
-              ? getIntl(responseMsg, {}, responseMsg)
+            messageKey
+              ? getIntl(messageKey, {}, responseMsg)
               : getIntl('common.serverBusy', {}, 'Server is busy, please try again later')
           );
         }

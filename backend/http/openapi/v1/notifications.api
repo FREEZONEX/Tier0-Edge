@@ -1,7 +1,7 @@
 syntax = "v1"
 
 // 消息通知 OpenAPI（TASK-030）：兼容云端字段与响应，企业内网部署额外支持 HTTP 通知链接。
-// 已接入云端的应用仅改 base URL 即可使用。
+// 复用云端站内信字段；Enterprise 不依赖互联网推送，sent 仅表示本实例收件箱持久化，不表示接收者已读或外部设备送达。
 // 校验规则修改必须三处同步：本文件注释、domain/notify/validate.go、公开 swagger。
 type (
 	// NotificationSender 发送方标识：自报值，仅展示/导航提示，不可作安全判断依据
@@ -19,7 +19,7 @@ type (
 		IdempotencyKey  string              `json:"idempotencyKey"`  // ≤128，幂等键
 		Source          string              `json:"source,optional"` // 已废弃：过渡期作 sender.name 别名（sender.name 优先）
 		Mode            string              `json:"mode,optional"`   // test/live，缺省 live；test 标题加 [Test] 前缀
-		Channels        []string            `json:"channels,optional"` // 元素 web/mobile；不传或空=静默消息（仅站内信）
+		Channels        []string            `json:"channels,optional"` // 兼容 web/mobile 元数据；不传或空=静默站内信；Enterprise 不执行浏览器或移动互联网推送
 		Sender          *NotificationSender `json:"sender,optional"`
 		Link            string              `json:"link,optional"` // 企业内网支持 http://、https:// 或 / 开头；≤500 字节，禁止凭据、空白、控制/不可见字符、反斜杠及 //host
 	}

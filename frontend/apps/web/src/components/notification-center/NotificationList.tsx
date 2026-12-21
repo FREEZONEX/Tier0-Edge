@@ -9,6 +9,8 @@ import { groupNotificationItems } from './notification-groups';
 import { renderNotificationSourceIcon } from './notification-source-icon';
 import { formatNotificationSourceName } from './notification-source-name';
 import { formatNotificationPopoverTime } from './notification-time';
+import { usePendingNotificationDeletes } from './notification-deletions';
+import { Checkmark, Email } from '@carbon/icons-react';
 import styles from './index.module.scss';
 
 export interface NotificationListProps {
@@ -26,6 +28,8 @@ export interface NotificationListProps {
   onOpen: (item: NotificationItem) => void;
   onCheck?: (item: NotificationItem, checked: boolean) => void;
   onDelete?: (item: NotificationItem) => void;
+  onToggleRead?: (item: NotificationItem) => void;
+  actionBusy?: boolean;
 }
 
 const NotificationList = ({
@@ -42,8 +46,12 @@ const NotificationList = ({
   onOpen,
   onCheck,
   onDelete,
+  onToggleRead,
+  actionBusy,
 }: NotificationListProps) => {
   const formatMessage = useTranslate();
+  const pendingDeletes = usePendingNotificationDeletes();
+  const visibleItems = items.filter((item) => !pendingDeletes.includes(item.id));
   const isPopover = variant === 'popover';
 
   if (loading && !items.length) {
@@ -56,7 +64,7 @@ const NotificationList = ({
     );
   }
 
-  if (!items.length) {
+  if (!visibleItems.length) {
     return (
       <div className={styles['empty-state']}>
         <ComEmpty description={emptyText} />
@@ -149,6 +157,22 @@ const NotificationList = ({
           </div>
           <div className={styles['row-content']}>{item.content}</div>
         </div>
+        {onToggleRead ? (
+          <div className={styles['row-delete-slot']}>
+            <Tooltip title={formatMessage(isUnread ? 'messageCenter.markRead' : 'messageCenter.markUnread')}>
+              <ComButton
+                type="text"
+                disabled={actionBusy}
+                aria-label={formatMessage(isUnread ? 'messageCenter.markRead' : 'messageCenter.markUnread')}
+                icon={isUnread ? <Checkmark size={14} /> : <Email size={14} />}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleRead(item);
+                }}
+              />
+            </Tooltip>
+          </div>
+        ) : null}
         {onDelete && deleteLabel ? (
           <div className={styles['row-delete-slot']}>
             <Tooltip title={deleteLabel}>
@@ -156,6 +180,7 @@ const NotificationList = ({
                 className={styles['row-delete-btn']}
                 type="text"
                 danger
+                disabled={actionBusy}
                 aria-label={deleteLabel}
                 icon={<TrashCan size={14} />}
                 onClick={(event) => {
@@ -170,7 +195,7 @@ const NotificationList = ({
     );
   };
 
-  const groupedItems = groupNotificationItems(items);
+  const groupedItems = groupNotificationItems(visibleItems);
 
   return (
     <div

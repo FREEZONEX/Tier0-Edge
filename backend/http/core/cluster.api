@@ -1,0 +1,17 @@
+syntax = "v1"
+
+type ClusterSyncLogListReq {
+    page int64 `form:"page,optional"`
+    size int64 `form:"size,optional"`
+    syncType string `form:"syncType,optional"`
+    direction string `form:"direction,optional"`
+    status string `form:"status,optional"`
+    connectClientKey string `form:"connectClientKey,optional"`
+    nodeID string `form:"nodeID,optional"`
+}
+@server(prefix: /api/core/cluster
+ group: core/cluster
+ middleware: SessionAuth, Permission)
+service backend { @handler ClusterSyncLogList
+ get /sync-logs (ClusterSyncLogListReq) returns (Envelope)
+}
