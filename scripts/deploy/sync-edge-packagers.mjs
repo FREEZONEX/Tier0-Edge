@@ -78,7 +78,7 @@ const projection = {
   'package-linux-native.sh': (s) => s,
   'package-macos-native.sh': (s) => cut(s, /:-ali-prod/, ':-aws-prod'),
   'macos-native-app.swift': (s) => s,
-  'prepare-macos-cross-cache.sh': (s) => s,
+  // Edge pins its own public reference DMG and SHA-256 in prepare-macos-cross-cache.sh.
   'seal-macos-native.mjs': (s) => s,
   'verify-macos-cross-dmg.sh': (s) => s,
   'macos-dmg/finder_metadata.go': (s) => s,

@@ -11,15 +11,14 @@ cache=$1
 reference=${2:-}
 arch=${3:-arm64}
 case $arch in arm64|amd64) ;; *) echo 'Expected arm64 or amd64' >&2; exit 1;; esac
-ref_version=3.0.0-024913
-reference_hash=f8840c65c052dd1e29305141acd43e971117033ae02d93a395877a145546900b
+# Pin the same v3.0.0 revision 109 payload on both mirrors.
+reference_hash=ae29062835d56f41bbf44002d675210a8acbcad9cf78a64a97942b9c0823a2af
 if [[ $arch == amd64 ]]; then
   name=$(basename -- "$reference")
   if [[ ! $name =~ ^Tier0-Edge-(v?[0-9]+\.[0-9]+\.[0-9]+(-r[0-9]+)?(-[0-9a-f]{6})?)-macOS-amd64\.dmg$ ]]; then
     echo 'Use a versioned Intel Tier0 Edge reference DMG' >&2
     exit 1
   fi
-  ref_version=${BASH_REMATCH[1]#v}
   reference_hash=${TIER0_MACOS_REFERENCE_SHA256:-}
   [[ $reference_hash =~ ^[0-9a-f]{64}$ ]] || { echo 'Pin the Intel reference DMG SHA-256' >&2; exit 1; }
 fi
@@ -27,17 +26,18 @@ fi
 mkdir -p "$(dirname "$cache")"
 cache=$(realpath -m "$cache")
 work=$(mktemp -d "$(dirname "$cache")/.macos-cross.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 inputs="$work/inputs"
 output="$work/cache"
 mkdir -p "$inputs" "$output/licenses" "$output/artwork"
 # The pinned native DMG supplies prebuilt PostgreSQL/TimescaleDB and design
 # assets. All Tier0 executables are rebuilt from the selected source checkout.
-ref_name=Tier0-Edge-$ref_version-macOS-$arch.dmg
 if [[ -z $reference ]]; then
-  reference="$inputs/$ref_name"
-  if ! curl -fL --connect-timeout 10 -o "$reference" "https://github.com/FREEZONEX/Tier0-Edge/releases/download/v3.0.0/$ref_name"; then
+  reference="$inputs/Tier0-Edge-macOS-arm64.dmg"
+  if ! curl -fL --connect-timeout 10 -o "$reference" \
+    'https://tier0-edge-download.oss-cn-hangzhou.aliyuncs.com/edge/cn/prod/v3.0.0-revision-109-Tier0-Edge-macOS-arm64.dmg'; then
     curl -fL --retry 3 -H 'Accept: application/octet-stream' -o "$reference" \
-      'https://api.github.com/repos/FREEZONEX/Tier0-Edge/releases/assets/726650518?binary=1'
+      'https://api.github.com/repos/FREEZONEX/Tier0-Edge/releases/assets/826279437'
   fi
 fi
 printf '%s  %s\n' "$reference_hash" "$reference" | sha256sum -c

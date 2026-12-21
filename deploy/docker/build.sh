@@ -9,7 +9,7 @@ export TIER0_EDGE_REPOSITORY=$repo
 image="$repo:$version"
 [[ $(docker compose --env-file /dev/null -f compose.yaml config --images) == "$image" ]] ||
   { echo 'Compose and PRODUCT_VERSION must agree' >&2; exit 1; }
-args=()
+args=(--build-arg "SITE_PROFILE=${SITE_PROFILE:-aws-prod}")
 for opt in GO_IMAGE NODE_IMAGE NATS_IMAGE DB_IMAGE GOPROXY HTTPS_PROXY HTTP_PROXY; do
   if [[ -n ${!opt:-} ]]; then args+=(--build-arg "$opt"); fi
 done
@@ -29,6 +29,6 @@ else
   revision=local
   context=.
 fi
-docker build "${args[@]}" --build-arg "SITE_PROFILE=${SITE_PROFILE:-aws-prod}" --build-arg "REVISION=$revision" --tag "$image" "$context"
+docker build "${args[@]}" --build-arg "REVISION=$revision" --tag "$image" "$context"
 docker image inspect "$image" --format '{{.Os}}/{{.Architecture}} {{.Id}}'
 docker run --rm --network none --entrypoint /opt/tier0/native-launcher "$image" --product-identity
