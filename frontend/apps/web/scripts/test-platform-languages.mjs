@@ -16,7 +16,8 @@ test('language menu and generated packs cover the same platform languages', () =
   }
 });
 
-test('the first supported device, account, browser or site language wins', () => {
+test('use English by default and respect the first supported explicit preference', () => {
+  assert.equal(resolveLanguage(), 'en-US');
   assert.equal(resolveLanguage('ru', 'ja', 'ko', 'zh-CN'), 'ru-RU');
   assert.equal(resolveLanguage('de-DE', 'ja', 'ko', 'zh-CN'), 'ja-JP');
   assert.equal(resolveLanguage(null, undefined, 'fr', 'th-TH', 'zh-CN'), 'th-TH');

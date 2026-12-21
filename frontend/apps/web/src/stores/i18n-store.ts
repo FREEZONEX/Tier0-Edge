@@ -21,7 +21,6 @@ export const resolveInitialLanguage = (siteLanguage?: string, accountLanguage?: 
   resolveLanguage(
     storageOpt.getOrigin(preferenceKey),
     accountLanguage,
-    ...(navigator.languages?.length ? navigator.languages : [navigator.language]),
     import.meta.env.VITE_LANGUAGE,
     import.meta.env.VITE_OS_LANG,
     import.meta.env.VITE_APP_LANG,
@@ -77,11 +76,7 @@ const cachedMessages = (lang: I18nEnum) => {
 
 export const useI18nStore: UseBoundStoreWithEqualityFn<StoreApi<TI18nStore>> = createWithEqualityFn(
   subscribeWithSelector(() => {
-    const lang = resolveLanguage(
-      storageOpt.getOrigin(preferenceKey),
-      storageOpt.getOrigin(APP_LANG),
-      resolveInitialLanguage()
-    );
+    const lang = resolveInitialLanguage();
     const messages = { ...localSources[lang], ...cachedMessages(lang) };
     return {
       lang,
