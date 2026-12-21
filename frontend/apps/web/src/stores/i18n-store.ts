@@ -21,6 +21,7 @@ export const resolveInitialLanguage = (siteLanguage?: string, accountLanguage?: 
   resolveLanguage(
     storageOpt.getOrigin(preferenceKey),
     accountLanguage,
+    ...(navigator.languages?.length ? navigator.languages : [navigator.language]),
     import.meta.env.VITE_LANGUAGE,
     import.meta.env.VITE_OS_LANG,
     import.meta.env.VITE_APP_LANG,
