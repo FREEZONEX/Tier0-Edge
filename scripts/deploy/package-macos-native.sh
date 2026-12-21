@@ -100,7 +100,7 @@ cp "$repo"/backend/internal/nativeui/assets/bis-{alert,arrow}.png "$app/Contents
 cp -R "$repo/backend/internal/nativeui/assets/edge-tray" "$app/Contents/Resources/"
 cp "$cache/node-v22.23.1-darwin-$node_arch/bin/node" "$payload/node/node"
 cp "$cache/node-v22.23.1-darwin-$node_arch/LICENSE" "$payload/licenses/Node-LICENSE.txt"
-# JS CLIs stay portable; native helper packages for other platforms are omitted by npm.
+node "$repo/scripts/deploy/stage-native-app-tools.mjs" "$payload" "darwin/$arch" "$cache/node-v22.23.1-darwin-$node_arch/lib/node_modules/npm"
 for pair in mqtt-native:mqtt; do
   source=${pair%%:*}; target=${pair#*:}
   mkdir "$payload/$target"

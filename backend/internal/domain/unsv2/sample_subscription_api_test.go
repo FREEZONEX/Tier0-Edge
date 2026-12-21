@@ -31,7 +31,7 @@ func TestSampleSubscriptionHTTPRejectsHighAvailability(t *testing.T) {
 	a.post(key, "sample-subscriptions:delete", object{"subscriptionId": id}, http.StatusOK)
 }
 
-func TestSampleSubscriptionHTTPTwoHundredPoints(t *testing.T) {
+func TestSampleSubscriptionHTTPAppTwoHundredPoints(t *testing.T) {
 	a := newAppAPI(t)
 	key, _ := a.provision()
 	require.NoError(t, a.svc.App.Store.UnsDB().Exec(`INSERT INTO public.uns_record(collection_id,id,data,created_at,updated_at)
@@ -116,7 +116,7 @@ func TestSampleSubscriptionUnregisterAfterRecordRemoval(t *testing.T) {
 	created := a.post(key, "sample-subscriptions", object{}, 200)
 	id := created["subscriptionId"].(string)
 	registered := a.post(key, "sample-subscriptions:register", object{"subscriptionId": id, "collectionId": "orders", "recordIds": []string{"first", "second"}, "expectedVersion": created["version"]}, 200)
-	other, _ := a.dataKey("other-owner", "uns.read", "uns.write", "uns.delete")
+	other := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "other-owner"}, 200)["apiKey"].(string)
 	require.NoError(t, a.svc.App.Store.UnsDB().Exec("UPDATE public.uns_record SET deleted_at=NOW() WHERE collection_id=? AND id=?", "orders", "first").Error)
 	remove := object{"subscriptionId": id, "collectionId": "orders", "recordIds": []string{"first"}, "expectedVersion": registered["version"]}
 	a.post(other, "sample-subscriptions:unregister", remove, 404)
@@ -138,7 +138,7 @@ func TestSampleSubscriptionDeleteAfterRecordRemoval(t *testing.T) {
 	created := a.post(key, "sample-subscriptions", object{}, 200)
 	id := created["subscriptionId"].(string)
 	a.post(key, "sample-subscriptions:register", object{"subscriptionId": id, "collectionId": "orders", "recordIds": []string{"first"}, "expectedVersion": created["version"]}, 200)
-	other, _ := a.dataKey("other-owner", "uns.read", "uns.write", "uns.delete")
+	other := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "other-owner"}, 200)["apiKey"].(string)
 	require.NoError(t, a.svc.App.Store.UnsDB().Exec("UPDATE public.uns_record SET deleted_at=NOW() WHERE collection_id=? AND id=?", "orders", "first").Error)
 	a.post(key, "sample-subscriptions:get", object{"subscriptionId": id}, 404)
 	a.post(other, "sample-subscriptions:delete", object{"subscriptionId": id}, 404)
@@ -146,17 +146,16 @@ func TestSampleSubscriptionDeleteAfterRecordRemoval(t *testing.T) {
 	a.post(key, "sample-subscriptions:delete", object{"subscriptionId": id}, 404)
 }
 
-func TestSampleSubscriptionHTTPKeyAuthorization(t *testing.T) {
+func TestSampleSubscriptionHTTPAppAuthorization(t *testing.T) {
 	a := newAppAPI(t)
 	key, keyID := a.provision()
 	a.apply(key, 200, order("first", 1, false))
-	secondKey, _ := a.dataKey("other-server", "uns.read", "uns.write", "uns.delete")
+	secondKey := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "other-server"}, 200)["apiKey"].(string)
 	created := a.post(key, "sample-subscriptions", object{}, 200)
 	id := created["subscriptionId"].(string)
 	version := created["version"]
 	a.post(secondKey, "sample-subscriptions:get", object{"subscriptionId": id}, 404)
-	denied, _ := a.dataKey("no-read", "uns.write")
-	a.post(denied, "sample-subscriptions:register", object{"subscriptionId": id, "collectionId": "private", "recordIds": []string{"secret"}, "expectedVersion": version}, 403)
+	a.post(key, "sample-subscriptions:register", object{"subscriptionId": id, "collectionId": "private", "recordIds": []string{"secret"}, "expectedVersion": version}, 403)
 	unchanged := a.post(key, "sample-subscriptions:get", object{"subscriptionId": id}, 200)
 	require.Equal(t, version, unchanged["version"])
 	registered := a.post(key, "sample-subscriptions:register", object{"subscriptionId": id, "collectionId": "orders", "recordIds": []string{"first"}, "expectedVersion": version}, 200)
@@ -201,7 +200,7 @@ func TestSampleSubscriptionHTTPKeyAuthorization(t *testing.T) {
 		_, err = reader.ReadString('\n')
 		require.NoError(t, err)
 	}
-	a.revokeDataKey(keyID)
+	a.post(a.admin, "apps/keys/revoke", object{"appId": "maintenance", "keyId": keyID}, 200)
 	_, err = io.ReadAll(reader)
 	require.NoError(t, err, "revoked stream must close before client timeout")
 	require.NoError(t, response.Body.Close())

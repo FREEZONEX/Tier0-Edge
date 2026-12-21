@@ -12,6 +12,8 @@ import { useTranslate } from '@/hooks';
 import { getRuntimeMetrics, type RuntimeMetrics } from '@/apis/core-api/system-config';
 import { useNavigate } from 'react-router';
 
+import RecentWork from './RecentWork';
+import { useNativeAppRoleAccess } from '@/hooks/use-native-app-roles';
 import ComEmpty from '@/components/com-empty';
 import { hostMetricErrorKey } from '@/pages/fleet-shared/host-metrics';
 
@@ -147,6 +149,8 @@ const NodeResourcesPanel = ({ metrics, onOpen }: { metrics?: RuntimeMetrics; onO
 
 const Index = () => {
   const formatMessage = useTranslate();
+  const canManageApps = useNativeAppRoleAccess();
+  const userId = useBaseStore((state) => state.currentUserInfo?.sub);
   const navigate = useNavigate();
   const appTitle = useBaseStore((state) => state.systemInfo?.appTitle || productName(state.systemInfo));
   const isAdmin = useBaseStore((state) => state.currentUserInfo?.superAdmin === true);
@@ -224,6 +228,8 @@ const Index = () => {
 
           <div className={styles['home-content']}>
             {isAdmin ? <NodeResourcesPanel metrics={runtimeMetrics} onOpen={() => navigate('/runtime')} /> : null}
+
+            {canManageApps && userId && <RecentWork key={userId} />}
           </div>
         </div>
       </ComContent>

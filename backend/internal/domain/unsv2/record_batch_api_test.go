@@ -16,15 +16,14 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestRecordQueryBatchHTTPKeyScope(t *testing.T) {
+func TestRecordQueryBatchHTTPAppScope(t *testing.T) {
 	a := newAppAPI(t)
 	key, _ := a.provision()
 	a.apply(key, 200, order("first", 1, false))
-	out := a.post(key, "records:queryBatch", object{"queries": []object{{"id": "allowed", "op": "get", "collectionId": "orders", "ids": []string{"first"}}, {"id": "invalid", "op": "count", "collectionId": "orders", "unknown": true}}}, 200)
+	out := a.post(key, "records:queryBatch", object{"queries": []object{{"id": "allowed", "op": "get", "collectionId": "orders", "ids": []string{"first"}}, {"id": "denied", "op": "count", "collectionId": "private"}, {"id": "invalid", "op": "count", "collectionId": "orders", "unknown": true}}}, 200)
 	results := out["results"].(map[string]any)
 	require.Equal(t, true, results["allowed"].(map[string]any)["ok"])
-	denied, _ := a.dataKey("write-only", "uns.write")
-	a.post(denied, "records:queryBatch", object{"queries": []object{{"id": "denied", "op": "count", "collectionId": "private"}}}, 403)
+	require.Equal(t, "FORBIDDEN", results["denied"].(map[string]any)["error"].(map[string]any)["code"])
 	require.Equal(t, false, results["invalid"].(map[string]any)["ok"])
 }
 
@@ -48,10 +47,10 @@ func TestRecordQueryBatchHTTPScopedGatePermissions(t *testing.T) {
 	require.Equal(t, true, allowed["ok"])
 	require.Equal(t, []any{object{"_id": "first"}}, allowed["data"].(object)["items"])
 
-	blocked := query("missing", "orders")
-	require.Equal(t, false, blocked["guard"].(object)["ok"])
+	blocked := query("private", "orders")
+	require.Equal(t, "FORBIDDEN", blocked["guard"].(object)["error"].(object)["code"])
 	require.Equal(t, "CONDITION_FAILED", blocked["result"].(object)["error"].(object)["code"])
-	require.Equal(t, false, query("orders", "missing")["result"].(object)["ok"])
+	require.Equal(t, "FORBIDDEN", query("orders", "private")["result"].(object)["error"].(object)["code"])
 }
 
 func TestRecordQueryBatchGroupsDirectlyFromRecordFields(t *testing.T) {
@@ -160,13 +159,12 @@ func TestRecordAggregateExplainHTTP(t *testing.T) {
 
 	a.post(key, path, object{"op": "aggregate", "pipeline": []object{}, "page": page}, 422)
 	a.post(key, path, object{"op": "aggregate", "pipeline": []object{}, "count": object{}}, 422)
-	denied, _ := a.dataKey("no-read", "uns.write")
-	a.post(denied, "collections/private/records:explain", object{"op": "aggregate", "pipeline": []object{}}, 403)
+	a.post(key, "collections/private/records:explain", object{"op": "aggregate", "pipeline": []object{}}, 403)
 	for _, stage := range []object{
 		{"$lookup": object{"collectionId": "private", "localField": "_id", "foreignField": "_id", "as": "other"}},
 		{"$unionWith": object{"collectionId": "private"}},
 	} {
-		a.post(denied, path, object{"op": "aggregate", "pipeline": []object{stage}}, 403)
+		a.post(key, path, object{"op": "aggregate", "pipeline": []object{stage}}, 403)
 	}
 }
 

@@ -181,7 +181,7 @@ func TestSecurityHeadersMiddlewareAndMcpAuthorizeTrailingSlash(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/mcp-authorize/", nil)
 	sw := wrapSecurityHeaders(rec)
-	gw.Handle(sw, req)
+	gw.handle(sw, req, false)
 	sw.WriteHeader(http.StatusOK)
 	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 		t.Fatalf("/mcp-authorize/ X-Frame-Options = %q, want DENY", got)

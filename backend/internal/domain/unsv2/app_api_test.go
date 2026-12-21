@@ -11,6 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,10 +23,12 @@ import (
 
 	"backend/internal/contextx"
 	"backend/internal/domain/apikey"
+	"backend/internal/domain/appinstall"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/domain/unsv2"
 	corehandlers "backend/internal/handler/core/unsv2"
+	requesthandlers "backend/internal/handler/openapi/v2/streamrequests"
 	handlers "backend/internal/handler/openapi/v2/unsv2"
 	"backend/internal/logic/fleetv2"
 	"backend/internal/repo"
@@ -30,10 +37,11 @@ import (
 	"backend/internal/svc/svctest"
 	"backend/internal/testkit"
 	"backend/internal/testkit/scripttest"
-
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/require"
 	zerohandler "github.com/zeromicro/go-zero/rest/handler"
+	"github.com/zeromicro/go-zero/rest/pathvar"
+	"gorm.io/gorm"
 )
 
 type object = map[string]any
@@ -463,7 +471,6 @@ func appResourcePath(path string) string {
 
 func newAppAPI(t *testing.T) *appAPI {
 	t.Helper()
-	nativeEdgeTestProduct(t)
 	s := svctest.NewTestServiceContext(t)
 	s.App.UnsMeta = unsmeta.New()
 	s.App.UnsV2 = unsv2.New(s.App.UnsMeta, s.App.Auth.RefreshSubject)
@@ -600,6 +607,25 @@ func (a *appAPI) post(key, path string, body any, status int) object {
 func (a *appAPI) apply(key string, status int, items ...object) object {
 	a.next++
 	path := "metadata:transact"
+	if len(items) == 1 && items[0]["kind"] == "app" {
+		item := items[0]
+		if item["action"] == "meta.create" {
+			// App 授权对象是这些数据 API 测试的初始夹具，创建后管理更新走真实专用 HTTP 入口。
+			require.Equal(a.t, a.admin, key)
+			ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.write": {}, "uns.delete": {}, "uns.app.manage": {}}})
+			raw, _ := json.Marshal(object{"mode": "sync", "items": items})
+			var batch unsv2.Batch
+			require.NoError(a.t, json.Unmarshal(raw, &batch))
+			out, err := a.svc.App.UnsV2.Apply(ctx, batch)
+			require.NoError(a.t, err)
+			return object{"status": out.Status}
+		}
+		body := object{"id": item["id"], "replacement": item["data"], "idempotencyKey": fmt.Sprintf("test-%d", a.next)}
+		if revision, ok := item["expectedRevision"]; ok {
+			body["expectedRevision"] = revision
+		}
+		return a.post(key, "apps:replace", body, status)
+	}
 	if len(items) > 0 {
 		if strings.HasPrefix(fmt.Sprint(items[0]["action"]), "record.") {
 			path = "records:transact"
@@ -687,15 +713,14 @@ func TestAppRegistrationCannotClaimProjectPrincipal(t *testing.T) {
 		a.post(a.admin, "apps/keys/create", object{"appId": app.AppPrincipalID, "name": "must-not-issue"}, 403)
 		_, key, err := repo.NewAPIKeyRepo(a.svc.App.Store).CreateAppDataKey(ctx, "stale-key-"+phase, app.AppPrincipalID, 1, 1, []string{"uns.read"})
 		require.NoError(t, err)
-		a.post(key, "apps/context", object{}, 401)
+		a.post(key, "apps/context", object{}, 403)
 		require.NoError(t, a.svc.App.Store.UnsDB().Where("kind='app' AND id=?", app.AppPrincipalID).Delete(&repo.UnsMeta{}).Error)
 	}
 	a.post(a.admin, "apps/create", object{"idempotencyKey": "independent-external", "dryRun": false,
-		"items": []object{{"id": "independent-external", "name": "External"}}}, 403)
+		"items": []object{{"id": "independent-external", "name": "External"}}}, 200)
 }
 
 func TestHostedAppStreamAuthorityUsesLiveFacts(t *testing.T) {
-	nativeEdgeTestProduct(t)
 	s := svctest.NewTestServiceContext(t)
 	ctx := svctest.CtxWithUser(1)
 	r := repo.NewProjectRepo(s.App.Store)
@@ -765,29 +790,519 @@ func TestHostedAppStreamAuthorityUsesLiveFacts(t *testing.T) {
 	require.Error(t, check("stream.requests.invoke"), "a profile marker never confers identity or top-level authority")
 }
 
-// Use real user credentials for data APIs. Edge rejects App keys at authentication.
-func (a *appAPI) dataKey(name string, resources ...string) (string, int64) {
-	a.t.Helper()
-	ctx := context.Background()
-	key, raw, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, name, 1, 1, "full_access", "external", "personal", resources)
-	require.NoError(a.t, err)
-	return raw, key.ID
+func TestNativeAppStreamAuthorityAndCredentialPreparation(t *testing.T) {
+	a := newAppAPI(t)
+	ctx := svctest.CtxWithUser(1)
+	id := "1d393c53-648f-4444-98de-1f45e5a15eb1"
+	doc := object{"schemaVersion": 1, "name": "Native authority", "status": "active", "roles": []any{}, "members": []any{}, "collections": []any{}, "navigation": object{"topicIds": []any{}}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Create(&repo.UnsMeta{Kind: "app", ID: id, Revision: 1, Data: raw}).Error)
+	installation := repo.AppInstallation{AppID: id, Manifest: json.RawMessage(`{}`), Stage: "starting", Status: "starting", DesiredState: "running"}
+	require.NoError(t, a.svc.App.Store.CommonDB().Create(&installation).Error)
+	// The real credential handler remains usable before process health passes.
+	issued := a.post(a.admin, "apps/keys/create", object{"appId": id, "name": "candidate-bootstrap"}, 200)
+	a.post(issued["apiKey"].(string), "apps/context", object{}, 200)
+	doc["platformPermissions"] = []string{"stream.requests.read", "stream.requests.invoke", "control.execute"}
+	raw, err = json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Model(&repo.UnsMeta{}).Where("kind='app' AND id=?", id).Update("data", raw).Error)
+	// Exercise the production middleware and generated Request handler with
+	// issued credentials, including the immutable scope of the bootstrap key.
+	a.svc.App.SourceStream = sourcestream.New(nil, scripttest.New(t), "")
+	a.svc.App.UnsV2.SetSourceRuntime(a.svc.App.SourceStream)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /openapi/v2/stream-requests/discover", a.svc.ApiKeyAuth(requesthandlers.StreamRequestDiscoverHandler(a.svc)))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	discover := func(key string, status int) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/openapi/v2/stream-requests/discover", strings.NewReader(`{}`))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-API-Key", key)
+		response, err := server.Client().Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, status, response.StatusCode)
+		var value object
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&value))
+		if status == http.StatusOK {
+			require.EqualValues(t, 0, value["total"])
+			require.Equal(t, []any{}, value["list"])
+		}
+	}
+	_, manager, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "stream-provisioner", 1, 1, "full_access", "external", "personal", []string{"uns.read", "uns.app.manage", "uns.app.credentials", "stream.requests.read", "stream.requests.invoke", "control.execute"})
+	require.NoError(t, err)
+	streamKey := a.post(manager, "apps/keys/create", object{"appId": id, "name": "candidate-stream"}, 200)["apiKey"].(string)
+	discover(streamKey, http.StatusForbidden)
+	subject := contextx.Subject{UserID: 1, AuthType: "apiKey", APIKeyUsageType: repo.APIKeyUsageAppData, APIKeyAppID: id,
+		ResourceKeys: map[string]struct{}{"stream.requests.invoke": {}, "control.execute": {}}}
+	check := func(permission string) error {
+		return unsv2.CheckAppPlatformPermission(contextx.WithSubject(ctx, subject), permission)
+	}
+	set := func(values object) {
+		t.Helper()
+		require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Updates(values).Error)
+	}
+	require.Error(t, check("stream.requests.invoke"), "a candidate without a serving release has no Stream authority")
+	set(object{"release_id": "63ad6f88-4102-4827-994d-d33f12f4eca0", "status": "running", "stage": "ready"})
+	require.NoError(t, check("stream.requests.invoke"))
+	require.NoError(t, check("control.execute"))
+	discover(streamKey, http.StatusOK)
+	discover(issued["apiKey"].(string), http.StatusForbidden)
+	set(object{"stage": "failed", "last_error": "candidate failed"})
+	require.NoError(t, check("stream.requests.invoke"), "failed replacement preserves the still-running release")
+	discover(streamKey, http.StatusOK)
+	set(object{"stage": "starting", "operation_id": "replacement"})
+	require.NoError(t, check("stream.requests.invoke"), "building a replacement does not revoke the serving release")
+	for _, state := range []object{
+		{"desired_state": "stopped", "status": "running", "stage": "ready"},
+		{"desired_state": "running", "status": "stopped", "stage": "ready"},
+		{"desired_state": "running", "status": "starting", "stage": "ready"},
+		{"desired_state": "running", "status": "failed", "stage": "ready"},
+		{"desired_state": "running", "status": "running", "stage": "uninstalled"},
+	} {
+		set(state)
+		require.Error(t, check("stream.requests.invoke"), "current installation state must revoke old keys immediately")
+		require.Error(t, check("control.execute"), "legacy Control has the same installation boundary")
+		discover(streamKey, http.StatusForbidden)
+	}
+	set(object{"desired_state": "running", "status": "running", "stage": "ready"})
+	require.NoError(t, check("stream.requests.invoke"))
+	discover(streamKey, http.StatusOK)
+	doc["platformPermissions"] = []string{"stream.requests.invoke", "control.execute"}
+	raw, err = json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Model(&repo.UnsMeta{}).Where("kind='app' AND id=?", id).Update("data", raw).Error)
+	discover(streamKey, http.StatusForbidden)
+	delete(subject.ResourceKeys, "stream.requests.invoke")
+	require.Error(t, check("stream.requests.invoke"), "installation readiness never expands Key authority")
+	subject.ResourceKeys["stream.requests.invoke"] = struct{}{}
+	// Another external identity cannot inherit a running installation's grants.
+	subject.APIKeyAppID = "external-app"
+	require.Error(t, check("stream.requests.invoke"))
 }
 
-func (a *appAPI) revokeDataKey(id int64) {
-	a.t.Helper()
-	ctx := context.Background()
-	require.NoError(a.t, repo.NewAPIKeyRepo(ctx).DeleteAPIKey(ctx, id, 1))
+func TestNativeAppIndependentStreamPolicy(t *testing.T) {
+	a := newAppAPI(t)
+	a.provision()
+	ctx := svctest.CtxWithUser(1)
+	id := "663d566a-65e7-4996-928c-fa91f4f24fa6"
+	doc := appDocument([]string{"record:read", "record:write"})
+	policy := object{"version": "cloud-hosted-app-stream/v1", "status": "active", "platformPermissions": []string{"stream.requests.read", "stream.requests.invoke"}}
+	doc["streamInteraction"] = policy
+	// Persisted policy is a fixture until the dedicated policy management API is
+	// connected. Credential creation and all business reads use real handlers.
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Create(&repo.UnsMeta{Kind: "app", ID: id, Revision: 1, Data: raw}).Error)
+	require.NoError(t, a.svc.App.Store.CommonDB().Create(&repo.AppInstallation{AppID: id, ReleaseID: "release", Manifest: json.RawMessage(`{}`), Stage: "ready", Status: "running", DesiredState: "running"}).Error)
+	credentialRoot := t.TempDir()
+	if runtime.GOOS == "windows" {
+		// Match the native installer's private parent ACL. Windows ignores the
+		// POSIX mode passed to MkdirAll, so an ordinary temp directory is public.
+		owner, err := user.Current()
+		require.NoError(t, err)
+		require.NoError(t, exec.Command("icacls.exe", credentialRoot, "/inheritance:r", "/grant:r", "*"+owner.Uid+":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F").Run())
+	}
+	credentials, err := appinstall.NewCredentials(credentialRoot, "native-policy-test-credential-secret", "http://127.0.0.1", a.svc.App.UnsV2)
+	require.NoError(t, err)
+	// Use the actual native installation credential store, not just its HTTP
+	// counterpart. A candidate can prepare its encrypted environment first.
+	installer := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.write": {}, "uns.app.manage": {}, "uns.app.credentials": {}, "stream.requests.read": {}, "stream.requests.invoke": {}}})
+	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "starting").Error)
+	require.NoError(t, credentials.Ensure(installer, id))
+	environment, err := credentials.Environment(installer, id)
+	require.NoError(t, err)
+	require.True(t, environment["TIER0_API_KEY"] != "")
+	require.Equal(t, id, environment["TIER0_UNS_APP_ID"])
+	require.NoError(t, credentials.Ensure(installer, id), "replacement reuses the persisted credential")
+	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "running").Error)
+	_, manager, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "policy-issuer", 1, 1, "full_access", "external", "personal", []string{"uns.read", "uns.write", "uns.app.manage", "uns.app.credentials", "stream.requests.read", "stream.requests.invoke"})
+	require.NoError(t, err)
+	a.post(a.admin, "apps/keys/create", object{"appId": id, "name": "insufficient"}, 403)
+	created := a.post(manager, "apps/keys/create", object{"appId": id, "name": "independent-policy"}, 200)
+	key := created["apiKey"].(string)
+	require.ElementsMatch(t, []any{"uns.read", "uns.write", "stream.requests.read", "stream.requests.invoke"}, created["resourceKeys"])
+	value := a.post(key, "apps/context", object{}, 200)
+	require.Len(t, value["collections"], 1)
+	require.ElementsMatch(t, []any{"stream.requests.read", "stream.requests.invoke"}, value["platformPermissions"])
+	a.post(key, "records/find", object{"collectionId": "orders"}, 200)
+	a.svc.App.SourceStream = sourcestream.New(nil, scripttest.New(t), "")
+	a.svc.App.UnsV2.SetSourceRuntime(a.svc.App.SourceStream)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /openapi/v2/stream-requests/discover", a.svc.ApiKeyAuth(requesthandlers.StreamRequestDiscoverHandler(a.svc)))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	discover := func(status int) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/openapi/v2/stream-requests/discover", strings.NewReader(`{}`))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-API-Key", key)
+		response, err := server.Client().Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, status, response.StatusCode)
+	}
+	discover(200)
+	// An ordinary replacement omitting the independent policy preserves it,
+	// even when the data manager lacks all Stream permissions.
+	delete(doc, "streamInteraction")
+	doc["status"] = "disabled"
+	a.apply(a.admin, 200, object{"opId": "data-disable", "action": "meta.replace", "kind": "app", "id": id, "expectedRevision": 1, "data": doc})
+	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
+	require.NoError(t, err)
+	var stored unsv2.AppData
+	require.NoError(t, json.Unmarshal(row.Data, &stored))
+	require.NotNil(t, stored.StreamInteraction)
+	require.Equal(t, "active", stored.StreamInteraction.Status)
+	a.post(key, "records/find", object{"collectionId": "orders"}, 403)
+	discover(200)
+	value = a.post(key, "apps/context", object{}, 200)
+	require.Empty(t, value["collections"])
+	require.Len(t, value["platformPermissions"], 2)
+	streamOnly := a.post(manager, "apps/keys/create", object{"appId": id, "name": "stream-only"}, 200)
+	require.NotContains(t, streamOnly["resourceKeys"], "uns.write")
+	doc["streamInteraction"] = object{"version": "cloud-hosted-app-stream/v1", "status": "disabled", "platformPermissions": []string{}}
+	a.apply(a.admin, 403, object{"opId": "illegal-revoke", "action": "meta.replace", "kind": "app", "id": id, "expectedRevision": 2, "data": doc})
+	// Stream revocation leaves Collection authorization intact; top-level
+	// legacy capabilities cannot override the explicit independent policy.
+	doc["status"] = "active"
+	doc["platformPermissions"] = []string{"stream.requests.read"}
+	writeFixture := func() {
+		t.Helper()
+		raw, err := json.Marshal(doc)
+		require.NoError(t, err)
+		require.NoError(t, a.svc.App.Store.UnsDB().Model(&repo.UnsMeta{}).Where("kind='app' AND id=?", id).Update("data", raw).Error)
+	}
+	writeFixture()
+	discover(403)
+	a.post(key, "records/find", object{"collectionId": "orders"}, 200)
+	value = a.post(key, "apps/context", object{}, 200)
+	require.Empty(t, value["platformPermissions"])
+	for _, invalid := range []any{
+		nil,
+		object{"version": "cloud-hosted-app-stream/v1", "status": "active", "platformPermissions": []string{"stream.requests.write"}},
+		object{"version": "cloud-hosted-app-stream/v1", "status": "active", "platformPermissions": []string{"stream.requests.read", "stream.requests.read"}},
+		object{"version": "cloud-hosted-app-stream/v1", "status": "disabled", "platformPermissions": []string{"stream.requests.read"}},
+		object{"version": "cloud-hosted-app-stream/v1", "status": "active", "PlatformPermissions": []string{"stream.requests.read"}},
+		object{"version": "cloud-hosted-app-stream/v1", "status": "active", "platformPermissions": []string{"control.execute"}},
+	} {
+		doc["streamInteraction"] = invalid
+		writeFixture()
+		discover(403)
+		a.post(manager, "apps/keys/create", object{"appId": id, "name": "invalid-policy"}, 403)
+	}
+	doc["streamInteraction"] = policy
+	writeFixture()
+	// An external App cannot copy a native profile to obtain its authority.
+	raw, err = json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Model(&repo.UnsMeta{}).Where("kind='app' AND id='maintenance'").Update("data", raw).Error)
+	a.post(manager, "apps/keys/create", object{"appId": "maintenance", "name": "forged-profile"}, 403)
+	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("stage", "uninstalled").Error)
+	a.post(manager, "apps/keys/create", object{"appId": id, "name": "uninstalled"}, 403)
+	require.NoError(t, credentials.Revoke(installer, id))
+	_, err = credentials.Environment(installer, id)
+	require.Error(t, err)
 }
 
-func (a *appAPI) provision() (string, int64) {
+func TestNativeAppCredentialRefresh(t *testing.T) {
+	a := newAppAPI(t)
+	a.provision()
+	ctx := svctest.CtxWithUser(1)
+	id := "ff37589e-b27c-4d9a-932a-8153d7209dd5"
+	doc := appDocument([]string{"record:read", "record:write"})
+	doc["streamInteraction"] = object{"version": "cloud-hosted-app-stream/v1", "status": "active", "platformPermissions": []string{"stream.requests.read"}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Create(&repo.UnsMeta{Kind: "app", ID: id, Revision: 1, Data: raw}).Error)
+	require.NoError(t, a.svc.App.Store.CommonDB().Create(&repo.AppInstallation{AppID: id, ReleaseID: "release", Manifest: json.RawMessage(`{}`), Stage: "ready", Status: "running", DesiredState: "running"}).Error)
+	root := t.TempDir()
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(root, 0o700))
+	}
+	if runtime.GOOS == "windows" {
+		owner, err := user.Current()
+		require.NoError(t, err)
+		require.NoError(t, exec.Command("icacls.exe", root, "/inheritance:r", "/grant:r", "*"+owner.Uid+":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F").Run())
+	}
+	credentials, err := appinstall.NewCredentials(root, "native-refresh-test-credential-secret", "http://127.0.0.1", a.svc.App.UnsV2)
+	require.NoError(t, err)
+	actor, err := a.svc.App.Auth.RefreshSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session"})
+	require.NoError(t, err)
+	manager := contextx.WithSubject(ctx, actor)
+	require.NoError(t, credentials.Ensure(manager, id))
+	environment, err := credentials.Environment(manager, id)
+	require.NoError(t, err)
+	oldKey := environment["TIER0_API_KEY"]
+	keys := repo.NewAPIKeyRepo(ctx)
+	old, err := keys.ValidateAPIKeyDetail(ctx, oldKey)
+	require.NoError(t, err)
+	require.Contains(t, old.ResourceKeys, "stream.requests.read")
+	require.NotContains(t, old.ResourceKeys, "stream.requests.invoke")
+	service, err := appinstall.New(ctx, appinstall.Options{Root: root, Repository: repo.NewAppInstallationRepo(ctx), Environment: credentials.Environment, Validate: func(ctx context.Context, appID string) error {
+		_, err := repo.NewUnsMetaRepo(ctx).Get(ctx, appID, false, "app")
+		return err
+	}})
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	management, err := appinstall.NewManagement(ctx, service, credentials, a.svc.App.UnsV2, a.svc.App.Asset, root)
+	require.NoError(t, err)
+	t.Cleanup(management.Close)
+	activeKeys := func() int64 {
+		var count int64
+		require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.APIKey{}).Where("app_id=? AND deleted_time=0", id).Count(&count).Error)
+		return count
+	}
+	request, _ := json.Marshal(object{"appId": id, "expectedRevision": 1, "status": "active", "platformPermissions": []string{"stream.requests.read", "stream.requests.invoke", "stream.requests.write"}, "idempotencyKey": "refresh-policy", "dryRun": false})
+	_, err = a.svc.App.UnsV2.Execute(manager, "appStreamPolicyUpdate", request)
+	require.NoError(t, err)
+	require.NoError(t, credentials.Ensure(manager, id))
+	environment, err = credentials.Environment(manager, id)
+	require.NoError(t, err)
+	require.True(t, oldKey == environment["TIER0_API_KEY"], "ordinary Ensure must not rotate or expand the saved credential")
+	require.Error(t, management.Action(manager, id, "refreshCredentials"), "running App cannot rotate")
+	require.EqualValues(t, 1, activeKeys())
+	require.NoError(t, management.Action(manager, id, "stop"))
+	require.NoError(t, a.svc.App.Store.CommonDB().Exec("UPDATE sys_user_info SET status=0 WHERE user_id=1").Error)
+	err = management.Action(manager, id, "refreshCredentials")
+	require.NoError(t, a.svc.App.Store.CommonDB().Exec("UPDATE sys_user_info SET status=1 WHERE user_id=1").Error)
+	require.Error(t, err, "cached manager subject must not outlive the actual account authority")
+	require.EqualValues(t, 1, activeKeys())
+	for _, permissions := range [][]string{{"uns.app.manage"}, {"uns.app.manage", "uns.app.credentials", "uns.read", "uns.write", "stream.requests.read"}} {
+		scopes := map[string]struct{}{}
+		for _, permission := range permissions {
+			scopes[permission] = struct{}{}
+		}
+		limited := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: scopes})
+		require.Error(t, management.Action(limited, id, "refreshCredentials"))
+		_, err := keys.ValidateAPIKeyDetail(ctx, oldKey)
+		require.NoError(t, err, "insufficient issuance authority must preserve the old key")
+		require.EqualValues(t, 1, activeKeys())
+	}
+	for _, change := range []object{{"operation_id": "installation"}, {"stage": "uninstalled"}, {"desired_state": "running"}} {
+		require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Updates(change).Error)
+		require.Error(t, management.Action(manager, id, "refreshCredentials"))
+		require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Updates(object{"operation_id": "", "stage": "ready", "desired_state": "stopped"}).Error)
+	}
+	require.NoError(t, management.Action(manager, id, "refreshCredentials"))
+	_, err = keys.ValidateAPIKeyDetail(ctx, oldKey)
+	require.Error(t, err)
+	environment, err = credentials.Environment(manager, id)
+	require.NoError(t, err)
+	currentKey := environment["TIER0_API_KEY"]
+	require.True(t, oldKey != currentKey)
+	current, err := keys.ValidateAPIKeyDetail(ctx, currentKey)
+	require.NoError(t, err)
+	require.Contains(t, current.ResourceKeys, "stream.requests.write")
+	require.Contains(t, current.ResourceKeys, "uns.write", "data scopes survive rotation")
+	require.EqualValues(t, 1, activeKeys())
+	a.post(currentKey, "records/find", object{"collectionId": "orders"}, 200)
+	// A real filesystem failure on atomic rename must clean up the newly issued
+	// candidate key and keep the previous key intact (Write-Rename-Then-Revoke).
+	// Restoring storage and explicitly retrying replaces and revokes the old key.
+	credentialPath := filepath.Join(root, id, "credential.enc")
+	backupPath := filepath.Join(root, id, "previous.enc")
+	injected := false
+	callback := "test:native_credential_replace_failure"
+	require.NoError(t, a.svc.App.Store.CommonDB().Callback().Create().After("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+		if injected || tx.Statement.Table != "sys_api_key" || tx.Error != nil {
+			return
+		}
+		injected = true
+		require.NoError(t, os.Rename(credentialPath, backupPath))
+		require.NoError(t, os.Mkdir(credentialPath, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(credentialPath, "blocked"), []byte("test"), 0600))
+	}))
+	err = management.Action(manager, id, "refreshCredentials")
+	require.NoError(t, a.svc.App.Store.CommonDB().Callback().Create().Remove(callback))
+	require.Error(t, err)
+	require.True(t, injected)
+	require.EqualValues(t, 1, activeKeys(), "failed rename must clean up candidate key while preserving the old key")
+	_, err = keys.ValidateAPIKeyDetail(ctx, currentKey)
+	require.NoError(t, err, "failed rename must not revoke the previous working credential")
+	row, err := repo.NewAppInstallationRepo(ctx).Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "stopped", row.Status)
+	require.NoError(t, os.Remove(filepath.Join(credentialPath, "blocked")))
+	require.NoError(t, os.Remove(credentialPath))
+	require.NoError(t, os.Rename(backupPath, credentialPath))
+	require.NoError(t, management.Action(manager, id, "refreshCredentials"))
+	require.EqualValues(t, 1, activeKeys())
+	_, err = credentials.Environment(manager, id)
+	require.NoError(t, err)
+	_, err = keys.ValidateAPIKeyDetail(ctx, currentKey)
+	require.Error(t, err)
+}
+
+func TestNativeAppStreamPolicyManagement(t *testing.T) {
+	a := newAppAPI(t)
+	a.provision()
+	ctx := svctest.CtxWithUser(1)
+	id := "abbd3425-502c-47b4-9b2f-cfda1bb215eb"
+	doc := appDocument([]string{"record:read", "record:write", "record:delete"})
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Create(&repo.UnsMeta{Kind: "app", ID: id, Revision: 1, Data: raw}).Error)
+	require.NoError(t, a.svc.App.Store.CommonDB().Create(&repo.AppInstallation{AppID: id, Name: "Policy App", ReleaseID: "release", Manifest: json.RawMessage(`{}`), Stage: "ready", Status: "running", DesiredState: "running"}).Error)
+	newKey := func(name string, resources []string) (repo.APIKey, string) {
+		t.Helper()
+		row, key, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, name, 1, 1, "full_access", "external", "personal", resources)
+		require.NoError(t, err)
+		return row, key
+	}
+	base := []string{"uns.write", "stream.requests.manage"}
+	requestScopes := append(append([]string{}, base...), "stream.requests.read", "stream.requests.invoke")
+	managerRow, manager := newKey("policy-manager", append(append([]string{}, requestScopes...), "stream.messages.publish", "stream.messages.subscribe"))
+	_, requestManager := newKey("request-manager", requestScopes)
+	_, revoker := newKey("policy-revoker", base)
+	get := func(key string) object { return a.post(key, "app-stream-policy/get", object{"appId": id}, 200) }
+	request := func(revision int, status, key string, permissions ...string) object {
+		return object{"appId": id, "expectedRevision": revision, "status": status, "platformPermissions": permissions, "idempotencyKey": key, "dryRun": false}
+	}
+	a.post(a.admin, "app-stream-policy/get", object{"appId": id}, 403)
+	view := get(manager)
+	require.Equal(t, "disabled", view["status"])
+	require.Equal(t, "available", view["authorityStatus"])
+	require.EqualValues(t, 1, view["revision"])
+	a.post(manager, "app-stream-policy/update", request(1, "active", "invalid-write", "stream.requests.write"), 422)
+	invalidTopic := request(1, "active", "invalid-topic", "stream.messages.publish")
+	invalidTopic["messageTopics"] = []object{{"topic": "orders/#", "publish": true, "subscribe": false}}
+	a.post(manager, "app-stream-policy/update", invalidTopic, 422)
+	first := request(1, "active", "first-policy", "stream.requests.read")
+	first["dryRun"] = true
+	preview := a.post(manager, "app-stream-policy/update", first, 200)
+	require.Equal(t, "validated", preview["status"])
+	require.EqualValues(t, 1, get(manager)["revision"])
+	first["dryRun"] = false
+	committed := a.post(manager, "app-stream-policy/update", first, 200)
+	require.Equal(t, "committed", committed["status"])
+	require.EqualValues(t, 2, get(manager)["revision"])
+	// Another policy/metadata update must not alter the first request's digest.
+	doc["name"] = "Renamed App"
+	a.apply(a.admin, 200, object{"opId": "rename", "action": "meta.replace", "kind": "app", "id": id, "expectedRevision": 2, "data": doc})
+	replayed := a.post(manager, "app-stream-policy/update", first, 200)
+	require.Equal(t, true, replayed["replayed"])
+	require.Equal(t, committed["results"], replayed["results"])
+	require.EqualValues(t, 3, get(manager)["revision"])
+	conflict := request(1, "active", "first-policy", "stream.requests.invoke")
+	a.post(manager, "app-stream-policy/update", conflict, 409)
+	a.post(manager, "app-stream-policy/update", request(1, "active", "stale", "stream.requests.read"), 409)
+	a.post(revoker, "app-stream-policy/update", request(3, "active", "expansion", "stream.requests.read", "stream.requests.invoke"), 403)
+	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "stopped").Error)
+	a.post(revoker, "app-stream-policy/update", request(3, "disabled", "offline-revoke", []string{}...), 200)
+	a.post(manager, "app-stream-policy/update", request(4, "active", "offline-reactivate", "stream.requests.read"), 503)
+	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "running").Error)
+	message := request(4, "active", "message-policy", "stream.requests.read", "stream.messages.publish")
+	message["messageTopics"] = []object{{"topic": "orders/changed", "publish": true, "subscribe": false}}
+	a.post(manager, "app-stream-policy/update", message, 200)
+	keepTopics := request(5, "active", "request-only-change", "stream.requests.read", "stream.requests.invoke", "stream.messages.publish")
+	a.post(requestManager, "app-stream-policy/update", keepTopics, 200)
+	require.Equal(t, []any{object{"topic": "orders/changed", "publish": true, "subscribe": false}}, get(manager)["messageTopics"])
+	clearTopics := request(6, "active", "clear-topics", "stream.requests.read", "stream.requests.invoke", "stream.messages.publish")
+	clearTopics["messageTopics"] = []object{}
+	a.post(requestManager, "app-stream-policy/update", clearTopics, 403)
+	a.post(manager, "app-stream-policy/update", clearTopics, 200)
+	require.Empty(t, get(manager)["messageTopics"])
+	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
+	require.NoError(t, err)
+	var stored unsv2.AppData
+	require.NoError(t, json.Unmarshal(row.Data, &stored))
+	require.Equal(t, "Renamed App", stored.Name)
+	require.Equal(t, []string{"record:read", "record:write", "record:delete"}, stored.Collections[0].Permissions)
+	// Replay must refresh the actual key record, not trust its old scopes.
+	_, err = repo.NewAPIKeyRepo(ctx).UpdateAPIKey(ctx, managerRow.ID, 1, "policy-manager", "full_access", []string{"uns.write"})
+	require.NoError(t, err)
+	a.post(manager, "app-stream-policy/update", first, 403)
+	// Message scopes are opt-in and do not silently expand default key profiles.
+	require.NotContains(t, repo.APIKeyResourceKeysForPermission("full_access"), "stream.messages.publish")
+	// A real native installation may attach its first policy at revision zero;
+	// callers cannot use zero as an unconditional overwrite of an existing row.
+	newID := "c119a0cc-3920-483a-8bce-f761b666e447"
+	require.NoError(t, a.svc.App.Store.CommonDB().Create(&repo.AppInstallation{AppID: newID, Name: "New policy", ReleaseID: "release", Manifest: json.RawMessage(`{}`), Status: "running", DesiredState: "running", Stage: "ready"}).Error)
+	view = a.post(requestManager, "app-stream-policy/get", object{"appId": newID}, 200)
+	require.EqualValues(t, 0, view["revision"])
+	attach := request(0, "active", "attach", "stream.requests.read")
+	attach["appId"] = newID
+	a.post(requestManager, "app-stream-policy/update", attach, 200)
+	attach["idempotencyKey"] = "overwrite"
+	a.post(requestManager, "app-stream-policy/update", attach, 409)
+	// Loss of the runtime fact must not prevent removal of persisted grants.
+	require.NoError(t, a.svc.App.Store.CommonDB().Where("app_id=?", newID).Delete(&repo.AppInstallation{}).Error)
+	view = a.post(requestManager, "app-stream-policy/get", object{"appId": newID}, 200)
+	require.Equal(t, "notFound", view["authorityStatus"])
+	remove := request(1, "disabled", "remove-missing", []string{}...)
+	remove["appId"] = newID
+	a.post(requestManager, "app-stream-policy/update", remove, 200)
+}
+
+func TestNativeAppStreamPolicyRechecksBeforeCommit(t *testing.T) {
+	for _, boundary := range []string{"key-scope", "installation"} {
+		t.Run(boundary, func(t *testing.T) {
+			a := newAppAPI(t)
+			ctx := svctest.CtxWithUser(1)
+			id := "c1821079-62de-496b-b02d-815f0363db1f"
+			doc := object{"schemaVersion": 1, "name": "Commit boundary", "status": "active", "roles": []any{}, "members": []any{}, "collections": []any{}, "navigation": object{"topicIds": []any{}}}
+			raw, err := json.Marshal(doc)
+			require.NoError(t, err)
+			require.NoError(t, a.svc.App.Store.UnsDB().Create(&repo.UnsMeta{Kind: "app", ID: id, Revision: 1, Data: raw}).Error)
+			require.NoError(t, a.svc.App.Store.CommonDB().Create(&repo.AppInstallation{AppID: id, Name: "Commit boundary", ReleaseID: "release", Manifest: json.RawMessage(`{}`), Status: "running", DesiredState: "running", Stage: "ready"}).Error)
+			scopes := []string{"uns.write", "stream.requests.manage", "stream.requests.read"}
+			manager, key, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "commit-manager", 1, 1, "full_access", "external", "personal", scopes)
+			require.NoError(t, err)
+			revoked := false
+			// Revoke actual persisted authority once the uncommitted new policy is
+			// visible. All authentication still runs through the real auth service.
+			a.svc.App.UnsV2 = unsv2.New(a.svc.App.UnsMeta, func(check context.Context, actor contextx.Subject) (contextx.Subject, error) {
+				row, err := repo.NewUnsMetaRepo(check).Get(check, id, false, "app")
+				if err != nil {
+					return contextx.Subject{}, err
+				}
+				if row.Revision == 2 && !revoked {
+					revoked = true
+					if boundary == "key-scope" {
+						_, err = repo.NewAPIKeyRepo(context.Background()).UpdateAPIKey(context.Background(), manager.ID, 1, "commit-manager", "full_access", scopes[:2])
+					} else {
+						err = a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "stopped").Error
+					}
+					if err != nil {
+						return contextx.Subject{}, err
+					}
+				}
+				return a.svc.App.Auth.RefreshSubject(check, actor)
+			})
+			request := object{"appId": id, "expectedRevision": 1, "status": "active", "platformPermissions": []string{"stream.requests.read"}, "idempotencyKey": "commit-check", "dryRun": false}
+			expectedStatus := http.StatusForbidden
+			if boundary == "installation" {
+				expectedStatus = http.StatusServiceUnavailable
+			}
+			a.post(key, "app-stream-policy/update", request, expectedStatus)
+			require.True(t, revoked, "the test must reach the post-write authorization check")
+			row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, row.Revision, "failed commit checks roll back policy and receipt together")
+			_, err = repo.NewAPIKeyRepo(ctx).UpdateAPIKey(ctx, manager.ID, 1, "commit-manager", "full_access", scopes)
+			require.NoError(t, err)
+			require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "running").Error)
+			result := a.post(key, "app-stream-policy/update", request, 200)
+			require.Equal(t, false, result["replayed"])
+		})
+	}
+}
+
+func (a *appAPI) provision() (string, string) {
 	recordSchema := object{"type": "object", "required": []string{"title", "priority", "done"}, "additionalProperties": false, "properties": object{
 		"title": object{"type": "string"}, "priority": object{"type": "number"}, "quantity": object{"type": "integer"}, "done": object{"type": "boolean"}, "note": object{"type": "string"}, "site": object{"type": "object", "properties": object{"name": object{"type": "string"}}},
 	}}
 	for _, id := range []string{"orders", "private"} {
 		a.apply(a.admin, 200, object{"opId": id, "action": "meta.create", "kind": "collection", "id": id, "data": object{"schemaVersion": 1, "name": id, "recordSchema": recordSchema, "sampleSchema": object{"type": "object", "required": []string{"temperature"}, "properties": object{"temperature": object{"type": "number"}}}}})
 	}
-	return a.dataKey("data-client", "uns.read", "uns.write", "uns.delete")
+	a.apply(a.admin, 200, object{"opId": "app", "action": "meta.create", "kind": "app", "id": "maintenance", "data": appDocument([]string{"record:read", "record:write", "record:delete", "sample:read", "sample:write"})})
+	key := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "maintenance-server"}, 200)
+	return key["apiKey"].(string), key["keyId"].(string)
 }
 
 func order(id string, priority int, done bool) object {
@@ -822,15 +1337,18 @@ func TestCloudCanonicalWriteReceipts(t *testing.T) {
 	removed := a.post(key, "records/delete-one", object{"collectionId": "orders", "filter": object{"_id": "receipt"}, "returnDocument": "before"}, 200)
 	require.Equal(t, "Changed", removed["value"].(map[string]any)["data"].(map[string]any)["title"])
 	require.EqualValues(t, 1, removed["deletedCount"])
-	// A write-only key must not gain read permission through write receipts.
-	key, _ = a.dataKey("write-only", "uns.write")
+	// Write-only App grants must not gain read permission through write receipts.
+	a.apply(a.admin, 200, object{"opId": "restrict", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 1, "data": appDocument([]string{"record:write"})})
 	a.post(key, "records/insert-one", object{"collectionId": "orders", "id": "private-receipt", "data": object{"title": "Denied", "priority": 1, "done": false}, "returnDocument": "after"}, 403)
 	a.post(key, "records/insert-one", object{"collectionId": "orders", "id": "private-receipt", "data": object{"title": "Allowed", "priority": 1, "done": false}}, 200)
 }
 
-func TestEdgeHTTPDataLifecycle(t *testing.T) {
+func TestAppHTTPDataLifecycle(t *testing.T) {
 	a := newAppAPI(t)
 	key, keyID := a.provision()
+	ctx := a.post(key, "apps/context", object{}, 200)
+	require.Equal(t, "maintenance", ctx["appId"])
+	require.NotContains(t, ctx, "apiKey")
 	batch := object{"idempotencyKey": "first-orders", "mode": "sync", "items": []object{order("b", 10, false), order("a", 2, true), order("c", 0, false)}}
 	a.post(key, "records:transact", batch, 200)
 	require.Equal(t, true, a.post(key, "records:transact", batch, 200)["replayed"])
@@ -991,22 +1509,153 @@ func TestEdgeHTTPDataLifecycle(t *testing.T) {
 	deleteSamples["dryRun"] = false
 	require.EqualValues(t, 1, a.post(key, "samples/delete-range", deleteSamples, 200)["deletedCount"])
 	require.Empty(t, a.post(key, "samples/query-series", query, 200)["items"])
-	a.revokeDataKey(keyID)
+	a.post(a.admin, "apps/keys/revoke", object{"appId": "maintenance", "keyId": keyID}, 200)
 	a.post(key, "apps/context", object{}, 401)
+}
+
+func TestAppHTTPAuthorization(t *testing.T) {
+	a := newAppAPI(t)
+	key, _ := a.provision()
+	a.query(key, "records/query", object{"collectionId": "private", "pipeline": []object{}}, 403)
+	a.post(key, "metadata:find", object{"kind": "directory"}, 403)
+	a.post(key, "metadata:find", object{"kind": "collection", "state": "deleted"}, 403)
+	visible := a.post(key, "metadata:find", object{"kind": "collection"}, 200)["items"].([]any)
+	require.Len(t, visible, 1)
+	require.Equal(t, "orders", visible[0].(map[string]any)["id"])
+	require.Empty(t, a.post(key, "metadata:find", object{"kind": "collection", "filter": object{"_id": "private"}, "limit": 1}, 200)["items"])
+	foreign := order("foreign", 1, false)
+	foreign["collectionId"] = "private"
+	a.apply(key, 403, foreign)
+	a.apply(key, 403, order("within-scope", 1, false), foreign)
+	require.Empty(t, a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{}}, 200)["items"])
+	batch := object{"idempotencyKey": "authorized-batch", "mode": "sync",
+		"items": []object{order("first-authorized", 1, false), order("second-authorized", 1, false)}}
+	require.Equal(t, "committed", a.post(key, "records:transact", batch, 200)["status"])
+	require.Equal(t, true, a.post(key, "records:transact", batch, 200)["replayed"])
+	a.apply(key, 403, object{"opId": "escalate", "action": "meta.create", "kind": "collection", "data": object{}})
+	a.post(key, "apps/keys/create", object{"appId": "maintenance", "name": "escalate"}, 403)
+	a.post(key, "apps/context", object{"appId": "another"}, 422)
+	_, err := a.svc.App.Auth.AuthenticateMQTTAPIKey(context.Background(), key)
+	require.Error(t, err)
+	request, _ := http.NewRequest("POST", a.server.URL+"/openapi/v1/uns/write", nil)
+	request.Header.Set("X-API-Key", key)
+	response, err := a.server.Client().Do(request)
+	require.NoError(t, err)
+	response.Body.Close()
+	require.Equal(t, 403, response.StatusCode)
+	// Same key, reduced live grant: cached credentials must not preserve write access.
+	doc := appDocument([]string{"record:read"})
+	a.apply(a.admin, 200, object{"opId": "restrict", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 1, "data": doc})
+	metadata := a.post(key, "metadata:find", object{"kind": "collection", "filter": object{"_id": "orders"}, "limit": 1}, 200)["items"].([]any)[0].(map[string]any)
+	require.NotContains(t, metadata["data"].(map[string]any), "sampleSchema")
+	a.post(key, "metadata:find", object{"kind": "collection", "filter": object{"sampleSchema.type": "object"}}, 422)
+	a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{}}, 200)
+	a.apply(key, 403, order("denied", 1, false))
+	a.post(key, "records:transact", batch, 403)
+	a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{{"$lookup": object{"collectionId": "orders", "kind": "samples", "recordId": "b", "localField": "_id", "foreignField": "_meta.recordId", "as": "readings"}}}}, 403)
+	now := time.Now().UnixMilli()
+	a.post(key, "samples/query-series", object{"collectionId": "orders", "recordIds": []string{"b"}, "from": now - 1000, "to": now + 1000}, 403)
+	doc["status"] = "disabled"
+	a.apply(a.admin, 200, object{"opId": "disable", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 2, "data": doc})
+	a.post(key, "apps/context", object{}, 403)
+	a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{}}, 403)
+}
+
+func TestAppClientHTTP(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node >=22.18 required for the cross-language client smoke")
+	}
+	a := newAppAPI(t)
+	key, _ := a.provision()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	script, err := filepath.Abs("../../../../packages/app-data-client/integration.mjs")
+	require.NoError(t, err)
+	command := exec.CommandContext(ctx, node, script)
+	command.Env = append(os.Environ(), "APP_API_BASE="+a.server.URL+"/openapi/v2", "APP_API_KEY="+key)
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	t.Log(string(output))
+}
+
+func TestAppHTTPScopesAndJobs(t *testing.T) {
+	a := newAppAPI(t)
+	key, _ := a.provision()
+	ctx := context.Background()
+	keys := repo.NewAPIKeyRepo(ctx)
+	// Legacy App-shaped keys cannot fall back to ordinary user data access.
+	legacy, legacyKey, err := keys.CreateAPIKey(ctx, "existing-launchpad", 1, 1, "read_only", "external", "app", []string{"uns.read"})
+	require.NoError(t, err)
+	require.NoError(t, repo.GetCommonConn(ctx).Table("sys_api_key").Where("id = ?", legacy.ID).Update("app_id", "123").Error)
+	a.query(legacyKey, "records/query", object{"collectionId": "private", "pipeline": []object{}}, 403)
+	a.post(legacyKey, "apps/context", object{}, 403)
+	a.post(a.admin, "apps/keys/revoke", object{"appId": "123", "keyId": fmt.Sprint(legacy.ID)}, 404)
+	_, err = keys.ValidateAPIKeyDetail(ctx, legacyKey)
+	require.NoError(t, err, "App revoke must preserve existing Launchpad credentials")
+	for _, profile := range []string{"read_only", "data_writer", "full_access"} {
+		_, ordinary, err := keys.CreateAPIKey(ctx, profile, 1, 1, profile, "external", "personal", repo.APIKeyResourceKeysForPermission(profile))
+		require.NoError(t, err)
+		a.post(ordinary, "apps/keys/create", object{"appId": "maintenance", "name": "must-not-issue"}, 403)
+	}
+	_, _, err = keys.CreateAPIKey(ctx, "unbound-data-key", 1, 1, "full_access", repo.APIKeyUsageAppData, "app", []string{"uns.read", "uns.write"})
+	require.Error(t, err)
+	second := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "second-runtime"}, 200)["apiKey"].(string)
+	job := a.post(key, "records:transact", object{"idempotencyKey": "queued-order", "mode": "async", "items": []object{order("queued", 1, false)}}, 200)
+	require.Equal(t, "accepted", job["status"])
+	jobQuery := object{"jobIds": []any{job["jobId"]}}
+	a.query(second, "jobs/query", jobQuery, 404)
+	a.query(key, "jobs/query", jobQuery, 200)
+	// Revoke writes before the worker starts. Persisted jobs cannot retain the old grant.
+	a.apply(a.admin, 200, object{"opId": "restrict", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 1, "data": appDocument([]string{"record:read"})})
+	a.svc.App.UnsV2.Start(ctx)
+	t.Cleanup(a.svc.App.UnsV2.Close)
+	require.Eventually(t, func() bool {
+		state := a.query(a.admin, "jobs/query", jobQuery, 200)["list"].([]any)[0].(map[string]any)
+		return state["status"] == "failed"
+	}, 5*time.Second, 100*time.Millisecond)
+	page := a.query(key, "records/query", object{"collectionId": "orders", "pipeline": []object{}}, 200)
+	require.Empty(t, page["items"])
+	a.apply(a.admin, 200, order("obsolete", 1, false))
+	a.apply(a.admin, 200, object{"opId": "delete-only", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 2, "data": appDocument([]string{"record:delete"})})
+	deleteKey := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "delete-only"}, 200)["apiKey"].(string)
+	a.apply(deleteKey, 200, object{"opId": "remove", "action": "record.delete", "filter": object{"_id": "obsolete"}, "collectionId": "orders", "expectedRevision": 1})
+	a.apply(deleteKey, 403, order("not-writable", 1, false))
+	a.query(deleteKey, "records/query", object{"collectionId": "orders", "pipeline": []object{}}, 403)
+	// Issuer permissions are also live, not just the key's saved scope.
+	require.NoError(t, repo.GetCommonConn(ctx).Exec("DELETE FROM sys_role_resource WHERE resource_id = ?", 3332).Error)
+	a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "revoked-issuer"}, 403)
+}
+
+func TestAppProvisioningExample(t *testing.T) {
+	a := newAppAPI(t)
+	raw, err := os.ReadFile("../../../../runtime/native-app-examples/create-app.json")
+	require.NoError(t, err)
+	var request object
+	require.NoError(t, json.Unmarshal(raw, &request))
+	for _, entry := range request["steps"].([]any) {
+		step := entry.(map[string]any)
+		result := a.post(a.admin, strings.TrimPrefix(step["path"].(string), "/uns/"), step["body"], 200)
+		require.Equal(t, "committed", result["status"])
+	}
+	key := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance-app", "name": "example-key"}, 200)["apiKey"].(string)
+	info := a.post(key, "apps/context", object{}, 200)
+	grant := info["collections"].([]any)[0].(map[string]any)
+	require.Equal(t, "orders", grant["alias"])
+	require.Equal(t, "maintenance-orders", grant["collectionId"])
+	a.post(key, "records/insert-one", object{"collectionId": "maintenance-orders", "id": "example-order", "data": object{"title": "Check pump", "priority": 1, "done": false}}, 200)
+	records := a.post(key, "collections/maintenance-orders/records:get", object{"ids": []string{"example-order"}}, 200)
+	require.Len(t, records["items"], 1)
 }
 
 func TestAppCredentialIsolation(t *testing.T) {
 	a := newAppAPI(t)
 	a.provision()
 	ctx := context.Background()
+	a.apply(a.admin, 200, object{"opId": "read-only", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 1, "data": appDocument([]string{"record:read"})})
+	issued := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "limited-app"}, 200)
+	raw := issued["apiKey"].(string)
 	keys := repo.NewAPIKeyRepo(ctx)
-	issued, raw, err := keys.CreateAppDataKey(ctx, "limited-app", "maintenance", 1, 1, []string{"uns.read"})
-	require.NoError(t, err)
-	a.post(raw, "apps/context", object{}, 401)
-	a.post(raw, "records/find", object{"collectionId": "orders"}, 401)
-	a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "limited-app"}, 403)
-	a.post(a.admin, "apps/keys/revoke", object{"appId": "maintenance", "keyId": fmt.Sprint(issued.ID)}, 403)
-
 	before, err := keys.ValidateAPIKeyDetail(ctx, raw)
 	require.NoError(t, err)
 	_, err = apikey.New(ctx).Delete(ctx, before.ID, 1)
@@ -1027,6 +1676,8 @@ func TestAppCredentialIsolation(t *testing.T) {
 			require.NotEqual(t, repo.APIKeyUsageAppData, key.UsageType)
 		}
 	}
+	// New Collection grants must not let the generic key editor expand the issued scope.
+	a.apply(a.admin, 200, object{"opId": "write-grant", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 2, "data": appDocument([]string{"record:read", "record:write", "record:delete"})})
 	for _, profile := range []string{"read_only", "data_writer", "full_access"} {
 		_, err := apikey.New(ctx).Update(ctx, before.ID, 1, "must-not-change", profile)
 		require.ErrorIs(t, err, apikey.ErrNotFound)
@@ -1035,7 +1686,10 @@ func TestAppCredentialIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before.Name, after.Name)
 	require.Equal(t, before.ResourceKeys, after.ResourceKeys)
-	require.NoError(t, keys.DeleteAppDataKey(ctx, issued.ID, 1, "maintenance"))
+	a.apply(raw, 403, order("blocked-write", 1, false))
+	rotated := a.post(a.admin, "apps/keys/create", object{"appId": "maintenance", "name": "rotated-app"}, 200)["apiKey"].(string)
+	a.apply(rotated, 200, order("allowed-write", 1, false))
+	a.post(a.admin, "apps/keys/revoke", object{"appId": "maintenance", "keyId": issued["keyId"]}, 200)
 	_, err = keys.ValidateAPIKeyDetail(ctx, raw)
 	require.Error(t, err)
 	var internalContextActions int64
@@ -1043,9 +1697,231 @@ func TestAppCredentialIsolation(t *testing.T) {
 	require.Zero(t, internalContextActions)
 }
 
+func TestNativeAppRequestGrantBoundReleaseAndRevocation(t *testing.T) {
+	a := newAppAPI(t)
+	a.provision()
+	ctx := svctest.CtxWithUser(1)
+	id := "eb3137e2-516c-4a27-8d8e-6a1b6bc4d6b5"
+	permissions := []string{"stream.requests.read", "stream.requests.invoke"}
+	doc := appDocument([]string{"record:read", "sample:read"})
+	doc["streamInteraction"] = object{"version": "cloud-hosted-app-stream/v1", "status": "active", "platformPermissions": permissions}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, a.svc.App.Store.UnsDB().Create(&repo.UnsMeta{Kind: "app", ID: id, Revision: 1, Data: raw}).Error)
+	require.NoError(t, a.svc.App.Store.CommonDB().Create(&repo.AppInstallation{AppID: id, Name: "Request App", ReleaseID: "release", Manifest: json.RawMessage(`{}`), Stage: "ready", Status: "running", DesiredState: "running"}).Error)
+	resources := []string{"uns.read", "uns.write", "uns.app.manage", "uns.app.credentials", "uns.stream.manage", "stream.requests.manage", "stream.requests.read", "stream.requests.invoke", "stream.requests.write"}
+	_, manager, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "request-grant-manager", 1, 1, "full_access", "external", "personal", resources)
+	require.NoError(t, err)
+	appKey := a.post(manager, "apps/keys/create", object{"appId": id, "name": "request-client"}, 200)["apiKey"].(string)
+	publisher := contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{}}
+	for _, permission := range resources {
+		publisher.ResourceKeys[permission] = struct{}{}
+	}
+	publishCtx := contextx.WithSubject(ctx, publisher)
+	runtime := sourcestream.New(nil, documentTestExecutor{scripttest.New(t)}, "")
+	t.Cleanup(runtime.Close)
+	runtime.SetProgramAuthorityResolver(a.svc.App.Auth.ResolveProgramAuthority)
+	a.svc.App.SourceStream = runtime
+	a.svc.App.UnsV2.SetSourceRuntime(runtime)
+	require.NoError(t, runtime.StartProgramExecutions(publishCtx))
+	script := `module.exports=api=>{api.stream.onRequest({id:"run",request:{code:"app.echo",name:"Echo",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"read",idempotency:"optional",timeoutMs:3000}},ctx=>({echo:ctx.input}));};`
+	stream, err := runtime.SaveStream(publishCtx, 0, 0, object{"name": "App request", "script": object{"code": script, "timeoutMs": 3000}})
+	require.NoError(t, err)
+	stream, err = runtime.Deploy(publishCtx, stream["id"].(int64), stream["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /openapi/v2/stream-requests/discover", a.svc.ApiKeyAuth(requesthandlers.StreamRequestDiscoverHandler(a.svc)))
+	mux.HandleFunc("POST /openapi/v2/stream-requests/{requestCode}/invoke", a.svc.ApiKeyAuth(func(w http.ResponseWriter, r *http.Request) {
+		requesthandlers.StreamRequestInvokeHandler(a.svc)(w, pathvar.WithVars(r, map[string]string{"requestCode": r.PathValue("requestCode")}))
+	}))
+	mux.HandleFunc("POST /openapi/v2/stream-requests/{requestCode}/describe", a.svc.ApiKeyAuth(func(w http.ResponseWriter, r *http.Request) {
+		requesthandlers.StreamRequestDescribeHandler(a.svc)(w, pathvar.WithVars(r, map[string]string{"requestCode": r.PathValue("requestCode")}))
+	}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	call := func(path string, body object, status int) object {
+		t.Helper()
+		payload := object{}
+		for key, value := range body {
+			if key != "code" {
+				payload[key] = value
+			}
+		}
+		if code, ok := body["code"].(string); ok {
+			path = "/" + code + path
+		}
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/openapi/v2/stream-requests"+path, bytes.NewReader(raw))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-API-Key", appKey)
+		response, err := server.Client().Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		var value object
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&value))
+		require.Equal(t, status, response.StatusCode, "%v", value)
+		return value
+	}
+	require.EqualValues(t, 0, call("/discover", object{}, 200)["total"])
+	call("/invoke", object{"code": "app.echo", "idempotencyKey": "original", "input": object{"value": 1}}, 403)
+	principal := object{"code": "app.echo", "principalKind": "app", "principalID": id}
+	get := func() object { return a.post(manager, "stream-requests/grants/get", principal, 200) }
+	view := get()
+	require.EqualValues(t, 1, view["activationSupported"])
+	require.EqualValues(t, 2, view["registered"])
+	set := func(token string, active int, actions []string, status int) object {
+		return a.post(manager, "stream-requests/grants/set", object{"code": "app.echo", "principalKind": "app", "principalID": id, "active": active, "actions": actions, "expectedSnapshotToken": token}, status)
+	}
+	legacyBody := func(code string, observed object, active int, actions []string) object {
+		targets := []object{}
+		for _, value := range observed["targets"].([]any) {
+			target := value.(map[string]any)
+			if active == 1 && target["current"].(float64) == 1 || active == 2 && target["revision"].(float64) > 0 {
+				targets = append(targets, object{"digest": target["digest"], "revision": target["revision"]})
+			}
+		}
+		body := object{"code": code, "principalKind": "app", "principalID": id, "active": active, "actions": actions, "expectedCodeRevision": observed["revision"], "targetRevisions": targets}
+		if active == 1 {
+			body["expectedBindingDigest"] = observed["bindingDigest"]
+		}
+		return body
+	}
+	firstToken := view["snapshotToken"].(string)
+	view = set(firstToken, 1, permissions, 200)
+	set(firstToken, 1, permissions, 409)
+	// Concurrent changes compare the same observed state under the grant lock.
+	concurrentBody, _ := json.Marshal(object{"code": "app.echo", "principalKind": "app", "principalID": id, "active": 1, "actions": permissions, "expectedSnapshotToken": view["snapshotToken"]})
+	statuses := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			req, err := http.NewRequest(http.MethodPost, a.server.URL+"/openapi/v2/uns/stream-requests/grants/set", bytes.NewReader(concurrentBody))
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-API-Key", manager)
+			response, err := a.server.Client().Do(req)
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			defer response.Body.Close()
+			statuses <- response.StatusCode
+		}()
+	}
+	firstStatus, secondStatus := <-statuses, <-statuses
+	require.ElementsMatch(t, []int{200, 409}, []int{firstStatus, secondStatus})
+	// Published SDK clients may use the legacy full revision tuple instead of
+	// the native snapshot token. Every supplied version remains a real fence.
+	legacyEcho := legacyBody("app.echo", get(), 1, permissions)
+	legacyEcho["expectedSnapshotToken"] = get()["snapshotToken"]
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 422)
+	delete(legacyEcho, "expectedSnapshotToken")
+	digest := legacyEcho["expectedBindingDigest"]
+	legacyEcho["expectedBindingDigest"] = strings.Repeat("f", 64)
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 409)
+	legacyEcho["expectedBindingDigest"] = digest
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 200)
+	a.post(manager, "stream-requests/grants/set", legacyEcho, 409)
+	access := a.post(manager, "app-stream-access/list", object{"appId": id, "includeInactive": 1}, 200)
+	require.EqualValues(t, 1, access["total"])
+	require.Equal(t, "available", access["items"].([]any)[0].(map[string]any)["state"])
+
+	require.EqualValues(t, 1, call("/discover", object{}, 200)["total"])
+	require.Equal(t, "app.echo", call("/describe", object{"code": "app.echo"}, 200)["code"])
+	invocation := object{"code": "app.echo", "idempotencyKey": "original", "input": object{"value": 1}}
+	first := call("/invoke", invocation, 200)
+	require.Equal(t, false, first["replayed"])
+	require.Equal(t, true, call("/invoke", invocation, 200)["replayed"])
+	// An App key cannot manage grants. User projections expose current RBAC,
+	// with no configurable second grant; malformed local IDs remain invalid.
+	a.post(appKey, "stream-requests/grants/get", principal, 403)
+	userView := a.post(manager, "stream-requests/grants/get", object{"code": "app.echo", "principalKind": "user", "principalID": "1"}, 200)
+	require.EqualValues(t, 2, userView["activationSupported"])
+	require.EqualValues(t, 2, userView["registered"])
+	a.post(manager, "stream-requests/grants/get", object{"code": "app.echo", "principalKind": "user", "principalID": "01"}, 422)
+	// A changed release requires explicit review; the old key cannot execute a
+	// different publication merely because its public code stayed the same.
+	stream, err = runtime.SaveStream(publishCtx, stream["id"].(int64), stream["revision"].(int64), object{"name": "App request", "script": object{"code": script + "\n// reviewed second release", "timeoutMs": 3000}})
+	require.NoError(t, err)
+	_, err = runtime.Deploy(publishCtx, stream["id"].(int64), stream["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	call("/invoke", object{"code": "app.echo", "idempotencyKey": "new-release", "input": object{}}, 403)
+	view = get()
+	view = set(view["snapshotToken"].(string), 1, permissions, 200)
+	call("/invoke", object{"code": "app.echo", "idempotencyKey": "new-release", "input": object{}}, 200)
+	call("/invoke", invocation, 403)
+	// Data grants are independent from code grants and are refreshed before
+	// both a new call and replay, even while the API key still has uns.read.
+	dataScript := `module.exports=api=>{const orders=api.uns.use({collectionId:"orders",access:"read"});api.stream.onRequest({id:"orders",request:{code:"app.orders",name:"Orders",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"read",idempotency:"optional",timeoutMs:3000}},()=>orders.read({limit:1}));};`
+	dataStream, err := runtime.SaveStream(publishCtx, 0, 0, object{"name": "App data request", "script": object{"code": dataScript, "timeoutMs": 3000}})
+	require.NoError(t, err)
+	_, err = runtime.Deploy(publishCtx, dataStream["id"].(int64), dataStream["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	dataView := a.post(manager, "stream-requests/grants/get", object{"code": "app.orders", "principalKind": "app", "principalID": id}, 200)
+	dataLegacy := legacyBody("app.orders", dataView, 1, permissions)
+	dataTargets := dataLegacy["targetRevisions"].([]object)
+	require.NotEmpty(t, dataTargets)
+	for _, target := range dataTargets {
+		require.EqualValues(t, 0, target["revision"], "a new target is an observed absence, not the unrelated code version")
+	}
+	dataLegacy["targetRevisions"] = []object{}
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	dataLegacy["targetRevisions"] = append(append([]object{}, dataTargets...), object{"digest": strings.Repeat("0", 64), "revision": 0})
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	dataLegacy["targetRevisions"] = append(append([]object{}, dataTargets...), dataTargets[0])
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 422)
+	oldTargetRevision := dataTargets[0]["revision"]
+	dataTargets[0]["revision"] = 1
+	dataLegacy["targetRevisions"] = dataTargets
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	dataTargets[0]["revision"] = oldTargetRevision
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 200)
+	a.post(manager, "stream-requests/grants/set", dataLegacy, 409)
+	// Native clients still update the same stored authority after a legacy write.
+	dataView = a.post(manager, "stream-requests/grants/get", object{"code": "app.orders", "principalKind": "app", "principalID": id}, 200)
+	a.post(manager, "stream-requests/grants/set", object{"code": "app.orders", "principalKind": "app", "principalID": id, "active": 1, "actions": permissions, "expectedSnapshotToken": dataView["snapshotToken"]}, 200)
+	call("/invoke", object{"code": "app.orders", "idempotencyKey": "data-read", "input": object{}}, 200)
+	doc["collections"] = []object{}
+	a.apply(a.admin, 200, object{"opId": "remove-data", "action": "meta.replace", "kind": "app", "id": id, "expectedRevision": 1, "data": doc})
+	call("/invoke", object{"code": "app.orders", "idempotencyKey": "data-read", "input": object{}}, 403)
+	call("/invoke", object{"code": "app.orders", "idempotencyKey": "data-read-new", "input": object{}}, 403)
+	// Revocation fences the full stored closure even after independent data
+	// permissions disappear, and never needs a new recipient authorization.
+	dataView = a.post(manager, "stream-requests/grants/get", object{"code": "app.orders", "principalKind": "app", "principalID": id}, 200)
+	dataRevoke := legacyBody("app.orders", dataView, 2, []string{})
+	revokeTargets := dataRevoke["targetRevisions"].([]object)
+	require.NotEmpty(t, revokeTargets)
+	dataRevoke["targetRevisions"] = []object{}
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 409)
+	dataRevoke["targetRevisions"] = revokeTargets
+	observedRevision := revokeTargets[0]["revision"]
+	revokeTargets[0]["revision"] = 0
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 422)
+	revokeTargets[0]["revision"] = observedRevision
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 200)
+	a.post(manager, "stream-requests/grants/set", dataRevoke, 409)
+	// Revocation works while the App is stopped and takes effect for completed
+	// receipts as well as new execution; no new execution key is manufactured.
+	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "stopped").Error)
+	view = get()
+	require.EqualValues(t, 2, view["recipientEligible"])
+	legacyRevoke := legacyBody("app.echo", view, 2, []string{})
+	a.post(manager, "stream-requests/grants/set", legacyRevoke, 200)
+	a.post(manager, "stream-requests/grants/set", legacyRevoke, 409)
+	view = get()
+	set(view["snapshotToken"].(string), 2, []string{}, 200)
+	require.NoError(t, a.svc.App.Store.CommonDB().Model(&repo.AppInstallation{}).Where("app_id=?", id).Update("status", "running").Error)
+	call("/invoke", object{"code": "app.echo", "idempotencyKey": "new-release", "input": object{}}, 403)
+	require.EqualValues(t, 0, call("/discover", object{}, 200)["total"])
+}
+
 func TestRecordSubscribeHTTPStreamingAuthenticationAndResume(t *testing.T) {
 	a := newAppAPI(t)
-	key, keyID := a.provision()
+	key, _ := a.provision()
 	a.svc.App.UnsV2.SetRecordChangesCursorSecret("isolated-http-subscription-secret")
 	require.NoError(t, repo.ConfigureRecordChangeNotifier(a.svc.App.Store.UnsDB(), a.svc.App.UnsV2.NotifyRecordChanges))
 	login, err := a.svc.App.Auth.Login(context.Background(), "tier0", "tier0")
@@ -1180,13 +2056,12 @@ func TestRecordSubscribeHTTPStreamingAuthenticationAndResume(t *testing.T) {
 	require.LessOrEqual(t, strings.Count(string(body), "event: heartbeat"), 2)
 	require.Eventually(t, func() bool { return active.Load() == 0 }, time.Second, 10*time.Millisecond)
 	shortDeadline.Store(false)
-	// A live key scope change invalidates the cursor scope on the next poll.
+	// A live App grant change invalidates the cursor scope on the next poll.
 	revoked := connect(context.Background(), "/openapi/v2", "", nil)
 	require.Equal(t, 200, revoked.StatusCode)
 	scanner := bufio.NewScanner(revoked.Body)
 	require.Equal(t, "heartbeat", readFrame(scanner).event)
-	_, err = repo.NewAPIKeyRepo(context.Background()).UpdateAPIKey(context.Background(), keyID, 1, "data-client", "full_access", []string{"uns.write"})
-	require.NoError(t, err)
+	a.apply(a.admin, 200, object{"opId": "remove-read", "action": "meta.replace", "kind": "app", "id": "maintenance", "expectedRevision": 1, "data": appDocument([]string{"record:write"})})
 	reset := readFrame(scanner)
 	require.Equal(t, "reset", reset.event)
 	require.Empty(t, reset.id)

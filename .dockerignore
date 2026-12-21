@@ -11,6 +11,7 @@
 !deploy/docker/entrypoint.sh
 !deploy/.env.default
 !scripts/deploy/product-package.mjs
+!scripts/deploy/stage-native-app-tools.mjs
 !scripts/deploy/package-version.mjs
 !scripts/deploy/build-linux-native-binaries.sh
 **/.git

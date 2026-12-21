@@ -10,6 +10,8 @@ cleanup() { "${compose[@]}" down -v --timeout 90; }
 trap cleanup EXIT
 for action in write read; do
   "${compose[@]}" up --no-build --pull never -d --wait --wait-timeout 200
+  "${compose[@]}" exec -T edge node/node -- node/node_modules/npm/bin/npm-cli.js --version
+  "${compose[@]}" exec -T edge node/node -- node/node_modules/pnpm/bin/pnpm.cjs --version
   port=$("${compose[@]}" port edge 18080)
   # Pass the initial password through a pipe, never as an argument or log line.
   "${compose[@]}" exec -T edge cat /var/lib/postgresql/data/edge/state/LOGIN.txt |
@@ -47,6 +49,8 @@ login = request('/api/core/auth/login', {'username': 'tier0', 'password': passwo
 headers['Authorization'] = 'Bearer ' + login['token']
 request(fleet, invalid, 'PUT', 400)
 request('/api/core/cluster/sync-logs', method='GET')
+for path in ('apps', 'business-roles', 'launchpad'):
+    request('/api/core/app-runtime/' + path, method='GET')
 uns = '/api/core/v2/uns/metadata'
 uid = 'edge-smoke'
 if action == 'write':
@@ -54,7 +58,7 @@ if action == 'write':
 found = request(uns + ':find', {'kinds': ['directory'], 'filter': {'_id': uid}})
 if len(found['items']) != 1:
     raise SystemExit('Expected the test directory to persist')
-print('Web, login, Fleet, sync logs and UNS passed:', action)
+print('Web, login, Fleet, sync logs, Apps, roles, Launchpad and UNS passed', action)
 PY
   identity=$("${compose[@]}" exec -T edge cat /var/lib/postgresql/data/edge/state/machine-id)
   if [[ $action == write ]]; then

@@ -22,6 +22,10 @@ after the local services are ready. To sign in from another device on the LAN,
 find the address and initial login details in state/LOGIN.txt in the data folder.
 Existing network settings are kept during an upgrade.
 
+Edge includes Node.js, npm and pnpm. Install trusted Node.js source ZIPs or
+compatible prebuilt ZIPs from the App page. Open authorized apps in Launchpad.
+Apps run under your user account. Upgrades preserve installed app data.
+
 Backups and recovery
 
 An upgrade requires free space for a copy of your persistent data plus 512 MiB.

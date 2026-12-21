@@ -40,7 +40,12 @@ const localResourcePlugin = () => {
       }
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.end('window.__TIER0_RUNTIME_CONFIG__ = {};\n');
+      res.end(
+        `window.__TIER0_RUNTIME_CONFIG__ = ${JSON.stringify({
+          launchpadPort: devInfo.VITE_LAUNCHPAD_PORT || devInfo.LAUNCHPAD_PORT || '',
+          launchpadStandalone: false,
+        })};\n`
+      );
       return;
     }
 
@@ -136,8 +141,10 @@ export default defineConfig({
   },
   define: {
     'process.env': { ...devInfo },
+    'process.env.LAUNCHPAD_PORT': JSON.stringify(devInfo.LAUNCHPAD_PORT || ''),
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(packageJson.version),
     'import.meta.env.VITE_APP_BUILD_TIMESTAMP': JSON.stringify(buildTime),
+    'import.meta.env.VITE_LAUNCHPAD_PORT': JSON.stringify(devInfo.VITE_LAUNCHPAD_PORT || ''),
   },
   envPrefix: ['REACT_APP_', 'VITE_', 'OPENAI_'],
   server: {

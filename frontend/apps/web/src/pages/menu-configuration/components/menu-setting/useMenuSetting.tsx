@@ -33,6 +33,12 @@ const defaultData: any[] = [
     isLeaf: true,
   },
   {
+    title: 'Launchpad',
+    titleKey: 'Launchpad',
+    key: 'launchpad',
+    isLeaf: true,
+  },
+  {
     title: 'System',
     titleKey: 'menu.tag.system',
     key: 'system',

@@ -2,8 +2,6 @@
 const removedPageRoots = new Set([
   'cluster',
   'project',
-  'app',
-  'launchpad',
   'mini-app',
   'audit-log',
   'anchor',
@@ -27,16 +25,15 @@ export const isRemovedFeaturePath = (path?: string) => {
   if (!value.startsWith('/') || value.startsWith('//')) return false;
   const root = value.split(/[?#]/, 1)[0].split('/')[1]?.toLowerCase();
   return (
-    removedPageRoots.has(root) || /^\/(?:uns\/apps|api\/core\/app-runtime|settings\/audit-log)(?:[/?#]|$)/i.test(value)
+    (root === 'launchpad' && !/^\/launchpad\/?(?:[?#]|$)/i.test(value)) ||
+    removedPageRoots.has(root) ||
+    /^\/(?:api\/core\/app-runtime|settings\/audit-log)(?:[/?#]|$)/i.test(value)
   );
 };
 
 const removedPageResources = new Set([
-  'app',
   'cluster.edge.manage',
   'project.view',
-  'uns.app.read',
-  'launchpad.view',
   'system.audit.log',
   'anchor.model',
   'anchor.scene',

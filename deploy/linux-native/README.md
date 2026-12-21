@@ -4,7 +4,7 @@
 
 安装需要 root 或 sudo，以及正在运行的 systemd 系统管理器。建议至少 2 GB 可用内存及 2 GB 可用磁盘，升级另需下载、解包及保留上一版程序的空间。系统需有 Bash、coreutils、util-linux（flock 和 runuser）、useradd、tar、gzip、CA 证书，以及 `libssl3t64`、`zlib1g`、`libstdc++6`、`libgcc-s1`。
 
-包内含 PostgreSQL 17 / TimescaleDB、Node.js、NATS、统一协议运行时 `source-runtime`（Modbus、OPC UA、S7、KNXnet/IP、BACnet/IP）、Backend/Web 和独立 Fleet Agent。Backend 按需启动包内的 `stream-executor` 来执行 Stream 脚本，无需配置服务或端口。Node.js 用于运行原生 MQTT 适配器（Aedes）和安装管理脚本。Edge 已裁剪 App、Launchpad、AI Settings、系统配置、OAuth Client 和审计日志入口，包内省去 npm/pnpm。Edition 由二进制编译绑定为 Edge，免激活。具体发行版和业务功能的实测范围以该包的验收记录为准。
+包内含 PostgreSQL 17 / TimescaleDB、Node.js、NATS、统一协议运行时 `source-runtime`（Modbus、OPC UA、S7、KNXnet/IP、BACnet/IP）、Backend/Web 和独立 Fleet Agent。Backend 按需启动包内的 `stream-executor` 来执行 Stream 脚本，无需配置服务或端口。Node.js 用于运行 App、原生 MQTT 适配器（Aedes）和安装管理脚本。内置 npm 和 pnpm 支持安装源码包，兼容的预构建包可离线启动。请仅安装可信 App，它们以 Edge 服务账号运行。Edition 由二进制编译绑定为 Edge，免激活。具体发行版和业务功能的实测范围以该包的验收记录为准。
 
 ## 安装
 

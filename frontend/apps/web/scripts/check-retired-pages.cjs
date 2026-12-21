@@ -36,7 +36,8 @@ function load(relativePath) {
 
 const { isRemovedFeaturePath } = load('utils/removed-feature-pages.ts');
 const { toLegacyResources, coreResourcesForResourceKeys } = load('apis/core-api/core-adapter.ts');
-const { getUserDefaultHomePath } = load('utils/home-path.ts');
+const { getUserDefaultHomePath, isSafeNativeAppOpenRedirect, isLaunchpadStandaloneAllowedPath } =
+  load('utils/launchpad-site.ts');
 
 test('retired editor URLs are recognized including nested routes, queries and case', () => {
   for (const url of [
@@ -48,12 +49,10 @@ test('retired editor URLs are recognized including nested routes, queries and ca
     '/mqtt-auth?tab=mqttAccess',
     '/marimo',
     '/project/notebook',
-    '/launchpad',
+    '/launchpad/old-project/old-app',
     '/vision',
-    '/app',
     '/cluster',
     '/mini-app/1/2',
-    '/uns/apps/example',
     '/audit-log',
     '/settings/audit-log?tab=logs',
     '/api/core/app-runtime/test',
@@ -61,6 +60,10 @@ test('retired editor URLs are recognized including nested routes, queries and ca
     assert.equal(isRemovedFeaturePath(url), true, url);
   }
   for (const url of [
+    '/app',
+    '/launchpad',
+    '/launchpad?launchpadStandalone=true',
+    '/uns/apps/example',
     '/uns?view=stream',
     '/edge-connection',
     '/edge-connection/nodes/1',
@@ -85,7 +88,9 @@ test('old MQTT menu registration still opens Edge; Flow and Notebook menus are r
   for (const includeHiddenMenus of [false, true]) {
     const menu = toLegacyResources(resources, { includeActionButtons: false, includeHiddenMenus });
     assert.equal(menu.find((item) => item.resourceKey === 'mqtt.auth.manage').url, '/edge-connection');
-    for (const key of ['vision.camera.page', 'cluster.edge.manage', 'uns.app.read', 'launchpad.view']) {
+    assert.equal(menu.find((item) => item.resourceKey === 'uns.app.read').url, '/app');
+    assert.equal(menu.find((item) => item.resourceKey === 'launchpad.view').url, '/launchpad');
+    for (const key of ['vision.camera.page', 'cluster.edge.manage']) {
       assert.ok(!menu.some((item) => item.resourceKey === key), key);
     }
     assert.equal(
@@ -95,12 +100,13 @@ test('old MQTT menu registration still opens Edge; Flow and Notebook menus are r
   }
 });
 
-test('resource-key-only users retain UNS and Edge without retired pages', () => {
+test('resource-key-only users retain UNS, Edge, App and Launchpad without retired pages', () => {
   const menu = toLegacyResources(
     coreResourcesForResourceKeys([
       'uns.page',
       'fleet.connection.manage',
       'launchpad.view',
+      'uns.app.read',
       'flow.collection.page',
       'notebook.view',
     ])
@@ -108,15 +114,61 @@ test('resource-key-only users retain UNS and Edge without retired pages', () => 
   const urls = menu.map((item) => item.url).filter(Boolean);
   assert.ok(urls.includes('/uns'));
   assert.ok(urls.includes('/edge-connection'));
-  assert.ok(!urls.includes('/launchpad'));
+  assert.ok(urls.includes('/launchpad'));
+  assert.ok(urls.includes('/app'));
   assert.equal(urls.some(isRemovedFeaturePath), false);
 });
 
-test('retired default home falls back for admins and operators', () => {
+test('retired home falls back and only operators open Launchpad in standalone mode', () => {
   assert.equal(getUserDefaultHomePath({ homePage: '/notebook' }), '/uns');
   assert.equal(getUserDefaultHomePath({ homePage: '/flow' }, ''), '');
   assert.equal(getUserDefaultHomePath({ homePage: '/mqtt-auth' }), '/uns');
   assert.equal(getUserDefaultHomePath({ homePage: '/edge-connection' }), '/edge-connection');
-  assert.equal(getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator' }), '/uns');
-  assert.equal(getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator', superAdmin: true }), '/uns');
+  assert.equal(
+    getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator' }),
+    '/launchpad?launchpadStandalone=true'
+  );
+  assert.equal(
+    getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator', superAdmin: true }),
+    '/launchpad'
+  );
+});
+
+test('native Launchpad uses authorized open links and excludes retired project pages', () => {
+  const path = '/api/core/app-runtime/apps/1d9bd954-8c64-457c-a24d-c2db38d93ced/open';
+  assert.equal(isLaunchpadStandaloneAllowedPath('/launchpad'), true);
+  assert.equal(isLaunchpadStandaloneAllowedPath('/launchpad/legacy/app'), false);
+  assert.equal(isLaunchpadStandaloneAllowedPath('/settings/users'), false);
+  assert.equal(isLaunchpadStandaloneAllowedPath(path), true);
+  const open = (query) => isSafeNativeAppOpenRedirect(new URL(path + query, browser.location.origin));
+  assert.equal(open('?path=%2Fdashboard'), true);
+  for (const query of [
+    '?path=//external.test',
+    '?path=%2F..%2Flogin',
+    '?path=/a&path=/b',
+    '#fragment',
+    '?token=test',
+  ]) {
+    assert.equal(open(query), false, query);
+  }
+});
+
+test('Launchpad only retains available native apps and valid personal preferences', () => {
+  const { normalizeNativePreferences } = load('pages/launchpad/native/launchpad-utils.ts');
+  const item = (appId, extra = {}) => ({ appId, name: appId, canOpen: true, status: 'running', ...extra });
+  const items = [
+    item('A'),
+    item('B'),
+    item('C', { canOpen: false }),
+    item('D', { status: 'stopped' }),
+    item('E', { purgePending: true }),
+  ];
+  const preferences = normalizeNativePreferences(items, {
+    orderedAppIds: ['B', 'C', 'B', 'deleted'],
+    pinnedAppIds: ['A', 'E', 'C', 'D', 'A'],
+    revision: 42,
+  });
+  assert.deepEqual([...preferences.orderedAppIds], ['B', 'A']);
+  assert.deepEqual([...preferences.pinnedAppIds], ['A']);
+  assert.equal(preferences.revision, 42);
 });

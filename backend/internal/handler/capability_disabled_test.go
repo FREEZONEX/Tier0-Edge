@@ -8,7 +8,6 @@ import (
 	"backend/internal/handler/core/app"
 	"backend/internal/handler/core/audit"
 	"backend/internal/handler/core/launchpad"
-	"backend/internal/handler/core/nativeapp"
 	"backend/internal/handler/core/project"
 	openapi "backend/internal/handler/openapi/v1/launchpad"
 
@@ -25,7 +24,6 @@ func TestEdgeDisabledHandlersDenyAccess(t *testing.T) {
 		{http.MethodGet, "/api/core/apps", app.ContainerAppListHandler(nil)},
 		{http.MethodPost, "/api/core/projects", project.ProjectCreateHandler(nil)},
 		{http.MethodGet, "/api/core/launchpad/projects", launchpad.LaunchpadProjectListHandler(nil)},
-		{http.MethodGet, "/api/core/app-runtime/launchpad", nativeapp.NativeAppLaunchpadHandler(nil)},
 		{http.MethodPost, "/openapi/v1/launchpad/example/getMembers", openapi.OpenapiLaunchpadGetMembersHandler(nil)},
 	} {
 		w := httptest.NewRecorder()

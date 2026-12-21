@@ -46,6 +46,7 @@ const normalizeHomePage = (homePage?: string | null) => {
 };
 
 const routeUri = (item: any) => String(item?.uri || '').trim();
+const isLaunchpadAppHomePage = (value: string) => /^\/launchpad\/[^/?#]+\/[^/?#]+\/?$/i.test(value);
 
 export const resolveAllowedHomePage = (homePage?: string | null, resourceList: any[] = [], superAdmin = false) => {
   const normalized = normalizeHomePage(homePage);
@@ -56,7 +57,8 @@ export const resolveAllowedHomePage = (homePage?: string | null, resourceList: a
   if (!allowedRoutes.length) {
     return defaultHomePage;
   }
-  if (normalized && allowedRoutes.some((uri) => uri.toLowerCase() === normalized.toLowerCase())) {
+  const permissionRoute = isLaunchpadAppHomePage(normalized) ? '/launchpad' : normalized;
+  if (permissionRoute && allowedRoutes.some((uri) => uri.toLowerCase() === permissionRoute.toLowerCase())) {
     return normalized;
   }
   return allowedRoutes.find((uri) => uri.toLowerCase() === defaultHomePage) || allowedRoutes[0] || defaultHomePage;

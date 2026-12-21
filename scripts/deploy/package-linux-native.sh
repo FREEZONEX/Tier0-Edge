@@ -43,6 +43,7 @@ cp "$repo/backend/etc/backend.yaml" "$payload/backend/backend.template.yaml"
 cp -R "$repo/backend/http" "$payload/backend/http"
 cp -R "$web" "$payload/web"
 cp "$cache/$node_dir/bin/node" "$payload/node/node"
+node "$repo/scripts/deploy/stage-native-app-tools.mjs" "$payload" "linux/$arch" "$cache/$node_dir/lib/node_modules/npm"
 for pair in mqtt-native:mqtt; do
   source=${pair%%:*}; target=${pair#*:}; mkdir "$payload/$target"
   cp "$repo/runtime/$source/"*.mjs "$repo/runtime/$source/"*.json "$payload/$target/"

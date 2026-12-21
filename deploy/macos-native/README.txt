@@ -12,8 +12,8 @@ Intel Mac 使用 amd64 包，Apple Silicon 使用 arm64 包。升级请使用相
 首次安装服务就绪后自动打开 Tier0 Cloud 授权页。可从菜单栏重新连接或断开云端。
 从图标菜单打开平台会在本机免密进入管理员会话。局域网访问的初始登录信息见 state/LOGIN.txt。
 数据库、NATS、MQTT 原生适配器和 Fleet 本机管理端口仅监听回环地址。
-Edge 已裁剪 App、Launchpad、AI Settings、系统配置、OAuth Client 和审计日志入口。
-包内 Node.js 供原生 MQTT 适配器（Aedes）运行使用，省去 npm/pnpm；Modbus、OPC UA、S7、KNXnet/IP 与 BACnet/IP 由独立 Go 进程 `source-runtime` 承载。升级仍保留原有 App 数据。
+包内含 Node.js、npm 和 pnpm。可通过 App 页面安装可信 Node.js 源码包或兼容的预构建 ZIP，再通过 Launchpad 打开已授权的应用。App 以当前用户身份运行，升级保留原有 App 数据。
+Node.js 也用于运行原生 MQTT 适配器（Aedes）。Modbus、OPC UA、S7、KNXnet/IP 与 BACnet/IP 由独立 Go 进程 `source-runtime` 承载。
 
 版本：业务/镜像使用 X.Y.Z，开发者显式指定时才带 -rN（从 1 开始）；安装包再加 6 位随机短串。
 DMG 显示产品版本，如 v3.0.0。产品版本相同的更新按包清单中的修订号判断。

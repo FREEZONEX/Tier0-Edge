@@ -25,6 +25,7 @@ import {
   type Group,
 } from './model';
 import styles from './index.module.scss';
+import AppEntry from './app-entry';
 
 export interface GroupData {
   group: Group;
@@ -220,6 +221,7 @@ export default function GroupNode({ id, data }: NodeProps<GroupData>) {
                     <b>{row.name}</b>
                   </span>
                 </button>
+                {row.kind === 'app' && row.meta?.data.entry?.path && <AppEntry app={row.meta} compact />}
               </div>
             ))}
           </div>

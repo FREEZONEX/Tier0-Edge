@@ -2,13 +2,34 @@ package appruntime
 
 import (
 	"errors"
-	"golang.org/x/sys/windows"
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-// StartCommandInJob 在执行任何子进程代码之前完成 Job 归属，供本机服务共用。
+func startOwned(cmd *exec.Cmd) (func() error, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	closeJob := sync.OnceValue(func() error { return windows.CloseHandle(job) })
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		closeJob()
+		return nil, err
+	}
+	if err = StartCommandInJob(cmd, job); err != nil {
+		closeJob()
+		return nil, err
+	}
+	return closeJob, nil
+}
+
+// StartCommandInJob 在执行任何子进程代码之前完成 Job 归属，供 App 和本机服务共用。
 func StartCommandInJob(cmd *exec.Cmd, job windows.Handle, childJobs ...windows.Handle) error {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

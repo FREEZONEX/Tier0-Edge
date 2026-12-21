@@ -1221,7 +1221,6 @@ func roleDefaultHomePage(db *gorm.DB, role sysRoleInfo) (string, error) {
 	var ids []int64
 	if err := db.Model(&sysRoleResource{}).
 		Where("role_id = ? AND deleted_time = 0", role.ID).
-		Distinct().
 		Pluck("resource_id", &ids).Error; err != nil {
 		return "", err
 	}

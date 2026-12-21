@@ -6,9 +6,18 @@
 
 ## 源码范围和远程连接
 
-本仓库包含本地采集、告警和 Fleet 节点客户端。Fleet 中心管理、企业应用部署和 Launchpad 在 Edge 上不可用。共享 API 契约保留了部分兼容路由，Edge 会拒绝对应的管理请求。
+本仓库包含本地采集、告警、原生 Node.js App 管理、应用角色、Launchpad 和 Fleet 节点客户端。Fleet 中心管理、企业版项目和容器应用部署仍不可用，Edge 会拒绝这些功能的兼容路由请求。
 
 连接 Fleet 前请核实目标站点和令牌来源。Edge 首次初始化时允许远程控制和元数据写入，连接页保存时会将这两项和 SSH 授权标志设为开启。远程请求仍需通过会话和操作权限校验。可查看[连接页](frontend/apps/web/src/pages/fleet-management/FleetCenterConnection.tsx)、[本地授权逻辑](backend/internal/domain/cluster/fleet_access.go)和[通道说明](backend/internal/fleetlink/README.md)。
+
+## 运行本地 App
+
+1. 登录 Edge，在用户管理中创建本地账号或用户组。账号和应用角色可离线使用。平台角色决定谁能导入、更新和管理应用。
+2. 在 App 页面选择「更多 → 导入应用」，上传可信 ZIP，确认应用角色、环境变量和 UNS 数据授权。可从 [Node.js 示例](runtime/native-app-examples/) 开始。
+3. 如果包内的 `roles.json` 声明了应用角色，在应用访问设置或用户管理中把对应角色分配给账号或用户组。如果应用未限制角色，所有有效工作区成员都可以访问。需要限权时，请在导入前确认角色声明。
+4. 用户从 Launchpad 打开应用。默认使用 Edge 的 Web 端口和 `/apps/<id>/` 路径。网关对每次访问校验登录会话和应用角色。平台管理员也需匹配受限应用的角色。应用内部的业务操作由应用根据角色自行授权。
+
+**只安装可信应用。** Edge 使用随包提供的 Node.js 直接启动子进程。构建脚本和应用拥有 Edge 服务账号的系统权限，没有独立的系统沙箱。应用的数据凭据和用户的访问角色分别管理。源码包安装依赖时可能访问 npm 仓库，离线环境请使用含运行依赖的预构建包。
 
 ## Docker 部署
 
@@ -32,9 +41,11 @@ export GOTOOLCHAIN=go1.26.12
 (cd backend && go build -mod=readonly -tags ts_omit_useproxy ./...)
 ```
 
+从源码单独启动后端时，设置 `TIER0_RUNTIME_MODE=native`、`APP_RUNTIME_ROOT`（可写持久目录的绝对路径）、`APP_NODE_BINARY`（Node.js 可执行文件的绝对路径）和独立的 `APP_CREDENTIAL_KEY`。可用 `openssl rand -hex 32` 生成密钥，妥善备份并在重启和升级时保持不变。源码包还需将 `APP_NPM_CLI` 和 `APP_PNPM_CLI` 指向 `npm-cli.js` 和 `pnpm.cjs`。使用 `APP_GATEWAY_ACCESS_MODE=path` 可复用 Web 入口。
+
 ## 构建原生一键包
 
-先构建 Web，再选择一个目标平台执行对应步骤。以下示例使用 Bash，`WORK` 指向仓库外的临时目录。依赖缓存按平台和架构分开，输出目录每次用新路径。可先运行以下命令查看五个目标的版本、组件和站点配置。默认站点为 `aws-prod`。可在打包时加 `--site-profile ali-prod` 切换到阿里云生产站点。
+先构建 Web，再选择一个目标平台执行对应步骤。打包会随 Node.js 一起放入 npm 和 pnpm。可用 `--pnpm <目录>` 指向已解压的 pnpm 10.13.1 包根目录，在 Linux 上构建 Windows 包时也可使用此参数。以下示例使用 Bash，`WORK` 指向仓库外的临时目录。依赖缓存按平台和架构分开，输出目录每次用新路径。可先运行以下命令查看五个目标的版本、组件和站点配置。默认站点为 `aws-prod`。可在打包时加 `--site-profile ali-prod` 切换到阿里云生产站点。
 
 ```bash
 WORK=$(mktemp -d)

@@ -61,7 +61,7 @@ func mustCreateUser(t *testing.T, svcCtx *svc.ServiceContext, ctx context.Contex
 
 // userSaveCmd 构造 UserSaveCommand：密码固定为 plain（经 bcrypt 落库）。
 func userSaveCmd(username string, roleID int64) domainiam.UserSaveCommand {
-	return domainiam.UserSaveCommand{Username: username, Password: "plain-pass-123", RoleList: []domainiam.UserRoleCommand{{RoleID: roleID}}}
+	return domainiam.UserSaveCommand{Username: username, Enabled: true, Password: "plain-pass-123", RoleList: []domainiam.UserRoleCommand{{RoleID: roleID}}}
 }
 
 // mustCreateRole 经领域层创建自定义角色，返回角色 ID。

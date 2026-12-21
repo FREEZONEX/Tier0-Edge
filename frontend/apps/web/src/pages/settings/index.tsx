@@ -14,6 +14,7 @@ import SystemConfiguration from '@/pages/system-configuration';
 import { useTranslate } from '@/hooks';
 import { useBaseStore } from '@/stores/base';
 import { capabilityAllowsPath } from '@/utils/product-capabilities';
+import { isLaunchpadStandaloneSite, withLaunchpadStandaloneQuery } from '@/utils/launchpad-site';
 import { useLocation, useNavigate } from 'react-router';
 import AccountSettingsPanel from './AccountSettingsPanel';
 import NoPermission from '@/pages/not-found-Page/NoPermission';
@@ -183,12 +184,14 @@ const SettingsPage = () => {
     ],
     []
   );
+  const isLaunchpadStandalone = isLaunchpadStandaloneSite(location.pathname, location.search);
+  const sourceGroups = isLaunchpadStandalone ? groups.filter((group) => group.key === 'user') : groups;
   const canAccessItem = (item: SettingsItem) =>
     capabilityAllowsPath(systemInfo, item.path) &&
     (!item.superAdminOnly || currentUserInfo?.superAdmin) &&
     canAccess(item, pageUris, currentUserInfo?.superAdmin, systemInfo?.authEnable);
   const pathname = location.pathname.toLowerCase().replace(/\/$/, '');
-  const requestedItem = groups
+  const requestedItem = sourceGroups
     .flatMap((group) => group.items)
     .find((item) => {
       const path = item.path.toLowerCase();
@@ -197,7 +200,7 @@ const SettingsPage = () => {
   if (requestedItem && !canAccessItem(requestedItem)) {
     return <NoPermission />;
   }
-  const visibleGroups = groups
+  const visibleGroups = sourceGroups
     .map((group) => ({
       ...group,
       items: group.items.filter((item) => !hiddenSettingsItemKeys.has(item.key) && canAccessItem(item)),
@@ -213,14 +216,18 @@ const SettingsPage = () => {
         : undefined;
   const platformItemKeys = new Set(groups.find((group) => group.key === 'platform')?.items.map((item) => item.key));
   const isPlatformItem = activeItem?.key ? platformItemKeys.has(activeItem.key) : false;
+  const pageClassName = isLaunchpadStandalone
+    ? `${styles['settings-page']} ${styles['settings-page-standalone']}`
+    : styles['settings-page'];
+
   return (
-    <div className={styles['settings-page']}>
+    <div className={pageClassName}>
       <aside className={styles['settings-nav']}>
         <Select
           aria-label={formatMessage('common.settings')}
           className={styles['section-picker']}
           value={activeItem?.path}
-          onChange={(path) => navigate(path)}
+          onChange={(path) => navigate(withLaunchpadStandaloneQuery(path))}
           options={visibleGroups.map((group) => ({
             label: formatMessage(group.titleKey),
             options: group.items.map((item) => ({
@@ -240,7 +247,7 @@ const SettingsPage = () => {
                 type="button"
                 key={item.key}
                 className={item.key === activeItem?.key ? `${styles['nav-item']} ${styles.active}` : styles['nav-item']}
-                onClick={() => navigate(item.path)}
+                onClick={() => navigate(withLaunchpadStandaloneQuery(item.path))}
               >
                 {formatMessage(item.labelKey, {}, item.labelFallback)}
               </button>
@@ -266,9 +273,13 @@ const SettingsPage = () => {
                 subTitle={usersItem ? formatMessage('settings.permissionMoved') : undefined}
                 extra={
                   usersItem ? (
-                    <Button onClick={() => navigate(usersItem.path)}>{formatMessage(usersItem.labelKey)}</Button>
+                    <Button onClick={() => navigate(withLaunchpadStandaloneQuery(usersItem.path))}>
+                      {formatMessage(usersItem.labelKey)}
+                    </Button>
                   ) : (
-                    <Button onClick={() => navigate('/settings')}>{formatMessage('common.settings')}</Button>
+                    <Button onClick={() => navigate(withLaunchpadStandaloneQuery('/settings'))}>
+                      {formatMessage('common.settings')}
+                    </Button>
                   )
                 }
               />

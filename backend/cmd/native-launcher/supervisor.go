@@ -326,7 +326,8 @@ func runManagedAt(parent context.Context, root, programRoot string, noBrowser bo
 		"FLEET_AGENT_LOCAL_URL": "http://" + fleetAgentAddress, "FLEET_AGENT_HTTP_ADDR": fleetAgentAddress, "FLEET_AGENT_DATA_DIR": fleet.Agent, "FLEET_COLLAB_ENABLED": "true",
 		"FLEET_IDENTITY_DIR": fleet.Identity, "FLEET_INGRESS_PORT": "19443", "FLEET_INGRESS_HOST": "127.0.0.1", "FLEET_NODE_API_BASE_URL": fleetEndpoint, "FLEET_BACKEND_INGRESS_PORT": "19443",
 		"FLEET_USERSPACE_NETWORK_DIR": fleet.Network, "FLEET_NETWORK_SOCKS_ADDRESS": "127.0.0.1:19733", "FLEET_SSH_SOCKS_ADDRESS": "127.0.0.1:19733",
-		"APP_GATEWAY_ACCESS_MODE": "port", "APP_GATEWAY_SCHEME": "http", "APP_GATEWAY_LISTENER_SCHEME": "http", "APP_GATEWAY_EXTERNAL_HOST": "127.0.0.1", "APP_GATEWAY_EXTERNAL_PORT": port, "PRODUCT_VERSION": productVersion(programRoot),
+		// Use the same origin for desktop, LAN and single-port container installs.
+		"APP_GATEWAY_ACCESS_MODE": "path", "APP_GATEWAY_SCHEME": "http", "APP_GATEWAY_LISTENER_SCHEME": "http", "APP_GATEWAY_EXTERNAL_HOST": "127.0.0.1", "APP_GATEWAY_EXTERNAL_PORT": port, "PRODUCT_VERSION": productVersion(programRoot),
 	}
 	if product.ProfileFor(runtimeenv.Edition()).AllowsCapability("app") {
 		defaults["APP_RUNTIME_ROOT"] = filepath.Join(root, "state", "apps")

@@ -2,7 +2,7 @@ import { Button, Result } from 'antd';
 import { useTranslate } from '@/hooks';
 import useNavigateForIframe from '@/hooks/useNavigateForIframe';
 import { useBaseStore } from '@/stores/base';
-import { getUserDefaultHomePath } from '@/utils/home-path';
+import { getUserDefaultHomePath } from '@/utils/launchpad-site';
 
 const NoPermission = () => {
   const formatMessage = useTranslate();

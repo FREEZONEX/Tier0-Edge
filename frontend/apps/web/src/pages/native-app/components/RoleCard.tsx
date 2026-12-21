@@ -3,7 +3,7 @@ import { Tooltip } from 'antd';
 import { ChevronRight, Trash2 } from 'lucide-react';
 import { AuthButton } from '@/components/auth';
 import { useTranslate } from '@/hooks';
-import styles from './RoleCard.module.scss';
+import styles from './AppRoles.module.scss';
 
 export default function RoleCard({
   title,

@@ -20,20 +20,20 @@ async function service(options = {}) {
         if (options.missingDefinition) return undefined;
         return { kind: 'collection', data: options.enabled ? { sampleSchema: { type: 'object' } } : {} };
       },
-      async dataAction(collectionId,resource,action,query,signal) {
-        calls.push({operation:`${resource}:${action}`,collectionId,query,signal});
-        return {items:list.filter(record=>record.id===query.filter._id)};
+      async dataAction(collectionId, resource, action, query, signal) {
+        calls.push({ operation: `${resource}:${action}`, collectionId, query, signal });
+        return { items: list.filter((record) => record.id === query.filter._id) };
       },
     },
-    async recordPage(collectionId,query,signal) {
-      calls.push({operation:'recordPage',collectionId,query,signal});
-      const records=query.recordIds?list.filter(record=>query.recordIds.includes(record.id)):list;
-      return {list:records,total:records.length,page:query.page||1,size:query.size};
+    async recordPage(collectionId, query, signal) {
+      calls.push({ operation: 'recordPage', collectionId, query, signal });
+      const records = query.recordIds ? list.filter((record) => query.recordIds.includes(record.id)) : list;
+      return { list: records, total: records.length, page: query.page || 1, size: query.size };
     },
-    async latestSamples(collectionId,recordIds,signal) {
-      calls.push({operation:'samples:latest',collectionId,recordIds,signal});
-      if(options.sampleError)throw options.sampleError;
-      return recordIds.map(recordId=>({recordId,sample:{id:'s1'}}));
+    async latestSamples(collectionId, recordIds, signal) {
+      calls.push({ operation: 'samples:latest', collectionId, recordIds, signal });
+      if (options.sampleError) throw options.sampleError;
+      return recordIds.map((recordId) => ({ recordId, sample: { id: 's1' } }));
     },
     metadataApi: {
       async samples(collectionId, query, signal) {
@@ -47,15 +47,16 @@ async function service(options = {}) {
   globalThis[key] = mocks;
   const source = fs
     .readFileSync(path.join(__dirname, '../../apis/core-api/uns-graph.ts'), 'utf8')
-    .replace(/import \{ latestSamples, recordPage, unsV2Api \} from '\.\/uns-v2';/, `const { latestSamples, recordPage, unsV2Api } = globalThis['${key}'];`)
+    .replace(
+      /import \{ latestSamples, recordPage, unsV2Api \} from '\.\/uns-v2';/,
+      `const { latestSamples, recordPage, unsV2Api } = globalThis['${key}'];`
+    )
     .replace(
       /import \{ metadataApi, type Page, type UnsRecord, type UnsSample \} from '\.\/uns-metadata';/,
       `const { metadataApi } = globalThis['${key}'];`
     );
   try {
-    const imported = await import(
-      `data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`
-    );
+    const imported = await import(`data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`);
     return { api: imported.unsGraphApi, calls, list };
   } finally {
     delete globalThis[key];
@@ -144,46 +145,73 @@ test('an aborted request is never converted to a history warning', async () => {
 
 test('table and history adapters send collection actions and preserve nested business data', async () => {
   const calls = [];
-  const sample = {collectionId:'c1',recordId:'r1',time:10,receivedAt:11,quality:'good',sourceId:null,data:{data:{value:42}}};
-  const record = {id:'r1',collectionId:'c1',revision:1,createdAt:1,updatedAt:2,sourceId:null,sourceTime:null,data:{data:{value:42}}};
-  const key=`__data_test_${crypto.randomUUID().replaceAll('-','')}`;
-  globalThis[key] = {ApiWrapper: class {
-    async post(route,body) {
-      calls.push({route,body});
-      if(route.endsWith('records:aggregate')) {
-        const {id,data,...meta}=record;
-        return {items:[{_id:id,_meta:meta,...data}]};
+  const sample = {
+    collectionId: 'c1',
+    recordId: 'r1',
+    time: 10,
+    receivedAt: 11,
+    quality: 'good',
+    sourceId: null,
+    data: { data: { value: 42 } },
+  };
+  const record = {
+    id: 'r1',
+    collectionId: 'c1',
+    revision: 1,
+    createdAt: 1,
+    updatedAt: 2,
+    sourceId: null,
+    sourceTime: null,
+    data: { data: { value: 42 } },
+  };
+  const key = `__data_test_${crypto.randomUUID().replaceAll('-', '')}`;
+  globalThis[key] = {
+    ApiWrapper: class {
+      async post(route, body) {
+        calls.push({ route, body });
+        if (route.endsWith('records:aggregate')) {
+          const { id, data, ...meta } = record;
+          return { items: [{ _id: id, _meta: meta, ...data }] };
+        }
+        if (route.endsWith('records:count')) return { count: 21 };
+        if (route.endsWith('samples:aggregate')) return { items: [{ total: 25 }] };
+        if (route.endsWith('samples:latest'))
+          return { series: body.recordIds.map((recordId) => ({ recordId, sample })) };
+        return { items: [sample] };
       }
-      if(route.endsWith('records:count')) return {count:21};
-      if(route.endsWith('samples:aggregate')) return {items:[{total:25}]};
-      if(route.endsWith('samples:latest')) return {series:body.recordIds.map(recordId=>({recordId,sample}))};
-      return {items:[sample]};
-    }
-  }};
-  const source=fs.readFileSync(path.join(__dirname,'../../apis/core-api/uns-v2.ts'),'utf8')
+    },
+  };
+  const source = fs
+    .readFileSync(path.join(__dirname, '../../apis/core-api/uns-v2.ts'), 'utf8')
     .replace("import { v4 as uuidv4 } from 'uuid';", 'const uuidv4 = () => crypto.randomUUID();')
-    .replace("import { ApiWrapper } from '@/utils/request';", `const {ApiWrapper}=globalThis['${key}'];`)
-    .replace("import { message } from 'antd';",'')
-    .replace("import { getIntl } from '@/stores/i18n-store';",'');
+    .replace(
+      "import { ApiWrapper, CustomAxiosConfigEnum } from '@/utils/request';",
+      `const {ApiWrapper}=globalThis['${key}']; const CustomAxiosConfigEnum = {NoMessage:'noMessage'};`
+    )
+    .replace("import { message } from 'antd';", '')
+    .replace("import { getIntl } from '@/stores/i18n-store';", '');
   try {
-    const api=await import(`data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`);
-    const page=await api.recordPage('c1',{page:2,size:20,search:'r1'});
-    assert.deepEqual(page.list,[record]);
-    assert.equal(page.total,21);
-    assert.deepEqual(calls[0].body.page,{mode:'offset',page:2,size:20});
-    assert.deepEqual(calls[0].body.pipeline[0],{$match:{_id:'r1'}});
-    const history=await api.sampleHistory('c1','r1',{startTime:1,endTime:100,page:2,size:20});
-    assert.deepEqual(history.list,[sample]);
-    assert.equal(history.total,25);
-    assert.deepEqual(calls[2].body.recordIds,['r1']);
-    assert.deepEqual(calls[2].body.sort,[['_meta.time',-1]]);
-    assert.equal(calls[2].body.from,1);
-    assert.equal(calls[2].body.to,100);
+    const api = await import(`data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`);
+    const page = await api.recordPage('c1', { page: 2, size: 20, search: 'r1' });
+    assert.deepEqual(page.list, [record]);
+    assert.equal(page.total, 21);
+    assert.deepEqual(calls[0].body.page, { mode: 'offset', page: 2, size: 20 });
+    assert.deepEqual(calls[0].body.pipeline[0], { $match: { _id: 'r1' } });
+    const history = await api.sampleHistory('c1', 'r1', { startTime: 1, endTime: 100, page: 2, size: 20 });
+    assert.deepEqual(history.list, [sample]);
+    assert.equal(history.total, 25);
+    assert.deepEqual(calls[2].body.recordIds, ['r1']);
+    assert.deepEqual(calls[2].body.sort, [['_meta.time', -1]]);
+    assert.equal(calls[2].body.from, 1);
+    assert.equal(calls[2].body.to, 100);
     assert.ok(calls[2].route.endsWith('/collections/c1/samples:find'));
-    await api.latestSamples('c1',Array.from({length:21},(_,index)=>`r${index}`));
-    assert.equal(calls.at(-2).body.recordIds.length,20);
-    assert.equal(calls.at(-1).body.recordIds.length,1);
-    assert.ok(calls.every(call=>call.route.startsWith('/collections/c1/')));
+    await api.latestSamples(
+      'c1',
+      Array.from({ length: 21 }, (_, index) => `r${index}`)
+    );
+    assert.equal(calls.at(-2).body.recordIds.length, 20);
+    assert.equal(calls.at(-1).body.recordIds.length, 1);
+    assert.ok(calls.every((call) => call.route.startsWith('/collections/c1/')));
   } finally {
     delete globalThis[key];
   }

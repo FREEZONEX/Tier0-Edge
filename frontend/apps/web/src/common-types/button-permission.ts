@@ -39,6 +39,8 @@ export const ButtonPermission = {
   'uns.sourceCredentials': 'Namespace.sourceCredentials',
   'uns.streams': 'Namespace.streams',
   'uns.streamManage': 'Namespace.streamManage',
+  'uns.appManage': 'Namespace.appManage',
+  'uns.appCredentials': 'Namespace.appCredentials',
   'uns.streamDeploy': 'Namespace.streamDeploy',
   'uns.streamExecute': 'Namespace.streamExecute',
   // 数据连接 - nodered

@@ -172,7 +172,7 @@ func TestCapabilityDiscoveryRegisteredPublicAndSession(t *testing.T) {
 		require.Equal(t, 200, w.Code, w.Body.String())
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-		require.Equal(t, "enterprise", body["product"])
+		require.Equal(t, "edge", body["product"])
 		require.NotContains(t, body, "data")
 		require.NotContains(t, body, "code")
 		require.Equal(t, "2.0", body["contractVersion"])
