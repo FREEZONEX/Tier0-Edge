@@ -117,9 +117,3 @@ export const filterPermissionToList = <T, K extends string = 'auth'>(
       return newItem as T;
     });
 };
-
-let explicitLogout = false;
-export const beginExplicitLogout = () => {
-  explicitLogout = true;
-};
-export const isExplicitLogoutInProgress = () => explicitLogout;

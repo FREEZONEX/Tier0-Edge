@@ -34,10 +34,8 @@ Edge 托盘菜单「检查更新」可下载完整包并升级。请为备份预
 - 携带统一协议运行时 source-runtime（Modbus、OPC UA、S7、KNXnet/IP、BACnet/IP）、Stream executor 和 Fleet Agent 原生进程。
 - MQTT 使用原生 Node.js/Aedes 适配器，沿用 Backend 认证和 Topic ACL。
   仅 MQTT 3.1.1；会话和 retained 数据当前不跨重启持久化。无 EMQX Dashboard。
-- Enterprise 的 App 页面支持上传便携 Node.js 源码 ZIP，安装并通过 /apps/<id>/ 运行。
-  Edge 已裁剪 App、Launchpad、AI Settings、系统配置、OAuth Client 和审计日志入口。
-  Edge 保留原生 MQTT 适配器所需的 Node.js，包内省去 npm/pnpm。升级仍保留原有 App 数据。
-  ZIP 中的旧 UNS/Flow/Role 声明不导入；云端 App 下载待实现。
+- Edge 内置 Node.js、npm 和 pnpm。可通过 App 页面安装可信 Node.js 源码包或兼容的预构建 ZIP，
+  再通过 Launchpad 打开已授权的应用。App 以当前用户身份运行，升级保留原有 App 数据。
 - 不提供 Anchor、AI worker、Notebook、Vision，不运行 Docker 容器。
 - 配套新版云端 Fleet 页面按安装渠道显示“服务”：查看状态和日志，启动、停止或重启允许操作的服务。
   Fleet Agent 保留管理连接；Backend 仅允许重启；数据库有活动依赖时不能单独停止。

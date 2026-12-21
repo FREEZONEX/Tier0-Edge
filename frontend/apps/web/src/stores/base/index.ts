@@ -320,6 +320,65 @@ const fetchUserLanguage = async ({ userId, lang }: { userId?: string; lang?: str
   return resolveInitialLanguage(lang, config?.mainLanguage);
 };
 
+export const fetchLaunchpadBaseStore = async (): Promise<any> => {
+  useBaseStore.setState({
+    loading: true,
+  });
+
+  try {
+    const [infoResult, systemInfoResult] = await Promise.allSettled([getUserInfo(), getSystemConfig()]);
+    const info: any = infoResult.status === 'fulfilled' ? infoResult.value : undefined;
+    const systemInfo: any = systemInfoResult.status === 'fulfilled' ? systemInfoResult.value : {};
+    const infoStatus = requestStatus(infoResult);
+    const routesStatus = infoStatus === 401 ? 401 : infoStatus;
+    const normalizedSystemInfo = normalizeSystemInfo(systemInfo);
+    normalizedSystemInfo.themeConfig = await loadAndApplyTheme();
+
+    if (routesStatus === 401) {
+      useBaseStore.setState({
+        ...initBaseContent,
+        routesStatus,
+        systemInfo: normalizedSystemInfo,
+        loading: false,
+      });
+      return;
+    }
+    await getLangList();
+
+    const buttonList = Array.isArray(info?.buttonList) ? info.buttonList : [];
+    const currentUserInfo = {
+      ...info,
+      roleList: info?.roleList || [],
+      roleString: info?.roleList?.map((i: any) => i.roleName)?.join('/') || '',
+      buttonList,
+      pageList: info?.resourceList || [],
+      superAdmin: info?.superAdmin,
+      buttonGroup: buttonList.map((uri: string) => ({ uri })),
+    };
+    const lang = await fetchUserLanguage({
+      userId: currentUserInfo?.sub,
+      lang: normalizedSystemInfo?.lang,
+    });
+    await initI18n(lang);
+
+    useBaseStore.setState({
+      ...initBaseContent,
+      routesStatus,
+      currentUserInfo,
+      systemInfo: normalizedSystemInfo,
+      containerList: filterContainerList(normalizedSystemInfo?.containerMap || {}),
+      buttonList,
+      loading: false,
+    });
+  } catch (error) {
+    console.log(error);
+    await initI18n(resolveInitialLanguage());
+    useBaseStore.setState({
+      loading: false,
+    });
+  }
+};
+
 export const fetchSystemInfo = async (fetchRoute?: boolean): Promise<any> => {
   return await getSystemConfig().then((systemInfo) => {
     const normalizedSystemInfo = normalizeSystemInfo(systemInfo);

@@ -33,10 +33,10 @@ import { Contrast, Globe, LogOut, Settings2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import HomePageSelect from '@/components/home-page-select';
 import { resolveProductVersion } from '@/utils/product-version';
-import { beginExplicitLogout } from '@/utils/auth';
+import { beginLaunchpadExplicitLogout, withLaunchpadStandaloneQuery } from '@/utils/launchpad-site';
 
 const logout = (path?: string) => {
-  beginExplicitLogout();
+  beginLaunchpadExplicitLogout();
   logoutApi().then(() => {
     removeToken();
     Cookies.remove(OMC_MODEL, { path: '/' });
@@ -252,7 +252,7 @@ const UserPopover: FC<PopoverProps> = ({ children, ...restProps }) => {
             key: 'setting',
             onClick: () => {
               setPopoverOpen(false);
-              navigate('/settings/profile');
+              navigate(withLaunchpadStandaloneQuery('/settings/profile'));
             },
           },
           {

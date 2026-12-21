@@ -18,7 +18,6 @@ import (
 	"backend/internal/domain/unsmeta"
 	"backend/internal/infra/samplestream"
 	"backend/internal/repo"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -44,8 +43,7 @@ type Service struct {
 	largeRecordWork   chan struct{}
 	sourceRuntime     *sourcestream.Service
 	edgeConfig        func(context.Context, EdgeConfigRequest) (any, error)
-
-	queryCursorKey []byte
+	queryCursorKey    []byte
 }
 
 type EdgeConfigRequest struct {
@@ -181,6 +179,11 @@ func keylessWriteError(err error) error {
 }
 
 func (s *Service) apply(ctx context.Context, batch Batch, syncLimit int) (Outcome, error) {
+	checked, refreshErr := s.refreshAppStreamPolicyBatch(ctx, batch.Items)
+	if refreshErr != nil {
+		return Outcome{}, refreshErr
+	}
+	ctx = checked
 	if batch.Mode == "" {
 		batch.Mode = "auto"
 	}
@@ -353,6 +356,8 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 	}
 	err := transaction(ctx, func(tx *gorm.DB) error {
 		tx = withTransactionTime(tx)
+		checks := []appStreamPolicyCheck{}
+		ctx = context.WithValue(ctx, appStreamPolicyChecksKey{}, &checks)
 		writer := tx
 		if dataOnly {
 			// Every data-operation failure exits this callback and rolls back the
@@ -367,6 +372,11 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?,812300001))", identity).Error; err != nil {
 				return err
 			}
+			checked, refreshErr := s.refreshAppStreamPolicyBatch(ctx, batch.Items)
+			if refreshErr != nil {
+				return refreshErr
+			}
+			ctx = checked
 			var previous repo.UnsMeta
 			err := tx.Where("kind='task' AND id=?", "api-receipt-"+identity).Take(&previous).Error
 			if err == nil {
@@ -542,6 +552,9 @@ func (s *Service) execute(ctx context.Context, batch Batch, p *plan, identity, d
 				return err
 			}
 		}
+		if err := s.recheckAppStreamPolicyWrites(ctx); err != nil {
+			return err
+		}
 		if actor, ok := contextx.SubjectFrom(ctx); ok && actor.MCPRestricted {
 			// 大批次提交前再次检查授权，撤销/降权发生在执行期间时整体回滚。
 			current, err := s.refresh(ctx, actor)
@@ -652,7 +665,7 @@ func (s *Service) Execute(ctx context.Context, operation string, raw []byte) (va
 		return nil, metadataRejected(problem("UNSUPPORTED_OPERATION", "use the metadata document or dedicated resource operation"))
 	}
 	if subject, _ := contextx.SubjectFrom(ctx); !OperationCredentialAllowed(subject, operation) {
-		return nil, problem("FORBIDDEN", "this operation is unavailable to the current credential or product")
+		return nil, problem("FORBIDDEN", "this operation is not available to the App credential")
 	}
 	if value, handled, err := s.executeSampleSubscriptions(ctx, operation, raw); handled {
 		return value, err
@@ -680,6 +693,15 @@ func (s *Service) Execute(ctx context.Context, operation string, raw []byte) (va
 	if operation == "appContext" || operation == "dataAppContext" {
 		return s.appContext(ctx)
 	}
+	if operation == "appCollectionsEnsure" {
+		return s.appCollectionsEnsure(ctx, raw)
+	}
+	if operation == "appCollectionsList" {
+		return s.appCollectionsList(ctx, raw)
+	}
+	if operation == "appCollectionsSchemaReplace" {
+		return s.appCollectionsSchemaReplace(ctx, raw)
+	}
 	if operation == "sourceHistory" {
 		return s.SourceHistory(ctx, raw)
 	}
@@ -692,8 +714,18 @@ func (s *Service) Execute(ctx context.Context, operation string, raw []byte) (va
 	if operation == "metadataRevisionsRollback" {
 		return s.MetadataRevisionsRollback(ctx, raw)
 	}
+	if operation == "appCollectionsArchive" || operation == "appCollectionsRestore" {
+		return s.appCollectionsState(ctx, operation, raw)
+	}
 	if operation == "edgeNodesList" {
 		return nil, problem("UNSUPPORTED_CAPABILITY", "Fleet directory is unavailable on Edge")
+	}
+	if operation == "appKeyCreate" || operation == "appKeyRevoke" {
+		var request AppKeyRequest
+		if err := Decode(raw, &request); err != nil {
+			return nil, err
+		}
+		return s.appKey(ctx, operation, request)
 	}
 	if operation == "catalog" {
 		if err := require(ctx, "uns.read"); err != nil {

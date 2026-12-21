@@ -115,6 +115,7 @@ func TestIAMSystemUserReadonly(t *testing.T) {
 }
 
 func TestIAMRolesAndResources(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	svc, ctx := newTestIAM(t)
 
 	// 角色列表
@@ -203,7 +204,7 @@ func TestIAMResolveUserHomePage(t *testing.T) {
 	// A missing role or stale Launchpad preference must not select a retired page.
 	page, err = svc.ResolveUserHomePage(ctx, 999999, "/launchpad")
 	require.NoError(t, err)
-	require.Equal(t, "/uns", page)
+	require.Equal(t, "/launchpad", page)
 }
 
 func TestIAMCountEnabledUsers(t *testing.T) {
@@ -232,15 +233,15 @@ func TestIAMLicenseQuotaHook(t *testing.T) {
 }
 
 func TestIAMFilterHelpers(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	roles := []repo.Role{
 		{ID: 1, Name: "r1", ResourceList: []map[string]string{{"resourceKey": "launchpad.view", "routePath": "/launchpad"}}},
 		{ID: 2, Name: "r2", ResourceList: []map[string]string{{"resourceKey": "", "routePath": "/x"}}},
 	}
-	// Edge filters Launchpad entries even for callers with a stale role assignment.
-	resources := append(roles[0].ResourceList, map[string]string{"resourceKey": "home.page", "routePath": "/home"})
+	resources := append(roles[0].ResourceList, map[string]string{"resourceKey": "app.builder.manage", "routePath": "/app-builder"})
 	filtered := filterRoleResourceList(resources, license.Default())
-	require.Equal(t, resources[1:], filtered)
-	require.Equal(t, "/home", normalizeRoleHomePage("/launchpad", filtered))
+	require.Equal(t, roles[0].ResourceList, filtered)
+	require.Equal(t, "/launchpad", normalizeRoleHomePage("/launchpad", filtered))
 	page := normalizeRoleHomePage("/launchpad", roles[0].ResourceList)
 	require.Equal(t, "/launchpad", page)
 	require.Equal(t, repo.DefaultOperatorHomePage, normalizeRoleHomePage("/nope", filterRoleResourceList(roles[0].ResourceList, license.Default())))

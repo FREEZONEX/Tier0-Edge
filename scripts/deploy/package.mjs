@@ -6,7 +6,7 @@ import { resolveProduct, resolveSiteProfile, repo } from './product-package.mjs'
 const options={};
 for(let i=2;i<process.argv.length;i++) {
   const key=process.argv[i];
-  if (key==='--help') { console.log('package --edition edge --platform windows/amd64|darwin/amd64|darwin/arm64|linux/amd64|linux/arm64 --deployment native --cache DIR --output NEW_DIR [--web DIR] [--site-profile SITE] [--plan]');process.exit(0); }
+  if (key==='--help') { console.log('package --edition edge --platform windows/amd64|darwin/amd64|darwin/arm64|linux/amd64|linux/arm64 --deployment native --cache DIR --output NEW_DIR [--web DIR] [--pnpm DIR] [--site-profile SITE] [--plan]');process.exit(0); }
   if(key==='--plan'){options[key.slice(2)]=true;continue;}
   if(!['--edition','--platform','--deployment','--cache','--output','--web','--pnpm','--binaries','--site-profile'].includes(key)||!process.argv[i+1]||process.argv[i+1].startsWith('--'))throw Error(`Invalid argument: ${key}`);
   options[key.slice(2)]=process.argv[++i];
@@ -23,6 +23,7 @@ const crossWindows=host==='linux/amd64' && plan.packageBackend==='windows-native
 const crossMac=host==='linux/amd64' && plan.packageBackend==='macos-native';
 if(host!==plan.platform && !crossWindows && !crossMac)throw Error(`Build ${plan.platform} on its matching host; current host is ${host}`);
 if(!options.cache||!options.output)throw Error('--cache and --output are required');
+if(options.pnpm)process.env.TIER0_PNPM_ROOT=path.resolve(options.pnpm);
 const run=(exe,args,env=process.env)=>{const r=spawnSync(exe,args,{stdio:'inherit',windowsHide:true,env});if(r.error)throw r.error;if(r.status!==0)throw Error(`${exe} failed (${r.status})`);};
 if(plan.packageBackend==='windows-native'){
   const powershell=crossWindows?'pwsh':'pwsh.exe';

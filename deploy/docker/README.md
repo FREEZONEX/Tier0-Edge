@@ -2,6 +2,12 @@
 
 一个容器运行 Linux 版 Edge 的五个程序和所需服务。程序身份为 `edge/native`，Docker 管理容器生命周期，使用内置的 PostgreSQL 17、TimescaleDB、NATS 和 MQTT。无需挂载 Docker socket 或准备外部数据库。只向宿主机发布 Web 端口，默认绑定在 `127.0.0.1:18080`。请使用 Linux 容器和 Docker Compose v2。
 
+## 运行 App
+
+Edge 在同一容器内使用内置 Node.js 启动各个 App，通过 `/apps/<id>/` 对外提供服务。请仅安装可信 App，所有 App 都以容器内的 Edge 服务账号运行。应用安装和运行数据保存在 `edge-data` 卷中。
+
+源码 ZIP 可使用随包提供的 npm、pnpm，首次安装依赖可能需要访问包仓库。离线安装请使用包含运行依赖和直接入口的预构建包。含原生扩展的 App 需匹配容器的 Linux 架构、musl 和 Node.js 主版本。
+
 ## 使用正式镜像
 
 `compose.yaml` 默认拉取 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。这个公开命名空间支持匿名拉取。具体标签是否已发布以版本发布说明为准。首次发布前请用下一节的源码构建。发布后，在仓库根目录运行以下命令。

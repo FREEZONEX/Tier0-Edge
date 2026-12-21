@@ -32,7 +32,11 @@
     "edge": {
       "name": "Tier0 Edge",
       "activationRequired": false,
-      "capabilities": []
+      "capabilities": [
+        "app",
+        "appCatalog",
+        "launchpad"
+      ]
     }
   },
   "capabilities": {
@@ -119,7 +123,6 @@
       "pages": []
     },
     "launchpad": {
-      "licenseFeature": "launchpad",
       "resources": [
         "launchpad."
       ],

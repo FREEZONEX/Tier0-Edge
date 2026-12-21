@@ -1,0 +1,58 @@
+{
+  "steps": [
+    {
+      "path": "/uns/metadata:transact",
+      "body": {
+        "idempotencyKey": "create-maintenance-orders",
+        "operations": [{
+          "opId": "orders",
+          "action": "insertOne",
+          "kind": "collection",
+          "id": "maintenance-orders",
+          "data": {
+            "schemaVersion": 1,
+            "name": "Maintenance orders",
+            "recordSchema": {
+              "type": "object",
+              "properties": {
+                "title": { "type": "string" },
+                "priority": { "type": "integer" },
+                "done": { "type": "boolean" }
+              },
+              "required": ["title", "priority", "done"]
+            }
+          }
+        }]
+      }
+    },
+    {
+      "path": "/uns/apps/create",
+      "body": {
+        "dryRun": false,
+        "idempotencyKey": "create-maintenance-app",
+        "items": [{ "id": "maintenance-app", "name": "Maintenance" }]
+      }
+    },
+    {
+      "path": "/uns/apps:replace",
+      "body": {
+        "idempotencyKey": "grant-maintenance-orders",
+        "id": "maintenance-app",
+        "expectedRevision": 1,
+        "replacement": {
+          "schemaVersion": 1,
+          "name": "Maintenance",
+          "status": "active",
+          "roles": [],
+          "members": [],
+          "navigation": { "topicIds": [] },
+          "collections": [{
+            "alias": "orders",
+            "collectionId": "maintenance-orders",
+            "permissions": ["record:read", "record:write"]
+          }]
+        }
+      }
+    }
+  ]
+}

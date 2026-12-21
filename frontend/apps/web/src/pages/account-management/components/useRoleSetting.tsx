@@ -176,6 +176,8 @@ const flowPageResourceIds = ['resource:flow.collection.page', 'resource:flow.eve
 const flowActionResourceIds = ['resource:flow.read', 'resource:flow.manage'];
 const flowRootResourceId = 'resource:flow';
 const flowPermissionRowId = 'permission:flow';
+const launchpadResourceId = 'resource:launchpad.view';
+const launchpadHomePage = '/launchpad';
 const permissionFallbackExcludedPaths = new Set(['/routing-management', '/edge-connection']);
 const permissionFallbackExcludedCodes = new Set(['route.routingManagement', 'menu.cloudSync']);
 const homePageByResourceId: Record<string, string> = {
@@ -185,8 +187,8 @@ const homePageByResourceId: Record<string, string> = {
   'resource:flow.collection.page': '/flow',
   'resource:flow.event.page': '/flow',
   [flowPermissionRowId]: '/flow',
-  'resource:project.view': '/project',
   'resource:notebook.view': '/notebook',
+  [launchpadResourceId]: launchpadHomePage,
 };
 
 const getButtonGroup = (allButtonGroup: ResourceProps[], menuGroup: ResourceProps[]) => {
@@ -277,6 +279,10 @@ const enforceMandatoryPermissions = (data: PermissionNode[] = []) => {
   };
   const walk = (nodes: PermissionNode[]) => {
     nodes.forEach((node) => {
+      if (node.id === launchpadResourceId) {
+        node.checked = true;
+        node.locked = true;
+      }
       if (node.children?.length) {
         walk(node.children);
       }
@@ -320,6 +326,9 @@ const getDefaultHomePageOptions = (data: PermissionNode[] = [], formatMessage: (
     });
   };
   walk(data);
+  if (!options.some((option) => option.value === launchpadHomePage)) {
+    options.push({ value: launchpadHomePage, label: formatMessage('Launchpad.title') });
+  }
   return options;
 };
 
@@ -332,7 +341,7 @@ const ensureDefaultHomePage = (
   if (value && options.some((option) => option.value === value)) {
     return value;
   }
-  return options[0]?.value || '/home';
+  return options.find((option) => option.value === launchpadHomePage)?.value || options[0]?.value || launchpadHomePage;
 };
 
 const useRoleSetting = ({
@@ -547,7 +556,9 @@ const useRoleSetting = ({
               successBack={(data) => {
                 onSaveBack();
                 setItems((items) => {
-                  const resourceUris = data?.resourceList?.map?.((item: any) => item.uri)?.filter(Boolean) || [];
+                  const resourceUris = data?.resourceList?.map?.((item: any) => item.uri)?.filter(Boolean) || [
+                    launchpadResourceId,
+                  ];
                   const permissionData = updatePermissionData(initialRolePermissionData.current, resourceUris);
                   const newItems = [
                     ...items,
@@ -833,7 +844,7 @@ const mergeFlowPermissionRows = (permissionData: PermissionNode[], buttonGroup: 
 // 角色只保存 resource 节点，button/API 由 resource_action 绑定。
 function filterMenuAndButtonItems(data: PermissionNode[] = []) {
   const editableResources = new Set<string>();
-  const checkedResources = new Set<string>();
+  const checkedResources = new Set<string>([launchpadResourceId]);
 
   function traverse(items: PermissionNode[]) {
     items.forEach((item: PermissionNode) => {

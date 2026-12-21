@@ -14,14 +14,19 @@ import (
 	"time"
 
 	"backend/internal/config"
+	"backend/internal/domain/appinstall"
 	domainauth "backend/internal/domain/auth"
 	"backend/internal/domain/license"
 	"backend/internal/domain/notify"
+	"backend/internal/domain/unsmeta"
+	"backend/internal/domain/unsv2"
 	"backend/internal/handler"
 	"backend/internal/repo"
+	"backend/internal/svc"
 	"backend/internal/svc/svctest"
 	"backend/internal/testkit"
 	"backend/internal/testkit/oidctest"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/rest"
 	"github.com/zeromicro/go-zero/rest/router"
@@ -30,11 +35,44 @@ import (
 	"strings"
 )
 
+// OIDC exercises the production Launchpad handler against its own workspace.
+func newOIDCServiceContext(t *testing.T) *svc.ServiceContext {
+	t.Helper()
+	c := svctest.NewTestServiceContext(t)
+	ctx := t.Context()
+	app := c.App
+	app.Notify = notify.New(ctx)
+	app.UnsMeta = unsmeta.New()
+	app.UnsV2 = unsv2.New(app.UnsMeta, app.Auth.RefreshSubject, app.Auth)
+	t.Cleanup(app.UnsV2.Close)
+
+	root := filepath.Join(t.TempDir(), "apps")
+	key := uuid.NewString()
+	credentials, err := appinstall.NewCredentials(root, key, "http://127.0.0.1", app.UnsV2)
+	require.NoError(t, err)
+	runtime, err := appinstall.New(ctx, appinstall.Options{
+		Root: root, ConfigurationKey: key, Environment: credentials.Environment,
+		Repository: repo.NewAppInstallationRepo(app.Store),
+		Validate: func(ctx context.Context, id string) error {
+			_, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
+			return err
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	management, err := appinstall.NewManagement(ctx, runtime, credentials, app.UnsV2, app.Asset, root)
+	require.NoError(t, err)
+	t.Cleanup(management.Close)
+	app.NativeApps = runtime
+	app.NativeAppManagement = management
+	app.Notify.BindNativeApps(management)
+	return c
+}
+
 // 同一真实路由与中间件用于 API 回归和可选 Playwright 验证；无业务 mock 接口。
 func TestOIDCIntegration(t *testing.T) {
-	c := svctest.NewTestServiceContext(t)
+	c := newOIDCServiceContext(t)
 	ctx := context.Background()
-	c.App.Notify = notify.New(ctx)
 	c.Config.ExternalLogin = &config.ExternalLoginConf{Enabled: true}
 	c.App.OIDC = domainauth.NewOIDCService(c.App.Auth, testkit.NewTestCache(t), true, "http://127.0.0.1:5179")
 	p := oidctest.New(t)
@@ -101,8 +139,10 @@ func TestOIDCIntegration(t *testing.T) {
 		code, out := call("GET", "/api/core/auth/me", token, nil)
 		require.Equal(t, http.StatusOK, code, out)
 		keys := out["data"].(map[string]any)["resourceKeys"]
+		code, out = call("GET", "/api/core/app-runtime/launchpad", token, nil)
+		requireOIDCLaunchpadAccess(t, keys, code, out)
 		code, _ = call("GET", "/api/core/launchpad/projects", token, nil)
-		requireOIDCLaunchpadAccess(t, keys, code)
+		require.Equal(t, http.StatusForbidden, code)
 	}
 	code, menus := call("GET", "/api/core/iam/menus", admin.Token, nil)
 	require.Equal(t, http.StatusOK, code, menus)
@@ -217,11 +257,15 @@ func TestOIDCIntegration(t *testing.T) {
 }
 
 // OIDC inherits the platform capability matrix, including unsupported local test hosts.
-func requireOIDCLaunchpadAccess(t *testing.T, resourceKeys any, status int) {
+func requireOIDCLaunchpadAccess(t *testing.T, resourceKeys any, status int, result map[string]any) {
 	t.Helper()
 	if license.Default().CapabilityAllowed("launchpad") {
 		require.Contains(t, resourceKeys, "launchpad.view")
-		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, http.StatusOK, status, result)
+		data, ok := result["data"].(map[string]any)
+		require.True(t, ok)
+		require.Contains(t, data, "items")
+		require.Contains(t, data, "preferences")
 	} else {
 		require.NotContains(t, resourceKeys, "launchpad.view")
 		require.Equal(t, http.StatusForbidden, status)

@@ -8,6 +8,7 @@ import {
   GitFork,
   Home,
   ListTree,
+  Play,
   Plug,
   Workflow,
   Zap,
@@ -23,6 +24,7 @@ const resourceKeyIconMap: Record<string, LucideIcon> = {
   'flow.collection.page': Workflow,
   'flow.event.page': Zap,
   'mqtt.auth.manage': GitFork,
+  'launchpad.view': Play,
   'notebook.view': Book,
   'anchor.model': Box,
   'anchor.scene': Clapperboard,
@@ -38,6 +40,7 @@ const urlIconMap: Record<string, LucideIcon> = {
   '/event-flow': Workflow,
   '/edge-connection': GitFork,
   '/mqtt-auth': GitFork,
+  '/launchpad': Play,
   '/notebook': Book,
   '/anchor/model': Box,
   '/anchor/scene': Clapperboard,
@@ -67,6 +70,7 @@ export const resolveMenuLucideIcon = (item: ResourceProps): LucideIcon => {
   if (resourceKey.includes('flow.event') || resourceKey.startsWith('flow.event.')) return Zap;
   if (resourceKey.startsWith('flow.')) return Workflow;
   if (resourceKey.startsWith('mqtt.auth.')) return GitFork;
+  if (resourceKey.startsWith('launchpad.')) return Play;
   if (resourceKey.startsWith('notebook.')) return Book;
   if (resourceKey === 'anchor.model') return Box;
   if (resourceKey === 'anchor.scene') return Clapperboard;

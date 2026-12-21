@@ -41,6 +41,7 @@ const projection = {
   'macos-dmg-layout.py': (s) => s,
   'macos-native-dependencies.json': (s) => s,
   'macos-native-dependencies.mjs': (s) => s,
+  'package-native-app-examples.ps1': (s) => s,
   'package-version.mjs': (s) => s,
   'prepare-macos-postgres.mjs': (s) => s,
   'seal-linux-native.mjs': (s) => s,
@@ -68,6 +69,8 @@ const projection = {
   'test-windows-native-defender.ps1': (s) => s,
   'package.mjs': (s) => {
     s = cut(s, /^import .*package-k3s\.mjs';\n/m, '');
+    s = cut(s, /\[--web DIR\]/, '[--web DIR] [--pnpm DIR]');
+    s = cut(s, /^const run=/m, "if(options.pnpm)process.env.TIER0_PNPM_ROOT=path.resolve(options.pnpm);\n$&");
     s = cut(s, /--edition edge\|enterprise/, '--edition edge');
     s = cut(s, /--deployment native\|k3s/, '--deployment native');
     s = cut(s, /\\nK3s adds [^']+/, '');
@@ -75,8 +78,14 @@ const projection = {
     s = cut(s, /,'--version'.*?'--ignorefile'/, '');
     return cut(s, / else if\(plan\.packageBackend==='k3s'\) \{[\s\S]*?\n\} else throw/, ' else throw');
   },
-  'package-linux-native.sh': (s) => s,
-  'package-macos-native.sh': (s) => cut(s, /:-ali-prod/, ':-aws-prod'),
+  'package-linux-native.sh': (s) => {
+    return cut(s, /for pair in mqtt-native:mqtt; do/, 'node "$repo/scripts/deploy/stage-native-app-tools.mjs" "$payload" "linux/$arch" "$cache/$node_dir/lib/node_modules/npm"\n$&');
+  },
+  'package-macos-native.sh': (s) => {
+    s = cut(s, /:-ali-prod/, ':-aws-prod');
+    s = cut(s, /^# JS CLIs stay portable;.*\n/m, '');
+    return cut(s, /for pair in mqtt-native:mqtt; do/, 'node "$repo/scripts/deploy/stage-native-app-tools.mjs" "$payload" "darwin/$arch" "$cache/node-v22.23.1-darwin-$node_arch/lib/node_modules/npm"\n$&');
+  },
   'macos-native-app.swift': (s) => s,
   // Edge pins its own public reference DMG and SHA-256 in prepare-macos-cross-cache.sh.
   'seal-macos-native.mjs': (s) => s,
@@ -86,6 +95,7 @@ const projection = {
   'macos-dmg/go.sum': (s) => s,
   'macos-dmg/main.go': (s) => s,
   'package-windows-native.ps1': (s) => {
+    s = cut(s, /Only portable Node source App ZIPs are supported; Docker images are not executed/, 'Supports Node source and compatible prebuilt App ZIPs without a Docker runtime');
     s = cut(s, /\[ValidateSet\('enterprise','edge'\)\]\[string\]\$Edition = 'enterprise'/, "[ValidateSet('edge')][string]$Edition = 'edge'");
     s = cut(s, /^Copy-Item [^\n]*'deploy\/windows-native\/VALIDATION\.md'[^\n]*\n/m, '');
     return cut(s, /^Copy-Tree \(Join-Path \$CacheRoot 'licenses'\) \(Join-Path \$OutputRoot 'licenses'\)$/m, [

@@ -21,6 +21,11 @@ import { NOTIFICATIONS_CHANGED_EVENT } from '@/components/notification-center/no
 import { formatNotificationSourceName } from '@/components/notification-center/notification-source-name';
 import { useMediaSize, useTranslate } from '@/hooks';
 import { openDeleteConfirm } from '@/utils/delete-confirm-modal';
+import {
+  isLaunchpadStandaloneAllowedPath,
+  isLaunchpadStandaloneSite,
+  withLaunchpadStandaloneQuery,
+} from '@/utils/launchpad-site';
 import { App, Checkbox, DatePicker, Input, Pagination, Select, Tabs, Tooltip } from 'antd';
 import classNames from 'classnames';
 import type { Dayjs } from 'dayjs';
@@ -30,6 +35,10 @@ import { useBaseStore } from '@/stores/base';
 import styles from './index.module.scss';
 
 const defaultPageSize = 20;
+const shouldShowSourceAction = (item: NotificationItem) =>
+  item.targetKind === 'nativeApp' ||
+  !isLaunchpadStandaloneSite() ||
+  Boolean(item.targetPath && isLaunchpadStandaloneAllowedPath(item.targetPath));
 
 const areSourcesEqual = (left: NotificationSource[], right: NotificationSource[]) =>
   left.length === right.length &&
@@ -526,9 +535,11 @@ const MessageCenterPage = () => {
                   previewLabel={t('preview', 'Preview')}
                   openSourceLabel={t('viewSource', 'Open')}
                   sourceUnavailableLabel={t('sourceUnavailable', 'Source unavailable')}
+                  showSourceAction={selectedItem ? shouldShowSourceAction(selectedItem) : true}
                   onBack={isCompact ? () => setSelectedItem(null) : undefined}
                   onOpenSource={(item) => {
-                    if (isNotificationTargetPath(item.targetPath)) navigate(item.targetPath);
+                    if (isNotificationTargetPath(item.targetPath))
+                      navigate(withLaunchpadStandaloneQuery(item.targetPath));
                   }}
                 />
               </section>

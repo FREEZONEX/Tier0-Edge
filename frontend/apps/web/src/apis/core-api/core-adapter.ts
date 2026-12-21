@@ -32,6 +32,7 @@ export type CoreResource = {
 const resourceNodeId = (resourceKey: string) => `resource:${resourceKey}`;
 
 const routeOverrides: Record<string, string> = {
+  'uns.app.read': '/app',
   'iam.user.view': '/settings/users',
   'iam.role.view': '/settings/users',
   'iam.role.delete': '/settings/users',
@@ -62,6 +63,7 @@ const routeOverrides: Record<string, string> = {
   'system.menu.config': '/settings/menu',
   'notify.manage': '/settings/notifications',
   'system.login.log': '/settings/login-log',
+  'launchpad.view': '/launchpad',
   'asset.file.read': '/OpenData',
   'asset.file.upload': '/OpenData',
   'vision.camera.page': '/vision',
@@ -70,6 +72,7 @@ const routeOverrides: Record<string, string> = {
 };
 
 const codeOverrides: Record<string, string> = {
+  'uns.app.read': 'nativeApp.title',
   uns: 'menu.uns',
   app: 'sidebar.app',
   analysis: 'sidebar.analysis',
@@ -122,6 +125,7 @@ const codeOverrides: Record<string, string> = {
   'iam.resource.update': 'resource.iam.resource.update',
   'iam.resource.delete': 'resource.iam.resource.delete',
   'system.login.log': 'route.loginLog',
+  'launchpad.view': 'Launchpad.title',
   vision: 'sidebar.vision',
   'vision.camera.page': 'sidebar.vision',
   'vision.camera.read': 'resource.vision.camera.read',
@@ -129,6 +133,7 @@ const codeOverrides: Record<string, string> = {
 };
 
 const iconOverrides: Record<string, string> = {
+  'uns.app.read': 'Project',
   system: 'menu.tag.system',
   app: 'menu.tag.appspace',
   analysis: 'menu.tag.connections',
@@ -172,6 +177,7 @@ const iconOverrides: Record<string, string> = {
   'mqtt.auth.manage': 'SystemCascade',
   'mqtt.auth.write': 'SystemCascade',
   'mqtt.auth.delete': 'SystemCascade',
+  'launchpad.view': 'Launchpad',
   'iam.resource.create': 'Authentication',
   'iam.resource.update': 'Authentication',
   vision: 'menu.tag.vision',
@@ -181,6 +187,7 @@ const iconOverrides: Record<string, string> = {
 };
 
 const nameOverrides: Record<string, string> = {
+  'uns.app.read': 'nativeApp.title',
   uns: 'menu.uns',
   app: 'sidebar.app',
   analysis: 'sidebar.analysis',
@@ -205,6 +212,7 @@ const nameOverrides: Record<string, string> = {
   'anchor.model': 'menu.anchorModel',
   'anchor.scene': 'menu.anchorScene',
   'project.manage': 'resource.project.manage',
+  'launchpad.view': 'Launchpad.title',
   system: 'menu.system',
   'openapi.base': 'resource.openapi.base',
   'gateway.route.manage': 'route.routingManagement',
@@ -248,6 +256,7 @@ const nameOverrides: Record<string, string> = {
 };
 
 const menuNameOverrides: Record<string, string> = {
+  'uns.app.read': 'nativeApp.title',
   uns: 'menu.tag.uns',
   app: 'sidebar.app',
   analysis: 'sidebar.analysis',
@@ -261,6 +270,7 @@ const menuNameOverrides: Record<string, string> = {
   'anchor.dir': 'menu.anchor',
   'anchor.model': 'menu.anchorModel',
   'anchor.scene': 'menu.anchorScene',
+  'launchpad.view': 'Launchpad',
   system: 'menu.tag.system',
   'gateway.route.manage': 'RoutingManagement',
   'iam.user.view': 'UserManagement',
@@ -296,6 +306,9 @@ const parentOverrides: Record<string, string> = {
   'stream.messages.subscribe': 'stream.messages.publish',
   'fleet.connection.manage': 'mqtt.auth.manage',
   'fleet.security.exception.manage': 'mqtt.auth.manage',
+  'uns.app.read': 'app',
+  'uns.app.manage': 'uns.app.read',
+  'uns.app.credentials': 'uns.app.read',
   'uns.connect.page': 'uns',
   'uns.page': 'uns',
   'uns.dataQuality.page': 'uns',
@@ -311,6 +324,7 @@ const parentOverrides: Record<string, string> = {
   'notebook.view': 'analysis',
   'notebook.read': 'notebook.view',
   'notebook.manage': 'notebook.view',
+  'launchpad.view': 'app',
   'gateway.route.manage': 'system',
   'gateway.route.create': 'gateway.route.manage',
   'gateway.route.update': 'gateway.route.manage',
@@ -338,6 +352,7 @@ const parentOverrides: Record<string, string> = {
 };
 
 const sortOverrides: Record<string, number> = {
+  'uns.app.read': 10,
   uns: 10,
   app: 20,
   analysis: 30,
@@ -361,6 +376,7 @@ const sortOverrides: Record<string, number> = {
   'anchor.dir': 25,
   'anchor.model': 10,
   'anchor.scene': 20,
+  'launchpad.view': 40,
   system: 60,
   'gateway.route.manage': 10,
   'gateway.route.create': 10,
@@ -388,6 +404,7 @@ const sortOverrides: Record<string, number> = {
 };
 
 const menuResourceKeys = new Set([
+  'uns.app.read',
   'iam.user.view',
   'gateway.route.manage',
   'apikey.manage',
@@ -405,6 +422,7 @@ const menuResourceKeys = new Set([
   'iam.resource.view',
   'system.menu.config',
   'system.login.log',
+  'launchpad.view',
   'anchor.model',
   'anchor.scene',
   'app',
@@ -571,6 +589,8 @@ const integrationButtonResources: Record<string, string> = {
   [ButtonPermission['uns.streamManage']]: 'uns.stream.manage',
   [ButtonPermission['uns.streamDeploy']]: 'uns.stream.deploy',
   [ButtonPermission['uns.streamExecute']]: 'uns.stream.execute',
+  [ButtonPermission['uns.appManage']]: 'uns.app.manage',
+  [ButtonPermission['uns.appCredentials']]: 'uns.app.credentials',
   [ButtonPermission['StreamRequests.manage']]: 'stream.requests.manage',
 };
 
@@ -752,7 +772,7 @@ export const toLegacyResource = (
     openType: Number(item.openType || 0),
     enable: options.includeHiddenMenus === true || !hiddenMenuResourceKeys.has(key),
     isFrontend: Boolean(legacyUrl) && legacyUrlType === 1,
-    homeEnable: ['/connect', '/uns', '/home', '/edge-connection', '/vision'].includes(legacyUrl),
+    homeEnable: ['/connect', '/uns', '/home', '/launchpad', '/edge-connection', '/vision'].includes(legacyUrl),
     editEnable: hasCoreResourceId && item.systemGenerated !== 1,
   };
 };

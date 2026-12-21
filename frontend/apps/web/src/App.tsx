@@ -13,8 +13,8 @@ import { APP_TITLE, LOGIN_URL, MENU_TARGET_PATH, OMC_MODEL, STORAGE_PATH } from 
 import LanguageProvider from './LanguageProvider.tsx';
 import { queryChat2dbCurUser } from '@/utils/chat2db.ts';
 import { checkImageExists, isInIframe } from '@/utils/url-util.ts';
-import { hasSession, removeToken, isExplicitLogoutInProgress } from '@/utils/auth.ts';
-import { fetchBaseStore, useBaseStore } from '@/stores/base';
+import { hasSession, removeToken } from '@/utils/auth.ts';
+import { fetchBaseStore, fetchLaunchpadBaseStore, useBaseStore } from '@/stores/base';
 import { restoreThemeRootFromStore, setThemeBySystem, ThemeType, useThemeStore } from '@/stores/theme-store.ts';
 import { resolveInitialLanguage, initI18n } from './stores/i18n-store.ts';
 import Cookies from 'js-cookie';
@@ -23,6 +23,13 @@ import { CookiesProvider } from 'react-cookie';
 import { isPublicAccessPath } from '@/utils/public-access';
 import DefaultPasswordReminder from '@/components/default-password-reminder';
 import GlobalLoading from '@/components/loading/global';
+import {
+  getLaunchpadStandaloneLoginPath,
+  isLaunchpadExplicitLogoutInProgress,
+  isLaunchpadSiteRequest,
+  isLaunchpadStandaloneAllowedPath,
+  isLaunchpadStandaloneListener,
+} from '@/utils/launchpad-site';
 import { isolatePublicPageTheme } from '@/utils/public-page-theme';
 
 const RouteModalCleanup = () => {
@@ -59,6 +66,8 @@ const PublicPageThemeBoundary = () => {
 
 function App() {
   const currentPath = window.location.pathname;
+  const isLaunchpadAllowedPath = isLaunchpadStandaloneAllowedPath(currentPath);
+  const isLaunchpadSite = isLaunchpadSiteRequest(currentPath);
   const { systemInfo, loading, routesStatus, currentUserInfo, menuGroup } = useBaseStore((state) => ({
     systemInfo: state.systemInfo,
     loading: state.loading,
@@ -82,6 +91,15 @@ function App() {
       Cookies.remove(OMC_MODEL, { path: '/' });
     }
     const init = async () => {
+      if (
+        isLaunchpadStandaloneListener() &&
+        currentPath !== '/' &&
+        !isLaunchpadAllowedPath &&
+        !isPublicAccessPath(currentPath)
+      ) {
+        window.location.replace('/launchpad');
+        return;
+      }
       if (!shouldBootstrapBaseStore) {
         const config = await getSystemConfig().catch(() => undefined);
         const fallbackLang = resolveInitialLanguage(config?.lang);
@@ -93,6 +111,10 @@ function App() {
             loading: false,
           });
         }
+        return;
+      }
+      if (isLaunchpadSite) {
+        fetchLaunchpadBaseStore();
         return;
       }
       fetchBaseStore(true);
@@ -167,7 +189,7 @@ function App() {
     }
     removeToken();
     const loginPath = systemInfo?.loginPath || LOGIN_URL;
-    if (isExplicitLogoutInProgress()) {
+    if (isLaunchpadExplicitLogoutInProgress()) {
       window.location.replace(loginPath);
       return;
     }
@@ -176,14 +198,14 @@ function App() {
       currentPath && currentPath !== '/' && currentPath !== loginPath
         ? `?redirectUri=${encodeURIComponent(currentPath)}`
         : '';
-    window.location.replace(`${loginPath}${redirectUri}`);
+    window.location.replace(getLaunchpadStandaloneLoginPath(`${loginPath}${redirectUri}`));
   }, [routesStatus, systemInfo?.loginPath]);
 
   const routeDom = useMemo(() => {
     return getRoutesDom({ menuGroup, systemInfo, currentUserInfo });
   }, [menuGroup, systemInfo, currentUserInfo, lang]);
 
-  if (loading) {
+  if (loading && !isLaunchpadSite) {
     return <GlobalLoading />;
   }
 

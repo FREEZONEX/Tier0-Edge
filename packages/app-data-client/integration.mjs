@@ -1,7 +1,7 @@
 // Executed by TestAppClientHTTP against generated handlers and an isolated real database.
 import assert from 'node:assert/strict';
 import {createAppDataClient, AppDataError} from './src/index.ts';
-import {workOrdersService} from '../../examples/app-api/work-orders.server.ts';
+import {workOrdersService} from './fixtures/work-orders.server.ts';
 
 const data = createAppDataClient({apiBase: process.env.APP_API_BASE, apiKey: process.env.APP_API_KEY});
 const checks = [];
@@ -15,6 +15,7 @@ const completed = await orders.complete(page.items[0], {});
 assert.equal(completed.modifiedCount, 1);
 await assert.rejects(orders.complete(page.items[0], {}), error => error instanceof AppDataError && error.code === 'VERSION_CONFLICT');
 assert.equal((await orders.list(1, true)).items.length, 1);
+assert.equal((await orders.list(1, false)).items.length, 0);
 assert.ok(checks.includes('read') && checks.includes('create') && checks.includes('complete'));
 
 const forbidden = workOrdersService(data, async () => { throw new Error('Business permission denied'); });

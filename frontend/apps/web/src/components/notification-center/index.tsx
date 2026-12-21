@@ -14,6 +14,11 @@ import ComEmpty from '@/components/com-empty';
 import { Notification } from '@/components/lucide-icon/carbon';
 import ProModal from '@/components/pro-modal';
 import { useMediaSize, useTranslate } from '@/hooks';
+import {
+  isLaunchpadStandaloneAllowedPath,
+  isLaunchpadStandaloneSite,
+  withLaunchpadStandaloneQuery,
+} from '@/utils/launchpad-site';
 import { App, Badge, Popover, Tooltip } from 'antd';
 import classNames from 'classnames';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -27,6 +32,11 @@ import styles from './index.module.scss';
 
 const drawerPageSize = 20;
 type NotificationDrawerSourceType = 'all' | NotificationSourceType;
+
+const shouldShowSourceAction = (item: NotificationItem) =>
+  item.targetKind === 'nativeApp' ||
+  !isLaunchpadStandaloneSite() ||
+  Boolean(item.targetPath && isLaunchpadStandaloneAllowedPath(item.targetPath));
 
 const NotificationCenter = () => {
   const formatMessage = useTranslate();
@@ -218,7 +228,7 @@ const NotificationCenter = () => {
   const goToMessageCenter = () => {
     setView('closed');
     setSelectedItem(null);
-    navigate('/message-center');
+    navigate(withLaunchpadStandaloneQuery('/message-center'));
   };
   const hasUnread = selectedUnreadCount > 0 || items.some((item) => !item.readAt);
 
@@ -275,11 +285,12 @@ const NotificationCenter = () => {
         previewLabel={t('preview', 'Preview')}
         openSourceLabel={t('viewSource', 'Open')}
         sourceUnavailableLabel={t('sourceUnavailable', 'Source unavailable')}
+        showSourceAction={shouldShowSourceAction(selectedItem)}
         variant="modal"
         onOpenSource={(item) => {
           if (isNotificationTargetPath(item.targetPath)) {
             closeInbox();
-            navigate(item.targetPath);
+            navigate(withLaunchpadStandaloneQuery(item.targetPath));
           }
         }}
       />

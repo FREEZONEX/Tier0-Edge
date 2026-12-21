@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"time"
 
+	"backend/internal/appgateway"
 	"backend/internal/config"
 	"backend/internal/contextx"
 	"backend/internal/domain/apikey"
+	"backend/internal/domain/appinstall"
 	"backend/internal/domain/asset"
 	"backend/internal/domain/audit"
 	"backend/internal/domain/auth"
@@ -50,18 +51,19 @@ import (
 	"backend/internal/permission"
 	"backend/internal/repo"
 	"backend/internal/runtimeenv"
+
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type App struct {
-	LoginLog  *loginlog.Service
-	closeOnce sync.Once
-	Config    config.Config
-	Store     *repo.Store
-	Cache     *cache.Client
-	// The generated media endpoint returns unavailable when no provider is bound.
-	NativeAppManagement interface {
-		OpenMedia(context.Context, string, string) (repo.AssetFile, io.ReadCloser, filestore.FileMeta, error)
-	}
+	LoginLog                *loginlog.Service
+	closeOnce               sync.Once
+	Config                  config.Config
+	Store                   *repo.Store
+	Cache                   *cache.Client
+	NativeApps              *appinstall.Service
+	NativeAppManagement     *appinstall.Management
+	AppGateway              *appgateway.Gateway
 	OIDC                    *auth.OIDCService
 	Auth                    *auth.Service
 	Audit                   *audit.Service
@@ -348,6 +350,13 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	}, app.DataIngest)
 	app.MQTT.SetSourceAccess(app.SourceStream)
 	app.Cluster = cluster.New(ctx, c.Cluster, c.DataIngest, fleetAgentClient)
+	if err = app.initializeNativeApps(ctx); err != nil {
+		app.Close()
+		return nil, fmt.Errorf("initialize native Apps: %w", err)
+	}
+	if app.NativeAppManagement != nil {
+		app.NativeAppManagement.BindInitialStorageTarget(app.Cluster.InitialCollectionStorageTarget)
+	}
 	app.Unstemplate = unstemplate.New(app.UnsV2, app.Asset, app.Cluster.InitialCollectionStorageTarget)
 	if err := app.SourceStream.ConfigureEdgeSourcePush(app.Cluster.EdgeSourcePushDestination, c.Cluster.TLSCAFile); err != nil {
 		app.Close()
@@ -365,6 +374,12 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	app.Gateway = domaingateway.New(ctx)
 	app.HTTPGateway = gateway.NewHTTPGateway(ctx, c.Gateway, app.Auth, app.Permission,
 		gateway.NewS3Proxy(c.Storage.Driver, c.Storage.S3.Endpoint, c.Storage.S3.Bucket, c.Storage.S3.PublicBucket))
+	if app.NativeApps != nil {
+		app.AppGateway = appgateway.NewGateway(c)
+		app.HTTPGateway.BindNativeApps(app.NativeApps)
+		app.HTTPGateway.BindNativeEntries(app.AppGateway, app.Cache, c.NativeApps.CredentialKey, c.Cluster.ExternalHTTPBaseURL)
+		app.NativeApps.BindAccessGateway(app.AppGateway)
+	}
 	if c.SourceStream.NATSURL != "" {
 		app.HTTPGateway.DisableLegacyFlows()
 	}
@@ -402,6 +417,17 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	// Source HTTP routes are synchronous and remain independent of NATS.
 	app.SourceStream.StartHTTPServers(ctx)
 	app.UnsV2.Start(ctx)
+	if app.NativeApps != nil {
+		if err := app.AppGateway.Start(); err != nil {
+			app.Close()
+			return nil, fmt.Errorf("start App gateway: %w", err)
+		}
+		go func() {
+			if err := app.NativeApps.Restore(ctx); err != nil {
+				logx.Errorf("native App restore failed: %v", err)
+			}
+		}()
+	}
 	app.StartClusterAsync()
 	app.StartOutboxWorkerAsync()
 	if app.Notify != nil {
@@ -450,6 +476,15 @@ func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		if a.stopCollectionAlarms != nil {
 			a.stopCollectionAlarms()
+		}
+		if a.NativeAppManagement != nil {
+			a.NativeAppManagement.Close()
+		}
+		if a.NativeApps != nil {
+			a.NativeApps.Close()
+		}
+		if a.AppGateway != nil {
+			a.AppGateway.Close()
 		}
 		if a.UnsV2 != nil {
 			a.UnsV2.Close()

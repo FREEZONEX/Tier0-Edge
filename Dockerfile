@@ -26,12 +26,15 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     TIER0_NATIVE_SITE_PROFILE="$SITE_PROFILE" sh scripts/deploy/build-linux-native-binaries.sh "$TARGETARCH" /bin-out "$REVISION"
 
 FROM node AS web
+ARG TARGETARCH
+COPY scripts/deploy/stage-native-app-tools.mjs /src/scripts/deploy/
 WORKDIR /src/frontend
 ENV TURBO_TELEMETRY_DISABLED=1
 COPY frontend/ ./
 COPY packages/app-data-client/ /src/packages/app-data-client/
 RUN --mount=type=cache,target=/pnpm-store \
     npm install -g pnpm@10.13.1 --no-audit --no-fund && \
+    node /src/scripts/deploy/stage-native-app-tools.mjs /tools "linux/$TARGETARCH" /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/pnpm && \
     pnpm install --store-dir=/pnpm-store --config.shamefully-hoist=true --ignore-scripts --frozen-lockfile && pnpm build:web
 
 FROM node AS mqtt
@@ -47,6 +50,7 @@ LABEL org.opencontainers.image.source="https://github.com/FREEZONEX/Tier0-Edge" 
       com.tier0.edge.site-profile="${SITE_PROFILE}"
 WORKDIR /opt/tier0
 COPY --from=node /usr/local/bin/node node/node
+COPY --from=web /tools/node/node_modules/ node/node_modules/
 COPY --from=nats /nats-server nats/nats-server
 COPY --from=mqtt /mqtt/ mqtt/
 COPY --from=web /src/frontend/apps/web/dist/ web/
@@ -64,7 +68,7 @@ COPY --chmod=755 deploy/docker/entrypoint.sh ./
 # Git archive extraction and local checkouts may use a restrictive umask.
 # Only the immutable application files need to be readable by postgres.
 RUN --mount=type=bind,target=/src \
-    chmod -R a+rX,go-w web mqtt backend/etc backend/http backend/backend.template.yaml licenses && \
+    chmod -R a+rX,go-w web mqtt node backend/etc backend/http backend/backend.template.yaml licenses && \
     ln -s /usr/local postgres && \
     TIER0_NATIVE_SITE_PROFILE="$SITE_PROFILE" node/node /src/deploy/docker/manifest.mjs "$REVISION"
 USER postgres

@@ -10,12 +10,12 @@ func TestEdgeNativeCapabilities(t *testing.T) {
 	for _, platform := range []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64"} {
 		id := Identity{Edition: "edge", Platform: platform, Deployment: "native"}
 		caps := Resolve(id, false, nil)
-		for _, key := range []string{"uns", "source", "stream", "fleetEdge", "openapi", "mcp", "runtime"} {
+		for _, key := range []string{"uns", "source", "stream", "fleetEdge", "openapi", "mcp", "runtime", "app", "appCatalog", "launchpad"} {
 			if !caps[key].Enabled {
 				t.Errorf("%s: %s unavailable", platform, key)
 			}
 		}
-		for _, key := range []string{"fleetCenter", "appCatalog", "uns.agent", "containerConsole", "launchpad", "audit"} {
+		for _, key := range []string{"fleetCenter", "uns.agent", "containerConsole", "audit"} {
 			if caps[key].Enabled {
 				t.Errorf("%s: unexpected capability %s", platform, key)
 			}

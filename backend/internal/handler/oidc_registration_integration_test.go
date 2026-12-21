@@ -19,7 +19,6 @@ import (
 	"backend/internal/handler"
 	"backend/internal/infra/cache"
 	"backend/internal/repo"
-	"backend/internal/svc/svctest"
 	"backend/internal/testkit/oidctest"
 	"github.com/stretchr/testify/require"
 	"github.com/zeromicro/go-zero/rest"
@@ -27,7 +26,7 @@ import (
 )
 
 func TestOIDCNewAccountHTTP(t *testing.T) {
-	c := svctest.NewTestServiceContext(t)
+	c := newOIDCServiceContext(t)
 	ctx := context.Background()
 	c.Config.ExternalLogin = &config.ExternalLoginConf{Enabled: true}
 	p := oidctest.New(t)
@@ -149,8 +148,10 @@ func TestOIDCNewAccountHTTP(t *testing.T) {
 	require.Equal(t, 200, status)
 	require.Equal(t, float64(userID), result["data"].(map[string]any)["userId"])
 	keys := result["data"].(map[string]any)["resourceKeys"]
+	status, _, result = call(client, "GET", "/api/core/app-runtime/launchpad", token, nil)
+	requireOIDCLaunchpadAccess(t, keys, status, result)
 	status, _, _ = call(client, "GET", "/api/core/launchpad/projects", token, nil)
-	requireOIDCLaunchpadAccess(t, keys, status)
+	require.Equal(t, http.StatusForbidden, status)
 	status, _, result = call(client, "GET", "/api/core/auth/config", token, nil)
 	require.Equal(t, 200, status)
 	require.Equal(t, repo.DefaultOperatorHomePage, result["data"].(map[string]any)["homePage"])
@@ -174,8 +175,10 @@ func TestOIDCNewAccountHTTP(t *testing.T) {
 	require.Equal(t, 200, status)
 	require.Equal(t, float64(userID), result["data"].(map[string]any)["userId"])
 	keys = result["data"].(map[string]any)["resourceKeys"]
+	status, _, result = call(returning, "GET", "/api/core/app-runtime/launchpad", "", nil)
+	requireOIDCLaunchpadAccess(t, keys, status, result)
 	status, _, _ = call(returning, "GET", "/api/core/launchpad/projects", "", nil)
-	requireOIDCLaunchpadAccess(t, keys, status)
+	require.Equal(t, http.StatusForbidden, status)
 	for _, table := range tables {
 		require.Equal(t, before[table]+1, countRows(table), table)
 	}

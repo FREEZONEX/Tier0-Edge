@@ -36,6 +36,7 @@ func TestCurrentUserConfigUpdate_SetHomePageAndLanguage(t *testing.T) {
 }
 
 func TestCurrentUserConfigUpdate_OnlyHomePageKeepsLanguage(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	svcCtx, ctx := newSvcEnv(t)
 
 	// 先落库一份含语言的配置
@@ -48,7 +49,7 @@ func TestCurrentUserConfigUpdate_OnlyHomePageKeepsLanguage(t *testing.T) {
 	require.NoError(t, err)
 	data, ok := resp.Data.(types.CurrentUserConfigResp)
 	require.True(t, ok)
-	require.Equal(t, repo.DefaultHomePage, data.HomePage, "a retired Launchpad preference falls back to the authorized admin page")
+	require.Equal(t, "/launchpad", data.HomePage)
 	// mainLanguage 未传，保持原值
 	require.Equal(t, "en-US", data.MainLanguage)
 }

@@ -13,6 +13,7 @@ import (
 	"backend/internal/infra/loglimit"
 	"backend/internal/middleware"
 	"backend/internal/onboard"
+	"backend/internal/product"
 	"backend/internal/repo"
 	"backend/internal/runtimeenv"
 	"backend/internal/service/tenantpg"
@@ -29,6 +30,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -209,6 +211,14 @@ func main() {
 		go fleetIngress.StartWithOpts(fleetOptions)
 	}
 
+	launchpadServer, launchpadPort := newLaunchpadServer(c, app, serviceCtx)
+	if launchpadServer != nil {
+		go func() {
+			fmt.Printf("Starting Launchpad server at %s:%d...\n", c.Host, launchpadPort)
+			launchpadServer.StartWithOpts(gateway.WithLaunchpadHTTPGateway(app.HTTPGateway))
+		}()
+	}
+
 	server.PrintRoutes()
 	fmt.Printf("Starting server at %s:%d...\n", c.Host, c.Port)
 	server.StartWithOpts(gateway.WithHTTPGateway(app.HTTPGateway))
@@ -339,4 +349,37 @@ func newHTTPSRestServer(c config.Config, app *bootstrap.App, ctx *svc.ServiceCon
 		httpsConf.RestConf.Name += "-https"
 	}
 	return newRestServerWithCtx(httpsConf, app, ctx), nil
+}
+
+func newLaunchpadServer(c config.Config, app *bootstrap.App, ctx *svc.ServiceContext) (*rest.Server, int) {
+	if !product.ProfileFor(runtimeenv.Edition()).AllowsCapability("launchpad") {
+		return nil, 0
+	}
+	port, ok := launchpadListenPort(c)
+	if !ok {
+		return nil, 0
+	}
+	launchpadConfig := c
+	launchpadConfig.RestConf.Port = port
+	if strings.TrimSpace(launchpadConfig.RestConf.Name) != "" {
+		launchpadConfig.RestConf.Name += "-launchpad"
+	}
+	return newRestServerWithCtx(launchpadConfig, app, ctx), port
+}
+
+func launchpadListenPort(c config.Config) (int, bool) {
+	value := strings.TrimSpace(c.Gateway.LaunchpadPort)
+	if value == "" {
+		return 0, false
+	}
+	port, err := strconv.Atoi(value)
+	if err != nil || port <= 0 {
+		logx.Errorf("invalid LAUNCHPAD_PORT %q, standalone Launchpad listener disabled", value)
+		return 0, false
+	}
+	if port == c.Port {
+		logx.Infof("LAUNCHPAD_PORT matches main server port %d, standalone Launchpad listener disabled", port)
+		return 0, false
+	}
+	return port, true
 }
