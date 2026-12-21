@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   MCP_APP_DEPLOY_SCOPE,
   MCP_APP_ROLES_SCOPE,
+  MCP_MQTT_MANAGE_SCOPE,
   mcpCanRequestAppDeploy,
   mcpGrantPreset,
   mcpPresetScopes,
@@ -16,14 +17,18 @@ test('read and write allow deployment only when selected and never grant workspa
     const selected = mcpPresetScopes(preset, requested, requested);
     assert.ok(!selected.includes(MCP_APP_DEPLOY_SCOPE));
     assert.equal(mcpGrantPreset(selected), preset);
-    const approved = mcpPresetScopes(preset, requested, requested, true);
+    const approved = mcpPresetScopes(preset, requested, requested, { deploy: true });
     assert.ok(!approved.includes(MCP_APP_ROLES_SCOPE));
     assert.ok(approved.includes(MCP_APP_DEPLOY_SCOPE));
     assert.ok(approved.includes('uns.app.manage'));
     assert.equal(new Set(approved).size, approved.length);
     assert.equal(mcpGrantPreset(approved), preset);
   }
-  assert.deepEqual(mcpPresetScopes('read', client, client, true), ['uns.read', 'uns.app.manage', MCP_APP_DEPLOY_SCOPE]);
+  assert.deepEqual(mcpPresetScopes('read', client, client, { deploy: true }), [
+    'uns.read',
+    'uns.app.manage',
+    MCP_APP_DEPLOY_SCOPE,
+  ]);
 });
 
 test('deployment requires both the client request and current account permissions', () => {
@@ -35,7 +40,7 @@ test('deployment requires both the client request and current account permission
     ]) {
       assert.ok(!mcpCanRequestAppDeploy(requested, available));
       assert.deepEqual(
-        mcpPresetScopes('read', requested, available, true),
+        mcpPresetScopes('read', requested, available, { deploy: true }),
         mcpPresetScopes('read', requested, available)
       );
     }
@@ -63,6 +68,36 @@ test('full access cannot grant roles if any required scope is missing', () => {
       const granted = mcpPresetScopes('all', asked, permitted);
       assert.ok(!granted.includes(MCP_APP_ROLES_SCOPE));
       assert.equal(granted.includes(MCP_APP_DEPLOY_SCOPE), missing === MCP_APP_ROLES_SCOPE);
+    }
+  }
+});
+
+test('MQTT requires Full Access or a manual choice independent of app deployment', () => {
+  const requested = [...client, MCP_MQTT_MANAGE_SCOPE];
+  for (const preset of ['read', 'write']) {
+    for (const deploy of [false, true]) {
+      const defaults = mcpPresetScopes(preset, requested, requested, { deploy });
+      assert.ok(!defaults.includes(MCP_MQTT_MANAGE_SCOPE));
+      const approved = mcpPresetScopes(preset, requested, requested, { deploy, mqtt: true });
+      assert.deepEqual(approved, [...defaults, MCP_MQTT_MANAGE_SCOPE]);
+      assert.equal(mcpGrantPreset(approved), preset);
+    }
+  }
+  const mqttOnly = ['uns.read', MCP_MQTT_MANAGE_SCOPE];
+  assert.deepEqual(mcpPresetScopes('all', mqttOnly, mqttOnly), mqttOnly);
+  assert.deepEqual(mcpPresetScopes('all', requested, requested).sort(), [...requested].sort());
+});
+
+test('neither manual nor Full Access grants MQTT outside the client and account intersection', () => {
+  const complete = ['uns.read', MCP_MQTT_MANAGE_SCOPE];
+  for (const only of complete) {
+    for (const [request, available] of [
+      [[only], complete],
+      [complete, [only]],
+    ]) {
+      for (const preset of ['read', 'write', 'all']) {
+        assert.ok(!mcpPresetScopes(preset, request, available, { mqtt: true }).includes(MCP_MQTT_MANAGE_SCOPE));
+      }
     }
   }
 });

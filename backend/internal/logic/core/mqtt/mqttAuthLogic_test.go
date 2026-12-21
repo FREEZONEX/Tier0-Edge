@@ -19,6 +19,7 @@ import (
 )
 
 func TestMqttAuth_InternalUser(t *testing.T) {
+	t.Setenv("MQTT_BACKEND_PASSWORD", "test-only-backend")
 	svcCtx, ctx := newSvcEnv(t)
 	l := NewMqttAuthLogic(ctx, svcCtx)
 
@@ -46,6 +47,9 @@ func TestMqttAuth_ManagedClient(t *testing.T) {
 	}))
 	require.Equal(t, true, view["allow"])
 	require.Equal(t, "allow", view["result"])
+
+	require.Equal(t, client.Username, view["deviceUsername"])
+	require.NotContains(t, view, "password")
 
 	// 认证成功后应记录在线状态与来源 IP。
 	row := mustGetClient(t, svcCtx, clientID)

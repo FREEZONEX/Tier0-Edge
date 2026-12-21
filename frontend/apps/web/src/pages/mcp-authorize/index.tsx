@@ -10,29 +10,32 @@ import { useTranslate } from '@/hooks';
 import {
   MCP_APP_DEPLOY_SCOPE,
   MCP_APP_ROLES_SCOPE,
+  MCP_MQTT_MANAGE_SCOPE,
   mcpCanRequestAppDeploy,
+  mcpCanRequestMQTT,
   mcpPresetScopes,
   type McpAccessPreset,
 } from '@/utils/mcp-scopes';
 import styles from './index.module.scss';
 
 export default function McpAuthorizePage() {
-  const t = useTranslate('MCPOAuth');
   const [params] = useSearchParams();
   const requestId = params.get('requestId') || '';
+  return <ConsentForm key={requestId} requestId={requestId} />;
+}
+
+function ConsentForm({ requestId }: { requestId: string }) {
+  const t = useTranslate('MCPOAuth');
   const [request, setRequest] = useState<McpOAuthRequest>();
   const [preset, setPreset] = useState<McpAccessPreset>('read');
   const [deploy, setDeploy] = useState(false);
+  const [mqtt, setMqtt] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [expired, setExpired] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
-    setRequest(undefined);
-    setLoading(true);
-    setError('');
-    setDeploy(false);
     if (!hasSession()) {
       window.location.replace(
         `${LOGIN_URL}?redirectUri=${encodeURIComponent(window.location.pathname + window.location.search)}`
@@ -44,6 +47,9 @@ export default function McpAuthorizePage() {
         const value = await getMcpOAuthRequest(requestId, controller.signal);
         if (!controller.signal.aborted) {
           setRequest(value);
+          setError('');
+          setDeploy(false);
+          setMqtt(false);
           setPreset('read');
           setExpired(false);
         }
@@ -55,6 +61,7 @@ export default function McpAuthorizePage() {
           );
           return;
         }
+        setRequest(undefined);
         setError(t('invalidRequest'));
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -70,7 +77,9 @@ export default function McpAuthorizePage() {
     return () => window.clearTimeout(timer);
   }, [request]);
 
-  const selected = request ? mcpPresetScopes(preset, request.requestedScopes, request.availableScopes, deploy) : [];
+  const selected = request
+    ? mcpPresetScopes(preset, request.requestedScopes, request.availableScopes, { deploy, mqtt })
+    : [];
   const writeScopes = request ? mcpPresetScopes('write', request.requestedScopes, request.availableScopes) : [];
   const readScopes = request ? mcpPresetScopes('read', request.requestedScopes, request.availableScopes) : [];
   const canWrite = writeScopes.length > readScopes.length;
@@ -79,6 +88,7 @@ export default function McpAuthorizePage() {
       mcpPresetScopes('read', request.requestedScopes, request.requestedScopes).length
     : false;
   const canDeploy = !!request && mcpCanRequestAppDeploy(request.requestedScopes, request.availableScopes);
+  const canMQTT = !!request && mcpCanRequestMQTT(request.requestedScopes, request.availableScopes);
   const canDelete = !!request?.requestedScopes.includes('uns.delete') && request.availableScopes.includes('uns.delete');
 
   const decide = async (allow: boolean) => {
@@ -133,18 +143,27 @@ export default function McpAuthorizePage() {
               onChange={(event) => {
                 setPreset(event.target.value);
                 setDeploy(false);
+                setMqtt(false);
               }}
               optionType="button"
               buttonStyle="solid"
               options={[
                 { value: 'read', label: t('preset.read') },
                 { value: 'write', label: t('preset.write'), disabled: !canWrite },
-                { value: 'all', label: t('preset.all'), disabled: !canDelete && !canDeploy },
+                { value: 'all', label: t('preset.all'), disabled: !canDelete && !canDeploy && !canMQTT },
               ]}
             />
             <p>{t(`presetDesc.${preset}`)}</p>
             {preset === 'all' && canDelete && <Alert type="warning" showIcon message={t('deleteIncluded')} />}
-            {!canWrite && <p className={styles.hint}>{t(requestedWrite ? 'accountReadOnly' : 'requestReadOnly')}</p>}
+            {!canWrite && !canMQTT && !canDelete && (
+              <p className={styles.hint}>
+                {t(
+                  requestedWrite || request.requestedScopes.includes(MCP_MQTT_MANAGE_SCOPE)
+                    ? 'accountReadOnly'
+                    : 'requestReadOnly'
+                )}
+              </p>
+            )}
             {preset !== 'all' && request.requestedScopes.includes(MCP_APP_DEPLOY_SCOPE) && (
               <Alert
                 type="warning"
@@ -163,6 +182,23 @@ export default function McpAuthorizePage() {
             )}
             {preset === 'all' && selected.includes(MCP_APP_DEPLOY_SCOPE) && <p>{t('deployWarning')}</p>}
             {selected.includes(MCP_APP_ROLES_SCOPE) && <p>{t('rolesWarning')}</p>}
+            {preset !== 'all' && request.requestedScopes.includes(MCP_MQTT_MANAGE_SCOPE) && (
+              <Alert
+                type="warning"
+                showIcon
+                message={
+                  <Checkbox
+                    checked={mqtt && canMQTT}
+                    disabled={submitting || !canMQTT}
+                    onChange={(event) => setMqtt(event.target.checked)}
+                  >
+                    {t('scope.mqtt.manage')}
+                  </Checkbox>
+                }
+                description={t(canMQTT ? 'mqttWarning' : 'notGranted')}
+              />
+            )}
+            {preset === 'all' && selected.includes(MCP_MQTT_MANAGE_SCOPE) && <p>{t('mqttWarning')}</p>}
             <details className={styles.details}>
               <summary>{t('scopeDetails')}</summary>
               <ul>

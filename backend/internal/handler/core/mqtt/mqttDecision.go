@@ -24,6 +24,12 @@ func writeMqttDecision(w http.ResponseWriter, data any) {
 		if expires, ok := decision["expire_at"].(int64); ok {
 			resp["expire_at"] = expires
 		}
+		if username, ok := decision["deviceUsername"].(string); ok {
+			resp["deviceUsername"] = username
+		}
+		if system, _ := decision["systemClient"].(bool); system {
+			resp["systemClient"] = true
+		}
 		gozerohttpx.OkJson(w, resp)
 		return
 	}

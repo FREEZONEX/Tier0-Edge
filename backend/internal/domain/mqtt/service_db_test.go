@@ -81,6 +81,9 @@ func TestMQTTClientLifecycle(t *testing.T) {
 	list, err := svc.ListClients(ctx, "", "")
 	require.NoError(t, err)
 	require.Equal(t, 2, list["total"])
+	for _, row := range list["list"].([]map[string]any) {
+		require.NotContains(t, row, "password")
+	}
 
 	// 连接计数
 	count, err := svc.ExternalConnectedCount(ctx)
@@ -101,6 +104,7 @@ func TestMQTTClientLifecycle(t *testing.T) {
 	authResp, err := svc.SetAuth(ctx, cred.ID, 1, false)
 	require.NoError(t, err)
 	require.Equal(t, repo.AuthStatusDisabled, authResp["authStatus"])
+	require.NotContains(t, authResp, "password")
 	authResp, err = svc.SetAuth(ctx, cred.ID, 1, true)
 	require.NoError(t, err)
 	require.Equal(t, repo.AuthStatusActive, authResp["authStatus"])

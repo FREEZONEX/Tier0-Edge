@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"backend/internal/repo"
 	"context"
 	"errors"
 	"fmt"
@@ -97,5 +98,57 @@ func TestListSearchWithoutCount(t *testing.T) {
 	page, err := s.ListSessions(context.Background(), 1, 20, "search")
 	if err != nil || page.Total != nil || page.HasNext || len(page.List) != 0 {
 		t.Fatalf("search pagination: %+v, %v", page, err)
+	}
+}
+
+func TestNativeDeviceRevocation(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
+	t.Setenv("EMQX_API_KEY", "native")
+	t.Setenv("EMQX_API_SECRET", "test-only")
+	svc, ctx := newTestMQTT(t)
+	device, err := svc.GenerateDeviceClient(ctx, ClientCommand{Name: "test", ClientIDRandomSuffixEnabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key, secret, ok := r.BasicAuth()
+		if !ok || key != "native" || secret != "test-only" || r.Method != http.MethodDelete || r.URL.Path != "/api/v5/clients" {
+			t.Error("expected an authenticated revocation")
+		}
+		requests <- r.URL.Query().Get("username")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	svc.emqxURL = server.URL
+	svc.disconnectDevice(ctx, repo.ConnectClient{Type: repo.ConnectClientTypeSystem}, nil)
+	reset, err := svc.ResetPassword(ctx, device.ID, 1)
+	if err != nil || reset["sessionsRevoked"] != true {
+		t.Fatal("reset failed")
+	}
+	status, err := svc.SetAuth(ctx, device.ID, 1, false)
+	if err != nil || status["sessionsRevoked"] != true {
+		t.Fatal("disable failed")
+	}
+	deleted, err := svc.DeleteClient(ctx, device.ID, 1)
+	if err != nil || deleted["sessionsRevoked"] != true {
+		t.Fatal("delete failed")
+	}
+	if len(requests) != 3 {
+		t.Fatal("missing revocations")
+	}
+	for i := 0; i < 3; i++ {
+		if <-requests != device.Username {
+			t.Fatal("wrong device")
+		}
+	}
+	server.Close()
+	other, err := svc.GenerateDeviceClient(ctx, ClientCommand{Name: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.ResetPassword(ctx, other.ID, 1)
+	if err != nil || result["sessionsRevoked"] != false || result["password"] == other.Password || result["password"] == nil {
+		t.Fatal("revocation failure must still deliver new credentials with a warning")
 	}
 }

@@ -98,13 +98,16 @@ func (r *ConnectClientRepo) ListConnectClients(ctx context.Context, filter Conne
 		q = q.Where("(name ILIKE ? OR description ILIKE ? OR client_id ILIKE ? OR username ILIKE ?)", like, like, like, like)
 	}
 	var out []ConnectClient
-	err := q.Order("id DESC").Find(&out).Error
+	err := q.Omit("password").Order("id DESC").Find(&out).Error
 	return out, err
 }
 
 func (r *ConnectClientRepo) GetConnectClient(ctx context.Context, id int64) (ConnectClient, error) {
 	var item ConnectClient
 	err := r.db.WithContext(ctx).Where("id = ? AND deleted_time = 0", id).Take(&item).Error
+	if err == gorm.ErrRecordNotFound {
+		return ConnectClient{}, ErrNotFound
+	}
 	return item, err
 }
 
@@ -143,24 +146,13 @@ func (r *ConnectClientRepo) SetConnectClientAuthStatus(ctx context.Context, id, 
 	return item, nil
 }
 
-func (r *ConnectClientRepo) DeleteConnectClient(ctx context.Context, id, userID int64) error {
-	res := r.db.WithContext(ctx).Model(&ConnectClient{}).
-		Where("id = ? AND deleted_time = 0", id).
-		Updates(softDeleteValues(userID, 0))
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 func (r *ConnectClientRepo) DeleteConnectClientByType(ctx context.Context, id, userID int64, clientType int) (ConnectClient, bool, error) {
 	var item ConnectClient
-	res := r.db.WithContext(ctx).Model(&item).Clauses(returningAll()).
-		Where("id = ? AND type = ? AND deleted_time = 0", id, clientType).
-		Updates(softDeleteValues(userID, 0))
+	q := r.db.WithContext(ctx).Model(&item).Clauses(returningAll()).Where("id = ? AND deleted_time = 0", id)
+	if clientType != 0 {
+		q = q.Where("type = ?", clientType)
+	}
+	res := q.Updates(softDeleteValues(userID, 0))
 	if res.Error != nil {
 		return ConnectClient{}, false, res.Error
 	}

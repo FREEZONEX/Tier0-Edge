@@ -21,6 +21,10 @@
 
 本地开发 Agent 可通过 [MCP 部署、测试 Node.js App 并分配角色](doc/local-app-mcp.md)。在 Edge 的 OAuth 页面选择「全部 / Full Access」，核对权限详情中包含本地应用部署和工作区业务角色。只部署应用时，可选「读」并勾选「允许管理和部署本地应用」。请只授权可信客户端，应用代码会以 Edge 服务账号运行。
 
+## MQTT 设备账号
+
+在「MQTT 连接」页面可以查看在线客户端和管理设备凭据。Agent 可通过 [MCP 管理设备账号](doc/mqtt-mcp.md)，包括创建、查询、重置密码、启停和删除。普通设备保持原有的业务 Topic 访问规则。
+
 ## Docker 部署
 
 [Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。

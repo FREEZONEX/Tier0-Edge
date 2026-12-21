@@ -343,6 +343,8 @@ func runManagedAt(parent context.Context, root, programRoot string, noBrowser bo
 			env[k] = mapServicePorts(v)
 		}
 	}
+	// Advertise the actual broker listener, including the instance's port offset.
+	env["OS_MQTT_TCP_PORT"] = env["NATIVE_MQTT_PORT"]
 	// The release revision comes from the same package manifest used for upgrades.
 	delete(env, runtimeenv.NativePackageRevisionEnv)
 	var release struct {
