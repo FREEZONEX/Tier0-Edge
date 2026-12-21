@@ -17,38 +17,19 @@ import { productName } from '@/utils/product-edition';
 import ComSelect from '../com-select';
 import ProModal from '../pro-modal';
 import { setHomePageApi, updateCurrentUserProfile, userResetPwd } from '@/apis/core-api/user-manage';
-import { LOGIN_URL, OMC_MODEL } from '@/common-types/constans';
-import { APP_USER_GUIDE_ROUTES, APP_USER_TIPS_ENABLE } from '@/common-types/constans';
-import { removeToken } from '@/utils/auth';
-import { storageOpt } from '@/utils/storage';
-import { passwordRegex, validNameRegex } from '@/utils/pattern';
+import { validNameRegex } from '@/utils/pattern';
+import ChangePasswordFields from '@/components/change-password-fields';
 import { fetchBaseStore, fetchSystemInfo, updateForUserInfo, useBaseStore } from '@/stores/base';
 import { setTheme, ThemeType, useThemeStore } from '@/stores/theme-store.ts';
-import Cookies from 'js-cookie';
 import { updatePersonConfigApi } from '@/apis/core-api/uns';
-import { logoutApi } from '@/apis/core-api/auth';
+import { logout } from '@/utils/logout';
 import { initI18n, useI18nStore } from '@/stores/i18n-store.ts';
 import { preloadPluginLang } from '@/utils/plugin.ts';
 import { Contrast, Globe, LogOut, Settings2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import HomePageSelect from '@/components/home-page-select';
 import { resolveProductVersion } from '@/utils/product-version';
-import { beginLaunchpadExplicitLogout, withLaunchpadStandaloneQuery } from '@/utils/launchpad-site';
-
-const logout = (path?: string) => {
-  beginLaunchpadExplicitLogout();
-  logoutApi().then(() => {
-    removeToken();
-    Cookies.remove(OMC_MODEL, { path: '/' });
-    // 退出时删除guide routes信息
-    storageOpt.remove(APP_USER_GUIDE_ROUTES);
-    // 退出时重置tips信息
-    storageOpt.remove(APP_USER_TIPS_ENABLE);
-    // 清空
-    storageOpt.remove('personInfo');
-    window.location.replace(path || LOGIN_URL);
-  });
-};
+import { withLaunchpadStandaloneQuery } from '@/utils/launchpad-site';
 
 const ComList: FC<{
   list: {
@@ -297,13 +278,13 @@ const UserPopover: FC<PopoverProps> = ({ children, ...restProps }) => {
     setLoading(true);
     userResetPwd({
       newPassword: info.password,
-      password: info.oldPassword,
+      oldPassword: info.oldPassword,
       userId: currentUserInfo?.sub,
       username: currentUserInfo?.preferredUsername,
     })
       .then(() => {
         message.success(formatMessage('common.settingSuccess'));
-        logout(systemInfo.loginPath);
+        return logout(systemInfo.loginPath);
       })
       .finally(() => {
         setLoading(false);
@@ -377,84 +358,7 @@ const UserPopover: FC<PopoverProps> = ({ children, ...restProps }) => {
       children: (
         <Flex style={{ height: 300 }} vertical>
           <Form layout="vertical" form={form2} style={{ flex: 1 }}>
-            <Form.Item
-              label={formatMessage('account.oldPassWord')}
-              name="oldPassword"
-              rules={[
-                {
-                  required: true,
-                  message: '',
-                },
-                {
-                  max: 10,
-                  message: formatMessage('uns.labelMaxLength', {
-                    label: formatMessage('appGui.password'),
-                    length: 10,
-                  }),
-                },
-                { pattern: passwordRegex, message: formatMessage('rule.password') },
-              ]}
-            >
-              <Input.Password placeholder={formatMessage('appGui.password')} />
-            </Form.Item>
-            <Form.Item
-              label={formatMessage('account.newpassWord')}
-              name="password"
-              dependencies={['oldPassword']}
-              rules={[
-                {
-                  required: true,
-                  message: '',
-                },
-                {
-                  max: 10,
-                  message: formatMessage('uns.labelMaxLength', {
-                    label: formatMessage('appGui.password'),
-                    length: 10,
-                  }),
-                },
-                { pattern: passwordRegex, message: formatMessage('rule.password') },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    if (!value || getFieldValue('oldPassword') !== value) {
-                      return Promise.resolve();
-                    }
-                    return Promise.reject(new Error(formatMessage('account.passwordSame')));
-                  },
-                }),
-              ]}
-            >
-              <Input.Password placeholder={formatMessage('appGui.password')} />
-            </Form.Item>
-            <Form.Item
-              label={formatMessage('account.confirmpassWord')}
-              name="confirm_password"
-              dependencies={['password']}
-              rules={[
-                {
-                  required: true,
-                  message: '',
-                },
-                {
-                  max: 10,
-                  message: formatMessage('uns.labelMaxLength', {
-                    label: formatMessage('appGui.password'),
-                    length: 10,
-                  }),
-                },
-                { pattern: passwordRegex, message: formatMessage('rule.password') },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    if (!value || getFieldValue('password') === value) {
-                      return Promise.resolve();
-                    }
-                    return Promise.reject(new Error(formatMessage('account.passwordMatch')));
-                  },
-                }),
-              ]}
-            >
-              <Input.Password placeholder={formatMessage('appGui.password')} />
-            </Form.Item>
+            <ChangePasswordFields />
           </Form>
           <Button onClick={onSave2} style={{ height: 32 }} block type="primary" loading={loading}>
             {formatMessage('common.save')}

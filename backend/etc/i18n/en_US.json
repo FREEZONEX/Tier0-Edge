@@ -1924,6 +1924,7 @@
   "rule.customCharacterLimit": "Character Length Limit {length}",
   "rule.phone": "Invalid phone number.",
   "rule.password": "Only English letters, numbers, and special characters are supported.",
+  "rule.passwordBytes": "The password must not exceed {max} UTF-8 bytes.",
   "rule.passwordLength": "Use {min} to {max} characters for the password.",
   "rule.passwordStrength": "Use {min} to {max} characters, including at least one letter and one number.",
   "rule.pleaseInput": "Please enter {label}",

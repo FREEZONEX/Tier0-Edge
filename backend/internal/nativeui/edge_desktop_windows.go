@@ -16,22 +16,23 @@ const (
 	edgeTrayInset    = 8
 	edgeTrayRow      = 36
 	edgeMenuTop      = 110
-	edgeSubmenuWidth = 216
+	edgeSubmenuWidth = 240
 	edgeSubmenuGap   = 8
+	edgeLockIcon     = "\ue72e" // Segoe MDL2 Assets
 	edgeHealthy      = 0x52921a
 	edgeWarning      = 0x3e98b5
 	TrayAmber        = 0x0786cf
 )
 
 type EdgeTrayActions struct {
-	Open, Restart, Settings, Connect, Update, Quit int
+	Open, Restart, Settings, Connect, AccessPassword, Update, Quit int
 }
 
 type EdgeTrayState struct {
 	Status                                string
 	Color                                 uint32
 	ShowRestart, CanRestart, CanOpen      bool
-	CanQuit                               bool
+	CanQuit, CanAccessPassword            bool
 	Cloud, Connection, Workspace, Version string
 	CloudColor                            uint32
 	CloudBound, CloudConnected            bool
@@ -42,7 +43,7 @@ type EdgeTray struct {
 	*Window
 	status, cloud, restart, open, settings, quit Control
 	submenu                                      *Window
-	connection, divider, update                  Control
+	connection, accessPassword, divider, update  Control
 	lastState                                    EdgeTrayState
 	language                                     string
 }
@@ -71,20 +72,22 @@ func NewEdgeTray(title, className, iconPath, language string, ids EdgeTrayAction
 	settings := w.flatTrayButton(t("tray_settings"), ids.Settings, "settings", edgeTrayInset, edgeMenuTop+edgeTrayRow, content, edgeTrayRow)
 	w.SetTrayBadge(settings, "chevron")
 	quit := w.flatTrayButton(t("tray_quit"), ids.Quit, "power", edgeTrayInset, edgeMenuTop+2*edgeTrayRow, content, edgeTrayRow)
-	submenu, err := newTrayFlyout(title, className+"-submenu", iconPath, edgeSubmenuWidth, 121, smallRoundedCorners)
+	submenu, err := newTrayFlyout(title, className+"-submenu", iconPath, edgeSubmenuWidth, 121+edgeTrayRow, smallRoundedCorners)
 	if err != nil {
 		w.Destroy()
 		return nil, err
 	}
 	connection := submenu.flatTrayButton(t("settings_connect_cloud"), ids.Connect, "unplug", 8, 8, edgeSubmenuWidth-16, 44)
-	line := submenu.Label("", 16, 57, edgeSubmenuWidth-32, 1)
+	accessPassword := submenu.flatTrayButton(t("tray_access_password"), ids.AccessPassword, edgeLockIcon, 8, 52, edgeSubmenuWidth-16, edgeTrayRow)
+	line := submenu.Label("", 16, 57+edgeTrayRow, edgeSubmenuWidth-32, 1)
 	submenu.theme.styles[line.Handle] = controlStyle{background: BISBorder}
-	update := submenu.flatTrayButton(t("tray_update"), ids.Update, "refresh", 8, 62, edgeSubmenuWidth-16, 51)
-	for _, control := range []Control{connection, update} {
+	update := submenu.flatTrayButton(t("tray_update"), ids.Update, "refresh", 8, 62+edgeTrayRow, edgeSubmenuWidth-16, 51)
+	for _, control := range []Control{connection, accessPassword, update} {
 		submenu.Style(control, 12, false, BISInk, White)
 		submenu.theme.styles[control.Handle].tray.subtitleFont = submenu.trayFont(11, windowsUIFont)
 	}
-	c := &EdgeTray{Window: w, status: status, cloud: cloud, restart: restart, open: open, settings: settings, quit: quit, submenu: submenu, connection: connection, divider: line, update: update, language: language}
+	c := &EdgeTray{Window: w, status: status, cloud: cloud, restart: restart, open: open, settings: settings, quit: quit,
+		submenu: submenu, connection: connection, accessPassword: accessPassword, divider: line, update: update, language: language}
 	w.OnDeactivate, submenu.OnDeactivate = nil, nil
 	w.OnClose, submenu.OnClose = c.Hide, c.Hide
 	w.OnContextMenu = func() {
@@ -181,15 +184,18 @@ func (c *EdgeTray) Render(s EdgeTrayState) {
 		connectionHeight = 50
 	}
 	sideVisible := c.submenu.Visible()
-	c.submenu.SizeTray(edgeSubmenuWidth, connectionHeight+77)
+	settingsHeight := connectionHeight + edgeTrayRow
+	c.submenu.SizeTray(edgeSubmenuWidth, settingsHeight+77)
 	c.submenu.PlaceTrayControl(c.connection, 8, 8, edgeSubmenuWidth-16, connectionHeight)
-	c.submenu.PlaceTrayControl(c.divider, 16, connectionHeight+13, edgeSubmenuWidth-32, 1)
-	c.submenu.PlaceTrayControl(c.update, 8, connectionHeight+18, edgeSubmenuWidth-16, 51)
+	c.submenu.PlaceTrayControl(c.accessPassword, 8, connectionHeight+8, edgeSubmenuWidth-16, edgeTrayRow)
+	c.submenu.PlaceTrayControl(c.divider, 16, settingsHeight+13, edgeSubmenuWidth-32, 1)
+	c.submenu.PlaceTrayControl(c.update, 8, settingsHeight+18, edgeSubmenuWidth-16, 51)
 	if sideVisible {
 		c.submenu.Hide()
 		c.ShowSettings()
 	}
 	c.connection.Enable(s.CanConnect)
+	c.accessPassword.Enable(s.CanAccessPassword)
 	update := Text(c.language, "tray_update")
 	if s.Checking {
 		update = Text(c.language, "tray_checking")
@@ -336,7 +342,14 @@ func (w *Window) drawFlatTrayButton(d *drawItem, s controlStyle, disabled bool) 
 	if button.subtitleFont != 0 {
 		iconInset, labelInset = 6, 32
 	}
-	w.edgeArtwork(d.DC, button.icon, bounds.Left+int32(w.px(iconInset)), (bounds.Top+bounds.Bottom-int32(w.px(16)))/2, 16, 16)
+	iconLeft := bounds.Left + int32(w.px(iconInset))
+	if button.icon == edgeLockIcon {
+		iconBounds := bounds
+		iconBounds.Left, iconBounds.Right = iconLeft, iconLeft+int32(w.px(16))
+		w.trayText(d.DC, iconBounds, button.iconFont, color, button.icon, 1)
+	} else {
+		w.edgeArtwork(d.DC, button.icon, iconLeft, (bounds.Top+bounds.Bottom-int32(w.px(16)))/2, 16, 16)
+	}
 	bounds.Left += int32(w.px(labelInset))
 	bounds.Right -= int32(w.px(7))
 	if button.badge != "" {

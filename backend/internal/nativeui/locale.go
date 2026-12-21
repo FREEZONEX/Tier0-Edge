@@ -14,6 +14,7 @@ var managerText = map[string][2]string{
 	"tray_service_fault":      {"Service issue", "服务异常"},
 	"tray_restart":            {"Restart services", "重启服务"},
 	"settings_cloud":          {"Cloud connection", "云端连接"},
+	"tray_access_password":    {"Set or reset access password", "设置或重置访问密码"},
 	"settings_cloud_retry":    {"Cloud unavailable. Retrying…", "云端暂不可用，正在重试"},
 	"tray_cloud_auto_retry":   {"Reconnecting automatically", "正在自动重连"},
 	"settings_not_connected":  {"Not connected", "未连接"},

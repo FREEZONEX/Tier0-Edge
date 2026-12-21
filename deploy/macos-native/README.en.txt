@@ -16,10 +16,13 @@ the data folder are separate.
 
 Open Tier0 Edge
 
-Use the Tier0 menu-bar icon to open the platform. Settings contains the cloud
-connection and update commands. First-time setup offers cloud authorization
-after the local services are ready. To sign in from another device on the LAN,
-find the address and initial login details in state/LOGIN.txt in the data folder.
+Choose Open platform from the Tier0 menu bar to sign in locally without a password.
+First-time setup offers cloud authorization after local services are ready.
+For browser or LAN login, find the address in state/LOGIN.txt in the data folder.
+Fresh installations use tier0 for both the administrator username and password.
+Anyone who can reach the login page can sign in with these public defaults until
+you change the password. Use only on a trusted network. Choose Settings > Set or
+reset access password from the local menu to set a new password without the old one.
 Existing network settings are kept during an upgrade.
 
 Edge includes Node.js, npm and pnpm. Install trusted Node.js source ZIPs or

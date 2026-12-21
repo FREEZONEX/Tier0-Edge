@@ -18,7 +18,7 @@ docker compose up -d --no-build --wait --wait-timeout 200
 docker compose ps
 ```
 
-打开 <http://127.0.0.1:18080>。新装管理员账号为 `tier0`，初始密码按安装随机生成。仅在可信终端执行 `docker compose exec edge cat /var/lib/postgresql/data/edge/state/LOGIN.txt` 查看，首次登录后请修改。保留旧数据卷不会重置密码。请保护好数据卷及其备份。可在仓库根目录的 `.env` 设置 `TIER0_EDGE_REPOSITORY`（镜像仓库地址，含主机和路径，不含标签）、`TIER0_EDGE_PORT` 或 `TIER0_EDGE_BIND`。建议保留回环绑定，在远程服务器上使用 SSH 隧道访问。查看日志可用 `docker compose logs edge`，各服务的详细日志在容器内 `/var/lib/postgresql/data/edge/logs`。
+打开 <http://127.0.0.1:18080>。新装管理员账号和初始密码均为 `tier0`。改密前，能访问登录页的人都可使用默认凭据管理设备。建议在向其他设备开放端口前，在账号安全设置中改密。保留旧数据卷不会重置密码。请保护好数据卷及其备份。可在仓库根目录的 `.env` 设置 `TIER0_EDGE_REPOSITORY`（镜像仓库地址，含主机和路径，不含标签）、`TIER0_EDGE_PORT` 或 `TIER0_EDGE_BIND`。建议保留回环绑定，在远程服务器上使用 SSH 隧道访问。查看日志可用 `docker compose logs edge`，各服务的详细日志在容器内 `/var/lib/postgresql/data/edge/logs`。
 
 ## 独立本地构建
 

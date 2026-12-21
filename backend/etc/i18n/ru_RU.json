@@ -1901,6 +1901,7 @@
   "rule.customCharacterLimit": "Лимит длины {length}",
   "rule.phone": "Невалидный номер телефона.",
   "rule.password": "Допустимы только латинские буквы, цифры и специальные символы.",
+  "rule.passwordBytes": "Пароль не должен превышать {max} байт в кодировке UTF-8.",
   "rule.passwordLength": "Используйте от {min} до {max} символов для пароля.",
   "rule.passwordStrength": "Используйте {min} до {max} символов, включая по крайней мере одну букву и одно число.",
   "rule.pleaseInput": "Пожалуйста, обратитесь к {label}",

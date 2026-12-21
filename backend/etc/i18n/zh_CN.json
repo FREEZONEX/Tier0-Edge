@@ -1924,6 +1924,7 @@
   "rule.customCharacterLimit": "字符长度限制{length}",
   "rule.phone": "手机号无效",
   "rule.password": "只支持英文大小写、数字、特殊字符",
+  "rule.passwordBytes": "密码不能超过 {max} 个 UTF-8 字节。",
   "rule.passwordLength": "密码长度须为 {min} 至 {max} 个字符。",
   "rule.passwordStrength": "密码长度须为 {min} 至 {max} 个字符，且至少包含一个字母和一个数字。",
   "rule.pleaseInput": "请输入{label}",

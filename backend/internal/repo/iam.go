@@ -686,12 +686,20 @@ func (r *IAMRepo) ChangeUserPassword(ctx context.Context, userID int64, password
 		return ErrInvalidArgument
 	}
 	now := time.Now().UTC().UnixMilli()
-	return normalizeDBError(r.db.WithContext(ctx).Model(&sysUserInfo{}).
-		Where("user_id = ? AND deleted_time = 0", userID).
-		Updates(touchByValues(map[string]any{
-			"password":      passwordHash,
-			"is_random_pwd": false,
-		}, userID, now)).Error)
+	return normalizeDBError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&sysUserInfo{}).Where("user_id = ? AND deleted_time = 0", userID).
+			Updates(touchByValues(map[string]any{
+				"password":      passwordHash,
+				"is_random_pwd": false,
+			}, userID, now))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return revokePasswordSessions(tx, userID)
+	}))
 }
 
 func (r *IAMRepo) GetUserInfoMap(ctx context.Context, userID int64) (map[string]any, error) {

@@ -280,16 +280,17 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool, off
 		}()
 	}
 	const (
-		openPlatformID  = 1
-		startServicesID = 3
-		stopServicesID  = 4
-		quitID          = 6
-		checkUpdateID   = 14
-		uninstallID     = 17
-		connectCloudID  = 18
-		openLogsID      = 20
-		settingsID      = 21
-		restartID       = 22
+		openPlatformID   = 1
+		startServicesID  = 3
+		stopServicesID   = 4
+		quitID           = 6
+		checkUpdateID    = 14
+		uninstallID      = 17
+		connectCloudID   = 18
+		openLogsID       = 20
+		settingsID       = 21
+		restartID        = 22
+		accessPasswordID = 23
 	)
 	cloudTarget := func() (action, nodeURL string) {
 		if cloudStatusUnavailable {
@@ -318,7 +319,8 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool, off
 	var compact *nativeui.EdgeTray
 	if desktopEdge() {
 		compact, err = nativeui.NewEdgeTray(runtimeenv.ProductName(), className+"-flyout", iconPath, language,
-			nativeui.EdgeTrayActions{Open: openPlatformID, Restart: restartID, Settings: settingsID, Connect: connectCloudID, Update: checkUpdateID, Quit: quitID})
+			nativeui.EdgeTrayActions{Open: openPlatformID, Restart: restartID, Settings: settingsID, Connect: connectCloudID,
+				AccessPassword: accessPasswordID, Update: checkUpdateID, Quit: quitID})
 		if err == nil {
 			flyout = compact.Window
 		}
@@ -387,6 +389,10 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool, off
 			}
 		case openPlatformID:
 			openPlatform()
+		case accessPasswordID:
+			if compact != nil && !readOnly && !restartPending {
+				requestDesktop("access-password", false)
+			}
 		case checkUpdateID:
 			checkUpdate(checkForConfirmation)
 		case startServicesID:
@@ -450,6 +456,7 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool, off
 			Checking: updateBusy, CanUpdate: canUpdate && !busy && !updateBusy && !restartPending,
 		}
 		action, nodeURL := cloudTarget()
+		presentation.CanAccessPassword = !readOnly && presentation.CanOpen
 		presentation.CanConnect = !readOnly && !desktopBusy && !busy && (nodeURL != "" || action != "" && canOpenPlatform())
 		presentation.CloudConnected = cloud.Phase == "connected" && !cloudStatusUnavailable
 		presentation.CloudBound = cloud.Phase != "reauthorize" && (cloud.Configured || cloud.Phase == "connected")
@@ -699,7 +706,7 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool, off
 					result.err = errors.New(cloud.Message)
 				}
 				skipOpen := result.silent && isAuthorization && result.result.Reused
-				if !skipOpen && (result.action == "platform" || isAuthorization) && result.result.URL != "" && !exiting {
+				if !skipOpen && (result.action == "platform" || result.action == "access-password" || isAuthorization) && result.result.URL != "" && !exiting {
 					result.err = nativeui.Open(result.result.URL)
 				}
 			}

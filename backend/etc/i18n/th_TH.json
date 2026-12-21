@@ -1901,6 +1901,7 @@
   "rule.customCharacterLimit": "ความยาวของตัวละคร {length}",
   "rule.phone": "หมายเลขโทรศัพท์ที่ผิดพลาด",
   "rule.password": "ใช้ได้เฉพาะตัวอักษรอังกฤษ ตัวเลข และอักขระพิเศษ",
+  "rule.passwordBytes": "รหัสผ่านต้องมีขนาดไม่เกิน {max} ไบต์เมื่อเข้ารหัสแบบ UTF-8",
   "rule.passwordLength": "ใช้ {min} ถึง {max} หมายเลขสําหรับรหัสผ่าน",
   "rule.passwordStrength": "ใช้ {min} ถึง {max} หมายเลขรวมถึงตัวอักษรหนึ่งและหมายเลขหนึ่งอย่างน้อย",
   "rule.pleaseInput": "กรุณาเข้าสู่ระบบ {label}",

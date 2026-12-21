@@ -44,7 +44,7 @@ private let trayHeight: CGFloat = 227
 private let trayInset: CGFloat = 8
 private let trayRowHeight: CGFloat = 36
 private let trayMenuTop: CGFloat = 110
-private let traySubmenuWidth: CGFloat = 216
+private let traySubmenuWidth: CGFloat = 240
 private let traySubmenuGap: CGFloat = 8
 
 // NSButton still handles keyboard, accessibility, and activation. The tray
@@ -398,6 +398,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var quitButton: TrayButton!
     private var settingsButton: TrayButton!
     private var connectionButton: TrayButton!
+    private var accessPasswordButton: TrayButton!
     private var updateButton: TrayButton!
     private var restoreButton: TrayButton!
     private let trayDivider = NSBox()
@@ -473,7 +474,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         item.button?.sendAction(on:[.leftMouseUp,.rightMouseUp])
 
         trayPanel = TrayPanel(width:trayWidth,height:trayHeight)
-        settingsPanel = TrayPanel(width:traySubmenuWidth,height:121)
+        settingsPanel = TrayPanel(width:traySubmenuWidth,height:121+trayRowHeight)
         trayPanel.onDismiss = { [weak self] in self?.closeTray() }
         settingsPanel.onDismiss = { [weak self] in self?.closeTray() }
         func button(_ title:String, _ artwork:String, _ tag:TrayAction) -> TrayButton {
@@ -515,10 +516,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         quitButton = button(t("tray_quit"),"power",.quit)
         quitButton.onHover = { [weak self] in self?.hideSettings() }
         connectionButton = button(t("settings_connect_cloud"),"unplug",.connect)
+        accessPasswordButton = button(t("tray_access_password"),"",.accessPassword)
+        accessPasswordButton.symbol = "lock"
         updateButton = button(t("tray_update"),"refresh",.update)
         restoreButton = button(localized("Restore backup","恢复备份"),"",.restore)
         restoreButton.symbol = "arrow.uturn.backward"
-        for row in [connectionButton!,updateButton!,restoreButton!] { row.submenu = true }
+        for row in [connectionButton!,accessPasswordButton!,updateButton!,restoreButton!] { row.submenu = true }
         settingsDivider.boxType = .separator
         updateTray("starting")
     }
@@ -673,7 +676,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private enum TrayAction: Int { case platform = 1, restart, settings, connect, update, restore, quit }
+    private enum TrayAction: Int { case platform = 1, restart, settings, connect, accessPassword, update, restore, quit }
 
     private var hasCloudBinding: Bool {
         guard let result = cloudResult, result.phase != "reauthorize" else { return false }
@@ -704,6 +707,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         closeTray()
         switch TrayAction(rawValue:sender.tag) {
         case .platform: desktopAction("platform")
+        case .accessPassword: desktopAction("access-password")
         case .restart: restartServices()
         case .connect:
             if let url = cloudFleetURL {
@@ -732,6 +736,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         restartButton.isHidden = !needsRestart
         restartButton.isEnabled = idle && restartRequestedAt == nil && !desktopBusy
         platformLink.isEnabled = canOpen && idle && !desktopBusy
+        accessPasswordButton.isEnabled = platformLink.isEnabled
         quitButton.isEnabled = !maintenance && !quitting
         settingsButton.isEnabled = !maintenance && !quitting
         let phase = cloudResult?.phase ?? "unknown"
@@ -784,12 +789,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         restoreButton.isHidden = !restore
         restoreButton.isEnabled = idle
         let connectionHeight:CGFloat = connectionButton.subtitle.isEmpty ? 44 : 50
-        settingsPanel.setContentSize(NSSize(width:traySubmenuWidth,height:connectionHeight+77+(restore ? trayRowHeight : 0)))
+        let settingsHeight = connectionHeight+trayRowHeight
+        settingsPanel.setContentSize(NSSize(width:traySubmenuWidth,height:settingsHeight+77+(restore ? trayRowHeight : 0)))
         let submenuContent = traySubmenuWidth-16
         settingsPanel.place(connectionButton,x:8,y:8,width:submenuContent,height:connectionHeight)
-        settingsPanel.place(settingsDivider,x:16,y:connectionHeight+13,width:traySubmenuWidth-32,height:1)
-        settingsPanel.place(updateButton,x:8,y:connectionHeight+18,width:submenuContent,height:51)
-        settingsPanel.place(restoreButton,x:8,y:connectionHeight+69,width:submenuContent,height:trayRowHeight)
+        settingsPanel.place(accessPasswordButton,x:8,y:connectionHeight+8,width:submenuContent,height:trayRowHeight)
+        settingsPanel.place(settingsDivider,x:16,y:settingsHeight+13,width:traySubmenuWidth-32,height:1)
+        settingsPanel.place(updateButton,x:8,y:settingsHeight+18,width:submenuContent,height:51)
+        settingsPanel.place(restoreButton,x:8,y:settingsHeight+69,width:submenuContent,height:trayRowHeight)
         if settingsPanel.isVisible { showSettings() }
     }
 
@@ -1428,7 +1435,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if isAuthorization, result.phase == "failed" || result.phase == "reauthorize", let message = result.message, !silent {
                     self.showError(message)
                 }
-                if (action == "platform" || isAuthorization),
+                if (action == "platform" || action == "access-password" || isAuthorization),
                    let url = result.url, !NSWorkspace.shared.open(url), !silent {
                     self.showError(self.localized("Could not open the browser.","无法打开浏览器。"))
                 }

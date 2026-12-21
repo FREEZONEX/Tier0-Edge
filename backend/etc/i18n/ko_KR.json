@@ -1901,6 +1901,7 @@
   "rule.customCharacterLimit": "성격 길이 제한 {length}",
   "rule.phone": "무효 전화 번호",
   "rule.password": "영문자, 숫자, 특수 문자만 사용할 수 있습니다.",
+  "rule.passwordBytes": "비밀번호는 UTF-8 기준 {max}바이트 이하여야 합니다.",
   "rule.passwordLength": "암호를 위해 {min}에서 {max} 문자를 사용합니다.",
   "rule.passwordStrength": "Use {min} to {max} characters, including at least one letter and one number.",
   "rule.pleaseInput": "{label}에 들어가세요.",
