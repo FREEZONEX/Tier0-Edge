@@ -7,7 +7,6 @@ import themeToken from './theme/theme-token.ts';
 import 'shepherd.js/dist/css/shepherd.css';
 import './App.css';
 import { userLogin } from '@/apis/chat2db';
-import { getSystemConfig } from '@/apis/core-api/system-config.ts';
 import { UnsTreeMapProvider } from '@/UnsTreeMapContext';
 import { APP_TITLE, LOGIN_URL, MENU_TARGET_PATH, OMC_MODEL, STORAGE_PATH } from '@/common-types/constans.ts';
 import LanguageProvider from './LanguageProvider.tsx';
@@ -101,11 +100,9 @@ function App() {
         return;
       }
       if (!shouldBootstrapBaseStore) {
-        const config = await getSystemConfig().catch(() => undefined);
-        const fallbackLang = resolveInitialLanguage(config?.lang);
         try {
           document.title = APP_TITLE;
-          await initI18n(fallbackLang);
+          await initI18n(resolveInitialLanguage());
         } finally {
           useBaseStore.setState({
             loading: false,

@@ -17,17 +17,11 @@ import 'dayjs/locale/ru';
 export { defaultLanguage, I18nEnum };
 
 const preferenceKey = 'APP_LANG_PREFERENCE';
-export const resolveInitialLanguage = (siteLanguage?: string, accountLanguage?: string) =>
+export const resolveInitialLanguage = (accountLanguage?: string) =>
   resolveLanguage(
     storageOpt.getOrigin(preferenceKey),
     accountLanguage,
-    ...(navigator.languages?.length ? navigator.languages : [navigator.language]),
-    import.meta.env.VITE_LANGUAGE,
-    import.meta.env.VITE_OS_LANG,
-    import.meta.env.VITE_APP_LANG,
-    import.meta.env.REACT_APP_LOCAL_LANG,
-    import.meta.env.REACT_APP_OS_LANG,
-    siteLanguage
+    ...(navigator.languages?.length ? navigator.languages : [navigator.language])
   );
 
 const formatLocalMessage = (template: string, opt?: Record<string, unknown>) => {

@@ -238,10 +238,7 @@ const updateBaseStore = async (isFirst: boolean = false) => {
         storageOpt.set(APP_UNS_TREE, { state: { lazyTree: normalizedSystemInfo?.lazyTree }, version: 0 });
       }
       // 请求国际化语言
-      const _lang = await fetchUserLanguage({
-        userId: currentUserInfo?.sub,
-        lang: normalizedSystemInfo?.lang,
-      });
+      const _lang = await fetchUserLanguage(currentUserInfo?.sub);
       // 首次需要初始化语言包
       return await initI18n(_lang);
     } catch (_) {
@@ -315,9 +312,9 @@ export const setPluginList = (pluginList: any[]) => {
   });
 };
 
-const fetchUserLanguage = async ({ userId, lang }: { userId?: string; lang?: string }) => {
+const fetchUserLanguage = async (userId?: string) => {
   const config = userId ? await getPersonConfigApi(userId).catch(() => undefined) : undefined;
-  return resolveInitialLanguage(lang, config?.mainLanguage);
+  return resolveInitialLanguage(config?.mainLanguage);
 };
 
 export const fetchLaunchpadBaseStore = async (): Promise<any> => {
@@ -355,10 +352,7 @@ export const fetchLaunchpadBaseStore = async (): Promise<any> => {
       superAdmin: info?.superAdmin,
       buttonGroup: buttonList.map((uri: string) => ({ uri })),
     };
-    const lang = await fetchUserLanguage({
-      userId: currentUserInfo?.sub,
-      lang: normalizedSystemInfo?.lang,
-    });
+    const lang = await fetchUserLanguage(currentUserInfo?.sub);
     await initI18n(lang);
 
     useBaseStore.setState({

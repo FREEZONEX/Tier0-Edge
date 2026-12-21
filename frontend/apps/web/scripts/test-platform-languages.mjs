@@ -22,7 +22,7 @@ test('use the first supported browser language or fall back to English', () => {
   assert.equal(resolveLanguage(), 'en-US');
 });
 
-test('the first supported device, account, browser or site language wins', () => {
+test('device and account choices take priority over browser preferences', () => {
   assert.equal(resolveLanguage('ru', 'ja', 'ko', 'zh-CN'), 'ru-RU');
   assert.equal(resolveLanguage('de-DE', 'ja', 'ko', 'zh-CN'), 'ja-JP');
   assert.equal(resolveLanguage(null, undefined, 'fr', 'th-TH', 'zh-CN'), 'th-TH');
