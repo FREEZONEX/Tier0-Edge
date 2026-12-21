@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 )
 
 var fleetAccessMu sync.Mutex
@@ -137,55 +136,6 @@ func (s *Service) CheckFleetMetadataAccess(operation string) error {
 	}
 	return nil
 }
-func (s *Service) requireRemoteSSH(ctx context.Context, nodeID string) error {
-	node, err := s.fleetRepo.CollaborationNode(ctx, nodeID)
-	if err != nil {
-		return err
-	}
-	if node.ManagementTransport != "" || !s.legacyCallbackAllowed() {
-		closeNodeTerminals(nodeID)
-		return ErrFleetSSHNotAllowed
-	}
-	raw, err := s.CallFleetNode(ctx, nodeID, "capabilities.get", "node", struct{}{})
-	if err != nil {
-		return err
-	}
-	var view struct {
-		Access *FleetAccess `json:"access"`
-	}
-	if json.Unmarshal(raw, &view) != nil || view.Access == nil || !view.Access.AllowSSH {
-		closeNodeTerminals(nodeID)
-		return ErrFleetSSHNotAllowed
-	}
-	return nil
-}
-
-// Recheck unattended SSH sessions too; a disconnected browser must not keep a
-// revoked platform session alive. Closing SSH does not prove descendants exited.
-func (s *Service) watchFleetSSHAccess(ctx context.Context, nodeID string, cancel context.CancelFunc) func() {
-	watchCtx, stop := context.WithCancel(ctx)
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-watchCtx.Done():
-				return
-			case <-ticker.C:
-				// A relayed overlay handshake can exceed three seconds. A missing
-				// authorization still closes the session; never reuse a stale grant.
-				probeCtx, done := context.WithTimeout(watchCtx, 10*time.Second)
-				err := s.requireRemoteSSH(probeCtx, nodeID)
-				done()
-				if err != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	return stop
-}
 
 // 只用于远程新调用的准入；不影响已接收动作的执行及结果查询。
 func (s *Service) CheckFleetControlAccess() error {
@@ -194,19 +144,6 @@ func (s *Service) CheckFleetControlAccess() error {
 		return err
 	}
 	if !access.AllowControl {
-		return ErrFleetControlNotAllowed
-	}
-	return nil
-}
-func (s *Service) requireRemoteControl(ctx context.Context, nodeID string) error {
-	raw, err := s.CallFleetNode(ctx, nodeID, "capabilities.get", "node", struct{}{})
-	if err != nil {
-		return err
-	}
-	var view struct {
-		Access *FleetAccess `json:"access"`
-	}
-	if json.Unmarshal(raw, &view) != nil || view.Access == nil || !view.Access.AllowControl {
 		return ErrFleetControlNotAllowed
 	}
 	return nil

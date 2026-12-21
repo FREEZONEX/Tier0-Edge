@@ -5,7 +5,6 @@ import { Close } from '@carbon/icons-react';
 import { ArrowUpRight, GitBranch, RefreshCw, Table2 } from 'lucide-react';
 import { v4 as uuid } from 'uuid';
 import type { ConnectStream } from '@/apis/core-api/connect-workspace';
-import { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import { useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { loadTagValues } from './load-tag-values';
 import { observeMqttTagValues, type MqttTagRefresh } from './observe-mqtt-tag-values';
@@ -213,7 +212,6 @@ function TagPreviewCard({
 
 export const SourceTagList = memo(function SourceTagList({
   tags,
-  nodeId,
   streams,
   allowReadback = true,
   externalQuery,
@@ -223,7 +221,6 @@ export const SourceTagList = memo(function SourceTagList({
   onOpenAllTags,
 }: {
   tags: FlowTagRow[];
-  nodeId?: string;
   streams: ConnectStream[];
   allowReadback?: boolean;
   externalQuery?: string;
@@ -233,11 +230,7 @@ export const SourceTagList = memo(function SourceTagList({
   onOpenAllTags?: () => void;
 }) {
   const t = useTranslate();
-  const { api: sourceStreamApi, dataAction: scopedDataAction } = useSourceStreamScope();
-  const dataAction = useMemo(
-    () => (nodeId ? fleetMetadata(nodeId, { quietDataReads: true }).dataAction : scopedDataAction),
-    [nodeId, scopedDataAction]
-  );
+  const { api: sourceStreamApi, dataAction } = useSourceStreamScope();
   const canExecute = allowReadback && hasPermission(ButtonPermission['uns.streamExecute']);
   const [query, setQuery] = useState('');
   const [valuesByKey, setValuesByKey] = useState<Record<string, TagLiveValue>>({});

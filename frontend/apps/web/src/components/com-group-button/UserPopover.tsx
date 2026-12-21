@@ -33,10 +33,10 @@ import { Contrast, Globe, LogOut, Settings2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import HomePageSelect from '@/components/home-page-select';
 import { resolveProductVersion } from '@/utils/product-version';
-import { beginLaunchpadExplicitLogout, withLaunchpadStandaloneQuery } from '@/utils/launchpad-site';
+import { beginExplicitLogout } from '@/utils/auth';
 
 const logout = (path?: string) => {
-  beginLaunchpadExplicitLogout();
+  beginExplicitLogout();
   logoutApi().then(() => {
     removeToken();
     Cookies.remove(OMC_MODEL, { path: '/' });
@@ -252,7 +252,7 @@ const UserPopover: FC<PopoverProps> = ({ children, ...restProps }) => {
             key: 'setting',
             onClick: () => {
               setPopoverOpen(false);
-              navigate(withLaunchpadStandaloneQuery('/settings/profile'));
+              navigate('/settings/profile');
             },
           },
           {
@@ -473,7 +473,6 @@ const UserPopover: FC<PopoverProps> = ({ children, ...restProps }) => {
         >
           <Form.Item label={formatMessage('account.homePage')} name="homePage">
             <HomePageSelect
-              enabled={open}
               resources={menuGroupNoSub}
               placeholder={formatMessage('common.searchPage')}
               allowClear

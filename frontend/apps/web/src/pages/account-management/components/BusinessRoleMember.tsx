@@ -1,6 +1,5 @@
 import { Avatar } from 'antd';
 import { UserAvatar } from '@carbon/icons-react';
-import type { BusinessRoleDirectory, WorkspaceRole } from '@/apis/core-api/native-app';
 import { useTranslate } from '@/hooks';
 import styles from './BusinessRoleMember.module.scss';
 
@@ -15,11 +14,6 @@ const avatarColors = [
   ['#ecfeff', '#0891b2'],
   ['#fdf4ff', '#c026d3'],
 ];
-
-export const getRoleMemberGroups = (directory: BusinessRoleDirectory, role: WorkspaceRole, userId: string) =>
-  directory.groups
-    .filter((group) => role.groupIds?.includes(group.id) && group.memberIds?.includes(userId))
-    .map((group) => group.name);
 
 export function MemberAvatar({ name, size = 32 }: { name: string; size?: number }) {
   const initial = Array.from(name.trim())[0]?.toLocaleUpperCase();

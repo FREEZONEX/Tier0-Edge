@@ -108,46 +108,46 @@ type ProtocolRuntime interface {
 	Invoke(context.Context, int64, RuntimeSource, Credential, string, any) (any, error)
 }
 type Service struct {
-	localBrokerEndpoint  string
-	mqttServerDisabled   bool
-	collectionAlarms     *collectionalarm.Service
-	impactOnce           sync.Once
-	impactKey            []byte
-	impactErr            error
-	piRetryAfter         sync.Map // Source ID -> upstream Retry-After deadline
-	httpClient           *http.Client
-	httpManager          *HTTPClientManager
-	httpServers          *HTTPServerManager
-	runtime              ProtocolRuntime
-	executor             ScriptExecutor
-	collectorExecution   chan struct{}
-	collectorDefinition  collectorDefinitionCache
-	cipher               *CredentialCipher
-	asyncReadyMu         sync.RWMutex
-	asyncReady           func() bool
-	watchState           func(WatchQuery) string
-	discoveryReaders     sync.Map // discoveryTarget -> *discoveryBinding
-	pointPreviews        sync.Map // discoveryTarget -> *PointPreview
-	programReader        func(context.Context, int64) (json.RawMessage, error)
-	programSink          StreamSink
-	cloudOutputDescribe  func(context.Context, string) (repo.ProgramCloudTarget, error)
-	controlAccess        func(context.Context, string) error
-	requestAccess        func(context.Context, string, []string, []repo.ProgramRequestTarget) error
-	requestSubject       func(context.Context, contextx.Subject) (contextx.Subject, error)
-	programAuthority     func(context.Context, repo.ProgramAuthorityRef) (contextx.Subject, error)
-	remoteControlAccess  func() error
-	programExecution     programExecutionLifecycle
-	deferredMQTTMu       sync.Mutex
-	deferredMQTT         *deferredMQTTQueue
-	deferredMQTTClosed   bool
-	sourceIndexMu        sync.Mutex
-	sourceIndexes        map[ExecutionRef]*sourceResourceIndex
-	pointSubscribers     map[ExecutionRef]*pointMQTTSubscription
-	executionEvidence    executionEvidence
-	subscriptionMu       sync.Mutex
-	subscriptions        map[string]*edgeSubscription
-	edgeSourcePush       *edgeSourcePublisher
-	centerSourceCall     func(context.Context, string, string, any) (json.RawMessage, error)
+	localBrokerEndpoint string
+	mqttServerDisabled  bool
+	collectionAlarms    *collectionalarm.Service
+	impactOnce          sync.Once
+	impactKey           []byte
+	impactErr           error
+	piRetryAfter        sync.Map // Source ID -> upstream Retry-After deadline
+	httpClient          *http.Client
+	httpManager         *HTTPClientManager
+	httpServers         *HTTPServerManager
+	runtime             ProtocolRuntime
+	executor            ScriptExecutor
+	collectorExecution  chan struct{}
+	collectorDefinition collectorDefinitionCache
+	cipher              *CredentialCipher
+	asyncReadyMu        sync.RWMutex
+	asyncReady          func() bool
+	watchState          func(WatchQuery) string
+	discoveryReaders    sync.Map // discoveryTarget -> *discoveryBinding
+	pointPreviews       sync.Map // discoveryTarget -> *PointPreview
+	programReader       func(context.Context, int64) (json.RawMessage, error)
+	programSink         StreamSink
+	cloudOutputDescribe func(context.Context, string) (repo.ProgramCloudTarget, error)
+	controlAccess       func(context.Context, string) error
+	requestAccess       func(context.Context, string, []string, []repo.ProgramRequestTarget) error
+	requestSubject      func(context.Context, contextx.Subject) (contextx.Subject, error)
+	programAuthority    func(context.Context, repo.ProgramAuthorityRef) (contextx.Subject, error)
+	remoteControlAccess func() error
+	programExecution    programExecutionLifecycle
+	deferredMQTTMu      sync.Mutex
+	deferredMQTT        *deferredMQTTQueue
+	deferredMQTTClosed  bool
+	sourceIndexMu       sync.Mutex
+	sourceIndexes       map[ExecutionRef]*sourceResourceIndex
+	pointSubscribers    map[ExecutionRef]*pointMQTTSubscription
+	executionEvidence   executionEvidence
+	subscriptionMu      sync.Mutex
+	subscriptions       map[string]*edgeSubscription
+	edgeSourcePush      *edgeSourcePublisher
+
 	openProtocolMu       sync.Mutex
 	openProtocolSessions map[string]*openProtocolSession
 	openProtocolClosed   bool

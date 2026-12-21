@@ -5,17 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"backend/internal/appgateway"
 	"backend/internal/config"
 	"backend/internal/contextx"
-	"backend/internal/domain/aigateway"
 	"backend/internal/domain/apikey"
-	"backend/internal/domain/appinstall"
 	"backend/internal/domain/asset"
 	"backend/internal/domain/audit"
 	"backend/internal/domain/auth"
@@ -29,7 +26,6 @@ import (
 	domaingateway "backend/internal/domain/gateway"
 	"backend/internal/domain/home"
 	"backend/internal/domain/iam"
-	"backend/internal/domain/launchpad"
 	"backend/internal/domain/lineage"
 	"backend/internal/domain/loginlog"
 	"backend/internal/domain/mcpoauth"
@@ -47,45 +43,38 @@ import (
 	"backend/internal/infra/cache"
 	"backend/internal/infra/filestore"
 	infrafleetagent "backend/internal/infra/fleetagent"
-	"backend/internal/infra/k3sruntime"
 	infraoutbox "backend/internal/infra/outbox"
 	"backend/internal/infra/sourceprotocol"
 	"backend/internal/infra/sourcestreamworker"
 	"backend/internal/infra/streamexecutor"
 	"backend/internal/permission"
-	"backend/internal/product"
 	"backend/internal/repo"
 	"backend/internal/runtimeenv"
-	"backend/internal/service/tenantpg"
-
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type App struct {
-	LoginLog                *loginlog.Service
-	closeOnce               sync.Once
-	Config                  config.Config
-	Store                   *repo.Store
-	Cache                   *cache.Client
-	NativeApps              *appinstall.Service
-	NativeAppCredentials    *appinstall.Credentials
-	NativeAppManagement     *appinstall.Management
+	LoginLog  *loginlog.Service
+	closeOnce sync.Once
+	Config    config.Config
+	Store     *repo.Store
+	Cache     *cache.Client
+	// The generated media endpoint returns unavailable when no provider is bound.
+	NativeAppManagement interface {
+		OpenMedia(context.Context, string, string) (repo.AssetFile, io.ReadCloser, filestore.FileMeta, error)
+	}
 	OIDC                    *auth.OIDCService
 	Auth                    *auth.Service
 	Audit                   *audit.Service
 	APIKey                  *apikey.Service
-	AIGateway               *aigateway.Service
 	Asset                   *asset.Service
 	Cluster                 *cluster.Service
 	AlarmEdge               *collectionalarm.Service
 	AlarmCenter             *collectionalarmcenter.Service
 	stopCollectionAlarms    context.CancelFunc
-	alarmCenterReady        atomic.Bool
 	DataIngest              *dataingest.Service
 	DataQuality             *dataquality.Service
 	Home                    *home.Service
 	IAM                     *iam.Service
-	Launchpad               *launchpad.Service
 	MQTT                    *mqtt.Service
 	Notify                  *domainnotify.Service
 	Connectors              *connector.Service
@@ -105,15 +94,12 @@ type App struct {
 	Gateway                 *domaingateway.Service
 	Permission              *permission.Evaluator
 	HTTPGateway             *gateway.HTTPGateway
-	AppGateway              *appgateway.Gateway
 	OutboxWorker            *infraoutbox.Worker
 	AuditOutboxWorker       *infraoutbox.Worker
 	ConnectorWorker         *infraoutbox.Worker
 	UnsPhysicalOutboxWorker *infraoutbox.Worker
 	Lineage                 *lineage.Service
 	LineageOutboxWorker     *infraoutbox.Worker
-	TenantPGRegistry        *tenantpg.Registry
-	TenantPGLifecycle       *tenantpg.Lifecycle
 	StartedAt               time.Time
 }
 
@@ -255,31 +241,13 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	app.Home = home.New(ctx)
 	app.IAM = iam.New(ctx)
 	app.IAM.BindAudit(app.Audit)
-	app.Launchpad = launchpad.New(ctx, store)
-	app.Launchpad.SetAppGatewayConfig(c.AppGateway)
-	app.Launchpad.SetShortcutIconSecret(c.Security.JwtSecret)
 	if managedMQTT {
 		app.MQTT = mqtt.New(ctx, app.Auth, cacheClient, c.Gateway.EmqxUrl)
 	} else {
 		app.MQTT = mqtt.NewDisabled()
 	}
 	app.OAuth = oauth.New(ctx)
-	app.TenantPGRegistry, err = tenantpg.NewRegistry(tenantpg.Config{
-		UnsDbUrl:       c.Database.UnsDbUrl,
-		RoleSecret:     c.TenantPG.RoleSecret,
-		ConnectTimeout: c.TenantPG.ConnectTimeout,
-		MaxOpenConns:   c.TenantPG.MaxOpenConns,
-		MaxIdleConns:   c.TenantPG.MaxIdleConns,
-		ConnCacheSize:  c.TenantPG.ConnCacheSize,
-	})
-	if err != nil {
-		_ = cacheClient.Close()
-		store.Close()
-		return nil, fmt.Errorf("init tenantpg registry: %w", err)
-	}
-	app.TenantPGLifecycle = tenantpg.NewLifecycle(app.TenantPGRegistry, c.TenantPG.RoleSecret)
-	app.Project = project.New(ctx, app.TenantPGLifecycle, c.Database.UnsDbUrl, c.TenantPG.RoleSecret, app.IAM)
-	app.Project.SetAppGatewayConfig(c.AppGateway)
+	app.Project = project.New(ctx, app.IAM)
 	app.UNS = uns.New(ctx, app.DataIngest)
 	app.UNS.DisableLegacyFlows()
 	app.UnsMeta = unsmeta.New()
@@ -311,10 +279,6 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		return nil, fmt.Errorf("initialize MCP: %w", err)
 	}
 	app.MCP.SetOAuthInfo(app.MCPOAuth.Info)
-	if err = app.initializeNativeApps(ctx); err != nil {
-		app.Close()
-		return nil, fmt.Errorf("initialize native Apps: %w", err)
-	}
 	if c.SourceStream.NATSURL != "" {
 		if err := app.DataIngest.EnableResourceEvents(ctx); err != nil {
 			return nil, fmt.Errorf("enable native resource events: %w", err)
@@ -367,9 +331,6 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 		}
 		return subject, err
 	})
-	if app.NativeAppManagement != nil {
-		app.NativeAppManagement.SetSourceRuntime(app.SourceStream)
-	}
 	app.UnsV2.SetSourceRuntime(app.SourceStream)
 	app.SourceStream.SetProgramUNS(func(ctx context.Context, id int64) (json.RawMessage, error) {
 		node, err := repo.NewUnsRepo(ctx).GetUnsNode(ctx, id, false)
@@ -387,24 +348,14 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	}, app.DataIngest)
 	app.MQTT.SetSourceAccess(app.SourceStream)
 	app.Cluster = cluster.New(ctx, c.Cluster, c.DataIngest, fleetAgentClient)
-	app.MQTT.SetFleetAccess(app.Cluster)
 	app.Unstemplate = unstemplate.New(app.UnsV2, app.Asset, app.Cluster.InitialCollectionStorageTarget)
-	if app.NativeAppManagement != nil {
-		app.NativeAppManagement.BindInitialStorageTarget(app.Cluster.InitialCollectionStorageTarget)
-	}
 	if err := app.SourceStream.ConfigureEdgeSourcePush(app.Cluster.EdgeSourcePushDestination, c.Cluster.TLSCAFile); err != nil {
 		app.Close()
 		return nil, err
 	}
 	app.startCollectionAlarms(ctx)
-	if runtimeenv.IsK3s() {
-		app.Cluster.BindK3sRuntime(k3sruntime.New())
-	}
 	app.UnsV2.SetEdgeConfigHandler(app.Cluster.EdgeConfig)
-	app.UnsV2.SetEdgeDirectory(app.Cluster.DiscoverCloudEdges)
-	app.Cluster.SetFleetControlSubject(app.MCPOAuth.RefreshSubject)
 	app.SourceStream.SetRemoteControlAccess(app.Cluster.CheckFleetControlAccess)
-	app.SourceStream.SetCenterSourceTransport(app.Cluster.CenterSourceCall)
 	app.SourceStream.SetCloudOutputDescriber(app.Cluster.DescribeProgramCloudOutput)
 	if err := repo.ConfigureCollectionStorageReader(repo.GetUnsConn(ctx), app.Cluster.ReadCollectionStorage); err != nil {
 		panic(err)
@@ -413,20 +364,9 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	app.Cluster.BindAudit(app.Audit)
 	app.Gateway = domaingateway.New(ctx)
 	app.HTTPGateway = gateway.NewHTTPGateway(ctx, c.Gateway, app.Auth, app.Permission,
-		gateway.NewS3Proxy(c.Storage.Driver, c.Storage.S3.Endpoint, c.Storage.S3.Bucket, c.Storage.S3.PublicBucket),
-		nil)
-	if app.NativeApps != nil {
-		app.HTTPGateway.BindNativeApps(app.NativeApps)
-	}
+		gateway.NewS3Proxy(c.Storage.Driver, c.Storage.S3.Endpoint, c.Storage.S3.Bucket, c.Storage.S3.PublicBucket))
 	if c.SourceStream.NATSURL != "" {
 		app.HTTPGateway.DisableLegacyFlows()
-	}
-	if product.ProfileFor(runtimeenv.Edition()).AllowsCapability("appCatalog") {
-		app.AppGateway = appgateway.NewGateway(c)
-		if app.NativeApps != nil {
-			app.HTTPGateway.BindNativeEntries(app.AppGateway, app.Cache, c.NativeApps.CredentialKey, c.Cluster.ExternalHTTPBaseURL)
-			app.NativeApps.BindAccessGateway(app.AppGateway)
-		}
 	}
 	registerEventHandlers(app)
 	app.OutboxWorker = newOutboxWorker(app)
@@ -462,15 +402,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	// Source HTTP routes are synchronous and remain independent of NATS.
 	app.SourceStream.StartHTTPServers(ctx)
 	app.UnsV2.Start(ctx)
-	if app.NativeApps != nil {
-		go func() {
-			if err := app.NativeApps.Restore(ctx); err != nil {
-				logx.Errorf("native App restore failed: %v", err)
-			}
-		}()
-	}
 	app.StartClusterAsync()
-	app.StartAppGatewayAsync()
 	app.StartOutboxWorkerAsync()
 	if app.Notify != nil {
 		// 定时发送扫描（TASK-030）：每分钟触发到期公告投递
@@ -485,18 +417,6 @@ func (a *App) StartClusterAsync() {
 		return
 	}
 	a.Cluster.StartCollaborationWorker()
-}
-
-func (a *App) StartAppGatewayAsync() {
-	if a == nil || a.AppGateway == nil {
-		return
-	}
-	go func() {
-		time.Sleep(1 * time.Second)
-		if err := a.AppGateway.Start(); err != nil {
-			logx.Errorf("start app gateway: %v", err)
-		}
-	}()
 }
 
 func (a *App) StartOutboxWorkerAsync() {
@@ -530,12 +450,6 @@ func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		if a.stopCollectionAlarms != nil {
 			a.stopCollectionAlarms()
-		}
-		if a.NativeAppManagement != nil {
-			a.NativeAppManagement.Close()
-		}
-		if a.NativeApps != nil {
-			a.NativeApps.Close()
 		}
 		if a.UnsV2 != nil {
 			a.UnsV2.Close()
@@ -572,9 +486,6 @@ func (a *App) Close() {
 		}
 		if a.DataQuality != nil {
 			a.DataQuality.Close()
-		}
-		if a.TenantPGRegistry != nil {
-			_ = a.TenantPGRegistry.Close()
 		}
 		if a.Cache != nil {
 			_ = a.Cache.Close()
@@ -623,12 +534,6 @@ func (a *App) coreReadiness(ctx context.Context) (map[string]string, error) {
 }
 
 func (a *App) dependencyReadiness(ctx context.Context, details map[string]string) (map[string]string, error) {
-	if a.Config.Cluster.HeadscaleOrigin != "" {
-		if a.Cluster == nil || !a.Cluster.HeadscaleReady() {
-			return nil, errors.New("Headscale Fleet connection is not ready")
-		}
-		details["headscale"] = "ok"
-	}
 	if a.SourceStream != nil {
 		if !a.SourceStream.ProgramExecutionReady() {
 			return nil, sourcestream.ErrUnavailable

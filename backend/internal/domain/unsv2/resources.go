@@ -320,9 +320,14 @@ func IsAppOperationAllowed(name string) bool {
 	return appAllowedOperations[name]
 }
 
-// OperationCredentialAllowed preserves explicit App authorization for installed
-// Apps. An App-shaped credential can never fall back to personal/service access.
+// OperationCredentialAllowed filters both discovery and execution. Shared App
+// credentials keep their explicit data grants, never management authority.
 func OperationCredentialAllowed(subject contextx.Subject, operation string) bool {
+	switch operation {
+	case "appKeyCreate", "appKeyRevoke", "appStreamAccessList", "appStreamPolicyGet", "appStreamPolicyUpdate",
+		"appCollectionsEnsure", "appCollectionsList", "appCollectionsSchemaReplace", "appCollectionsArchive", "appCollectionsRestore":
+		return false
+	}
 	if subject.APIKeyUsageType == repo.APIKeyUsageAppData || subject.KeyType == "app" || subject.APIKeyAppID != "" {
 		return subject.APIKeyUsageType == repo.APIKeyUsageAppData && subject.KeyType == "app" &&
 			subject.APIKeyAppID != "" && IsAppOperationAllowed(operation)
@@ -340,7 +345,7 @@ func ResourceAllowed(ctx context.Context, operation ResourceOperation) bool {
 		return false
 	}
 	switch operation.Name {
-	case "appStreamPolicyGet", "appStreamPolicyUpdate", "streamRequestGrantGet", "streamRequestGrantSet", "appStreamAccessList":
+	case "streamRequestGrantGet", "streamRequestGrantSet":
 		return appStreamPolicyManager(ctx) == nil
 	case "edgeConfigGet", "edgeConfigUpdate", "edgeCollectionSyncValidate":
 		return require(ctx, operation.Permission) == nil && (!subject.MCPRestricted || mcpaccess.Has(subject, "uns.model.manage"))
@@ -516,14 +521,8 @@ func resourceString(fields map[string]json.RawMessage, key string) string {
 }
 
 func (s *Service) resourceExecute(ctx context.Context, operation ResourceOperation, raw []byte) (any, error) {
-	if operation.Name == "appStreamAccessList" {
-		return s.executeAppStreamAccess(ctx, operation, raw)
-	}
 	if operation.Name == "streamRequestGrantGet" || operation.Name == "streamRequestGrantSet" {
-		return s.executeAppRequestGrant(ctx, operation, raw)
-	}
-	if operation.Name == "appStreamPolicyGet" || operation.Name == "appStreamPolicyUpdate" {
-		return s.executeAppStreamPolicy(ctx, operation, raw)
+		return s.executeRequestGrant(ctx, operation, raw)
 	}
 	if operation.Name == "metadataPurge" {
 		return s.purgeCollections(ctx, raw)

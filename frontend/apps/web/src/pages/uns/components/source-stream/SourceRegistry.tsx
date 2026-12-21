@@ -5,12 +5,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, App, Badge, Dropdown, Input, Select, Space, Tag } from 'antd';
 import { Add, Flow, OverflowMenuVertical, Renew } from '@carbon/icons-react';
 import { type ProtocolDefinition, type Source, type SourceFilter } from '@/apis/core-api/source-stream';
-import type { FleetResourceLifecycle } from '@/apis/core-api/fleet-native-sources';
 import { ButtonPermission } from '@/common-types/button-permission';
 import ComButton from '@/components/com-button';
 import ConnectList from './ConnectList';
-import RegistryBulkActions, { useRegistrySelection } from './RegistryBulkActions';
-import { sourceLifecycleActions } from './registry-lifecycle';
 import { readRegistryPage, type RegistrySort } from './registry-sort';
 import SourceProtocolIcon, { protocolIconId } from './SourceProtocolIcon';
 import ConnectDisplay, { type ConnectGrouping } from './ConnectDisplay';
@@ -28,16 +25,13 @@ export default function SourceRegistry({
   onCanvas,
   embedded = false,
   refreshKey = 0,
-  lifecycle,
 }: {
   onCanvas?: () => void;
   embedded?: boolean;
   refreshKey?: number;
-  lifecycle?: FleetResourceLifecycle;
 }) {
   const sourceStreamApi = useSourceStreamApi();
   const remoteReadOnly = useSourceStreamScope().readOnly;
-  const sourceScope = useSourceStreamScope();
   const t = useTranslate();
   const { changed } = useRegistryRevision();
   const { go, sourceId } = useIntegrationRoute();
@@ -101,10 +95,7 @@ export default function SourceRegistry({
     },
   });
   const rows = failed ? [] : data;
-  const selection = useRegistrySelection(rows, loading || !!busyId);
-  const bulkActions = lifecycle && canManage ? sourceLifecycleActions(lifecycle) : undefined;
   const updateFilter = (next: SourceFilter) => {
-    selection.clear();
     setFilters((current) => ({ ...current, ...next }));
     setSearchParams(next, false);
   };
@@ -211,29 +202,17 @@ export default function SourceRegistry({
         </ConnectHeaderActions>
       </div>
       {(failed || catalogFailed) && <Alert type="error" showIcon message={t('SourceStream.loadFailed')} />}
-      {bulkActions && (
-        <RegistryBulkActions
-          actions={bulkActions}
-          selected={selection.selected}
-          disabled={selection.checkboxes.disabled}
-          onClear={selection.clear}
-          onRefresh={refreshRequest}
-        />
-      )}
       <ConnectList
         rows={rows}
         loading={loading}
         pagination={{
           ...pagination,
           onChange: (page, size) => {
-            selection.clear();
             pagination.onChange({ page, pageSize: size });
           },
         }}
-        selection={bulkActions ? { ...selection.checkboxes, canSelect: (source) => !source.builtin } : undefined}
         sort={sort}
         onSort={(next) => {
-          selection.clear();
           setSort(next);
           setSearchParams({ sort: next }, false);
         }}
@@ -309,7 +288,6 @@ export default function SourceRegistry({
                   status={source.health === 'healthy' ? 'success' : source.health === 'unhealthy' ? 'error' : 'default'}
                   text={t(sourceHealthLabelKey(source))}
                 />
-                {lifecycle && source.desiredState && <Tag>{t(`SourceStream.status.${source.desiredState}`)}</Tag>}
                 {source.oauthStatus && <Tag>{t(`SourceStream.oauth.${source.oauthStatus}`)}</Tag>}
               </Space>
             ),
@@ -357,8 +335,7 @@ export default function SourceRegistry({
                             onClick: () => {
                               if (!source.document.credentialRef)
                                 go({ view: 'source', sourceId: source.id, tab: 'connection' });
-                              else
-                                void run(source, () => authorizeSource(source.id, sourceStreamApi, sourceScope.nodeId));
+                              else void run(source, () => authorizeSource(source.id, sourceStreamApi));
                             },
                           },
                         ]

@@ -62,13 +62,6 @@ func TestRegistryOpensAdditionalReportProvider(t *testing.T) {
 		Name: name, Channels: ReportChannel,
 		ValidBrokerURL:   func(url string) bool { return url == endpoint },
 		ValidCredentials: func(login Broker) bool { return login.ClientID != "" && login.Username != "" },
-		IssueBroker: func(url, node, id string) *Broker {
-			return &Broker{URL: url, Username: node, ClientID: id}
-		},
-		IssueSubscriber: func(_ *Hub, url string, ch Channel) Broker {
-			require.Equal(t, ReportChannel, ch)
-			return Broker{URL: url, Username: "subscriber", ClientID: "local"}
-		},
 		DialBroker: func(_ context.Context, ch Channel, login Broker, _ *tls.Config, center, node, upstream string) (Transport, error) {
 			require.Equal(t, ReportChannel, ch)
 			require.Equal(t, binding.Center, center)
@@ -85,11 +78,9 @@ func TestRegistryOpensAdditionalReportProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, name, plan.Report)
 	require.False(t, plan.Valid(), "unregistered peer must reject the plan")
-	ticket, err := r.NewPlanTicket(binding, plan)
-	require.NoError(t, err)
-	login, err := r.SubscriberLogin(new(Hub), BrokerConfig{Provider: name, URL: endpoint}, ReportChannel)
-	require.NoError(t, err)
-	require.Equal(t, Broker{URL: endpoint, Username: "subscriber", ClientID: "local"}, login)
+	ticket := testTicket(binding)
+	ticket.Report = name
+	ticket.Broker = &Broker{URL: endpoint, Username: binding.Node, ClientID: ticket.ID}
 	require.True(t, r.Matches(ticket, plan))
 	require.Equal(t, ticket.ID, ticket.Broker.ClientID)
 	dial := func(ctx context.Context, protocol string, channel Channel, login *Broker) (Transport, error) {
@@ -171,40 +162,9 @@ func TestBrokerUpstreamIsPrivate(t *testing.T) {
 	for _, raw := range []string{"", "mqtts://broker", "ws://user@broker", "ws://broker/mqtt?", "ws://broker?x=1", "ws://broker#x", "ws://broker#", "ws://broker:0", "ws://broker:", "ws://broker:65536"} {
 		require.False(t, r.ValidBrokerUpstream(MQTT, raw))
 	}
-	login := newBroker("wss://broker.example/mqtt", "center", "id")
+	login := &Broker{URL: "wss://broker.example/mqtt", Username: "center", ClientID: "id", Password: "fixture"}
 	for _, channel := range []Channel{ManagementChannel, ReportChannel, DataChannel} {
 		_, err := r.DialBroker(t.Context(), MQTT, channel, *login, nil, "center", "edge", "ws://broker/mqtt")
 		require.ErrorIs(t, err, ErrInvalid)
 	}
-}
-
-func TestManagedSubscriberCredentialScope(t *testing.T) {
-	r := Providers()
-	h := new(Hub)
-	cfg := BrokerConfig{Provider: MQTT, URL: "wss://broker.example/mqtt"}
-	login, err := r.SubscriberLogin(h, cfg, ReportChannel)
-	require.NoError(t, err)
-	require.True(t, h.Authenticate(login.Username, login.Password, login.ClientID))
-	require.True(t, h.Authorize("center", login.Username, login.ClientID, topic("center", "+", "report"), "subscribe"))
-	require.False(t, h.Authorize("center", login.Username, login.ClientID, topic("center", "+", "up"), "subscribe"))
-	for _, invalid := range []BrokerConfig{
-		{Provider: MQTT, URL: cfg.URL, External: true},
-		{Provider: MQTT, URL: "ws://private.example/mqtt"},
-		{Provider: WSS, URL: cfg.URL},
-	} {
-		_, err = r.SubscriberLogin(h, invalid, ReportChannel)
-		require.ErrorIs(t, err, ErrInvalid)
-	}
-	for _, unsupported := range []Channel{0, DataChannel, ManagementChannel | ReportChannel} {
-		_, err = r.SubscriberLogin(h, cfg, unsupported)
-		require.ErrorIs(t, err, ErrInvalid)
-	}
-	require.True(t, h.Authenticate(login.Username, login.Password, login.ClientID), "refused requests cannot rotate a valid identity")
-	changed, err := r.SubscriberLogin(h, cfg, ManagementChannel)
-	require.NoError(t, err)
-	require.False(t, h.Authenticate(login.Username, login.Password, login.ClientID))
-	require.True(t, h.Authorize("center", changed.Username, changed.ClientID, topic("center", "+", "up"), "subscribe"))
-	h.Close()
-	_, err = r.SubscriberLogin(h, cfg, ReportChannel)
-	require.Error(t, err)
 }

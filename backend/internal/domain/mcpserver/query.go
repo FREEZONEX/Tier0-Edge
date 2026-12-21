@@ -97,7 +97,7 @@ func (s *Service) allowedTools(ctx context.Context) []toolDefinition {
 	if s.fleet != nil {
 		subject, _ := contextx.SubjectFrom(ctx)
 		for _, contract := range fleetapi.Contracts() {
-			permission, _ := fleetapi.OperationAccess(contract.Name, subject)
+			permission, _ := fleetapi.OperationAccess(contract.Name)
 			if fleetapi.OperationAllowed(contract.Name, subject) {
 				allowed = append(allowed, toolDefinition{name: "fleet_" + contract.Name, description: contract.Description, permissions: []string{permission}})
 			}

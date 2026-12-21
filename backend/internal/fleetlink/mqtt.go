@@ -2,8 +2,6 @@ package fleetlink
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
 	"crypto/tls"
 	"net"
 	"net/url"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
-	"github.com/google/uuid"
 	"golang.org/x/net/websocket"
 )
 
@@ -38,72 +35,6 @@ type Broker struct {
 	ClientID string `json:"clientId"`
 }
 
-func newBroker(endpoint, node, id string) *Broker {
-	return &Broker{URL: endpoint, Username: UserPrefix + node, Password: rand.Text(), ClientID: ClientPrefix + id}
-}
-
-// Managed broker credentials are per connection, distinct from the HTTPS
-// credential and session encryption key. External brokers own their own ACLs.
-func (h *Hub) CenterLogin(endpoint string) Broker {
-	return h.centerBroker(endpoint, false)
-}
-func (h *Hub) ReportLogin(endpoint string) Broker {
-	return h.centerBroker(endpoint, true)
-}
-func (h *Hub) centerBroker(endpoint string, reportsOnly bool) Broker {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return Broker{}
-	}
-	h.reportsOnly = reportsOnly
-	h.centerLogin = newBroker(endpoint, "center", uuid.NewString())
-	return *h.centerLogin
-}
-func (h *Hub) login(user, client string) (*Broker, *session) {
-	if h.closed || !strings.HasPrefix(client, ClientPrefix) {
-		return nil, nil
-	}
-	if l := h.centerLogin; l != nil && l.ClientID == client && l.Username == user {
-		return l, nil
-	}
-	s := h.sessions[strings.TrimPrefix(client, ClientPrefix)]
-	if s == nil || s.report != MQTT || s.login == nil || s.login.Username != user || s.login.ClientID != client || time.Now().After(s.deadline) {
-		return nil, nil
-	}
-	return s.login, s
-}
-func (h *Hub) Authenticate(user, password, client string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	l, _ := h.login(user, client)
-	return l != nil && subtle.ConstantTimeCompare([]byte(password), []byte(l.Password)) == 1
-}
-func (h *Hub) Authorize(center, user, client, target, action string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	l, s := h.login(user, client)
-	if l == nil || !validCenter(center) {
-		return false
-	}
-	if s != nil {
-		if s.Mode != MQTT {
-			return s.Center == center && action == "publish" && target == s.topic("report")
-		}
-		return s.Center == center && (action == "publish" && target == s.topic("up") || action == "subscribe" && target == s.topic("down"))
-	}
-	if h.reportsOnly {
-		return action == "subscribe" && target == topic(center, "+", "report")
-	}
-	if action == "subscribe" {
-		return target == topic(center, "+", "up")
-	}
-	node := strings.TrimSuffix(strings.TrimPrefix(target, TopicRoot+centerSegment(center)+"/"), "/down")
-	k := nodeKey{center, node}
-	active, opening := h.active[k], h.sessions[h.opening[k]]
-	return action == "publish" && segment.MatchString(node) && target == topic(center, node, "down") && (active != nil && active.Mode == MQTT || opening != nil && opening.Mode == MQTT)
-}
-
 func mqttProvider() Provider {
 	return Provider{
 		Name: MQTT, Channels: ManagementChannel | ReportChannel,
@@ -118,10 +49,6 @@ func mqttProvider() Provider {
 				return "tls"
 			}
 			return u.Scheme
-		},
-		IssueBroker: newBroker,
-		IssueSubscriber: func(h *Hub, endpoint string, ch Channel) Broker {
-			return h.centerBroker(endpoint, ch == ReportChannel)
 		},
 		DialBroker: dialMQTTChannel,
 	}

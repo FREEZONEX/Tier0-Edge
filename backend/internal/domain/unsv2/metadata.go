@@ -78,9 +78,7 @@ func mutationPermissions(ctx context.Context, c Change) error {
 		if !ok || operation.Mutation != "meta.resourcePatch" || operation.Resource != c.Kind || !ResourceAllowed(ctx, operation) {
 			return problem("FORBIDDEN", "resource patch operation is not authorized")
 		}
-		if operation.Name == "appStreamPolicyUpdate" {
-			return appStreamPolicyManager(ctx)
-		}
+
 	}
 	if subject, ok := contextx.SubjectFrom(ctx); ok && !mcpaccess.AllowedMutation(subject, c.Action, c.Kind, c.ManagedBy != nil) {
 		return problem("FORBIDDEN", "MCP operation scope was not granted for this change")
@@ -466,9 +464,6 @@ func validateApp(ctx context.Context, data AppData) error {
 }
 
 func (s *Service) metadataChange(ctx context.Context, tx *gorm.DB, c Change) (Result, error) {
-	if isAppStreamPolicyChange(c) {
-		return s.writeAppStreamPolicy(ctx, tx, c)
-	}
 	if c.Kind == "app" && c.ID.ID != "" {
 		reserved, err := repo.NewProjectRepo(ctx).ProjectAppPrincipalReserved(ctx, c.ID.ID)
 		if err != nil {

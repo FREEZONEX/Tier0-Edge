@@ -5,7 +5,6 @@ package unsv2_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -84,6 +83,7 @@ func TestUserRequestGrantReportsCurrentRBACWithoutCreatingGrant(t *testing.T) {
 	// Management is an immutable metadata read, independent of a healthy
 	// worker, external Source or even a configured execution service pointer.
 	a.svc.App.UnsV2.SetSourceRuntime(nil)
+	a.post(manager, "stream-requests/grants/get", object{"code": "user.echo", "principalKind": "app", "principalID": "11111111-1111-4111-8111-111111111111"}, 403)
 	query := object{"code": "user.echo", "principalKind": "user", "principalID": "1"}
 	view := a.post(manager, "stream-requests/grants/get", query, 200)
 	require.Equal(t, "user", view["principalKind"])
@@ -125,160 +125,6 @@ func TestUserRequestGrantReportsCurrentRBACWithoutCreatingGrant(t *testing.T) {
 	var persisted int64
 	require.NoError(t, a.svc.App.Store.UnsDB().Model(&repo.UnsMeta{}).Where("kind='task' AND data->>'type'='streamRequestGrant'").Count(&persisted).Error)
 	require.Zero(t, persisted, "GET, activation rejection and absent revocation never create user grant rows")
-}
-
-func TestNativeAppVendorHTTPReadWriteGrant(t *testing.T) {
-	a := newAppAPI(t)
-	ctx := svctest.CtxWithUser(1)
-	resources := []string{"uns.read", "uns.write", "uns.source", "uns.source.manage", "uns.source.credentials", "uns.app.manage", "uns.app.credentials", "uns.stream.manage", "uns.stream.execute", "stream.requests.manage", "stream.requests.read", "stream.requests.invoke", "stream.requests.write"}
-	_, manager, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "http-request-manager", 1, 1, "full_access", "external", "personal", resources)
-	require.NoError(t, err)
-	readPermissions := []string{"stream.requests.read", "stream.requests.invoke"}
-	writePermissions := append(append([]string{}, readPermissions...), "stream.requests.write")
-	createApp := func(id string, permissions []string) string {
-		t.Helper()
-		doc := appDocument(nil)
-		doc["collections"] = []object{}
-		doc["streamInteraction"] = object{"version": "cloud-hosted-app-stream/v1", "status": "active", "platformPermissions": permissions}
-		raw, err := json.Marshal(doc)
-		require.NoError(t, err)
-		require.NoError(t, a.svc.App.Store.UnsDB().Create(&repo.UnsMeta{Kind: "app", ID: id, Revision: 1, Data: raw}).Error)
-		require.NoError(t, a.svc.App.Store.CommonDB().Create(&repo.AppInstallation{AppID: id, Name: "HTTP fixture App", ReleaseID: "release", Manifest: json.RawMessage(`{}`), Stage: "ready", Status: "running", DesiredState: "running"}).Error)
-		return a.post(manager, "apps/keys/create", object{"appId": id, "name": "http-client-" + id}, 200)["apiKey"].(string)
-	}
-	const readAppID = "bfa6388b-4717-4098-9d58-6b282807de15"
-	const writeAppID = "3bfa2691-8a1d-436a-9265-938097eae2c8"
-	readKey := createApp(readAppID, readPermissions)
-	writeKey := createApp(writeAppID, writePermissions)
-
-	var gets, heads, writes, invalidHeaders atomic.Int32
-	const apiKey = "plex-app-http-fixture-secret"
-	const cursor = "%24skiptoken=a%2Bb%2fc%3D&tag=one&tag=two"
-	fixture := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("X-Plex-Connect-Api-Key") != apiKey || request.Header.Get("X-Plex-Connect-Tenant-Id") != "fixture-tenant" || request.Header.Get("X-Plex-Connect-Customer-Id") != "123456" {
-			invalidHeaders.Add(1)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch request.Method {
-		case http.MethodGet:
-			gets.Add(1)
-			require.Equal(t, "/api/custom/pages", request.URL.Path)
-			if request.URL.RawQuery == "" {
-				_ = json.NewEncoder(w).Encode(object{"nextLink": "http://" + request.Host + "/api/custom/pages?" + cursor, "page": 1})
-				return
-			}
-			require.Equal(t, cursor, request.URL.RawQuery)
-			_ = json.NewEncoder(w).Encode(object{"page": 2})
-		case http.MethodHead:
-			heads.Add(1)
-			require.Equal(t, "/api/custom/status", request.URL.Path)
-			w.WriteHeader(http.StatusNoContent)
-		case http.MethodPost:
-			writes.Add(1)
-			require.Equal(t, "/api/custom/action", request.URL.Path)
-			var input object
-			require.NoError(t, json.NewDecoder(request.Body).Decode(&input))
-			require.Equal(t, "fixture", input["value"])
-			_ = json.NewEncoder(w).Encode(object{"accepted": true})
-		default:
-			t.Errorf("unexpected vendor method %s", request.Method)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	}))
-	startAppHTTPFixture(t, fixture)
-
-	publisher := contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{}}
-	for _, permission := range resources {
-		publisher.ResourceKeys[permission] = struct{}{}
-	}
-	publishCtx := contextx.WithSubject(ctx, publisher)
-	runtime := sourcestream.New(nil, documentTestExecutor{scripttest.New(t)}, base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
-	t.Cleanup(runtime.Close)
-	runtime.SetProgramAuthorityResolver(a.svc.App.Auth.ResolveProgramAuthority)
-	a.svc.App.SourceStream = runtime
-	a.svc.App.UnsV2.SetSourceRuntime(runtime)
-	require.NoError(t, runtime.StartProgramExecutions(publishCtx))
-	source, err := runtime.CreateSource(publishCtx, sourcestream.SourceDefinition{Name: "Plex custom App", Protocol: sourcestream.HTTP, SourceType: "plex-mes", RuntimeLocation: "local", Endpoint: fixture.URL + "/api/", HTTP: &sourcestream.HTTPConnection{Authentication: "custom", Parameters: map[string]any{"tenantId": "fixture-tenant", "pcn": "123456"}}}, 0)
-	require.NoError(t, err)
-	source, err = runtime.SaveCredential(publishCtx, source["id"].(int64), source["revision"].(int64), sourcestream.Credential{Kind: "custom", Values: map[string]string{"apiKey": apiKey}}, "")
-	require.NoError(t, err)
-	_, err = repo.NewSourceStreamRepo(a.svc.App.Store).ChangeSource(publishCtx, source["id"].(int64), source["revision"].(int64), func(_ *gorm.DB, row *repo.Source) error { row.Health = "healthy"; return nil })
-	require.NoError(t, err)
-	script := fmt.Sprintf(`module.exports=api=>{
- const source=api.sources.use({id:%q,resources:[]});
- const request=(code,effect)=>({code,name:code,contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:effect,idempotency:effect==="read"?"optional":"required",timeoutMs:3000});
- api.stream.onRequest({id:"pages",request:request("app.plex.pages","read")},async()=>{const first=await source.request({method:"GET",path:"custom/pages"});const second=await source.request({method:"GET",path:first.data.nextLink});return {page:second.data.page};});
- api.stream.onRequest({id:"head",request:request("app.plex.head","read")},async()=>{const response=await source.request({method:"HEAD",path:"custom/status"});return {status:response.status};});
- api.stream.onRequest({id:"denied",request:request("app.plex.denied","read")},async()=>{try {await source.request({method:"POST",path:"custom/action",json:{value:"fixture"}});} catch(e) {return {caught:true};}return {unexpected:true};});
- api.stream.onRequest({id:"write",request:request("app.plex.write","write")},async()=>{const response=await source.request({method:"POST",path:"custom/action",json:{value:"fixture"}});return response.data;});
-};`, strconv.FormatInt(source["id"].(int64), 10))
-	stream, err := runtime.SaveStream(publishCtx, 0, 0, object{"name": "App vendor HTTP", "script": object{"code": script, "timeoutMs": 3000}})
-	require.NoError(t, err)
-	_, err = runtime.Deploy(publishCtx, stream["id"].(int64), stream["revision"].(int64), 0, 0)
-	require.NoError(t, err)
-	grant := func(appID, code string, active int, actions []string) object {
-		t.Helper()
-		view := a.post(manager, "stream-requests/grants/get", object{"code": code, "principalKind": "app", "principalID": appID}, 200)
-		if active == 1 {
-			require.EqualValues(t, 1, view["activationSupported"], "%v", view)
-		}
-		return a.post(manager, "stream-requests/grants/set", object{"code": code, "principalKind": "app", "principalID": appID, "active": active, "actions": actions, "expectedSnapshotToken": view["snapshotToken"]}, 200)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /openapi/v2/stream-requests/{requestCode}/invoke", a.svc.ApiKeyAuth(func(w http.ResponseWriter, r *http.Request) {
-		requesthandlers.StreamRequestInvokeHandler(a.svc)(w, pathvar.WithVars(r, map[string]string{"requestCode": r.PathValue("requestCode")}))
-	}))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	call := func(key, code, idempotency string, expected int) object {
-		t.Helper()
-		payload := object{"input": object{}}
-		if idempotency != "" {
-			payload["idempotencyKey"] = idempotency
-		}
-		raw, err := json.Marshal(payload)
-		require.NoError(t, err)
-		request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, server.URL+"/openapi/v2/stream-requests/"+code+"/invoke", bytes.NewReader(raw))
-		require.NoError(t, err)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-API-Key", key)
-		response, err := server.Client().Do(request)
-		require.NoError(t, err)
-		defer response.Body.Close()
-		var value object
-		require.NoError(t, json.NewDecoder(response.Body).Decode(&value))
-		require.Equal(t, expected, response.StatusCode, "%v", value)
-		return value
-	}
-
-	call(readKey, "app.plex.pages", "", 403)
-	require.Zero(t, gets.Load())
-	for _, code := range []string{"app.plex.pages", "app.plex.head", "app.plex.denied"} {
-		view := grant(readAppID, code, 1, readPermissions)
-		require.NotContains(t, view["recipientActions"], "stream.requests.write")
-	}
-	call(readKey, "app.plex.pages", "", 200)
-	require.EqualValues(t, 2, gets.Load(), "脚本明确发起两页；无需写权限或幂等键")
-	call(readKey, "app.plex.head", "", 200)
-	require.EqualValues(t, 1, heads.Load())
-	call(readKey, "app.plex.denied", "", 502)
-	require.Zero(t, writes.Load(), "只读脚本不能 catch POST 拒绝后伪装成功")
-
-	grant(writeAppID, "app.plex.write", 1, readPermissions)
-	call(writeKey, "app.plex.write", "write-once", 403)
-	require.Zero(t, writes.Load(), "App 平台写能力不能代替该请求的写授权")
-	grant(writeAppID, "app.plex.write", 1, writePermissions)
-	call(writeKey, "app.plex.write", "write-once", 200)
-	require.EqualValues(t, 1, writes.Load())
-	require.Equal(t, true, call(writeKey, "app.plex.write", "write-once", 200)["replayed"])
-	require.EqualValues(t, 1, writes.Load(), "完成的写调用重放不能再次请求厂商")
-	grant(writeAppID, "app.plex.write", 2, []string{})
-	call(writeKey, "app.plex.write", "write-once", 403)
-	call(writeKey, "app.plex.write", "after-revoke", 403)
-	require.EqualValues(t, 1, writes.Load())
-	require.Zero(t, invalidHeaders.Load(), "所有请求自动复用 Source 的 Plex 三认证头")
 }
 
 func TestEnterpriseKeyAuthorityHTTP(t *testing.T) {

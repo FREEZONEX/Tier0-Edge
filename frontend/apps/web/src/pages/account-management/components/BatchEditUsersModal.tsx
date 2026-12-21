@@ -82,7 +82,6 @@ const BatchEditUsersModal: FC<BatchEditUsersModalProps> = ({
       <Form form={form} layout="vertical" onFinish={handleSubmit} onValuesChange={clearChangeErrors}>
         <Form.Item label={formatMessage('account.homePage')} name="homePage">
           <HomePageSelect
-            enabled={false}
             resources={resources}
             placeholder={formatMessage('account.bulk.homePagePlaceholder')}
             allowClear

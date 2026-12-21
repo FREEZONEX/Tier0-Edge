@@ -4,7 +4,6 @@ import { useTranslate } from '@/hooks';
 import { userResetPwd } from '@/apis/core-api/user-manage';
 import { updateForUserInfo, useBaseStore } from '@/stores/base';
 import { useLocation } from 'react-router';
-import { isMiniAppRoutePath } from '@/utils/launchpad-site';
 import { getSessionHint } from '@/utils/auth';
 import { passwordLength, passwordRegex } from '@/utils/pattern';
 import { LOGIN_URL } from '@/common-types/constans';
@@ -42,7 +41,6 @@ const suppressForCurrentSession = (key: string) => {
 
 const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
   const { pathname, search } = useLocation();
-  const isMiniApp = isMiniAppRoutePath(pathname);
   const isMcpAuthorization =
     pathname === '/mcp-authorize' ||
     (pathname === LOGIN_URL && new URLSearchParams(search).get('redirectUri')?.split(/[?#]/)[0] === '/mcp-authorize');
@@ -58,7 +56,6 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
 
   // Derive this before child dialogs mount, rather than opening in a later effect.
   const open = Boolean(
-    !isMiniApp &&
     !isMcpAuthorization &&
     currentUserInfo?.forceChangePassword &&
     storageKey &&

@@ -13,11 +13,7 @@ import {
   type UserGroup,
   type UserGroupMember,
 } from '@/apis/core-api/user-manage';
-import { AuthButton } from '@/components/auth';
-import { ButtonPermission } from '@/common-types/button-permission';
 import { openConfirmModal } from '@/components/confirm-modal';
-import { useNativeAppRoleAccess } from '@/hooks/use-native-app-roles';
-import BusinessRoleAssignmentDialog from './BusinessRoleAssignmentDialog';
 import ProModal from '@/components/pro-modal';
 import ProTable from '@/components/pro-table';
 import { useTranslate } from '@/hooks';
@@ -54,8 +50,6 @@ const UserGroupsPanel = forwardRef<UserGroupsPanelHandle>((_, ref) => {
   const [size, setSize] = useState(20);
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
-  const appRolesEnabled = useNativeAppRoleAccess();
-  const [roleGroup, setRoleGroup] = useState<UserGroup>();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
@@ -290,27 +284,6 @@ const UserGroupsPanel = forwardRef<UserGroupsPanelHandle>((_, ref) => {
       maxWidth: 200,
       render: (value: number) => (value ? formatTimestamp(value, 'YYYY/MM/DD HH:mm', true) : '-'),
     },
-    ...(appRolesEnabled
-      ? [
-          {
-            key: 'businessRoles',
-            titleIntlId: 'nativeApp.businessRoles',
-            width: 140,
-            render: (_: unknown, group: UserGroup) => (
-              <AuthButton
-                auth={ButtonPermission['uns.appManage']}
-                type="text"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setRoleGroup(group);
-                }}
-              >
-                {formatMessage('nativeApp.assign')}
-              </AuthButton>
-            ),
-          },
-        ]
-      : []),
     {
       key: 'operation',
       titleIntlId: 'common.operation',
@@ -380,12 +353,6 @@ const UserGroupsPanel = forwardRef<UserGroupsPanelHandle>((_, ref) => {
         }}
       />
 
-      {appRolesEnabled && roleGroup && (
-        <BusinessRoleAssignmentDialog
-          target={{ kind: 'group', id: String(roleGroup.groupId), name: roleGroup.groupName }}
-          onClose={() => setRoleGroup(undefined)}
-        />
-      )}
       <ProModal
         open={formOpen}
         title={formatMessage(editingGroup ? 'account.group.editTitle' : 'account.group.createTitle')}

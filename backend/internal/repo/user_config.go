@@ -13,7 +13,7 @@ import (
 
 const (
 	DefaultHomePage         = "/home"
-	DefaultOperatorHomePage = "/launchpad"
+	DefaultOperatorHomePage = "/uns"
 )
 
 func normalizeUserHomePage(value string) string {

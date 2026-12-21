@@ -13,7 +13,6 @@ import (
 
 	domainasset "backend/internal/domain/asset"
 	domainaudit "backend/internal/domain/audit"
-	"backend/internal/domain/cluster"
 	domainiam "backend/internal/domain/iam"
 	domainnotify "backend/internal/domain/notify"
 	domainuns "backend/internal/domain/uns"
@@ -62,9 +61,6 @@ func newOutboxWorker(app *App) *outbox.Worker {
 			}
 			return app.Notify.HandleCreateInbox(ctx, payload)
 		})
-	}
-	if app.Cluster != nil {
-		worker.Register(cluster.FleetUserSyncRequestedOutboxEventType, app.Cluster.PublishFleetUserSyncRequestedOutbox)
 	}
 	return worker
 }

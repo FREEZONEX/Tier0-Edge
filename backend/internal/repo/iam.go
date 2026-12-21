@@ -453,7 +453,7 @@ func (r *IAMRepo) UpdateUser(ctx context.Context, input UserUpdate) (map[string]
 			return err
 		}
 		if !input.HasRole {
-			return touchFleetAssignmentsForCenterUser(ctx, tx, input.UserID, input.ActorID, now)
+			return nil
 		}
 		if input.RoleID <= 0 {
 			return ErrInvalidArgument
@@ -485,10 +485,7 @@ func (r *IAMRepo) UpdateUser(ctx context.Context, input UserUpdate) (map[string]
 		workspaceUser.UpdatedBy = input.ActorID
 		workspaceUser.CreatedTime = ts
 		workspaceUser.UpdatedTime = ts
-		if err := tx.Create(&workspaceUser).Error; err != nil {
-			return err
-		}
-		return touchFleetAssignmentsForCenterUser(ctx, tx, input.UserID, input.ActorID, now)
+		return tx.Create(&workspaceUser).Error
 	})
 	if err != nil {
 		return nil, normalizeDBError(err)
@@ -569,9 +566,6 @@ func (r *IAMRepo) BatchUpdateUsers(ctx context.Context, input UserBatchUpdate) e
 				if err := tx.Create(&workspaceUser).Error; err != nil {
 					return err
 				}
-				if err := touchFleetAssignmentsForCenterUser(ctx, tx, userID, input.ActorID, nowMilli); err != nil {
-					return err
-				}
 			}
 		}
 
@@ -612,9 +606,6 @@ func (r *IAMRepo) DeleteUser(ctx context.Context, userID, actorID int64) error {
 		}
 		if strings.EqualFold(strings.TrimSpace(current.UserName), "tier0") {
 			return ErrSystemReadonly
-		}
-		if err := unassignDeletedFleetCenterUser(ctx, tx, userID, actorID, now); err != nil {
-			return err
 		}
 		// Transfer owned projects to the system owner (tier0) before deleting the user.
 		var owner sysUserInfo

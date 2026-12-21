@@ -92,32 +92,13 @@ func TestAlarmOwnerRequest(t *testing.T) {
 	}
 }
 
-func TestPlatformAlarmNotificationRequestScope(t *testing.T) {
-	ctx := context.Background()
+func TestEdgeRejectsCenterAlarmActions(t *testing.T) {
+	ctx := contextx.WithSubject(t.Context(), contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"notify.manage": {}, "cluster.edge.manage": {}}})
 	services := &svc.ServiceContext{App: &bootstrap.App{}}
-	actor := contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"notify.manage": {}}}
-	const get, put = "alarmsNotificationsGet", "alarmsNotificationsPut"
-	for _, tc := range []struct {
-		op, body string
-		want     error
-	}{
-		{get, `{}`, collectionalarmcenter.ErrUnavailable},
-		{put, `{"revision":0,"userIds":["1"],"onOpen":true}`, collectionalarmcenter.ErrUnavailable},
-		{put, `{"revision":0,"connectorIds":["destination"]}`, cluster.ErrUnauthorized},
-		{get, `{"nodeId":"edge-a"}`, ErrInvalid},
-		{put, `{"nodeId":"edge-a","revision":0}`, ErrInvalid},
-		{put, `{}`, ErrInvalid},
-		{get, `null`, ErrInvalid},
-	} {
-		_, err := dispatchAlarmNotification(ctx, services, actor, tc.op, []byte(tc.body))
-		require.ErrorIs(t, err, tc.want, "%s %s", tc.op, tc.body)
+	for _, op := range []string{"alarmsNotificationsGet", "alarmsNotificationsPut", "alarmsRulesPut", "alarmsRecordsList"} {
+		_, err := dispatchAlarm(ctx, services, op, []byte("{}"))
+		require.ErrorIs(t, err, cluster.ErrUnauthorized, op)
 	}
-	actor.ResourceKeys["system.connector.send"] = struct{}{}
-	_, err := dispatchAlarmNotification(ctx, services, actor, put, []byte(`{"revision":0,"connectorIds":["destination"]}`))
-	require.ErrorIs(t, err, collectionalarmcenter.ErrUnavailable, "authorized requests reach the availability check")
-	actor.ResourceKeys = map[string]struct{}{"cluster.edge.manage": {}}
-	_, err = dispatchAlarmNotification(ctx, services, actor, put, []byte(`{"revision":0}`))
-	require.ErrorIs(t, err, cluster.ErrUnauthorized)
 }
 
 func TestLocalAlarmRules_ActiveBindingScopeAndSharedRevision(t *testing.T) {
@@ -164,7 +145,6 @@ func TestLocalAlarmRules_ActiveBindingScopeAndSharedRevision(t *testing.T) {
 	edge.Start(ctx)
 	app := &bootstrap.App{AlarmEdge: edge}
 	services := &svc.ServiceContext{App: app}
-	require.False(t, app.CollectionAlarmCenterReady())
 
 	streamSubject := contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.stream": {}, "uns.stream.manage": {}}}
 	sourceSubject := contextx.Subject{UserID: 2, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.source": {}, "uns.source.manage": {}}}
@@ -375,7 +355,7 @@ func TestLocalAlarmRules_ActiveBindingScopeAndSharedRevision(t *testing.T) {
 		Binding: collectionalarm.Binding{StreamID: stream.ID, VersionID: version.ID, EntryID: "request"},
 	}
 	var createRevision int64
-	t.Run("Stream access covers rules, points and node-wide stale markers", func(t *testing.T) {
+	t.Run("Stream access covers local rules and points", func(t *testing.T) {
 		member, err := repo.NewIAMRepo(ctx).CreateUser(ctx, repo.UserCreate{UserName: "alarm-engineer", Password: "test-password", RoleID: repo.SystemRoleOperatorID, Status: 1})
 		require.NoError(t, err)
 		operator := contextx.Subject{AuthType: "session", UserID: member["userId"].(int64), ResourceKeys: map[string]struct{}{"uns.stream": {}, "uns.stream.manage": {}, "uns.read": {}}}
@@ -398,23 +378,6 @@ func TestLocalAlarmRules_ActiveBindingScopeAndSharedRevision(t *testing.T) {
 		require.NoError(t, store.CommonDB().Exec("INSERT INTO iam_stream_access(node_id,stream_id,revision,principals) SELECT ?,stream_id,revision,principals FROM iam_stream_access WHERE node_id=? AND stream_id=?", peer, repo.FleetEngineerLocalNode, stream.ID).Error)
 		require.ErrorIs(t, authorizeAlarmRuleWrite(ctx, operator, peer, newRule), cluster.ErrUnauthorized)
 		require.NoError(t, authorizeAlarmRuleWrite(ctx, operator, "other-edge", newRule))
-		nodeSnapshot := func() alarmRuleSnapshot {
-			return alarmRuleSnapshot{
-				Items: []collectionalarm.Rule{{ID: "private", Kind: collectionalarm.KindStreamExecution, Binding: collectionalarm.Binding{StreamID: stream.ID}},
-					{ID: "visible", Kind: collectionalarm.KindStreamExecution, Binding: collectionalarm.Binding{StreamID: other.ID}},
-					{ID: "source", Kind: collectionalarm.KindSourceWatch, Binding: collectionalarm.Binding{SourceID: source.ID}}},
-				Stale: []string{"private", "visible", "source"}}
-		}
-		snapshot := nodeSnapshot()
-		require.NoError(t, snapshot.filterNodeRules(ctx, operator, peer))
-		require.Len(t, snapshot.Items, 1)
-		require.Equal(t, "visible", snapshot.Items[0].ID)
-		require.Equal(t, []string{"visible"}, snapshot.Stale)
-		snapshot = nodeSnapshot()
-		require.NoError(t, snapshot.filterNodeRules(ctx, sourceSubject, peer))
-		require.Len(t, snapshot.Items, 1)
-		require.Equal(t, "source", snapshot.Items[0].ID)
-		require.Equal(t, []string{"source"}, snapshot.Stale)
 		_, err = repo.SaveStreamAccess(ctx, repo.FleetEngineerLocalNode, id, policy.Revision, []repo.StreamPrincipal{})
 		require.NoError(t, err)
 		_, err = dispatch(operator, get, streamScope)
@@ -841,89 +804,6 @@ func TestAlarmBinding_PeriodicSourceDependency(t *testing.T) {
 
 func alarmTestID(id int64) json.RawMessage {
 	return json.RawMessage(strconv.Quote(strconv.FormatInt(id, 10)))
-}
-
-func TestFleetAlarmRecordListAndAckEnforceStreamAccess(t *testing.T) {
-	previousDeployment := runtimeenv.BuildDeployment
-	runtimeenv.BuildDeployment = runtimeenv.Native
-	t.Cleanup(func() { runtimeenv.BuildDeployment = previousDeployment })
-	store, _ := testkit.NewTestDB(t)
-	ctx := context.Background()
-	require.NoError(t, store.MigrateCollectionAlarmCenter(ctx))
-	center := collectionalarmcenter.New(store, nil)
-
-	const node = "edge-record-acl"
-	member, err := repo.NewIAMRepo(ctx).CreateUser(ctx, repo.UserCreate{
-		UserName: "alarm-record-operator", Password: "test-password", RoleID: repo.SystemRoleOperatorID, Status: 1,
-	})
-	require.NoError(t, err)
-	operatorID := member["userId"].(int64)
-	require.NoError(t, store.CommonDB().Exec(
-		"INSERT INTO iam_stream_access(node_id,stream_id,revision,principals) VALUES (?,?,1,?::jsonb)",
-		node, "101", `[{"principalType":"user","principalId":"1"}]`,
-	).Error)
-
-	now := time.Now().UnixMilli()
-	hiddenRule := collectionalarm.Rule{
-		ID: "rule-hidden", Revision: 1, Kind: collectionalarm.KindStreamExecution, Enabled: true,
-		Severity: collectionalarm.SeverityWarning, Binding: collectionalarm.Binding{StreamID: 101},
-	}
-	visibleRule := collectionalarm.Rule{
-		ID: "rule-visible", Revision: 1, Kind: collectionalarm.KindStreamExecution, Enabled: true,
-		Severity: collectionalarm.SeverityWarning, Binding: collectionalarm.Binding{StreamID: 102},
-	}
-	sourceRule := collectionalarm.Rule{
-		ID: "rule-source", Revision: 1, Kind: collectionalarm.KindSourceWatch, Enabled: true,
-		Severity: collectionalarm.SeverityWarning, Binding: collectionalarm.Binding{SourceID: 9},
-	}
-	_, err = center.Ingest(ctx, node, []collectionalarm.Event{
-		{ID: "ev-hidden", InstanceID: "ev-hidden", State: collectionalarm.StateOpen, Rule: hiddenRule, OccurredAt: now, Sequence: 1},
-		{ID: "ev-visible", InstanceID: "ev-visible", State: collectionalarm.StateOpen, Rule: visibleRule, OccurredAt: now + 1, Sequence: 1},
-		{ID: "ev-source", InstanceID: "ev-source", State: collectionalarm.StateOpen, Rule: sourceRule, OccurredAt: now + 2, Sequence: 1},
-	})
-	require.NoError(t, err)
-
-	operator := contextx.Subject{
-		AuthType: "session", UserID: operatorID,
-		ResourceKeys: map[string]struct{}{"cluster.edge.manage": {}, "uns.stream": {}, "uns.source": {}},
-	}
-	streamOnly := contextx.Subject{
-		AuthType: "session", UserID: operatorID,
-		ResourceKeys: map[string]struct{}{"cluster.edge.manage": {}, "uns.stream": {}},
-	}
-	noUNS := contextx.Subject{
-		AuthType: "session", UserID: operatorID,
-		ResourceKeys: map[string]struct{}{"cluster.edge.manage": {}},
-	}
-	admin := contextx.Subject{
-		AuthType: "session", UserID: 1,
-		ResourceKeys: map[string]struct{}{"cluster.edge.manage": {}, "uns.stream": {}, "uns.source": {}},
-	}
-
-	_, err = alarmRecordListAccess(ctx, operator, node, collectionalarmcenter.ListFilter{StreamID: 101})
-	require.ErrorIs(t, err, cluster.ErrUnauthorized)
-	_, err = alarmRecordListAccess(ctx, noUNS, node, collectionalarmcenter.ListFilter{StreamID: 102})
-	require.ErrorIs(t, err, cluster.ErrUnauthorized)
-
-	access, err := alarmRecordListAccess(ctx, operator, node, collectionalarmcenter.ListFilter{})
-	require.NoError(t, err)
-	list, err := center.List(ctx, node, collectionalarmcenter.ListFilter{Access: access})
-	require.NoError(t, err)
-	require.EqualValues(t, 2, list.Total)
-	require.ElementsMatch(t, []string{"ev-visible", "ev-source"}, []string{list.Items[0].InstanceID, list.Items[1].InstanceID})
-
-	adminAccess, err := alarmRecordListAccess(ctx, admin, node, collectionalarmcenter.ListFilter{})
-	require.NoError(t, err)
-	adminList, err := center.List(ctx, node, collectionalarmcenter.ListFilter{Access: adminAccess})
-	require.NoError(t, err)
-	require.EqualValues(t, 3, adminList.Total)
-
-	require.ErrorIs(t, authorizeAlarmRecordAccess(ctx, operator, node, hiddenRule), cluster.ErrUnauthorized)
-	require.NoError(t, authorizeAlarmRecordAccess(ctx, operator, node, visibleRule))
-	require.NoError(t, authorizeAlarmRecordAccess(ctx, operator, node, sourceRule))
-	require.ErrorIs(t, authorizeAlarmRecordAccess(ctx, streamOnly, node, sourceRule), cluster.ErrUnauthorized)
-	require.ErrorIs(t, authorizeAlarmRecordAccess(ctx, noUNS, node, visibleRule), cluster.ErrUnauthorized)
-	require.NoError(t, authorizeAlarmRecordAccess(ctx, admin, node, hiddenRule))
 }
 
 func TestPointBatchGroupsAndReplacement(t *testing.T) {

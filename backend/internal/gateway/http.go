@@ -15,14 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"backend/internal/appgateway"
 	"backend/internal/config"
 	"backend/internal/contextx"
 	"backend/internal/domain/auth"
 	"backend/internal/domain/mqtt"
 	"backend/internal/fleetlink"
 	"backend/internal/httpx"
-	"backend/internal/infra/cache"
 	"backend/internal/nativedesktop"
 	"backend/internal/permission"
 	"backend/internal/repo"
@@ -32,23 +30,16 @@ import (
 )
 
 type HTTPGateway struct {
-	nativeApps          NativeAppResolver
-	nativeEntryStore    *cache.Client
-	nativeEntryKey      string
-	nativeEntryConfig   config.AppGatewayConfig
 	config              config.GatewayConf
 	auth                *auth.Service
 	permission          *permission.Evaluator
 	routes              *repo.GatewayRepo
 	s3Proxy             *S3Proxy
-	aiProxy             *AIProxy
 	legacyFlowsDisabled bool
 }
 
 type runtimeConfig struct {
-	LaunchpadPort       string `json:"launchpadPort"`
-	LaunchpadStandalone bool   `json:"launchpadStandalone"`
-	SourceStreamEnabled bool   `json:"sourceStreamEnabled"`
+	SourceStreamEnabled bool `json:"sourceStreamEnabled"`
 }
 
 const internalProxyTokenHeader = "X-Tier0-Internal-Token"
@@ -67,38 +58,27 @@ func legacyFlowPath(path string) bool {
 	return path == "/openapi/v1/uns/unsbindflow"
 }
 
-func NewHTTPGateway(ctx context.Context, c config.GatewayConf, authSvc *auth.Service, perm *permission.Evaluator, s3Proxy *S3Proxy, aiProxy *AIProxy) *HTTPGateway {
+func NewHTTPGateway(ctx context.Context, c config.GatewayConf, authSvc *auth.Service, perm *permission.Evaluator, s3Proxy *S3Proxy) *HTTPGateway {
 	return &HTTPGateway{
 		config:     c,
 		auth:       authSvc,
 		permission: perm,
 		routes:     repo.NewGatewayRepo(ctx),
 		s3Proxy:    s3Proxy,
-		aiProxy:    aiProxy,
 	}
 }
 
 func (g *HTTPGateway) Handle(w http.ResponseWriter, r *http.Request) bool {
-	return g.handle(w, r, false)
-}
-
-func (g *HTTPGateway) HandleLaunchpad(w http.ResponseWriter, r *http.Request) bool {
-	return g.handle(w, r, true)
-}
-
-func (g *HTTPGateway) handle(w http.ResponseWriter, r *http.Request, launchpadStandalone bool) bool {
-	if g.handleNativeEntryRequests(w, r) {
-		return true
-	}
-	if g.handleNativeApp(w, r) {
-		return true
-	}
 	if strings.EqualFold(strings.TrimRight(r.URL.Path, "/"), "/mcp-authorize") {
 		// 用户授权页不允许嵌入 iframe，避免点击劫持；不影响其它平台页面。
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
+	}
+	if strings.HasPrefix(r.URL.Path, "/apps/") || strings.HasPrefix(r.URL.Path, "/__tier0/native-entry/") {
+		http.NotFound(w, r)
+		return true
 	}
 	if legacyFlowPath(r.URL.Path) || retiredComponentPath(r.URL.Path) {
 		http.Error(w, "This component has been retired", http.StatusGone)
@@ -112,7 +92,7 @@ func (g *HTTPGateway) handle(w http.ResponseWriter, r *http.Request, launchpadSt
 		}
 	}
 	if r.URL.Path == "/runtime-env.js" {
-		g.serveRuntimeEnv(w, r, launchpadStandalone)
+		g.serveRuntimeEnv(w, r)
 		return true
 	}
 	if r.Method == http.MethodGet && (r.URL.Path == "/api/health" || r.URL.Path == "/api/health/") {
@@ -120,9 +100,6 @@ func (g *HTTPGateway) handle(w http.ResponseWriter, r *http.Request, launchpadSt
 		return true
 	}
 
-	if g.aiProxy != nil && g.aiProxy.TryProxy(w, r) {
-		return true
-	}
 	// /mqtt 浏览器 WebSocket 入口：先于 SPA fallback 等通用路由拦截，代理到 EMQX。
 	if g.tryMQTTWebSocket(w, r) {
 		return true
@@ -146,14 +123,12 @@ func (g *HTTPGateway) handle(w http.ResponseWriter, r *http.Request, launchpadSt
 	return false
 }
 
-func (g *HTTPGateway) serveRuntimeEnv(w http.ResponseWriter, r *http.Request, launchpadStandalone bool) {
+func (g *HTTPGateway) serveRuntimeEnv(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	payload, err := json.Marshal(runtimeConfig{
-		LaunchpadPort:       strings.TrimSpace(g.config.LaunchpadPort),
-		LaunchpadStandalone: launchpadStandalone,
 		SourceStreamEnabled: g.legacyFlowsDisabled,
 	})
 	if err != nil {
@@ -816,43 +791,7 @@ func SecurityHeadersMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// matchesLaunchpadDomain 判断请求 Host（剥端口后）是否等于 Launchpad 独立站点域名。
-// launchpadDomain 为空（未配置）时返回 false。
-func matchesLaunchpadDomain(host, launchpadDomain string) bool {
-	lp := strings.TrimSpace(launchpadDomain)
-	if lp == "" {
-		return false
-	}
-	h := host
-	if strings.Contains(h, ":") {
-		if hh, _, err := net.SplitHostPort(h); err == nil {
-			h = hh
-		}
-	}
-	return strings.EqualFold(h, lp)
-}
-
-// HandleDispatch 主入口统一分流（HTTP 与 HTTPS listener 共用）：
-//  1. Launchpad 域名（config.Gateway.LaunchpadDomain）→ HandleLaunchpad（独立站点模式）
-//  2. 持久化 App 域名或通配域名（*.<AppGateway.SubdomainSuffix>）→ AppGateway
-//  3. 其他 → 主站 HTTPGateway.Handle；未处理则交给 next（go-zero 路由）
 func (g *HTTPGateway) HandleDispatch(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	if matchesLaunchpadDomain(r.Host, g.config.LaunchpadDomain) {
-		if g.HandleLaunchpad(w, r) {
-			return
-		}
-		// HandleLaunchpad 未处理（非 Launchpad 路径）→ 交给 go-zero
-		next.ServeHTTP(w, r)
-		return
-	}
-
-	// 持久化精确域名必须独立于当前默认 access mode/suffix 保持可访问；
-	// 当前通配 suffix 下的未知域名也交给 AppGateway 返回明确的 App 404。
-	if appgateway.MatchesDomainHost(r.Host) {
-		appgateway.HandleHTTP(w, r)
-		return
-	}
-
 	if g.Handle(w, r) {
 		return
 	}
@@ -867,21 +806,6 @@ func WithHTTPGateway(gateway *HTTPGateway) func(*http.Server) {
 		next := svr.Handler
 		svr.Handler = gateway.withEntranceHeaders(func(w http.ResponseWriter, r *http.Request) {
 			gateway.HandleDispatch(w, r, next)
-		})
-	}
-}
-
-func WithLaunchpadHTTPGateway(gateway *HTTPGateway) func(*http.Server) {
-	return func(svr *http.Server) {
-		if svr == nil || svr.Handler == nil || gateway == nil {
-			return
-		}
-		next := svr.Handler
-		svr.Handler = gateway.withEntranceHeaders(func(w http.ResponseWriter, r *http.Request) {
-			if gateway.HandleLaunchpad(w, r) {
-				return
-			}
-			next.ServeHTTP(w, r)
 		})
 	}
 }

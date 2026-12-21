@@ -8,22 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/crypto/bcrypt"
-	"gorm.io/gorm"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
-const FleetUserSyncRequestedOutboxEventType = "fleet.user.sync.requested"
-
-type fleetUserSyncRequest struct {
-	EventID     string `json:"eventID"`
-	FleetNodeID string `json:"fleetNodeID"`
-	Revision    int64  `json:"revision"`
-	RequestedBy int64  `json:"requestedBy"`
-}
 type FleetUserSnapshotRequest struct {
 	EventID  string                         `json:"eventId"`
 	Snapshot repo.FleetAssignedUserSnapshot `json:"snapshot"`
@@ -46,45 +39,6 @@ func (s *Service) SyncedFleetUsers(ctx context.Context) (any, error) {
 	return map[string]any{"list": users, "total": len(users)}, nil
 }
 
-// Assignments and their outbox event commit together. A failed HTTP delivery is
-// retried by the existing outbox worker; the Edge acknowledges only after commit.
-func (s *Service) PublishFleetUserSyncRequestedOutbox(ctx context.Context, event repo.OutboxEvent) error {
-	var request fleetUserSyncRequest
-	if json.Unmarshal(event.Payload, &request) != nil || request.EventID != event.EventID || request.FleetNodeID == "" || request.Revision < 1 {
-		return ErrInvalid
-	}
-	snapshot, err := s.repo.GetFleetAssignedUserSnapshot(ctx, request.FleetNodeID)
-	if err != nil {
-		return err
-	}
-	if snapshot.Revision > request.Revision {
-		return nil
-	}
-	if snapshot.Revision != request.Revision {
-		return ErrInvalid
-	}
-	value, err := s.CallFleetNode(ctx, request.FleetNodeID, "users.apply", "node", FleetUserSnapshotRequest{EventID: event.EventID, Snapshot: snapshot})
-	if err != nil {
-		return err
-	}
-	var result repo.UnsCloudSyncLog
-	if json.Unmarshal(value, &result) != nil || result.NodeID != request.FleetNodeID || result.SnapshotVersion != request.Revision || result.SnapshotHash != event.EventID {
-		return ErrInvalid
-	}
-
-	return repo.GetCommonConn(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?,814206118))", event.EventID).Error; err != nil {
-			return err
-		}
-		exists, err := repo.NewCloudSyncLogRepo(tx).ExistsBySnapshotHash(ctx, repo.CloudSyncLogSyncTypeUser, request.FleetNodeID, event.EventID)
-		if err != nil || exists {
-			return err
-		}
-		result.ID = 0
-		result.Direction = repo.CloudSyncLogDirectionOutbound
-		return repo.NewCloudSyncLogRepo(tx).Insert(ctx, &result)
-	})
-}
 func (s *Service) ApplyFleetUserSnapshot(ctx context.Context, claims FleetServiceClaims, request FleetUserSnapshotRequest) (any, error) {
 	var conn struct {
 		NodeID   string `json:"nodeId"`

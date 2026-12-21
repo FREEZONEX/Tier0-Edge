@@ -132,22 +132,9 @@ func TestFleetSamplePagesRespectNegotiatedLimits(t *testing.T) {
 }
 
 func TestStorageTransportNegotiatesLargeBatches(t *testing.T) {
-	store, center := newTestCluster(t)
-	center.cfg.CollaborationEnabled = true
-	center.cfg.IdentityDir = t.TempDir()
-	require.NoError(t, os.Chmod(center.cfg.IdentityDir, 0700))
-	identity, err := center.fleetIdentity()
-	require.NoError(t, err)
-	ctx := context.Background()
-	schema := &unsmeta.Schema{Type: "object", Properties: map[string]unsmeta.Schema{"value": {Type: "string"}}}
-	reply, err := unsmeta.New().CreateCollection(ctx, "", unsmeta.Document{Name: "Large transport fixture", RecordSchema: schema})
-	require.NoError(t, err)
-	target := reply["collection"].(repo.UnsMeta).ID
-	nodeID, source := "edge-fixture", "source-fixture"
-	require.NoError(t, store.UnsDB().Create(&repo.StorageInboundCollection{
-		NodeID: nodeID, CollectionID: source, TargetCollectionID: target, SourceRevision: 1, TargetRevision: 1,
-	}).Error)
-	claims := FleetServiceClaims{Scope: "storage.target", Subject: nodeID, ResourceID: target}
+	ctx := t.Context()
+	const nodeID, source, target = "edge-fixture", "source-fixture", "target"
+	var count atomic.Int64
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var envelope struct {
 			ResourceID string                    `json:"resourceId"`
@@ -158,16 +145,16 @@ func TestStorageTransportNegotiatesLargeBatches(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		result, err := center.AcceptCollectionStorage(r.Context(), claims, envelope.Payload, nil)
-		if err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+		receipts := make([]map[string]any, 0, len(envelope.Payload.Deliveries))
+		for _, d := range envelope.Payload.Deliveries {
+			receipts = append(receipts, map[string]any{"eventId": d.EventID, "committed": true})
 		}
+		count.Add(int64(len(receipts)))
+		result := map[string]any{"limits": defaultStorageBatchLimits, "receipts": receipts}
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": result})
 	}))
 	defer server.Close()
-	conn := storageConnection{CenterID: identity.InstallationID, CenterURL: server.URL, NodeID: nodeID,
+	conn := storageConnection{CenterID: "center", CenterURL: server.URL, NodeID: nodeID,
 		CenterTLSFingerprint: digest(server.Certificate().RawSubjectPublicKeyInfo)}
 	tokenKey := server.URL + "/" + nodeID + "/storage.target/" + target + "//0"
 	edge := &Service{fleetTokens: map[string]cachedFleetToken{
@@ -194,44 +181,7 @@ func TestStorageTransportNegotiatesLargeBatches(t *testing.T) {
 	for _, event := range large {
 		require.True(t, result[event.EventID])
 	}
-	var count int64
-	require.NoError(t, store.UnsDB().Model(&repo.UnsRecord{}).Where("collection_id=?", target).Count(&count).Error)
-	require.EqualValues(t, 48, count)
-}
-
-func TestStorageDefinitionProjectsEdgeFoldersOntoCenter(t *testing.T) {
-	store, center := newTestCluster(t)
-	ctx := context.Background()
-	node := "fn_folder_fixture"
-	require.NoError(t, store.CommonDB().Exec("INSERT INTO fleet_node(fleet_node_id,name) VALUES (?, ?)", node, "Folder fixture").Error)
-	require.NoError(t, store.CommonDB().Create(&repo.FleetCollaborationNode{NodeID: node, InstallationID: "edge-folder-fixture", RegistrationStatus: "registered"}).Error)
-	claims := FleetServiceClaims{Subject: node, Scope: "storage.definition", ResourceID: "node"}
-	doc := unsmeta.Document{Name: "Temperature", RecordSchema: &unsmeta.Schema{Type: "object"}}
-	local := unsmeta.New()
-	_, err := local.Save(ctx, "", "collection", 0, doc)
-	require.NoError(t, err)
-	for _, source := range []string{"source-a", "source-b"} {
-		doc.ParentID = "folder-" + source
-		def := FleetStorageDefinition{CollectionID: source, Revision: 1, Document: doc}
-		_, err := center.AcceptStorageDefinition(ctx, claims, def)
-		require.NoError(t, err)
-		_, err = center.AcceptStorageDefinition(ctx, claims, def)
-		require.NoError(t, err)
-		row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, storageMetadataID(node, source), false, "collection")
-		require.NoError(t, err)
-		var got unsmeta.Document
-		require.NoError(t, json.Unmarshal(row.Data, &got))
-		require.Equal(t, node, row.OriginNodeID)
-		require.Empty(t, got.ParentID)
-		require.Equal(t, doc.Name, got.Name)
-		require.EqualValues(t, 1, row.Revision)
-		def.Document.ParentID = "different-folder"
-		_, err = center.AcceptStorageDefinition(ctx, claims, def)
-		require.ErrorIs(t, err, repo.ErrConflict)
-	}
-	doc.ParentID = ""
-	_, err = local.Save(ctx, "", "collection", 0, doc)
-	require.ErrorIs(t, err, repo.ErrDuplicate)
+	require.EqualValues(t, 48, count.Load())
 }
 
 func TestImportedCollectionDefinitionPrecedesRecordDelivery(t *testing.T) {
@@ -397,51 +347,6 @@ func TestStorageRecordPageRechecksLimitsAfterBlockedFiltering(t *testing.T) {
 	}
 }
 
-func TestStorageRecordBatchSharesCommitAndReplays(t *testing.T) {
-	store, node := newTestCluster(t)
-	node.cfg.CollaborationEnabled = true
-	node.cfg.IdentityDir = t.TempDir()
-	require.NoError(t, os.Chmod(node.cfg.IdentityDir, 0700))
-	identity, err := node.fleetIdentity()
-	require.NoError(t, err)
-	ctx := context.Background()
-	pair, err := unsmeta.New().CreateCollection(ctx, "", unsmeta.Document{Name: "Record batch",
-		RecordSchema: &unsmeta.Schema{Type: "object"}})
-	require.NoError(t, err)
-	target := pair["collection"].(repo.UnsMeta).ID
-	origin := repo.StorageInboundCollection{NodeID: "record-edge", CollectionID: "record-source", TargetCollectionID: target}
-	require.NoError(t, store.UnsDB().Create(&origin).Error)
-	require.NoError(t, store.UnsDB().Model(&repo.UnsMeta{}).Where("id=?", target).Update("origin_node_id", origin.NodeID).Error)
-	claims := FleetServiceClaims{Scope: "storage.target", Subject: origin.NodeID, ResourceID: target}
-	policy := repo.CollectionStoragePolicy{CollectionID: origin.CollectionID, Mode: "both", Revision: 1, CenterID: identity.InstallationID, TargetCollectionID: target}
-	deliveries := make([]repo.CollectionStorageDelivery, 40)
-	for i := range deliveries {
-		deliveries[i] = repo.CollectionStorageDelivery{EventID: fmt.Sprintf("record-%d", i), Policy: policy, Kind: "upsert",
-			Value: storageJSON(unsmeta.IngestValue{RecordID: fmt.Sprintf("sensor-%d", i%4), Record: map[string]any{"value": i}})}
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		reply, err := node.AcceptCollectionStorage(ctx, claims, FleetStorageTargetRequest{Action: "commitBatch", Deliveries: deliveries}, nil)
-		require.NoError(t, err)
-		for _, receipt := range reply.(map[string]any)["receipts"].([]map[string]any) {
-			require.Equal(t, true, receipt["committed"])
-		}
-	}
-	var transactions int64
-	require.NoError(t, store.UnsDB().Raw("SELECT count(DISTINCT xmin::text) FROM uns_collection_storage_receipt").Scan(&transactions).Error)
-	require.EqualValues(t, 1, transactions)
-	var records []repo.UnsRecord
-	require.NoError(t, store.UnsDB().Where("collection_id=?", target).Find(&records).Error)
-	require.Len(t, records, 4)
-	for _, row := range records {
-		require.EqualValues(t, 10, row.Revision, "replay must not advance Record revisions")
-	}
-	deliveries[0].Value = storageJSON(unsmeta.IngestValue{RecordID: "sensor-0", Record: map[string]any{"value": 999}})
-	reply, err := node.AcceptCollectionStorage(ctx, claims, FleetStorageTargetRequest{Action: "commitBatch", Deliveries: deliveries}, nil)
-	require.NoError(t, err)
-	require.Equal(t, "record-0", reply.(map[string]any)["failedEventId"])
-	require.Equal(t, "CONFLICT", reply.(map[string]any)["errorCode"])
-}
-
 func TestStorageDeliveryRetainsFrozenCenterAndTarget(t *testing.T) {
 	_, node := newTestCluster(t)
 	node.cfg.IdentityDir = t.TempDir()
@@ -458,54 +363,6 @@ func TestStorageDeliveryRetainsFrozenCenterAndTarget(t *testing.T) {
 	require.Equal(t, original, restored)
 	_, err = node.deliveryConnection(original.CenterID, storageMetadataID(newer.NodeID, sourceID), sourceID)
 	require.Error(t, err)
-}
-
-func TestStorageReadRequiresCurrentInboundMapping(t *testing.T) {
-	store, node := newTestCluster(t)
-	ctx := context.Background()
-	schema := &unsmeta.Schema{Type: "object"}
-	reply, err := unsmeta.New().CreateCollection(ctx, "", unsmeta.Document{
-		Name: "Read fixture", RecordSchema: schema, SampleSchema: schema,
-	})
-	require.NoError(t, err)
-	target := reply["collection"].(repo.UnsMeta).ID
-	claims := FleetServiceClaims{Scope: "storage.target", Subject: "edge-fixture", ResourceID: target}
-	db := store.UnsDB()
-	require.NoError(t, db.Create(&repo.StorageInboundCollection{
-		NodeID: claims.Subject, CollectionID: "local-samples", TargetCollectionID: target,
-		SourceRevision: 1, TargetRevision: 1,
-	}).Error)
-	read := func(sourceID string, actor FleetServiceClaims) (any, error) {
-		t.Helper()
-		return node.AcceptCollectionStorage(ctx, actor, FleetStorageTargetRequest{
-			Action: "read", SourceCollectionID: sourceID, Operation: "records",
-			Body: json.RawMessage(`{"page":1,"size":10}`),
-		}, unsv2.New(unsmeta.New(), nil))
-	}
-	value, err := read("local-samples", claims)
-	require.NoError(t, err)
-	require.EqualValues(t, 0, value.(map[string]any)["total"])
-
-	otherNode := claims
-	otherNode.Subject = "other-edge"
-	_, err = read("local-samples", otherNode)
-	require.ErrorIs(t, err, ErrUnauthorized)
-	_, err = read("", claims)
-	require.ErrorIs(t, err, ErrUnauthorized)
-
-	// The old storage.target grant survives a mapping change. It cannot read
-	// the target using an obsolete source Collection or no mapping at all.
-	require.NoError(t, db.Model(&repo.StorageInboundCollection{}).
-		Where("node_id=? AND collection_id=?", claims.Subject, "local-samples").
-		Update("collection_id", "other-samples").Error)
-	_, err = read("local-samples", claims)
-	require.ErrorIs(t, err, ErrUnauthorized)
-	_, err = read("other-samples", claims)
-	require.NoError(t, err)
-	require.NoError(t, db.Where("node_id=? AND collection_id=?", claims.Subject, "other-samples").
-		Delete(&repo.StorageInboundCollection{}).Error)
-	_, err = read("other-samples", claims)
-	require.ErrorIs(t, err, ErrUnauthorized)
 }
 
 func TestEdgeUploadPolicyUsesTheNativeUNSContract(t *testing.T) {
@@ -592,60 +449,6 @@ func TestStorageBatchReceiptsRespectSubmittedPrefix(t *testing.T) {
 		require.ErrorIs(t, err, errStorageBatchReceipt, invalid)
 	}
 
-}
-
-func TestStorageValidationChecksExactInboundMapping(t *testing.T) {
-	store, node := newTestCluster(t)
-	node.cfg.CollaborationEnabled = true
-	node.cfg.IdentityDir = t.TempDir()
-	require.NoError(t, os.Chmod(node.cfg.IdentityDir, 0700))
-	identity, err := node.fleetIdentity()
-	require.NoError(t, err)
-	ctx := context.Background()
-	metadata := repo.UnsMeta{
-		ID: "center-samples", Kind: "collection", Revision: 9,
-		Data: []byte(`{"name":"fixture","recordSchema":{"type":"object"},"sampleSchema":{"type":"object"}}`),
-	}
-	require.NoError(t, store.UnsDB().Create(&metadata).Error)
-	require.NoError(t, store.UnsDB().Create(&repo.StorageInboundCollection{
-		NodeID: "edge-a", CollectionID: "local-samples", TargetCollectionID: metadata.ID, SourceRevision: 4, TargetRevision: metadata.Revision,
-	}).Error)
-
-	claims := FleetServiceClaims{Scope: "storage.target", Subject: "edge-a", ResourceID: metadata.ID}
-	properties := &unsmeta.Schema{Type: "object"}
-	request := FleetStorageTargetRequest{
-		Action: "validate", SourceCollectionID: "local-samples", SourceRevision: 4,
-		RecordSchema: properties, SampleSchema: properties,
-	}
-	reply, err := node.AcceptCollectionStorage(ctx, claims, request, nil)
-	require.NoError(t, err)
-	require.Equal(t, map[string]any{"compatible": true, "targetRevision": metadata.Revision}, reply)
-
-	verified := CollectionSyncValidation{
-		CenterID: identity.InstallationID, CollectionID: "local-samples", TargetCollectionID: metadata.ID,
-		SourceRevision: 4, TargetRevision: metadata.Revision,
-	}
-	mapping, err := node.CheckStorageValidation(ctx, claims.Subject, verified)
-	require.NoError(t, err)
-	require.Equal(t, metadata.ID, mapping.TargetCollectionID)
-	verified.CenterID = "another-center"
-	_, err = node.CheckStorageValidation(ctx, claims.Subject, verified)
-	require.ErrorIs(t, err, ErrUnauthorized)
-
-	for _, missing := range []FleetStorageTargetRequest{
-		{Action: "validate", SourceCollectionID: "local-samples", SourceRevision: 5},
-		{Action: "validate", SourceCollectionID: "other-samples", SourceRevision: 4},
-	} {
-		_, err := node.AcceptCollectionStorage(ctx, claims, missing, nil)
-		var fault *unsv2.Fault
-		require.ErrorAs(t, err, &fault)
-		require.Equal(t, "COLLECTION_MAPPING_STALE", fault.Code)
-	}
-	claims.Subject = "other-edge"
-	_, err = node.AcceptCollectionStorage(ctx, claims, request, nil)
-	var fault *unsv2.Fault
-	require.ErrorAs(t, err, &fault)
-	require.Equal(t, "COLLECTION_MAPPING_STALE", fault.Code)
 }
 
 func TestStorageMemberAcknowledgementsFenceRejectedParents(t *testing.T) {
@@ -1005,7 +808,5 @@ func TestStorageCloudColdLimitsAndNumericProbe(t *testing.T) {
 	require.Equal(t, 128, warm.Sample)
 	require.Equal(t, 2<<20, warm.MaxRequestBytes)
 	require.EqualValues(t, 2, probes.Load())
-	reply, err := s.AcceptCollectionStorage(context.Background(), FleetServiceClaims{Scope: "storage.target"}, FleetStorageTargetRequest{Action: "capabilities"}, nil)
-	require.NoError(t, err)
-	require.NotContains(t, string(storageJSON(reply)), "sampleAppend", "Sample sending needs no protocol advertisement")
+
 }

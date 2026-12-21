@@ -58,14 +58,6 @@ export interface FleetRemoteAccess {
   allowControl: boolean;
   revision: number;
 }
-export const getFleetRemoteAccess = async (nodeId: string): Promise<FleetRemoteAccess> => {
-  const result: { access: FleetRemoteAccess } = await coreApi.post(
-    '/v2/fleet/nodes/capabilities/get',
-    { nodeId },
-    { _noMessage: true }
-  );
-  return result.access;
-};
 export const saveFleetRemoteAccess = (value: {
   allowControl?: boolean;
   allowSSH: boolean;

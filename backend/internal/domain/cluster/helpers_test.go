@@ -20,11 +20,9 @@ func newTestCluster(t *testing.T) (*repo.Store, *Service) {
 	s := &Service{
 		cfg:       config.ClusterConf{},
 		ingestCfg: config.DataIngestConf{},
-		repo:      repo.NewClusterRepo(ctx),
 		fleetRepo: repo.NewFleetRepo(ctx),
 		closed:    make(chan struct{}),
 	}
-	s.fleet = newFleetSessionRegistry(s)
 	return store, s
 }
 

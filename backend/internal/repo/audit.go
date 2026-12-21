@@ -260,20 +260,6 @@ func (r *AuditRepo) ListAuditLogs(ctx context.Context, filter AuditLogFilter) ([
 	return out, total, nil
 }
 
-func (r *AuditRepo) GetAuditLog(ctx context.Context, id int64) (AuditLog, error) {
-	var item AuditLog
-	err := r.db.WithContext(ctx).Model(&AuditLog{}).Select(auditSelect).Where("id = ?", id).Take(&item).Error
-	if err == nil {
-		items := []AuditLog{item}
-		if attachErr := r.attachOperatorEmails(ctx, items); attachErr != nil {
-			return AuditLog{}, attachErr
-		}
-		item = items[0]
-		normalizeAuditLog(&item)
-	}
-	return item, err
-}
-
 type RecentAuditCursor struct {
 	CreatedTime time.Time
 	ID          int64
@@ -299,33 +285,6 @@ func (r *AuditRepo) ListRecentAuditLogs(ctx context.Context, userID int64, limit
 		query = query.Where("(created_time, id) < (?, ?)", before.CreatedTime, before.ID)
 	}
 	err := query.Order("created_time DESC, id DESC").Limit(limit).Find(&out).Error
-	if err != nil {
-		return nil, err
-	}
-	if err := r.attachOperatorEmails(ctx, out); err != nil {
-		return nil, err
-	}
-	normalizeAuditLogs(out)
-	return out, nil
-}
-
-// ListRecentAppViews 查询用户最近的 ProjectApp View 记录，用于 Launchpad 最近应用。
-func (r *AuditRepo) ListRecentAppViews(ctx context.Context, userID int64, limit int) ([]AuditLog, error) {
-	if userID <= 0 {
-		return nil, ErrInvalidArgument
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	var out []AuditLog
-	err := r.db.WithContext(ctx).Model(&AuditLog{}).Select(auditSelect).
-		Where("user_id = ? AND res_type = 'ProjectApp' AND business_type = ? AND code >= 200 AND code < 400", userID, AuditBizView).
-		Order("created_time DESC, id DESC").
-		Limit(limit).
-		Find(&out).Error
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +335,10 @@ func (r *AuditRepo) InsertAuditLog(ctx context.Context, item AuditLog) error {
 		"operator_name":     truncateAuditField(item.OperatorName, 100),
 		"created_time":      item.CreatedTime,
 	}).Error
+}
+
+func auditLike(value string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.TrimSpace(value)) + "%"
 }
 
 func applyAuditFilter(db *gorm.DB, f AuditLogFilter) *gorm.DB {

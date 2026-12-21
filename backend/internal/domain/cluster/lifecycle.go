@@ -1,19 +1,5 @@
 package cluster
 
-import (
-	"context"
-	"errors"
-	"fmt"
-)
-
-func (s *Service) stopChildConnectionsForHost(ctx context.Context) error {
-	if s.localAgent != nil {
-		if _, err := s.localAgent.DisconnectConnection(ctx); err != nil {
-			return errors.Join(fmt.Errorf("disconnect local Fleet Agent: %w", err))
-		}
-	}
-	return nil
-}
 func (s *Service) Close() {
 	if s == nil {
 		return
@@ -37,14 +23,10 @@ func (s *Service) Close() {
 		if worker != nil {
 			worker.Stop()
 		}
-		s.management.hub.Close()
 		s.storageWg.Wait()
 		enterpriseFleet.closeIdleData(s)
 		s.overlay.close()
 	})
-	if s.fleet != nil {
-		s.fleet.closeAll()
-	}
 }
 
 func (s *Service) localMqttBrokers() string { return s.ingestCfg.MqttBrokers }

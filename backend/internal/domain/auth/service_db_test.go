@@ -9,11 +9,8 @@ package auth
 // seed 内置 tier0 用户（密码 tier0）。
 
 import (
-	"backend/internal/config"
-	"backend/internal/infra/cache"
 	"context"
 	"crypto/sha256"
-	"github.com/alicebob/miniredis/v2"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -554,32 +551,4 @@ func TestAuthUsesDefaultPasswordRealHash(t *testing.T) {
 	otherHash, err := bcrypt.GenerateFromPassword([]byte("tier0x"), bcrypt.MinCost)
 	require.NoError(t, err)
 	require.False(t, UsesDefaultPassword(repo.User{Password: string(otherHash)}))
-}
-
-func TestMiniEntryUsesExistingSessionWithOptionalPasswordReminder(t *testing.T) {
-	service, ctx := newTestAuth(t)
-	r := miniredis.RunT(t)
-	client := cache.Open(config.RedisConf{Addr: r.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	login, err := service.Login(ctx, "tier0", "tier0")
-	require.NoError(t, err)
-	require.True(t, login.ForceChangePassword, "the initial-password reminder remains available")
-	subject, expires, err := service.ValidateMiniEntrySession(ctx, login.Token)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), subject.UserID)
-	originalExpiry, err := time.Parse(time.RFC3339, login.SessionExpireAt)
-	require.NoError(t, err)
-	require.True(t, expires.Equal(originalExpiry), "handoff must not extend login lifetime")
-	grant := MiniEntryGrant{Token: login.Token, ProjectID: 1, AppID: 2}
-	ticket, err := service.CreateMiniEntry(ctx, client, grant)
-	require.NoError(t, err)
-	require.True(t, miniTicketPattern.MatchString(ticket))
-	require.Equal(t, miniEntryTTL, r.TTL(miniEntryKey(ticket)))
-	_, err = service.CreateMiniEntry(ctx, client, grant)
-	require.Error(t, err, "immediate duplicate issuance should be throttled")
-	got, err := service.TakeMiniEntry(ctx, client, ticket)
-	require.NoError(t, err)
-	require.Equal(t, grant, got)
-	_, err = service.TakeMiniEntry(ctx, client, ticket)
-	require.Error(t, err)
 }

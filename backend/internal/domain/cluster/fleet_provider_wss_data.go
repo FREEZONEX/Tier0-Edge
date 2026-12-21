@@ -45,7 +45,6 @@ func (s *Service) sendStorageWSS(ctx context.Context, c storageConnection, scope
 }
 
 type fleetData struct {
-	server fleetlink.DataServer
 	mu     sync.Mutex
 	peers  map[storageConnection]*dataPeer
 	closed bool
@@ -63,7 +62,6 @@ type dataPeer struct {
 }
 
 func (d *fleetData) close() {
-	d.server.Close()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true

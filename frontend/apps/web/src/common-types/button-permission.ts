@@ -14,7 +14,6 @@ export const ButtonPermission = {
   'IdentityProvider.manage': 'IdentityProvider.manage',
   'Connector.manage': 'connectorManage',
   'Connector.send': 'connectorSend',
-  'AuditLog.export': 'AuditLog.export',
   // Home
   'Home.import': 'Home.import',
   'Home.export': 'Home.export',
@@ -40,8 +39,6 @@ export const ButtonPermission = {
   'uns.sourceCredentials': 'Namespace.sourceCredentials',
   'uns.streams': 'Namespace.streams',
   'uns.streamManage': 'Namespace.streamManage',
-  'uns.appManage': 'Namespace.appManage',
-  'uns.appCredentials': 'Namespace.appCredentials',
   'uns.streamDeploy': 'Namespace.streamDeploy',
   'uns.streamExecute': 'Namespace.streamExecute',
   // 数据连接 - nodered
@@ -122,13 +119,6 @@ export const ButtonPermission = {
   'MqttAuth.delete': 'MqttAuth.delete',
   // Fleet Management
   'FleetConnection.configure': 'FleetConnection.configure',
-  'FleetNode.ssh': 'FleetNode.ssh',
-  'FleetNode.add': 'FleetNode.add',
-  'FleetNode.reissueToken': 'FleetNode.reissueToken',
-  'FleetNode.edit': 'FleetNode.edit',
-  'FleetNode.delete': 'FleetNode.delete',
-  'FleetNode.restore': 'FleetNode.restore',
-  'FleetNode.accounts': 'FleetNode.accounts',
   'FleetRuntime.view': 'FleetRuntime.view',
   'FleetRuntime.connect': 'FleetRuntime.connect',
   'FleetContainer.logs': 'FleetContainer.logs',
@@ -164,11 +154,4 @@ export const ButtonPermission = {
   'Project.start': 'Project.start',
   'Project.stop': 'Project.stop',
   // app管理
-  'AppManagement.install': 'AppManagement.install',
-  'AppManagement.unInstall': 'AppManagement.unInstall',
-  'AppManagement.configUpdate': 'AppManagement.config_update',
-  'AppManagement.pause': 'AppManagement.pause',
-  'AppManagement.start': 'AppManagement.start',
-  'AppManagement.upload': 'AppManagement.upload',
-  'AppManagement.delete': 'AppManagement.delete',
 };

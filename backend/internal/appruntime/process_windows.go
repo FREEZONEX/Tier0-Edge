@@ -4,33 +4,11 @@ import (
 	"errors"
 	"golang.org/x/sys/windows"
 	"os/exec"
-	"sync"
 	"syscall"
 	"unsafe"
 )
 
-func startOwned(cmd *exec.Cmd) (func() error, error) {
-	job, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	var closeOnce sync.Once
-	var closeErr error
-	closeJob := func() error { closeOnce.Do(func() { closeErr = windows.CloseHandle(job) }); return closeErr }
-	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		closeJob()
-		return nil, err
-	}
-	if err = StartCommandInJob(cmd, job); err != nil {
-		closeJob()
-		return nil, err
-	}
-	return closeJob, nil
-}
-
-// StartCommandInJob 在执行任何子进程代码之前完成 Job 归属，供 App 和本机服务共用。
+// StartCommandInJob 在执行任何子进程代码之前完成 Job 归属，供本机服务共用。
 func StartCommandInJob(cmd *exec.Cmd, job windows.Handle, childJobs ...windows.Handle) error {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -82,5 +60,5 @@ func StartCommandInJob(cmd *exec.Cmd, job windows.Handle, childJobs ...windows.H
 		}
 		return nil
 	}
-	return fail(errors.New("native App startup thread unavailable"))
+	return fail(errors.New("process startup thread unavailable"))
 }

@@ -103,17 +103,6 @@ interface AlarmRecordQuery {
   to?: number;
 }
 
-export interface AlarmNotificationConfig {
-  revision: number;
-  userIds: string[];
-  groupIds: string[];
-  connectorIds?: string[];
-  kinds: AlarmKind[];
-  severities: AlarmSeverity[];
-  onOpen: boolean;
-  onResolved: boolean;
-}
-
 export type AlarmRuleTarget = { streamId: string; sourceId?: never } | { sourceId: string; streamId?: never };
 
 type AlarmRuleQuery = AlarmRuleTarget & {
@@ -126,13 +115,6 @@ interface AlarmRuleSnapshot {
   staleRuleIds?: string[];
 }
 
-export const getAlarmRules = (
-  nodeId: string,
-  signal: AbortSignal,
-  target?: AlarmRuleQuery
-): Promise<AlarmRuleSnapshot> =>
-  coreApi.post('/v2/fleet/alarms/rules/get', { nodeId, ...target }, { signal, _noMessage: true });
-
 export type AlarmPoint = Pick<UnsRecord, 'id' | 'collectionId' | 'data'> & {
   latestSample?: { data: Record<string, unknown>; time: number; quality: string };
 };
@@ -140,7 +122,6 @@ export type AlarmPoint = Pick<UnsRecord, 'id' | 'collectionId' | 'data'> & {
 export type SampleStatus = 'all' | 'abnormal' | 'missing' | 'notGood';
 
 export async function getAlarmPoints(
-  nodeId: string | undefined,
   streamId: string,
   points: {
     page: number;
@@ -155,7 +136,6 @@ export async function getAlarmPoints(
   },
   signal: AbortSignal
 ) {
-  const path = nodeId ? '/v2/fleet/alarms/rules/get' : '/v2/fleet/alarms/local/rules/get';
   const snapshot: {
     pointPage?: {
       list: AlarmPoint[];
@@ -165,8 +145,8 @@ export async function getAlarmPoints(
       summary?: { activeVersion: string; reported: number; abnormal: number; missing: number; notGood?: number };
     };
   } = await coreApi.post(
-    path,
-    { nodeId, streamId, points: nodeId ? points : { ...points, pageOnly: true } },
+    '/v2/fleet/alarms/local/rules/get',
+    { streamId, points: { ...points, pageOnly: true } },
     { signal, _noMessage: true }
   );
   if (
@@ -223,14 +203,6 @@ export const localPointBatch = (
     { signal, _noMessage: true }
   );
 
-export const putAlarmRule = (
-  nodeId: string,
-  rule: AlarmRule,
-  target?: AlarmRuleTarget,
-  options?: AxiosWrapperRequestConfig
-): Promise<AlarmRule> =>
-  coreApi.post('/v2/fleet/alarms/rules/put', { nodeId, ...target, expectedRevision: rule.revision, rule }, options);
-
 export const getLocalAlarmRules = (target: AlarmRuleQuery, signal: AbortSignal): Promise<AlarmRuleSnapshot> =>
   coreApi.post('/v2/fleet/alarms/local/rules/get', target, { signal, _noMessage: true });
 
@@ -242,21 +214,10 @@ export const putLocalAlarmRule = (
   coreApi.post('/v2/fleet/alarms/local/rules/put', { ...target, expectedRevision: rule.revision, rule }, options);
 
 export const getAlarmRecords = (
-  nodeId: string,
   query: AlarmRecordQuery,
   signal: AbortSignal
 ): Promise<{ items: AlarmRecord[]; total: number; page: number; size: number }> =>
-  nodeId
-    ? coreApi.post('/v2/fleet/alarms/records/list', { nodeId, ...query }, { signal, _noMessage: true })
-    : coreApi.post('/v2/fleet/alarms/local/records/list', query, { signal, _noMessage: true });
+  coreApi.post('/v2/fleet/alarms/local/records/list', query, { signal, _noMessage: true });
 
-export const acknowledgeAlarmRecord = (nodeId: string, instanceId: string, streamId?: string): Promise<AlarmRecord> =>
-  nodeId
-    ? coreApi.post('/v2/fleet/alarms/records/ack', { nodeId, instanceId })
-    : coreApi.post('/v2/fleet/alarms/local/records/ack', { streamId, instanceId });
-
-export const getAlarmNotifications = (signal: AbortSignal): Promise<AlarmNotificationConfig> =>
-  coreApi.post('/v2/fleet/alarms/notifications/get', {}, { signal, _noMessage: true });
-
-export const putAlarmNotifications = (config: AlarmNotificationConfig): Promise<AlarmNotificationConfig> =>
-  coreApi.post('/v2/fleet/alarms/notifications/put', config, { _noMessage: true });
+export const acknowledgeAlarmRecord = (instanceId: string, streamId: string): Promise<AlarmRecord> =>
+  coreApi.post('/v2/fleet/alarms/local/records/ack', { streamId, instanceId });

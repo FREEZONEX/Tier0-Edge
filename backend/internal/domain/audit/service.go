@@ -141,29 +141,8 @@ type State struct {
 
 type Service struct {
 	repo              *repo.AuditRepo
-	jobs              *repo.AsyncJobRepo
 	outbox            *repo.OutboxRepo
 	trustProxyHeaders bool
-}
-
-type PageQuery struct {
-	PageNo          int
-	PageSize        int
-	ScopeType       int
-	ScopeID         int64
-	ResType         string
-	BusinessType    string
-	OperatorKeyword string
-	Code            *int
-	StartTime       string
-	EndTime         string
-	ScopeName       string
-	OperatorID      int64
-	ResourceKeyword string
-	ResID           string
-	RequestID       string
-	IP              string
-	Result          string
 }
 
 type ResponseMeta struct {
@@ -184,71 +163,12 @@ func New(ctx context.Context, options ...Option) *Service {
 	auditRepo := repo.NewAuditRepo(ctx)
 	svc := &Service{
 		repo:   auditRepo,
-		jobs:   repo.NewAsyncJobRepo(ctx),
 		outbox: repo.NewOutboxRepo(ctx),
 	}
 	for _, option := range options {
 		option(svc)
 	}
 	return svc
-}
-
-func (s *Service) Page(ctx context.Context, query PageQuery) (map[string]any, error) {
-	filter, err := buildFilter(query)
-	if err != nil {
-		return nil, err
-	}
-	items, total, err := s.repo.ListAuditLogs(ctx, filter)
-	if err != nil {
-		return nil, err
-	}
-	pageNo := query.PageNo
-	if pageNo <= 0 {
-		pageNo = 1
-	}
-	pageSize := query.PageSize
-	if pageSize <= 0 {
-		pageSize = 20
-	}
-	if pageSize > 200 {
-		pageSize = 200
-	}
-	return map[string]any{
-		"pageNo":   pageNo,
-		"pageSize": pageSize,
-		"total":    total,
-		"data":     items,
-	}, nil
-}
-
-func (s *Service) Detail(ctx context.Context, id int64) (repo.AuditLog, error) {
-	item, err := s.repo.GetAuditLog(ctx, id)
-	if errors.Is(err, repo.ErrNotFound) {
-		return repo.AuditLog{}, ErrNotFound
-	}
-	if err != nil {
-		return item, err
-	}
-	// Preserve the submitted audit event, but expose the current task snapshot in its details.
-	var detail map[string]any
-	if s.jobs != nil && item.ResType == ResTypeUNS && item.BusinessType == BizImport && json.Unmarshal([]byte(item.DetailJSON), &detail) == nil {
-		if jobKey, ok := detail["jobKey"].(string); ok && jobKey != "" {
-			job, jobErr := s.jobs.GetAsyncJob(ctx, jobKey)
-			if jobErr == nil && job.JobType == "uns.import" {
-				var request struct {
-					SourceFileID int64 `json:"sourceFileId"`
-				}
-				if json.Unmarshal(job.RequestJSON, &request) == nil && request.SourceFileID > 0 {
-					detail["sourceFileId"] = request.SourceFileID
-				}
-				detail["job"] = map[string]any{"jobKey": job.JobKey, "status": job.Status, "progress": job.Progress, "resultJson": job.ResultJSON, "errorMessage": job.ErrorMessage}
-				item.DetailJSON = marshalDetail(detail)
-			} else if jobErr != nil && !errors.Is(jobErr, repo.ErrNotFound) {
-				return item, jobErr
-			}
-		}
-	}
-	return item, nil
 }
 
 func (s *Service) WithState(ctx context.Context) context.Context {

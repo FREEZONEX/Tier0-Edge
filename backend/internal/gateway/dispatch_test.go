@@ -30,78 +30,46 @@ func TestGatewayEntranceHSTS(t *testing.T) {
 		t.Fatal(err)
 	}
 	gateway := &HTTPGateway{config: config.GatewayConf{WebDir: webDir}}
-	for _, entry := range []struct {
-		name string
-		wrap func(*HTTPGateway) func(*http.Server)
+	for _, transport := range []struct {
+		name       string
+		makeServer func(http.Handler) *httptest.Server
+		wantHSTS   []string
 	}{
-		{"main", WithHTTPGateway},
-		{"launchpad", WithLaunchpadHTTPGateway},
+		{"https", httptest.NewTLSServer, []string{"max-age=31536000"}},
+		{"http", httptest.NewServer, nil},
 	} {
-		for _, transport := range []struct {
-			name       string
-			makeServer func(http.Handler) *httptest.Server
-			wantHSTS   []string
-		}{
-			{"https", httptest.NewTLSServer, []string{"max-age=31536000"}},
-			{"http", httptest.NewServer, nil},
-		} {
-			t.Run(entry.name+"/"+transport.name, func(t *testing.T) {
-				fallback := http.NewServeMux()
-				fallback.HandleFunc("GET /{$}", gateway.serveStatic)
-				srv := &http.Server{Handler: fallback}
-				entry.wrap(gateway)(srv)
-				server := transport.makeServer(srv.Handler)
-				t.Cleanup(server.Close)
-				client := server.Client()
-				client.Timeout = 5 * time.Second
-				for _, request := range []struct {
-					path       string
-					wantStatus int
-				}{
-					{"/", http.StatusOK},
-					{"/nodered/", http.StatusGone},
-					{"/api/core/missing", http.StatusNotFound},
-				} {
-					resp, err := client.Get(server.URL + request.path)
-					if err != nil {
-						t.Fatal(err)
-					}
-					_ = resp.Body.Close()
-					hsts := resp.Header.Values("Strict-Transport-Security")
-					t.Logf("%s -> %d, HSTS=%v", request.path, resp.StatusCode, hsts)
-					if resp.StatusCode != request.wantStatus || !slices.Equal(hsts, transport.wantHSTS) {
-						t.Errorf("%s: got status=%d HSTS=%v, want %d %v", request.path, resp.StatusCode, hsts, request.wantStatus, transport.wantHSTS)
-					}
-					if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
-						t.Errorf("%s: missing existing gateway security header", request.path)
-					}
+		t.Run(transport.name, func(t *testing.T) {
+			fallback := http.NewServeMux()
+			fallback.HandleFunc("GET /{$}", gateway.serveStatic)
+			srv := &http.Server{Handler: fallback}
+			WithHTTPGateway(gateway)(srv)
+			server := transport.makeServer(srv.Handler)
+			t.Cleanup(server.Close)
+			client := server.Client()
+			client.Timeout = 5 * time.Second
+			for _, request := range []struct {
+				path       string
+				wantStatus int
+			}{
+				{"/", http.StatusOK},
+				{"/nodered/", http.StatusGone},
+				{"/apps/example", http.StatusNotFound},
+				{"/__tier0/native-entry/example", http.StatusNotFound},
+				{"/api/core/missing", http.StatusNotFound},
+			} {
+				resp, err := client.Get(server.URL + request.path)
+				if err != nil {
+					t.Fatal(err)
 				}
-			})
-		}
-	}
-}
-
-func TestMatchesLaunchpadDomain(t *testing.T) {
-	tests := []struct {
-		name      string
-		host      string
-		launchpad string
-		want      bool
-	}{
-		{"exact match", "launchpad.example.com", "launchpad.example.com", true},
-		{"case insensitive", "LAUNCHPAD.Example.COM", "launchpad.example.com", true},
-		{"with port", "launchpad.example.com:8080", "launchpad.example.com", true},
-		{"empty launchpad config", "launchpad.example.com", "", false},
-		{"different host", "www.example.com", "launchpad.example.com", false},
-		{"subdomain of launchpad", "app.launchpad.example.com", "launchpad.example.com", false},
-		{"launchpad as suffix", "notlaunchpad.example.com", "launchpad.example.com", false},
-		{"empty host", "", "launchpad.example.com", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := matchesLaunchpadDomain(tt.host, tt.launchpad); got != tt.want {
-				t.Errorf("matchesLaunchpadDomain(%q, %q) = %v, want %v", tt.host, tt.launchpad, got, tt.want)
+				_ = resp.Body.Close()
+				hsts := resp.Header.Values("Strict-Transport-Security")
+				t.Logf("%s -> %d, HSTS=%v", request.path, resp.StatusCode, hsts)
+				if resp.StatusCode != request.wantStatus || !slices.Equal(hsts, transport.wantHSTS) {
+					t.Errorf("%s: got status=%d HSTS=%v, want %d %v", request.path, resp.StatusCode, hsts, request.wantStatus, transport.wantHSTS)
+				}
+				if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+					t.Errorf("%s: missing existing gateway security header", request.path)
+				}
 			}
 		})
 	}

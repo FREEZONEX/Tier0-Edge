@@ -1,11 +1,5 @@
 import { useCallback, useState } from 'react';
-import {
-  getAlarmRules,
-  getLocalAlarmRules,
-  putAlarmRule,
-  putLocalAlarmRule,
-  type AlarmRule,
-} from '@/apis/core-api/fleet-alarms';
+import { getLocalAlarmRules, putLocalAlarmRule, type AlarmRule } from '@/apis/core-api/fleet-alarms';
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useTranslate } from '@/hooks';
@@ -23,23 +17,11 @@ export function SourceName({ sourceId, alias }: { sourceId: string; alias?: stri
   const sourceName = useAlarmRead(loadSource).data?.name || alias || '#' + sourceId;
   return <span title={sourceName}>{sourceName}</span>;
 }
-export default function SourceWatchAlarm({
-  sourceId,
-  nodeId,
-  canWrite,
-}: {
-  sourceId: string;
-  nodeId?: string;
-  canWrite: boolean;
-}) {
+export default function SourceWatchAlarm({ sourceId, canWrite }: { sourceId: string; canWrite: boolean }) {
   const t = useTranslate('fleet.alarm');
   const common = useTranslate('common');
   const [applied, setApplied] = useState<AlarmRule>();
-  const loadRules = useCallback(
-    (signal: AbortSignal) =>
-      nodeId ? getAlarmRules(nodeId, signal, { sourceId }) : getLocalAlarmRules({ sourceId }, signal),
-    [nodeId, sourceId]
-  );
+  const loadRules = useCallback((signal: AbortSignal) => getLocalAlarmRules({ sourceId }, signal), [sourceId]);
   const load = useAlarmRead(loadRules);
   const persisted = load.data?.items.find((rule) => rule.kind === 'sourceWatch' && rule.binding.sourceId === sourceId);
   const rule =
@@ -48,7 +30,7 @@ export default function SourceWatchAlarm({
       : (persisted ?? defaultRule('sourceWatch', { sourceId }));
   const readOnly = !canWrite || !hasPermission(ButtonPermission['uns.sourceManage']) || !load.data || load.loading;
   const apply = async (next: AlarmRule) => {
-    const saved = nodeId ? await putAlarmRule(nodeId, next, { sourceId }) : await putLocalAlarmRule({ sourceId }, next);
+    const saved = await putLocalAlarmRule({ sourceId }, next);
     setApplied(saved);
   };
 

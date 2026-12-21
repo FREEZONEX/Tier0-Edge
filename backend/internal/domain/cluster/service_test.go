@@ -34,48 +34,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEdgeToken(t *testing.T) {
-	s := &Service{cfg: config.ClusterConf{
-		ExternalHTTPBaseURL:    "https://c.example.com",
-		ExternalMqttBrokerHost: "mqtt.example.com",
-	}}
-	client := repo.ConnectClient{ClientID: "c1", Password: "p1", Username: "u1", Name: "edge-1"}
-	node := repo.FleetNode{FleetNodeID: "fn_x", Name: "edge-1"}
-	token := s.edgeToken(client, node)
-	require.NotEmpty(t, token)
-	parsed, err := parseSyncToken(token)
-	require.NoError(t, err)
-	assert.Equal(t, "c1", parsed.MqttAuthID)
-	assert.Equal(t, "p1", parsed.SignedPassword)
-	assert.Equal(t, "fn_x", parsed.EdgeNodeID)
-	assert.Equal(t, "edge-1", parsed.EdgeNodeName)
-	assert.Equal(t, syncModeEdgeEdge, parsed.SyncMode)
-	assert.Equal(t, "https://c.example.com", parsed.HTTPBaseURL)
-	assert.Equal(t, "ssl://mqtt.example.com:8883", parsed.MqttURL)
-
-	assert.Equal(t, "", s.edgeToken(repo.ConnectClient{ClientID: "  ", Password: "p"}, node))
-	assert.Equal(t, "", s.edgeToken(repo.ConnectClient{ClientID: "c", Password: " "}, node))
-}
-
-func TestManagedFleetTokenUsesDedicatedHTTPS(t *testing.T) {
-	s := &Service{cfg: config.ClusterConf{
-		ExternalHTTPBaseURL:    "https://center-ui.example.com",
-		NodeAPIBaseURL:         "https://center.vpn.example.com:38443",
-		IngressTLSKeyFile:      "/app/fleet-tls/tls.key",
-		NetworkBootstrapURL:    "https://legacy-network.example.com",
-		ExternalMqttBrokerHost: "mqtt.example.com",
-	}}
-	client := repo.ConnectClient{ClientID: "c1", Password: "p1", Username: "u1"}
-	node := repo.FleetNode{FleetNodeID: "fn_x"}
-	token, err := fleetprotocol.ParseConnectionToken(s.edgeToken(client, node))
-	require.NoError(t, err)
-	require.Equal(t, fleetprotocol.NetworkModeDirect, token.NetworkMode)
-	require.Equal(t, s.cfg.NodeAPIBaseURL, token.FleetBootstrapURL)
-	require.Equal(t, s.cfg.ExternalHTTPBaseURL, token.HTTPBaseURL)
-	require.Empty(t, token.NetworkBootstrapURL)
-	require.Empty(t, token.BrokerURLs())
-}
-
 func TestManagedFleetGatewayRetainsSignedEndpointAndPin(t *testing.T) {
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	defer server.Close()
@@ -85,9 +43,6 @@ func TestManagedFleetGatewayRetainsSignedEndpointAndPin(t *testing.T) {
 		ExternalHTTPBaseURL: "https://ui.example.com", NodeAPIBaseURL: "https://peer.example.com:38443",
 		IngressProtocol: "http", IngressTLSCertFile: leaf, IngressPort: 9080,
 	}}
-	token, err := fleetprotocol.ParseConnectionToken(s.edgeToken(repo.ConnectClient{ClientID: "c1", Password: "p1", Username: "u1"}, repo.FleetNode{FleetNodeID: "fn_x"}))
-	require.NoError(t, err)
-	require.Equal(t, "https://peer.example.com:38443", token.FleetBootstrapURL)
 	endpoint, pin, err := s.connectionEndpointForMode(context.Background(), fleetprotocol.NetworkModeDirect)
 	require.NoError(t, err)
 	require.Equal(t, "https://peer.example.com:38443", endpoint)
@@ -145,16 +100,6 @@ func TestProgramCloudDeliveryErrorClassification(t *testing.T) {
 	}
 }
 
-func TestReconcileLicenseRuntime_NilService(t *testing.T) {
-	var s *Service
-	s.ReconcileLicenseRuntime()
-}
-
-func TestReconcileLicenseRuntime_NoFleet(t *testing.T) {
-	s := &Service{}
-	s.ReconcileLicenseRuntime()
-}
-
 func TestClusterErrors(t *testing.T) {
 	assert.EqualError(t, ErrInvalid, "invalid cluster request")
 	assert.Equal(t, "FLEET_UNS_SCOPE_REVISION_CONFLICT", ErrScopeRevisionConflict.Error())
@@ -165,7 +110,7 @@ func TestClusterErrors(t *testing.T) {
 	assert.Equal(t, "cluster host cannot connect as child", ErrHostCannotConnect.Error())
 }
 
-// 验证新授权默认关闭、旧请求保留值与版本冲突不覆盖已生效配置。
+// 验证 Edge 初始授权、旧配置兼容性与版本冲突保护。
 func TestFleetControlAccessRevisionAndLegacyRequests(t *testing.T) {
 	require.ErrorIs(t, &fleetPeerError{Status: 403, Code: "EDGE_CONTROL_DISABLED"}, ErrFleetControlNotAllowed)
 	dir := t.TempDir()
@@ -173,13 +118,14 @@ func TestFleetControlAccessRevisionAndLegacyRequests(t *testing.T) {
 	s := &Service{cfg: config.ClusterConf{IdentityDir: dir}}
 	access, err := s.FleetAccess()
 	require.NoError(t, err)
-	require.False(t, access.AllowControl)
-	require.ErrorIs(t, s.CheckFleetControlAccess(), ErrFleetControlNotAllowed)
+	require.True(t, access.AllowControl)
+	require.NoError(t, s.CheckFleetControlAccess())
 	path := filepath.Join(dir, "remote-access.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"allowSSH":true,"allowMetadataWrite":false,"revision":7}`), 0600))
 	access, err = s.FleetAccess()
 	require.NoError(t, err)
 	require.False(t, access.AllowControl)
+	require.ErrorIs(t, s.CheckFleetControlAccess(), ErrFleetControlNotAllowed)
 	enabled := true
 	access, err = s.SaveFleetAccess(context.Background(), FleetAccessRequest{AllowSSH: true, AllowMetadataWrite: false, AllowControl: &enabled, ExpectedRevision: 7})
 	require.NoError(t, err)
@@ -190,7 +136,7 @@ func TestFleetControlAccessRevisionAndLegacyRequests(t *testing.T) {
 	access, err = s.SaveFleetAccess(context.Background(), legacy)
 	require.NoError(t, err)
 	require.True(t, access.AllowControl, "旧客户端省略字段不能撤销新授权")
-	require.False(t, access.AllowSSH)
+	require.True(t, access.AllowSSH, "Edge 忽略旧版 SSH 开关")
 	require.True(t, access.AllowMetadataWrite)
 	disabled := false
 	_, err = s.SaveFleetAccess(context.Background(), FleetAccessRequest{AllowControl: &disabled, ExpectedRevision: 8})

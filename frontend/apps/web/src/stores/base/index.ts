@@ -157,10 +157,7 @@ const updateBaseStore = async (isFirst: boolean = false) => {
   if (isFirst) {
     try {
       // 首次需要先拿到用户信息，再按用户角色决定是否需要完整资源树。
-      const [infoResult, systemInfoResult] = await Promise.allSettled([
-        getUserInfo(),
-        getSystemConfig(),
-      ]);
+      const [infoResult, systemInfoResult] = await Promise.allSettled([getUserInfo(), getSystemConfig()]);
       const info: any = infoResult.status === 'fulfilled' ? infoResult.value : undefined;
       const systemInfo: any = systemInfoResult.status === 'fulfilled' ? systemInfoResult.value : {};
       const resource: any = await loadRoutesResource(info, systemInfo);
@@ -321,65 +318,6 @@ export const setPluginList = (pluginList: any[]) => {
 const fetchUserLanguage = async ({ userId, lang }: { userId?: string; lang?: string }) => {
   const config = userId ? await getPersonConfigApi(userId).catch(() => undefined) : undefined;
   return resolveInitialLanguage(lang, config?.mainLanguage);
-};
-
-export const fetchLaunchpadBaseStore = async (): Promise<any> => {
-  useBaseStore.setState({
-    loading: true,
-  });
-
-  try {
-    const [infoResult, systemInfoResult] = await Promise.allSettled([getUserInfo(), getSystemConfig()]);
-    const info: any = infoResult.status === 'fulfilled' ? infoResult.value : undefined;
-    const systemInfo: any = systemInfoResult.status === 'fulfilled' ? systemInfoResult.value : {};
-    const infoStatus = requestStatus(infoResult);
-    const routesStatus = infoStatus === 401 ? 401 : infoStatus;
-    const normalizedSystemInfo = normalizeSystemInfo(systemInfo);
-    normalizedSystemInfo.themeConfig = await loadAndApplyTheme();
-
-    if (routesStatus === 401) {
-      useBaseStore.setState({
-        ...initBaseContent,
-        routesStatus,
-        systemInfo: normalizedSystemInfo,
-        loading: false,
-      });
-      return;
-    }
-    await getLangList();
-
-    const buttonList = Array.isArray(info?.buttonList) ? info.buttonList : [];
-    const currentUserInfo = {
-      ...info,
-      roleList: info?.roleList || [],
-      roleString: info?.roleList?.map((i: any) => i.roleName)?.join('/') || '',
-      buttonList,
-      pageList: info?.resourceList || [],
-      superAdmin: info?.superAdmin,
-      buttonGroup: buttonList.map((uri: string) => ({ uri })),
-    };
-    const lang = await fetchUserLanguage({
-      userId: currentUserInfo?.sub,
-      lang: normalizedSystemInfo?.lang,
-    });
-    await initI18n(lang);
-
-    useBaseStore.setState({
-      ...initBaseContent,
-      routesStatus,
-      currentUserInfo,
-      systemInfo: normalizedSystemInfo,
-      containerList: filterContainerList(normalizedSystemInfo?.containerMap || {}),
-      buttonList,
-      loading: false,
-    });
-  } catch (error) {
-    console.log(error);
-    await initI18n(resolveInitialLanguage());
-    useBaseStore.setState({
-      loading: false,
-    });
-  }
 };
 
 export const fetchSystemInfo = async (fetchRoute?: boolean): Promise<any> => {

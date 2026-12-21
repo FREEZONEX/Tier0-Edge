@@ -7,12 +7,10 @@ import (
 	"slices"
 	"time"
 
-	"backend/internal/contextx"
 	"backend/internal/domain/auth"
 	"backend/internal/domain/cluster"
 	"backend/internal/domain/collectionalarm"
 	"backend/internal/domain/collectionalarmcenter"
-	"backend/internal/domain/license"
 	"backend/internal/domain/unsv2"
 	"backend/internal/permission"
 	"backend/internal/repo"
@@ -22,18 +20,17 @@ import (
 
 func (a *App) startCollectionAlarms(parent context.Context) {
 	a.AlarmCenter = collectionalarmcenter.New(a.Store, a.collectionAlarmRecipient)
-	collaboration, isHost := a.Cluster.CollaborationEnabled(), license.Default().IsHost()
-	a.AlarmCenter.SetConnectors(a.Connectors, isHost)
+	a.AlarmCenter.SetConnectors(a.Connectors)
 	ctx, cancel := context.WithCancel(parent)
 	a.stopCollectionAlarms = cancel
-	a.startLocalCollectionAlarms(ctx, isHost)
-	if collaboration || isHost {
+	a.startLocalCollectionAlarms(ctx)
+	if a.Cluster.CollaborationEnabled() {
 		go a.runCollectionAlarmDelivery(ctx)
 	}
 }
 
-func (a *App) startLocalCollectionAlarms(ctx context.Context, isHost bool) {
-	forwardToCenter := a.Cluster.CollaborationEnabled() && !isHost
+func (a *App) startLocalCollectionAlarms(ctx context.Context) {
+	forwardToCenter := a.Cluster.CollaborationEnabled()
 	root := a.Config.Cluster.IdentityDir
 	if root == "" {
 		root = a.Config.License.LicenseDir
@@ -47,12 +44,7 @@ func (a *App) startLocalCollectionAlarms(ctx context.Context, isHost bool) {
 		logx.WithContext(ctx).Errorf("Local acquisition alarm configuration unavailable: %v", err)
 		return
 	}
-	if isHost {
-		if err := edge.SetTarget(""); err != nil {
-			logx.WithContext(ctx).Errorf("Local acquisition alarm destination unavailable: %v", err)
-			return
-		}
-	} else if forwardToCenter {
+	if forwardToCenter {
 		if target, err := a.Cluster.CollectionAlarmTarget(); err == nil {
 			if err := edge.SetTarget(target); err != nil {
 				logx.WithContext(ctx).Errorf("Fleet acquisition alarm target unavailable: %v", err)
@@ -102,17 +94,6 @@ func (a *App) runCollectionAlarmDelivery(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if license.Default().IsHost() {
-			if a.prepareCollectionAlarmCenter(ctx) {
-				a.ingestLocalCollectionAlarms(ctx)
-				callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				if err := a.AlarmCenter.DeliverPending(callCtx); err != nil && callCtx.Err() == nil {
-					logx.WithContext(ctx).Errorf("Fleet acquisition alarm notification delivery deferred: %v", err)
-				}
-				cancel()
-			}
-			continue
-		}
 		edge := a.AlarmEdge
 		if !a.Cluster.CollaborationEnabled() || edge == nil || !edge.HasPending() {
 			continue
@@ -154,48 +135,6 @@ func (a *App) sendCollectionAlarms(ctx context.Context, target string, events []
 	return a.Cluster.SendCollectionAlarmEvents(call, target, events)
 }
 
-func (a *App) ingestLocalCollectionAlarms(ctx context.Context) {
-	edge := a.AlarmEdge
-	if edge == nil {
-		return
-	}
-	events := edge.PendingFor("", 64)
-	if len(events) == 0 {
-		return
-	}
-	callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	accepted, err := a.AlarmCenter.IngestLocal(callCtx, events)
-	if err == nil {
-		err = edge.AcknowledgeEvents(accepted)
-	}
-	if err != nil && ctx.Err() == nil {
-		logx.WithContext(ctx).Errorf("Local acquisition alarm ingestion deferred: %v", err)
-	}
-}
-
-func (a *App) CollectionAlarmCenterReady() bool {
-	return a.alarmCenterReady.Load()
-}
-
-// Only a licensed Fleet Center prepares the platform alarm tables.
-func (a *App) prepareCollectionAlarmCenter(ctx context.Context) bool {
-	if a.alarmCenterReady.Load() {
-		return true
-	}
-	if !license.Default().IsHost() {
-		return false
-	}
-	migrationCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := a.Store.MigrateCollectionAlarmCenter(migrationCtx); err != nil {
-		logx.WithContext(ctx).Errorf("Fleet acquisition alarm Center storage unavailable: %v", err)
-		return false
-	}
-	a.alarmCenterReady.Store(true)
-	return true
-}
-
 func (a *App) collectionAlarmRecipient(ctx context.Context, nodeID string, binding collectionalarm.Binding, userID int64) (bool, error) {
 	if nodeID == "" {
 		subject, err := a.Auth.ResolveProgramAuthority(ctx, repo.ProgramAuthorityRef{Kind: "user", ID: userID})
@@ -217,33 +156,5 @@ func (a *App) collectionAlarmRecipient(ctx context.Context, nodeID string, bindi
 		}
 		return binding.SourceID > 0 && permission.AllowsResource(subject, "uns.source"), nil
 	}
-	if !license.Default().IsHost() {
-		return false, nil
-	}
-	admin, err := repo.NewIAMRepo(ctx).IsAdmin(ctx, userID)
-	if err != nil || !admin {
-		return false, err
-	}
-	node, err := repo.NewFleetRepo(ctx).CollaborationNode(ctx, nodeID)
-	if err != nil {
-		return false, err
-	}
-	if node.RegistrationStatus != "registered" {
-		return false, nil
-	}
-	subject, err := a.Auth.RefreshSubject(ctx, contextx.Subject{UserID: userID, AuthType: "session"})
-	if err != nil {
-		return false, err
-	}
-	if !contextx.HasResource(subject, "notify.message.center") || !contextx.HasResource(subject, "cluster.edge.manage") {
-		return false, nil
-	}
-	switch {
-	case binding.CollectionID != "":
-		return contextx.HasResource(subject, "uns.read"), nil
-	case binding.StreamID != 0:
-		return contextx.HasResource(subject, "uns.stream"), nil
-	default:
-		return contextx.HasResource(subject, "uns.source"), nil
-	}
+	return false, nil
 }

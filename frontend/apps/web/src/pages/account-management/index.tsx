@@ -25,9 +25,6 @@ import { ButtonPermission } from '@/common-types/button-permission';
 import useRoleSetting from './components/useRoleSetting';
 import BulkUserOperations, { type BulkUserOperationsHandle } from './components/BulkUserOperations';
 import BatchEditUsersModal, { type BatchEditFormValues } from './components/BatchEditUsersModal';
-import BusinessRoleAssignmentDialog from './components/BusinessRoleAssignmentDialog';
-import { useNativeAppRoleAccess } from '@/hooks/use-native-app-roles';
-import type { RoleAssignmentTarget } from '@/apis/core-api/native-app';
 import UserFilterPopover, { emptyUserFilters } from './components/UserFilterPopover';
 import AccountRolesPanel from './components/EngineerRolesPanel';
 import UserGroupsPanel, { type UserGroupsPanelHandle } from './components/UserGroupsPanel';
@@ -192,16 +189,13 @@ const getTableScrollX = (widths: ReturnType<typeof resolveFlexibleColumnWidths>)
 type AccountSection = 'users' | 'groups' | 'roles';
 
 const AccountManagement: FC<PageProps> = ({ title }) => {
-  const appRolesEnabled = useNativeAppRoleAccess();
   const canViewIamRoles = useBaseStore(() => hasPermission(ButtonPermission['UserManagement.roleSettings']));
   const iamKeys = useBaseStore((s) => s.currentUserInfo?.resourceKeys);
   const canUpdateIamRoles = iamKeys?.includes('iam.role.update') === true;
   const canCreateIamRoles = iamKeys?.includes('iam.role.create') === true;
-  const rolesEnabled = canViewIamRoles || appRolesEnabled;
-  const [roleTarget, setRoleTarget] = useState<RoleAssignmentTarget>();
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab');
-  const activeSection = tab === 'groups' || (tab === 'roles' && rolesEnabled) ? tab : 'users';
+  const activeSection = tab === 'groups' || (tab === 'roles' && canViewIamRoles) ? tab : 'users';
   const setActiveSection = (section: AccountSection) => {
     const next = new URLSearchParams(params);
     if (section === 'users') next.delete('tab');
@@ -556,31 +550,6 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
       minWidth: flexibleColumnConfig.role.min,
       maxWidth: flexibleColumnConfig.role.max,
     },
-    ...(appRolesEnabled
-      ? [
-          {
-            key: 'businessRoles',
-            titleIntlId: 'nativeApp.businessRoles',
-            width: 140,
-            render: (_: unknown, record: any) => (
-              <AuthButton
-                auth={ButtonPermission['uns.appManage']}
-                type="text"
-                disabled={!record.enabled}
-                onClick={() =>
-                  setRoleTarget({
-                    kind: 'user',
-                    id: String(record.id),
-                    name: record.firstName || record.preferredUsername,
-                  })
-                }
-              >
-                {formatMessage('nativeApp.assign')}
-              </AuthButton>
-            ),
-          },
-        ]
-      : []),
     {
       dataIndex: 'groupList',
       titleIntlId: 'account.groupsTab',
@@ -708,16 +677,10 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
     },
   ];
 
-  if (rolesEnabled)
+  if (canViewIamRoles)
     sectionItems.push({
       key: 'roles',
-      label: (
-        <span className={styles['section-tab-label']}>
-          {formatMessage(
-            canViewIamRoles ? 'fleet.engineer.rolesTab' : 'nativeApp.businessRoles'
-          )}
-        </span>
-      ),
+      label: <span className={styles['section-tab-label']}>{formatMessage('fleet.engineer.rolesTab')}</span>,
     });
   const startExport = async () => {
     if (exporting) return;
@@ -979,29 +942,21 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
               </div>
             </ProModal>
           </>
-        ) : activeSection === 'roles' && rolesEnabled ? (
+        ) : activeSection === 'roles' && canViewIamRoles ? (
           <AccountRolesPanel
-            appRolesEnabled={appRolesEnabled}
-            platform={
-              canViewIamRoles
-                ? {
-                    roles: iamRoles,
-                    canUpdate: canUpdateIamRoles,
-                    canAssign: canEditUsers && iamKeys?.includes('iam.user.view') === true,
-                    reload: refreshIamRoles,
-                    open: (roleId) => onRoleModalOpen({ roleId }),
-                    create: canCreateIamRoles ? () => onRoleModalOpen({ create: true }) : undefined,
-                  }
-                : undefined
-            }
+            platform={{
+              roles: iamRoles,
+              canUpdate: canUpdateIamRoles,
+              canAssign: canEditUsers && iamKeys?.includes('iam.user.view') === true,
+              reload: refreshIamRoles,
+              open: (roleId) => onRoleModalOpen({ roleId }),
+              create: canCreateIamRoles ? () => onRoleModalOpen({ create: true }) : undefined,
+            }}
           />
         ) : (
           <UserGroupsPanel ref={userGroupsRef} />
         )}
         {canViewIamRoles && RoleModal}
-        {appRolesEnabled && roleTarget && (
-          <BusinessRoleAssignmentDialog target={roleTarget} onClose={() => setRoleTarget(undefined)} />
-        )}
       </ComContent>
     </ComLayout>
   );

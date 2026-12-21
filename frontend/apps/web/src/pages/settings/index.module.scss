@@ -17,16 +17,6 @@
   }
 }
 
-.settings-page-standalone {
-  grid-template-columns: 248px minmax(0, 1fr);
-
-  .settings-nav {
-    padding: 24px 16px;
-    border-right-color: var(--ui-line-color, #e0e0e0);
-    box-sizing: border-box;
-  }
-}
-
 .nav-group {
   display: grid;
   gap: 4px;

@@ -32,15 +32,13 @@ type BrokerDial func(ctx context.Context, channel Channel, login Broker, conf *t
 // A broker multiplexes authenticated sessions. It owns endpoint validation,
 // credentials, ticket issuance and dialing. A private upstream is optional.
 type Provider struct {
+	DialBroker       BrokerDial
 	Name             string
 	Channels         Channel
 	ValidBrokerURL   func(string) bool
 	BrokerCarrier    func(string) string
 	ValidCredentials func(Broker) bool
 	ValidUpstream    func(string) bool
-	IssueBroker      func(endpoint, node, session string) *Broker
-	IssueSubscriber  func(h *Hub, endpoint string, channel Channel) Broker
-	DialBroker       BrokerDial
 }
 
 func (p Provider) Brokered() bool { return p.DialBroker != nil }
@@ -54,10 +52,10 @@ func (p Provider) valid() bool {
 		return false
 	}
 	if p.Brokered() {
-		return p.Channels&ReportChannel != 0 && p.ValidBrokerURL != nil && p.ValidCredentials != nil && p.IssueBroker != nil && p.IssueSubscriber != nil
+		return p.Channels&ReportChannel != 0 && p.ValidBrokerURL != nil && p.ValidCredentials != nil
 	}
 	// Dedicated transports can publish reports on their management session.
-	return p.ValidBrokerURL == nil && p.BrokerCarrier == nil && p.ValidCredentials == nil && p.ValidUpstream == nil && p.IssueBroker == nil && p.IssueSubscriber == nil &&
+	return p.ValidBrokerURL == nil && p.BrokerCarrier == nil && p.ValidCredentials == nil && p.ValidUpstream == nil &&
 		(p.Channels&ReportChannel == 0 || p.Channels&ManagementChannel != 0)
 }
 
@@ -137,20 +135,6 @@ func (r Registry) ReportCarrier(plan Plan, externalURL string) string {
 func (r Registry) ValidBrokerUpstream(protocol, raw string) bool {
 	p, ok := r.Lookup(protocol, ReportChannel)
 	return ok && p.ValidUpstream != nil && p.ValidUpstream(raw)
-}
-
-// SubscriberLogin creates a local Center identity for a managed broker.
-// An external broker always uses credentials provided by the operator.
-func (r Registry) SubscriberLogin(h *Hub, cfg BrokerConfig, channel Channel) (Broker, error) {
-	p, ok := r.Lookup(cfg.Provider, channel)
-	if h == nil || cfg.External || !ok || !p.Brokered() || (channel != ManagementChannel && channel != ReportChannel) || !p.ValidBrokerURL(cfg.URL) {
-		return Broker{}, ErrInvalid
-	}
-	login := p.IssueSubscriber(h, cfg.URL, channel)
-	if login.URL != cfg.URL || !p.validLogin(login) {
-		return Broker{}, ErrInvalid
-	}
-	return login, nil
 }
 
 func (r Registry) DialBroker(ctx context.Context, protocol string, channel Channel, login Broker, conf *tls.Config, center, node, upstream string) (Transport, error) {

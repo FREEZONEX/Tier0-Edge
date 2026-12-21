@@ -6,17 +6,14 @@ import (
 	"backend/internal/fleetprotocol"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 
 	"backend/internal/runtimeenv"
 	"errors"
 	"fmt"
-	"golang.org/x/net/proxy"
 	"io"
 	"net"
 	"net/http"
@@ -26,12 +23,10 @@ import (
 	"strings"
 	"time"
 
-	"backend/internal/domain/license"
+	"golang.org/x/net/proxy"
+
 	"backend/internal/fleetlink"
 	"backend/internal/repo"
-	"backend/internal/unsref"
-	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
 // Transport identities never become a user Session or an administrator Subject.
@@ -62,34 +57,7 @@ type cachedFleetToken struct {
 type FleetServiceClaims = fleetprotocol.ServiceClaims
 type FleetExchangeProof = fleetlink.ExchangeProof
 type FleetExchangeRequest = fleetlink.ExchangeRequest
-type fleetServiceGrant struct {
-	GrantID    string `gorm:"primaryKey"`
-	NodeID     string
-	Scope      string
-	ResourceID string
-	Revision   int64
-	Enabled    bool
-	CreatedBy  int64
-	CreatedAt  int64
-}
 
-func (fleetServiceGrant) TableName() string { return "fleet_service_grant" }
-
-func (s *Service) signFleetToken(claims FleetServiceClaims) (string, error) {
-	identity, err := s.fleetIdentity()
-	if err != nil {
-		return "", err
-	}
-	rawKey, _ := base64.RawURLEncoding.DecodeString(identity.PrivateKey)
-	key := ed25519.PrivateKey(rawKey)
-	header, _ := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": digest(key.Public().(ed25519.PublicKey))})
-	body, err := json.Marshal(claims)
-	if err != nil {
-		return "", err
-	}
-	signed := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(body)
-	return signed + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(signed))), nil
-}
 func verifyFleetToken(token, public string) (FleetServiceClaims, error) {
 	claims, err := fleetprotocol.VerifyServiceToken(token, public)
 	if err != nil {
@@ -97,210 +65,11 @@ func verifyFleetToken(token, public string) (FleetServiceClaims, error) {
 	}
 	return claims, nil
 }
-func (s *Service) ExchangeFleetToken(ctx context.Context, req FleetExchangeRequest) (any, error) {
-	if !s.CollaborationEnabled() || !license.Default().IsHost() {
-		return nil, ErrUnauthorized
-	}
-	p := req.Proof
-	now := time.Now().UnixMilli()
-	if p.Timestamp < now-60000 || p.Timestamp > now+30000 || len(p.Nonce) < 16 || len(p.Nonce) > 128 || (!fleetCenterScope(p.Scope) && p.Scope != fleetlink.SessionScope) || p.ResourceID == "" {
-		return nil, ErrUnauthorized
-	}
-	node, err := s.fleetRepo.CollaborationNode(ctx, p.NodeID)
-	if err != nil || node.RegistrationStatus != "registered" {
-		return nil, ErrUnauthorized
-	}
-	public, err := base64.RawURLEncoding.DecodeString(node.PublicKey)
-	if err != nil || len(public) != ed25519.PublicKeySize {
-		return nil, ErrUnauthorized
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(req.Signature)
-	// Method and endpoint are fixed by the signed domain, all body fields covered.
-	if err != nil || !ed25519.Verify(public, p.SigningBytes(), sig) {
-		return nil, ErrUnauthorized
-	}
-	if p.Scope == fleetlink.SessionScope {
-		if p.ConsumerID != "" || p.ResourceID != node.ManagementTransport || p.InstallationID != node.InstallationID || p.CenterID == "" {
-			return nil, ErrUnauthorized
-		}
-		b := managementBinding(p.CenterID, node.FleetCollaborationNode)
-		if !s.validManagement(ctx, b) {
-			return nil, ErrUnauthorized
-		}
-		err = repo.GetCommonConn(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("DELETE FROM fleet_proof_nonce WHERE expires_at < ?", now).Error; err != nil {
-				return err
-			}
-			return tx.Exec("INSERT INTO fleet_proof_nonce(node_id,nonce,expires_at) VALUES (?,?,?)", p.NodeID, p.Nonce, now+120000).Error
-		})
-		if err != nil {
-			return nil, ErrUnauthorized
-		}
-		plan, err := s.channelPlan(b.Mode, "")
-		if err != nil {
-			return nil, err
-		}
-		return s.management.hub.IssuePlan(b, plan)
-	}
-	if p.Scope == "storage.definition" {
-		if p.ResourceID != "node" || p.ConsumerID != "" {
-			return nil, ErrUnauthorized
-		}
-		base := fleetServiceGrant{GrantID: storageGrant(p.NodeID, "definition"), NodeID: p.NodeID, Scope: p.Scope, ResourceID: "node", Revision: 1, Enabled: true, CreatedAt: now}
-		if err := repo.GetCommonConn(ctx).Where("grant_id=?", base.GrantID).FirstOrCreate(&base).Error; err != nil {
-			return nil, err
-		}
-	}
-	if p.Scope == "alarms.ingest" {
-		if p.ResourceID != "node" || p.ConsumerID != "" || node.InstallationID == "" {
-			return nil, ErrUnauthorized
-		}
-		base := fleetServiceGrant{GrantID: alarmIngressGrant(p.NodeID, node.InstallationID), NodeID: p.NodeID,
-			Scope: p.Scope, ResourceID: "node", Revision: 1, Enabled: true, CreatedAt: now}
-		if err := repo.GetCommonConn(ctx).Where("grant_id=?", base.GrantID).FirstOrCreate(&base).Error; err != nil {
-			return nil, err
-		}
-		p.ConsumerID = base.GrantID
-	}
-	if p.Scope == FleetHeartbeatScope {
-		if node.ManagementTransport != "" || !s.legacyCallbackAllowed() {
-			return nil, ErrUnauthorized
-		}
-		if p.ResourceID != "node" || p.ConsumerID != "" || node.InstallationID == "" {
-			return nil, ErrUnauthorized
-		}
-		base := fleetServiceGrant{GrantID: fleetHeartbeatGrant(p.NodeID, node.InstallationID), NodeID: p.NodeID,
-			Scope: p.Scope, ResourceID: "node", Revision: 1, Enabled: true, CreatedAt: now}
-		if err := repo.GetCommonConn(ctx).Where("grant_id=?", base.GrantID).FirstOrCreate(&base).Error; err != nil {
-			return nil, err
-		}
-		p.ConsumerID = base.GrantID
-	}
-	var grant fleetServiceGrant
-	streamOutput := p.Scope == "storage.target" && p.ConsumerID == StreamOutputConsumerID
-	err = repo.GetCommonConn(ctx).Transaction(func(tx *gorm.DB) error {
-		if streamOutput {
-			if !unsref.ValidMetadataID(p.ResourceID) {
-				return ErrUnauthorized
-			}
-			current, err := s.lockStreamOutputNode(ctx, tx, p.NodeID, node.InstallationID)
-			if err != nil {
-				return err
-			}
-			if current.PublicKey != node.PublicKey {
-				return ErrUnauthorized
-			}
-			grant = fleetServiceGrant{GrantID: StreamOutputConsumerID}
-		} else {
-			query := tx.Where("node_id=? AND scope=? AND resource_id=? AND enabled=true", p.NodeID, p.Scope, p.ResourceID)
-			if p.ConsumerID != "" {
-				query = query.Where("grant_id=?", p.ConsumerID)
-			} else {
-				var count int64
-				if err := query.Model(&fleetServiceGrant{}).Count(&count).Error; err != nil || count < 1 || count != 1 {
-					return ErrUnauthorized
-				}
-			}
-			if err := query.Take(&grant).Error; err != nil {
-				// The installation proof was verified above. A known disabled ingress
-				// grant is terminal; missing grants and token expiry remain distinct.
-				if errors.Is(err, gorm.ErrRecordNotFound) && p.Scope == "ingress.batch" && p.ConsumerID != "" {
-					var revoked int64
-					if e := tx.Model(&fleetServiceGrant{}).Where("grant_id=? AND node_id=? AND scope=? AND resource_id=? AND enabled=false", p.ConsumerID, p.NodeID, p.Scope, p.ResourceID).Count(&revoked).Error; e != nil {
-						return e
-					} else if revoked == 1 {
-						return ErrFleetAuthorizationRevoked
-					}
-				}
-				return err
-			}
-		}
-		if err := tx.Exec("DELETE FROM fleet_proof_nonce WHERE expires_at < ?", now).Error; err != nil {
-			return err
-		}
-		return tx.Exec("INSERT INTO fleet_proof_nonce(node_id,nonce,expires_at) VALUES (?,?,?)", p.NodeID, p.Nonce, now+120000).Error
-	})
-	if err != nil {
-		if errors.Is(err, ErrFleetAuthorizationRevoked) {
-			return nil, err
-		}
-		return nil, ErrUnauthorized
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	identity, err := s.fleetIdentity()
-	if err != nil {
-		return nil, err
-	}
-	claims := FleetServiceClaims{Issuer: identity.InstallationID, Audience: identity.InstallationID, Subject: p.NodeID, Scope: p.Scope, ResourceID: p.ResourceID, GrantID: grant.GrantID, GrantRevision: grant.Revision, IssuedAt: time.Now().Unix(), ExpiresAt: time.Now().Unix() + 90, TokenID: uuid.NewString()}
-	if dataPath(p.Scope) != "" {
-		claims.InstallationID = node.InstallationID
-		claims.RegisteredAt = node.RegisteredAt
-	}
-	token, err := s.signFleetToken(claims)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"token": token, "expiresAt": claims.ExpiresAt * 1000}, nil
-}
-
-// The upgrade has no target of its own. Authorize the actual storage grant
-// in the signed token, then require the exact scope and resource on every
-// operation. HTTPS and WSS share the same live grant checks.
-func (s *Service) verifyStorageToken(ctx context.Context, token, scope, resource string) (FleetServiceClaims, error) {
-	if !license.Default().IsHost() || !s.CollaborationEnabled() {
-		return FleetServiceClaims{}, ErrUnauthorized
-	}
-	s.mu.Lock()
-	identity, err := s.fleetIdentity()
-	s.mu.Unlock()
-	if err != nil {
-		return FleetServiceClaims{}, err
-	}
-	rawKey, _ := base64.RawURLEncoding.DecodeString(identity.PrivateKey)
-	public := base64.RawURLEncoding.EncodeToString(ed25519.PrivateKey(rawKey).Public().(ed25519.PublicKey))
-	claims, err := verifyFleetToken(token, public)
-	if err != nil || claims.Issuer != identity.InstallationID || claims.Audience != identity.InstallationID || claims.InstallationID == "" ||
-		dataPath(claims.Scope) == "" || scope != "" && (claims.Scope != scope || claims.ResourceID != resource) {
-		return claims, ErrUnauthorized
-	}
-	if binding, ok := ctx.Value(dataBindingKey{}).(dataBinding); ok && !binding.matches(claims) {
-		return claims, ErrUnauthorized
-	}
-	if claims.GrantID == StreamOutputConsumerID {
-		node, nodeErr := s.fleetRepo.CollaborationNode(ctx, claims.Subject)
-		if nodeErr != nil || node.RegistrationStatus != "registered" {
-			return claims, ErrUnauthorized
-		}
-		if claims.Scope != "storage.target" || claims.GrantRevision != 0 || !unsref.ValidMetadataID(claims.ResourceID) ||
-			claims.InstallationID != node.InstallationID || claims.RegisteredAt != node.RegisteredAt {
-			return claims, &StreamOutputError{Status: 403, Code: "STREAM_OUTPUT_NODE_DENIED"}
-		}
-		return claims, nil
-	}
-	allowed, err := s.fleetRepo.FleetStorageGrantAllowed(ctx, claims.Subject, claims.GrantID, claims.Scope, claims.ResourceID, claims.GrantRevision, claims.InstallationID, claims.RegisteredAt)
-	if err != nil {
-		return claims, err
-	}
-	if !allowed {
-		return claims, ErrUnauthorized
-	}
-	return claims, nil
-}
 
 // VerifyFleetServiceToken pins the center identity persisted during TLS enrollment.
-// The receiving center also rechecks the live grant for immediate revocation.
 func (s *Service) VerifyFleetServiceToken(ctx context.Context, token, scope, resource string) (FleetServiceClaims, error) {
-	if dataPath(scope) != "" {
-		return s.verifyStorageToken(ctx, token, scope, resource)
-	}
-	if ctx.Value(dataBindingKey{}) != nil {
+	if fleetCenterScope(scope) {
 		return FleetServiceClaims{}, ErrUnauthorized
-	}
-	// Centers accept Edge uploads, but cannot be managed as another center's Edge.
-	// Recheck the current role even when a previous connection/key is still saved.
-	if !fleetCenterScope(scope) && license.Default().IsHost() {
-		return FleetServiceClaims{}, ErrHostCannotConnect
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -308,176 +77,40 @@ func (s *Service) VerifyFleetServiceToken(ctx context.Context, token, scope, res
 	if err != nil {
 		return FleetServiceClaims{}, err
 	}
-	rawKey, _ := base64.RawURLEncoding.DecodeString(identity.PrivateKey)
-	public := base64.RawURLEncoding.EncodeToString(ed25519.PrivateKey(rawKey).Public().(ed25519.PublicKey))
-	issuer := identity.InstallationID
-	if !fleetCenterScope(scope) {
-		raw, err := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "connection.json"))
-		if err != nil {
-			return FleetServiceClaims{}, ErrUnauthorized
-		}
-		var connection struct {
-			ManagementTransport string `json:"managementTransport"`
-			NodeID              string `json:"nodeId"`
-			CenterID            string `json:"centerId"`
-			CenterPublicKey     string `json:"centerPublicKey"`
-		}
-		if json.Unmarshal(raw, &connection) != nil || connection.CenterID == "" {
-			return FleetServiceClaims{}, ErrUnauthorized
-		}
-		if connection.ManagementTransport != "" {
-			b, ok := ctx.Value(managementContextKey{}).(fleetlink.Binding)
-			if !ok || b.Mode != connection.ManagementTransport || b.Center != connection.CenterID || b.Node != connection.NodeID || b.Installation != identity.InstallationID {
-				return FleetServiceClaims{}, ErrUnauthorized
-			}
-		} else if !s.legacyCallbackAllowed() {
-			return FleetServiceClaims{}, ErrUnauthorized
-		}
-		issuer, public = connection.CenterID, connection.CenterPublicKey
+	raw, err := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "connection.json"))
+	if err != nil {
+		return FleetServiceClaims{}, ErrUnauthorized
 	}
+	var connection struct {
+		ManagementTransport string `json:"managementTransport"`
+		NodeID              string `json:"nodeId"`
+		CenterID            string `json:"centerId"`
+		CenterPublicKey     string `json:"centerPublicKey"`
+	}
+	if json.Unmarshal(raw, &connection) != nil || connection.CenterID == "" {
+		return FleetServiceClaims{}, ErrUnauthorized
+	}
+	if connection.ManagementTransport != "" {
+		b, ok := ctx.Value(managementContextKey{}).(fleetlink.Binding)
+		if !ok || b.Mode != connection.ManagementTransport || b.Center != connection.CenterID || b.Node != connection.NodeID || b.Installation != identity.InstallationID {
+			return FleetServiceClaims{}, ErrUnauthorized
+		}
+	} else if !s.legacyCallbackAllowed() {
+		return FleetServiceClaims{}, ErrUnauthorized
+	}
+	issuer, public := connection.CenterID, connection.CenterPublicKey
 	claims, err := verifyFleetToken(token, public)
 	if err != nil || claims.Issuer != issuer || claims.Audience != identity.InstallationID || claims.Scope != scope || claims.ResourceID != resource {
 		return claims, ErrUnauthorized
 	}
-	if fleetCenterScope(scope) {
-		if !license.Default().IsHost() {
-			return claims, ErrUnauthorized
-		}
-		node, nodeErr := s.fleetRepo.CollaborationNode(ctx, claims.Subject)
-		if nodeErr != nil || node.RegistrationStatus != "registered" {
-			return claims, ErrUnauthorized
-		}
-		if scope == "alarms.ingest" && (resource != "node" || node.InstallationID == "" || claims.GrantID != alarmIngressGrant(claims.Subject, node.InstallationID)) {
-			return claims, ErrUnauthorized
-		}
-		if scope == FleetHeartbeatScope && (resource != "node" || node.InstallationID == "" || claims.GrantID != fleetHeartbeatGrant(claims.Subject, node.InstallationID)) {
-			return claims, ErrUnauthorized
-		}
-		var count int64
-		query := repo.GetCommonConn(ctx).Model(&fleetServiceGrant{}).Where("grant_id=? AND node_id=? AND revision=? AND enabled=true", claims.GrantID, claims.Subject, claims.GrantRevision)
-		query = query.Where("scope=? AND resource_id=?", scope, resource)
-		err := query.Count(&count).Error
-		if err != nil {
-			return claims, err
-		}
-		if count != 1 {
-			if scope == "ingress.batch" {
-				var revoked int64
-				if e := repo.GetCommonConn(ctx).Model(&fleetServiceGrant{}).Where("grant_id=? AND node_id=? AND scope=? AND resource_id=? AND enabled=false", claims.GrantID, claims.Subject, scope, resource).Count(&revoked).Error; e != nil {
-					return claims, e
-				} else if revoked == 1 {
-					return claims, ErrFleetAuthorizationRevoked
-				}
-			}
-			return claims, ErrUnauthorized
-		}
-	} else if claims.Subject != "center:"+issuer {
+	if claims.Subject != "center:"+issuer {
 		return claims, ErrUnauthorized
 	}
 	return claims, nil
 }
 
-// CallFleetNode only accepts a persisted node and a fixed operation allowlist.
-// No caller-provided URL, Cookie, API key or arbitrary forwarding endpoint.
-func (s *Service) CallFleetNode(ctx context.Context, nodeID, scope, resource string, payload any) (json.RawMessage, error) {
-	return s.callFleetNode(ctx, nodeID, scope, resource, payload, false)
-}
-func (s *Service) callFleetNode(ctx context.Context, nodeID, scope, resource string, payload any, receiptOnly bool) (json.RawMessage, error) {
-	path, ok := fleetNodePath(scope)
-	if !ok || !license.Default().IsHost() {
-		return nil, ErrUnauthorized
-	}
-	node, err := s.fleetRepo.CollaborationNode(ctx, nodeID)
-	if err != nil || node.RegistrationStatus != "registered" || node.InstallationID == "" {
-		return nil, ErrUnauthorized
-	}
-	if expected, bound := ctx.Value(fleetExpectedInstallationKey{}).(string); bound && expected != node.InstallationID {
-		return nil, ErrFleetInstallationChanged
-	}
-	centerID, err := s.installationID()
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().Unix()
-	id := uuid.NewString()
-	claims := FleetServiceClaims{Issuer: centerID, Audience: node.InstallationID, Subject: "center:" + centerID, Scope: scope, ResourceID: resource, IssuedAt: now, ExpiresAt: now + 90, TokenID: id}
-	body, err := json.Marshal(map[string]any{"resourceId": resource, "payload": payload})
-	if err != nil {
-		return nil, err
-	}
-	if node.ManagementTransport != "" {
-		return s.callManagement(ctx, managementBinding(centerID, node.FleetCollaborationNode), claims, fleetlink.Request{Scope: scope, Resource: resource, Body: body, ReceiptOnly: receiptOnly})
-	}
-	if receiptOnly {
-		return nil, ErrUnauthorized
-	}
-	s.mu.Lock()
-	token, err := s.signFleetToken(claims)
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if !s.legacyCallbackAllowed() {
-		return nil, ErrUnauthorized
-	}
-	ctx = context.WithValue(ctx, fleetTLSTargetKey{}, fleetTLSTarget{origin: node.Endpoint, pin: node.TLSFingerprint})
-	return s.fleetHTTP(ctx, node.Endpoint+"/api/node/v1/fleet/execution"+path, token, body)
-}
 func (s *Service) fleetHTTP(ctx context.Context, endpoint, token string, body []byte) (json.RawMessage, error) {
 	return s.fleetHTTPHeaders(ctx, endpoint, token, body, nil)
-}
-
-// Control transport preserves the canonical business body and the fixed
-// deployment/expiry headers. Only registered targets and exact actions exist.
-func (s *Service) CallFleetControl(ctx context.Context, nodeID, code, action, grantID string, revision int64, body any, headers map[string]string) (json.RawMessage, error) {
-	return s.callFleetControl(ctx, nodeID, code, action, grantID, revision, body, headers, false)
-}
-
-func (s *Service) callFleetControl(ctx context.Context, nodeID, code, action, grantID string, revision int64, body any, headers map[string]string, automatic bool) (json.RawMessage, error) {
-	paths := map[string]string{"discover": "/controls/discover", "describe": "/controls/" + code + "/describe", "invoke": "/controls/" + code + "/invoke", "get": "/controls/" + code + "/invocations/get"}
-	path, ok := paths[action]
-	if !ok || !s.CollaborationEnabled() || !license.Default().IsHost() || !unsref.ValidMetadataID(code) || action == "discover" && code != "node" {
-		return nil, ErrUnauthorized
-	}
-	for key := range headers {
-		if action != "invoke" || key != "Idempotency-Key" && key != "X-Control-Capability-Version" && key != "X-Control-Expires-At" {
-			return nil, ErrInvalid
-		}
-	}
-	if action == "invoke" {
-		if err := s.requireRemoteControl(ctx, nodeID); err != nil {
-			return nil, err
-		}
-	}
-	node, err := s.fleetRepo.CollaborationNode(ctx, nodeID)
-	if err != nil || node.RegistrationStatus != "registered" || node.InstallationID == "" {
-		return nil, ErrUnauthorized
-	}
-	centerID, err := s.installationID()
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().Unix()
-	id := uuid.NewString()
-	claims := FleetServiceClaims{Issuer: centerID, Automatic: automatic, Audience: node.InstallationID, Subject: "center:" + centerID, Scope: "controls." + action, ResourceID: code, GrantID: grantID, GrantRevision: revision, IssuedAt: now, ExpiresAt: now + 90, TokenID: id}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	if node.ManagementTransport != "" {
-		return s.callManagement(ctx, managementBinding(centerID, node.FleetCollaborationNode), claims, fleetlink.Request{Scope: "controls." + action, Resource: code, Body: raw, Headers: headers})
-	}
-	s.mu.Lock()
-	token, err := s.signFleetToken(claims)
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if !s.legacyCallbackAllowed() {
-		return nil, ErrUnauthorized
-	}
-	ctx = context.WithValue(ctx, fleetTLSTargetKey{}, fleetTLSTarget{origin: node.Endpoint, pin: node.TLSFingerprint})
-	return s.fleetHTTPHeaders(ctx, node.Endpoint+"/openapi/v1"+path, token, raw, headers)
 }
 
 func (s *Service) newFleetTransport(ctx context.Context, endpoint string) (*http.Transport, [32]byte, error) {
@@ -751,9 +384,6 @@ func (s *Service) StartCollaborationWorker() {
 	if s == nil {
 		return
 	}
-	if s.cfg.LegacyMQTTEnabled && s.fleet != nil {
-		s.fleet.reconcileLicenseRuntime()
-	}
 	if !s.CollaborationEnabled() {
 		return
 	}
@@ -778,10 +408,6 @@ func (s *Service) StartCollaborationWorker() {
 		{s.reconcileFleetHeartbeat, fleetprotocol.HeartbeatInterval, 12 * time.Second},
 		{s.reconcileConnectionSwitch, 3 * time.Second, 90 * time.Second},
 		{s.ReconcileStorageDefinitions, 3 * time.Second, 20 * time.Second},
-		// Ownership transfer and center-authoritative deployment workers are retired.
-		{s.ReconcileFleetControlIntents, time.Second, 20 * time.Second},
-		// Source-output consumers and center Stream coordination are retired.
-		// Collection storage owns the only cross-node business-data delivery path.
 	}
 	if runtimeenv.IsK3s() {
 		workers = append(workers, periodicWorker{s.restoreFleetOverlay, 15 * time.Second, 30 * time.Second})
@@ -841,80 +467,6 @@ func (e *fleetPeerError) Unwrap() error {
 		return ErrFleetPeerUnavailable
 	}
 	return nil
-}
-func (s *Service) CheckFleetHealth(ctx context.Context, nodeID string) (any, error) {
-	if !license.Default().IsHost() {
-		return nil, ErrUnauthorized
-	}
-	node, err := s.fleetRepo.CollaborationNode(ctx, nodeID)
-	if err != nil {
-		return nil, err
-	}
-	networkStatus, networkAddresses := s.fleetNetworkStatus(ctx, nodeID, node.NetworkNodeID)
-	mode := fleetprotocol.NetworkModeDirect
-	if s.cfg.HeadscaleOrigin != "" {
-		mode = fleetprotocol.NetworkModeTailscale
-		networkStatus = "unchecked"
-	}
-	status := map[string]any{"networkMode": mode, "centerType": "enterprise", "networkStatus": networkStatus, "networkAddresses": networkAddresses, "endpointStatus": "unreachable", "businessStatus": "unavailable", "checkedAt": time.Now().UnixMilli(), "reason": "ENDPOINT_UNREACHABLE"}
-	online := false
-	if node.ManagementTransport != "" {
-		s.managementStatus(&node)
-		status["reportTransport"] = node.ReportTransport
-		status["reportCarrier"] = node.ReportCarrier
-		status["reportStatus"] = node.ReportStatus
-		status["dataTransport"] = node.DataTransport
-		status["managementTransport"] = node.ManagementTransport
-		status["managementStatus"] = "offline"
-		status["reason"] = "MANAGEMENT_OFFLINE"
-		if b, e := s.currentManagementBinding(node.FleetCollaborationNode); e == nil && s.validManagement(ctx, b) {
-			online = s.management.hub.Online(b)
-		}
-		if online {
-			status["managementStatus"] = "online"
-		}
-	} else if s.legacyCallbackAllowed() {
-		endpoint, err := url.Parse(node.Endpoint)
-		if err != nil || endpoint.Hostname() == "" {
-			return status, nil
-		}
-		port := endpoint.Port()
-		if port == "" {
-			port = "443"
-		}
-		conn, err := s.dialFleetEndpoint(ctx, "tcp", net.JoinHostPort(endpoint.Hostname(), port))
-		if err == nil {
-			_ = conn.Close()
-			online = true
-		}
-	}
-	if online {
-		status["endpointStatus"] = "reachable"
-		if mode == fleetprotocol.NetworkModeTailscale {
-			networkStatus = "online"
-			status["networkStatus"] = networkStatus
-		}
-		capabilities, err := s.CallFleetNode(ctx, nodeID, "capabilities.get", "node", struct{}{})
-		if err == nil {
-			status["businessStatus"] = "available"
-			status["reason"] = ""
-			status["capabilities"] = capabilities
-			status["infrastructureStatus"] = "unavailable"
-			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			snapshot, probeErr := s.fleetInfrastructureSnapshot(probeCtx, nodeID)
-			cancel()
-			if probeErr == nil {
-				status["infrastructureStatus"] = "available"
-				status["containerCount"] = fleetprotocol.SummarizeContainers(snapshot.Snapshot.Containers.Containers).Total
-				status["unhealthyContainerCount"] = fleetAbnormalContainerCount(snapshot.Snapshot.Containers.Containers)
-			}
-		} else {
-			status["reason"] = "TLS_AUTH_OR_BACKEND_UNAVAILABLE"
-		}
-	}
-	lastConnectedAt, err := s.fleetRepo.RecordCollaborationHealth(ctx, nodeID, networkStatus, status["businessStatus"].(string), status["checkedAt"].(int64))
-	status["lastConnectedAt"] = lastConnectedAt
-	return status, err
 }
 
 // Native installs use OS routes. Isolated/userspace Tailscale deployments may

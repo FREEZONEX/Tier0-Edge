@@ -2,9 +2,7 @@ package cluster
 
 import (
 	"context"
-	"net/http"
 
-	"backend/internal/domain/license"
 	"backend/internal/fleetlink"
 )
 
@@ -28,12 +26,4 @@ func (s *Service) dialManagementWSS(ctx context.Context, channel fleetlink.Chann
 		return nil, err
 	}
 	return fleetlink.DialWSS(ctx, target.origin, target.session, tr.TLSClientConfig, tr.DialContext)
-}
-
-func (s *Service) FleetSession(w http.ResponseWriter, r *http.Request) {
-	if !s.CollaborationEnabled() || !license.Default().IsHost() || !s.acceptsManagement(fleetlink.WSS) {
-		http.NotFound(w, r)
-		return
-	}
-	s.management.hub.Upgrade(r.Context(), w, r, s.managementHandler())
 }

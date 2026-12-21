@@ -31,13 +31,6 @@ const sidebarGroups = [
       ),
   },
   {
-    key: 'app',
-    titleKey: 'sidebar.app',
-    match: (item: ResourceProps) =>
-      ['uns.app.read', 'launchpad.view'].includes(String(item.resourceKey || '')) ||
-      ['/app', '/launchpad'].includes(String(item.url || '')),
-  },
-  {
     key: 'anchor',
     titleKey: 'sidebar.anchor',
     match: (item: ResourceProps) =>
@@ -81,7 +74,6 @@ const hiddenBusinessResourceKeys = new Set([
   'apikey.manage',
   'oauth.client.manage',
   'system.menu.config',
-  'system.audit.log',
 ]);
 
 const BusinessSidebar = ({ onSelect }: { onSelect?: () => void }) => {
@@ -174,10 +166,6 @@ const BusinessSidebar = ({ onSelect }: { onSelect?: () => void }) => {
       </div>
     );
   };
-
-  // App 设置使用自己的分区导航，返回目录时恢复平台侧栏。
-  if (!onSelect && location.pathname.replace(/\/$/, '') === '/app' && new URLSearchParams(location.search).get('appId'))
-    return null;
 
   return (
     <aside

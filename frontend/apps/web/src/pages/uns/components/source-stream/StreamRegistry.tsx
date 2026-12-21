@@ -12,7 +12,6 @@ import {
   type StreamRecentRun,
   type StreamRecentSummary,
 } from '@/apis/core-api/source-stream';
-import type { FleetResourceLifecycle } from '@/apis/core-api/fleet-native-sources';
 import { metadataPage } from '@/apis/core-api/uns-v2';
 import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
 import { ButtonPermission } from '@/common-types/button-permission';
@@ -23,8 +22,6 @@ import ComButton from '@/components/com-button';
 import { openConfirmModal } from '@/components/confirm-modal';
 import { canReadUnsMetadata } from '../../metadata-permission';
 import ConnectList from './ConnectList';
-import RegistryBulkActions, { useRegistrySelection } from './RegistryBulkActions';
-import { streamLifecycleActions } from './registry-lifecycle';
 import { type RegistrySort } from './registry-sort';
 import { ConnectHeaderActions } from './ConnectHeaderActions';
 import ProgramExecutionModal from './ProgramExecutionModal';
@@ -137,9 +134,9 @@ function RecentRunsMenu({
   );
 }
 
-type StreamRegistryProps = { embedded?: boolean; lifecycle?: FleetResourceLifecycle };
+type StreamRegistryProps = { embedded?: boolean };
 
-const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false, lifecycle }) => {
+const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false }) => {
   const sourceStreamApi = useSourceStreamApi();
   const { readOnly: remoteReadOnly, nodeId, engineerSite } = useSourceStreamScope();
   const t = useTranslate();
@@ -255,22 +252,17 @@ const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false, life
   });
 
   const rows = failed ? [] : data;
-  const selection = useRegistrySelection(rows, loading || busyId !== undefined);
   const canManage = !remoteReadOnly && hasPermission(ButtonPermission['uns.streamManage']);
   const canDeploy = !remoteReadOnly && hasPermission(ButtonPermission['uns.streamDeploy']);
   const canExecute = !remoteReadOnly && hasPermission(ButtonPermission['uns.streamExecute']);
-  const bulkActions =
-    !engineerSite && lifecycle && canManage && canDeploy ? streamLifecycleActions(lifecycle) : undefined;
 
   const filterList = (patch: Pick<StreamFilter, 'search' | 'status'>) => {
-    selection.clear();
     setFilters((previous) => ({ ...previous, ...patch }));
     setSearchParams(patch, false);
   };
 
   const toggleFailedFilter = (next: boolean) => {
     if (next === onlyFailed) return;
-    selection.clear();
     setOnlyFailed(next);
     setSearchParams({ onlyFailed: next }, false);
   };
@@ -508,30 +500,17 @@ const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false, life
       </div>
 
       {failed && <Alert type="error" showIcon message={t('SourceStream.loadFailed')} />}
-      {bulkActions && (
-        <RegistryBulkActions
-          actions={bulkActions}
-          selected={selection.selected}
-          disabled={selection.checkboxes.disabled}
-          onClear={selection.clear}
-          onRefresh={refreshRequest}
-        />
-      )}
-
       <ConnectList
         rows={rows}
         loading={loading}
         pagination={{
           ...pagination,
           onChange: (page, size) => {
-            selection.clear();
             pagination.onChange({ page, pageSize: size });
           },
         }}
-        selection={bulkActions ? selection.checkboxes : undefined}
         sort={sort}
         onSort={(next) => {
-          selection.clear();
           setSort(next);
           setSearchParams({ sort: next }, false);
         }}
@@ -701,7 +680,8 @@ const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false, life
                 !legacy &&
                 !isPending &&
                 (engineerSite
-                  ? permitsStream(engineerSite, 'deploy', stream.id) && (isEnabled || !hasRuntimeID(stream.activeVersion))
+                  ? permitsStream(engineerSite, 'deploy', stream.id) &&
+                    (isEnabled || !hasRuntimeID(stream.activeVersion))
                   : isEnabled
                     ? canManage
                     : canDeploy);

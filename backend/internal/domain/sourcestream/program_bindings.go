@@ -39,7 +39,7 @@ func (d StreamDefinition) sourceAliases() map[string]streamexec.ProgramSource {
 			continue
 		}
 		resources := append([]string{}, binding.Resources...)
-		id := binding.executionSourceID()
+		id := binding.SourceID
 		aliases[binding.Alias] = streamexec.ProgramSource{ID: id, Alias: binding.aliasForManifest(counts[id]), Resources: resources}
 	}
 	return aliases
@@ -47,7 +47,7 @@ func (d StreamDefinition) sourceAliases() map[string]streamexec.ProgramSource {
 func (d StreamDefinition) programSourceBindingCounts() map[string]int {
 	counts := make(map[string]int)
 	for _, binding := range d.programBindings() {
-		counts[binding.executionSourceID()]++
+		counts[binding.SourceID]++
 	}
 	return counts
 }
@@ -72,11 +72,7 @@ func (d StreamDefinition) validateProgramBindings() error {
 	ids := map[string]ProgramSourceBinding{}
 	for _, binding := range bindings {
 		if binding.Target != nil {
-			if binding.SourceID != "" || binding.ConfigRevision != 0 || !binding.Target.valid() || binding.Alias == "" || len(binding.Resources) == 0 {
-				return invalid("target", "invalidOrMutuallyExclusive")
-			}
-			binding.SourceID = binding.executionSourceID()
-			binding.ConfigRevision = 1
+			return invalid("target", "unsupportedCapability")
 		}
 		id, err := strconv.ParseInt(binding.SourceID, 10, 64)
 		if err != nil || id < 1 || strconv.FormatInt(id, 10) != binding.SourceID || binding.ConfigRevision < 1 {

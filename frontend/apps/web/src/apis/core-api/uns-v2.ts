@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { ApiWrapper, CustomAxiosConfigEnum } from '@/utils/request';
+import { ApiWrapper } from '@/utils/request';
 import { message } from 'antd';
 import { getIntl } from '@/stores/i18n-store';
 import type { UnsMetadata, UnsRecord, UnsSample, Page } from './uns-metadata';
@@ -30,36 +30,6 @@ export interface BatchOutcome {
   jobId?: string;
   results?: ChangeResult[];
   replayed: boolean;
-}
-export type AppStreamPermission =
-  | 'stream.requests.read'
-  | 'stream.requests.invoke'
-  | 'stream.requests.write'
-  | 'stream.messages.publish'
-  | 'stream.messages.subscribe';
-export interface AppMessageTopicPermission {
-  topic: string;
-  publish: boolean;
-  subscribe: boolean;
-}
-export interface AppStreamPolicy {
-  appId: string;
-  revision: number;
-  version: 'cloud-hosted-app-stream/v1';
-  status: 'active' | 'disabled';
-  platformPermissions: AppStreamPermission[];
-  messageTopics?: AppMessageTopicPermission[];
-  authorityStatus: 'available' | 'notReady' | 'notFound' | 'unavailable';
-  appName: string;
-}
-export interface AppStreamPolicyUpdate {
-  appId: string;
-  expectedRevision: number;
-  status: AppStreamPolicy['status'];
-  platformPermissions: AppStreamPermission[];
-  messageTopics?: AppMessageTopicPermission[];
-  idempotencyKey: string;
-  dryRun: boolean;
 }
 export interface BatchJob<Result = BatchOutcome> {
   jobId: string;
@@ -153,16 +123,6 @@ export function committedMetadata<T extends MetadataOutcome>(outcome: T): T {
   return outcome;
 }
 export const unsV2Api = {
-  appStreamPolicyGet: (appId: string, signal?: AbortSignal) =>
-    api.post(
-      '/app-stream-policy/get',
-      { appId },
-      { signal, [CustomAxiosConfigEnum.NoMessage]: true }
-    ) as Promise<AppStreamPolicy>,
-  appStreamPolicyUpdate: (request: AppStreamPolicyUpdate) =>
-    api.post('/app-stream-policy/update', request, {
-      [CustomAxiosConfigEnum.NoMessage]: true,
-    }) as Promise<BatchOutcome>,
   streamList: (options: { size?: number; page?: number }) =>
     api.post('/streams/list', options) as Promise<{ list: UnsMetadata[] }>,
   metadataAction: <T>(action: string, payload: Record<string, unknown>, signal?: AbortSignal) =>

@@ -180,7 +180,6 @@ function updatedRule(
 
 export default function FleetAlarmDataRule({
   kind,
-  fleet,
   rule,
   stateField,
   sourceOptions,
@@ -194,7 +193,6 @@ export default function FleetAlarmDataRule({
   displayUnit,
   samplingMs,
   statusNote,
-  nodeId,
   drafts,
   draftId,
   workspace,
@@ -203,7 +201,6 @@ export default function FleetAlarmDataRule({
   onToggleSettings,
 }: {
   kind: DataAlarmKind;
-  fleet: boolean;
   rule: AlarmRule;
   stateField?: AlarmStateField;
   sourceOptions?: { value: string; label: string }[];
@@ -217,7 +214,6 @@ export default function FleetAlarmDataRule({
   displayUnit?: string;
   samplingMs?: number;
   statusNote?: string;
-  nodeId?: string;
   drafts: PointDrafts;
   draftId: string;
   workspace?: boolean;
@@ -243,7 +239,7 @@ export default function FleetAlarmDataRule({
     if (dirty) drafts.set(draftId, { draft, recipients });
     else drafts.delete(draftId);
   }, [settingsOpen, readOnly, dirty, draftId, drafts, draft, recipients]);
-  const connection = useAlarmRead(settingsOpen && !fleet ? getFleetConnection : undefined);
+  const connection = useAlarmRead(settingsOpen ? getFleetConnection : undefined);
   const [feedback, setFeedback] = useState<Feedback>();
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
@@ -406,7 +402,7 @@ export default function FleetAlarmDataRule({
   };
 
   const name = t(kind === 'quality' ? 'recordQuality' : alarmKindLabelKey(kind));
-  const inherit = t(fleet ? 'inheritPlatformRecipients' : 'noLocalRecipients');
+  const inherit = t('noLocalRecipients');
   const audience = (selection?: AlarmRecipients) =>
     selection?.mode === 'custom'
       ? t(selection.connectorIds?.length ? 'connectorAudienceCount' : 'audienceCount', {
@@ -648,11 +644,7 @@ export default function FleetAlarmDataRule({
               </>
             )}
             {threshold && !warning && (
-              <AlarmTrend
-                nodeId={nodeId}
-                unit={unit}
-                rule={'message' in next ? { ...rule, high: undefined, low: undefined } : next}
-              />
+              <AlarmTrend unit={unit} rule={'message' in next ? { ...rule, high: undefined, low: undefined } : next} />
             )}
           </div>
         </div>

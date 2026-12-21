@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Alert, App, Button, Input, Modal, Pagination, Select, Table, type TableColumnsType } from 'antd';
 import { Add, Copy, RecentlyViewed, Renew, Search } from '@carbon/icons-react';
-import type { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import { recordPage } from '@/apis/core-api/uns-v2';
 import type { UnsMetadata, UnsRecord } from '@/apis/core-api/uns-metadata';
 import { usePagination, useTranslate } from '@/hooks';
@@ -19,16 +18,10 @@ export default function CollectionRecords({
   collection,
   canAdd,
   alarmAction,
-  loadRecords = recordPage,
-  loadSamples,
-  nodeId,
 }: {
   collection: UnsMetadata;
   canAdd: boolean;
   alarmAction?: (recordId: string) => ReactNode;
-  loadRecords?: ReturnType<typeof fleetMetadata>['records'];
-  loadSamples?: ReturnType<typeof fleetMetadata>['samples'];
-  nodeId?: string;
 }) {
   const t = useTranslate();
   const { message } = App.useApp();
@@ -61,7 +54,7 @@ export default function CollectionRecords({
       { signal }: { signal: AbortSignal }
     ) => {
       try {
-        const result = await loadRecords(collection.id, { page: pageNo, size: pageSize, filter, sort }, signal);
+        const result = await recordPage(collection.id, { page: pageNo, size: pageSize, filter, sort }, signal);
         if (!signal.aborted) setFailed(false);
         return { data: result.list, total: result.total, pageNo };
       } catch (error) {
@@ -369,8 +362,6 @@ export default function CollectionRecords({
           key={collection.id + '/' + history.id}
           collection={collection}
           record={history}
-          loadSamples={loadSamples}
-          nodeId={nodeId}
           onClose={() => setHistory(undefined)}
         />
       )}

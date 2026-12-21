@@ -14,7 +14,7 @@ import { passwordRegex, validNameRegex } from '@/utils/pattern';
 import { preloadPluginLang } from '@/utils/plugin.ts';
 import { storageOpt } from '@/utils/storage';
 import { updatePersonConfigApi } from '@/apis/core-api/uns';
-import { beginLaunchpadExplicitLogout, isLaunchpadStandaloneSite } from '@/utils/launchpad-site';
+import { beginExplicitLogout } from '@/utils/auth';
 import Cookies from 'js-cookie';
 import styles from './account-settings-panel.module.scss';
 
@@ -25,7 +25,7 @@ type AccountSettingsPanelProps = {
 };
 
 const logout = (path?: string) => {
-  beginLaunchpadExplicitLogout();
+  beginExplicitLogout();
   logoutApi().then(() => {
     removeToken();
     Cookies.remove(OMC_MODEL, { path: '/' });
@@ -35,7 +35,6 @@ const logout = (path?: string) => {
     window.location.replace(path || LOGIN_URL);
   });
 };
-
 
 const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelProps) => {
   const formatMessage = useTranslate();
@@ -62,7 +61,6 @@ const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelPro
   const name = currentUserInfo.firstName || currentUserInfo.preferredUsername || '';
   const avatarInitial = name.trim().slice(0, 1).toLocaleUpperCase();
   const canEditAccount = currentUserInfo?.sub !== 'guest';
-  const showHomePagePreference = !isLaunchpadStandaloneSite();
   const menuGroupNoSub = useMemo(() => menuGroup?.filter((item: any) => !item.subMenu) || [], [menuGroup]);
 
   const resetProfileForm = () => {
@@ -141,18 +139,15 @@ const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelPro
 
   useEffect(() => {
     if (activeTab !== 'preferences') return;
-    if (!showHomePagePreference) return;
     if (preferencesRoutesLoadedRef.current) return;
     preferencesRoutesLoadedRef.current = true;
     fetchBaseStore?.();
-  }, [activeTab, showHomePagePreference]);
+  }, [activeTab]);
 
   useEffect(() => {
     if (activeTab !== 'preferences') return;
-    if (!showHomePagePreference) return;
     homeForm.setFieldValue('homePage', currentUserInfo?.homePage);
-  }, [activeTab, currentUserInfo?.homePage, homeForm, showHomePagePreference]);
-
+  }, [activeTab, currentUserInfo?.homePage, homeForm]);
 
   if (activeTab === 'preferences') {
     return (
@@ -174,25 +169,22 @@ const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelPro
               />
             </div>
           </div>
-          {showHomePagePreference ? (
-            <div className={styles.row}>
-              <div className={styles['row-label']}>{formatMessage('account.homePage')}</div>
-              <div className={styles['row-value']}>
-                <Form form={homeForm} className={`${styles['select-form']} ${styles['home-page-select-form']}`}>
-                  <Form.Item name="homePage" noStyle>
-                    <HomePageSelect
-                      className={`${styles.select} ${styles['home-page-select']}`}
-                      enabled={activeTab === 'preferences'}
-                      resources={menuGroupNoSub}
-                      placeholder={formatMessage('common.searchPage')}
-                      showSearch
-                      onChange={onChangeHomePage}
-                    />
-                  </Form.Item>
-                </Form>
-              </div>
+          <div className={styles.row}>
+            <div className={styles['row-label']}>{formatMessage('account.homePage')}</div>
+            <div className={styles['row-value']}>
+              <Form form={homeForm} className={`${styles['select-form']} ${styles['home-page-select-form']}`}>
+                <Form.Item name="homePage" noStyle>
+                  <HomePageSelect
+                    className={`${styles.select} ${styles['home-page-select']}`}
+                    resources={menuGroupNoSub}
+                    placeholder={formatMessage('common.searchPage')}
+                    showSearch
+                    onChange={onChangeHomePage}
+                  />
+                </Form.Item>
+              </Form>
             </div>
-          ) : null}
+          </div>
         </div>
       </div>
     );

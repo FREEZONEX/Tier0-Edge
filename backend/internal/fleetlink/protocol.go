@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -99,17 +98,6 @@ func (r Registry) Matches(t Ticket, p Plan) bool {
 	}
 	provider, _ := r.Lookup(p.Report, ReportChannel)
 	return t.Broker != nil && t.Broker.URL == p.BrokerURL && provider.validLogin(*t.Broker)
-}
-
-func NewTicket(b Binding) (Ticket, error) { return Providers().newTicket(b) }
-
-func (r Registry) newTicket(b Binding) (Ticket, error) {
-	if !r.validBinding(b) {
-		return Ticket{}, ErrInvalid
-	}
-	t := Ticket{Binding: b, Report: b.Mode, ID: uuid.NewString(), Key: make([]byte, 32), OpenBefore: time.Now().Add(handshake).UnixMilli()}
-	_, err := rand.Read(t.Key)
-	return t, err
 }
 
 type Request struct {

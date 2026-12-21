@@ -702,7 +702,7 @@ const SourceDetail: FC<{
               disabled={dirty || savingSource || !hasCredentials}
               loading={managing}
               onClick={() => {
-                void manageAction(() => authorizeSource(source.id, sourceStreamApi, sourceScope.nodeId));
+                void manageAction(() => authorizeSource(source.id, sourceStreamApi));
               }}
             >
               {t(

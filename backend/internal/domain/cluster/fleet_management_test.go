@@ -19,6 +19,7 @@ import (
 	"backend/internal/fleetprotocol"
 	"backend/internal/repo"
 	"backend/internal/runtimeenv"
+
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -47,63 +48,12 @@ func TestFleetHeartbeatRuntimeInventory(t *testing.T) {
 	require.Nil(t, report(fleetprotocol.ContainerSnapshot{}))
 }
 
-func TestFleetManagementPolicy(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(nil)
-	require.NoError(t, err)
-	p := FleetEnrollmentProof{NodeID: "edge", InstallationID: "installation", PublicKey: "client", ManagementTransport: "auto"}
-	s := &Service{}
-	var node repo.FleetCollaborationNode
-	r := fleetCenterRegistration{CenterID: "center"}
-	require.NoError(t, s.negotiateManagement("prepare", p, node, &r, priv))
-	require.Equal(t, fleetlink.WSS, r.ManagementTransport)
-	require.Equal(t, fleetlink.WSS, r.Channels.Report)
-	require.Equal(t, fleetlink.WSS, r.Channels.Data)
-	require.NotEmpty(t, r.Challenge)
-	old := p
-	old.ManagementTransport = ""
-	require.ErrorIs(t, s.negotiateManagement("register", old, node, &r, priv), ErrUnauthorized)
-	p.Challenge, p.CenterID, p.ManagementTransport, p.Channels = r.Challenge, r.CenterID, r.ManagementTransport, r.Channels
-	require.NoError(t, s.negotiateManagement("register", p, node, &r, priv))
-	tampered := p
-	tampered.DataTransport = fleetlink.HTTPS
-	tampered.Channels.Data = fleetlink.HTTPS
-	require.ErrorIs(t, s.negotiateManagement("register", tampered, node, &r, priv), ErrUnauthorized)
-	s.cfg.ManagementMQTTURL = "wss://broker.example/mqtt"
-	require.ErrorIs(t, s.negotiateManagement("register", p, node, &r, priv), ErrUnauthorized)
-	s.cfg.ManagementMQTTURL = ""
-	wrong := p
-	wrong.InstallationID = "other"
-	require.ErrorIs(t, s.negotiateManagement("register", wrong, node, &r, priv), ErrUnauthorized)
-	wrong = p
-	wrong.CenterID = "other"
-	require.ErrorIs(t, s.negotiateManagement("register", wrong, node, &r, priv), ErrUnauthorized)
-	wrong = p
-	wrong.Challenge = "0.bad"
-	require.ErrorIs(t, s.negotiateManagement("register", wrong, node, &r, priv), ErrUnauthorized)
-	node.RegistrationStatus = "registered"
-	node.ManagementTransport = fleetlink.WSS
-	s.cfg.ManagementTransport = "https"
-	require.ErrorIs(t, s.negotiateManagement("register", old, node, &r, priv), ErrUnauthorized)
-	require.ErrorIs(t, s.negotiateManagement("verify", old, node, &r, priv), ErrUnauthorized)
-	s.cfg.ManagementTransport = fleetlink.MQTT
-	s.cfg.ManagementMQTTURL = "mqtts://broker.example:8883"
-	require.ErrorIs(t, s.negotiateManagement("prepare", p, node, &r, priv), ErrUnauthorized)
-	node.ManagementTransport = ""
-	p.ManagementTransport = "auto"
-	require.NoError(t, s.negotiateManagement("prepare", p, node, &r, priv))
-	require.Equal(t, "mqtt5", r.ManagementTransport)
-	require.False(t, s.legacyCallbackAllowed())
-	require.False(t, s.legacyEnrollmentAllowed())
-	s.cfg.ManagementTransport = "https"
-	require.NoError(t, s.negotiateManagement("prepare", old, node, &r, priv))
-	require.True(t, s.legacyEnrollmentAllowed())
-}
-
 func TestFleetManagementAgentProjection(t *testing.T) {
-	s := &Service{cfg: config.ClusterConf{ExternalHTTPBaseURL: "https://site.example", ExternalMqttBrokerHost: "broker.example", NetworkBootstrapURL: "https://legacy.example"}}
 	for _, broker := range []string{"broker.example", ""} {
-		s.cfg.ExternalMqttBrokerHost = broker
-		original, err := fleetprotocol.ParseConnectionToken(s.edgeToken(repo.ConnectClient{ClientID: "edgeNode&1", Username: "credential", Password: "fixture"}, repo.FleetNode{FleetNodeID: "fn_a"}))
+		original, err := fleetprotocol.ParseConnectionToken(appendTokenMetadata("edgeNode&1&fixture", tokenMetadata{
+			Version: 1, CenterType: "enterprise", SyncMode: syncModeEdgeEdge, ClientID: "edgeNode&1", Password: "fixture", Username: "credential", NodeID: "fn_a",
+			HTTPBaseURL: "https://site.example", NetworkBootstrapURL: "https://legacy.example", MqttURL: broker, TopicRoot: defaultTopicRoot,
+		}))
 		require.NoError(t, err)
 		raw, err := original.BackendManagedToken()
 		require.NoError(t, err)
@@ -211,8 +161,10 @@ func TestFleetManagementExecutionFenceAndDurableReceipt(t *testing.T) {
 	claims := FleetServiceClaims{SessionID: "active", Issuer: b.Center, Audience: b.Installation, Subject: "center:" + b.Center, Scope: req.Scope, ResourceID: req.Resource, IssuedAt: now, ExpiresAt: now + 60, TokenID: id}
 	sign := func() {
 		claims.RequestHash = operationDigest(req, claims)
-		req.Token, err = center.signFleetToken(claims)
-		require.NoError(t, err)
+		header := storageJSON(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": digest(ed25519.PrivateKey(key).Public().(ed25519.PublicKey))})
+		encode := base64.RawURLEncoding.EncodeToString
+		signed := encode(header) + "." + encode(storageJSON(claims))
+		req.Token = signed + "." + encode(ed25519.Sign(key, []byte(signed)))
 	}
 	sign()
 	_, err = s.VerifyFleetServiceToken(ctx, req.Token, req.Scope, req.Resource)
@@ -286,4 +238,15 @@ func TestFleetManagementExecutionFenceAndDurableReceipt(t *testing.T) {
 	require.Equal(t, 403, call().Status)
 	require.NoError(t, os.Remove(filepath.Join(s.cfg.IdentityDir, "connection-switch.json")))
 	require.Equal(t, 403, call().Status)
+}
+
+func TestEdgeRejectsCenterOnlyScopes(t *testing.T) {
+	s := &Service{cfg: config.ClusterConf{CollaborationEnabled: true, IdentityDir: t.TempDir()}}
+	for _, scope := range []string{"storage.definition", "storage.target", "alarms.ingest", FleetHeartbeatScope} {
+		_, err := s.VerifyFleetServiceToken(t.Context(), "", scope, "node")
+		require.ErrorIs(t, err, ErrUnauthorized, scope)
+	}
+	entries, err := os.ReadDir(s.cfg.IdentityDir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "center requests must be refused before loading or creating a node identity")
 }

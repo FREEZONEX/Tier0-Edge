@@ -594,74 +594,67 @@ export default function MetadataWorkspace() {
   const treeOnly = tableLanding && trashOpen;
   return (
     <ComLayout className={`unsContainer ${styles.workspace}`}>
-          <Tabs
-            className={styles['view-tabs']}
-            activeKey={namespaceView}
-            tabBarExtraContent={
-              namespaceView === 'flow' && partialFlow ? (
-                <span className={styles['flow-notice']} role="status">
-                  {t('NamespaceView.partialFlow')}
-                </span>
-              ) : undefined
-            }
-            onChange={(tab) => route.go({ view: 'namespace', tab, metaId: route.metaId, detail: route.detail })}
-            items={[
-              { key: 'table', label: t('NamespaceView.data'), icon: <Table2 size={15} /> },
-              ...(canFlow
-                ? [{ key: 'flow', label: t('NamespaceView.connections'), icon: <GitBranch size={15} /> }]
-                : []),
-            ]}
+      <Tabs
+        className={styles['view-tabs']}
+        activeKey={namespaceView}
+        tabBarExtraContent={
+          namespaceView === 'flow' && partialFlow ? (
+            <span className={styles['flow-notice']} role="status">
+              {t('NamespaceView.partialFlow')}
+            </span>
+          ) : undefined
+        }
+        onChange={(tab) => route.go({ view: 'namespace', tab, metaId: route.metaId, detail: route.detail })}
+        items={[
+          { key: 'table', label: t('NamespaceView.data'), icon: <Table2 size={15} /> },
+          ...(canFlow ? [{ key: 'flow', label: t('NamespaceView.connections'), icon: <GitBranch size={15} /> }] : []),
+        ]}
+      />
+      <div className={styles['workspace-body']}>
+        {namespaceView === 'flow' ? (
+          <NamespaceConnections
+            collectionId={selected?.kind === 'collection' ? selected.id : undefined}
+            sourceAllowed={canSource}
+            metadataAllowed={readable}
+            refreshKey={refresh}
+            treeRowKeys={treeRowKeys}
+            renderTree={renderTree}
+            onRevealTarget={revealTarget}
+            onPartialChange={setPartialFlow}
+            onRetry={reload}
           />
-            <div
-              className={styles['workspace-body']}
-            >
-              {namespaceView === 'flow' ? (
-                <NamespaceConnections
-                  items={items}
-                  collectionId={selected?.kind === 'collection' ? selected.id : undefined}
-                  sourceAllowed={canSource}
-                  metadataAllowed={readable}
-                  refreshKey={refresh}
-                  treeRowKeys={treeRowKeys}
-                  renderTree={renderTree}
-                  onRevealTarget={revealTarget}
-                  onPartialChange={setPartialFlow}
-                  onRetry={reload}
-                />
-              ) : (
-                <>
-                  {readable && (
-                    <ComLeft
-                      className={styles['table-tree']}
-                      resize={!treeOnly}
-                      style={{ height: '100%', overflow: 'hidden' }}
-                    >
-                      {renderTree()}
-                    </ComLeft>
-                  )}
-                  {!treeOnly && (
-                    <ComContent wrapperStyle={{ minWidth: 0 }} style={{ padding: 0, display: 'flex', minHeight: 0 }}>
-                      {tableLanding ? (
-                        <div className={styles.content}>
-                          <NamespaceGuide
-                            createDisabled={loading}
-                            onCreateData={canWrite ? () => create(undefined, 'collection', false) : undefined}
-                            onCreateFolder={canWrite ? () => create(undefined, 'folder', false) : undefined}
-                            onConnect={
-                              canSource || canFlow
-                                ? () => route.go({ view: canSource ? 'source' : 'stream' })
-                                : undefined
-                            }
-                          />
-                        </div>
-                      ) : (
-                        content
-                      )}
-                    </ComContent>
-                  )}
-                </>
-              )}
-            </div>
+        ) : (
+          <>
+            {readable && (
+              <ComLeft
+                className={styles['table-tree']}
+                resize={!treeOnly}
+                style={{ height: '100%', overflow: 'hidden' }}
+              >
+                {renderTree()}
+              </ComLeft>
+            )}
+            {!treeOnly && (
+              <ComContent wrapperStyle={{ minWidth: 0 }} style={{ padding: 0, display: 'flex', minHeight: 0 }}>
+                {tableLanding ? (
+                  <div className={styles.content}>
+                    <NamespaceGuide
+                      createDisabled={loading}
+                      onCreateData={canWrite ? () => create(undefined, 'collection', false) : undefined}
+                      onCreateFolder={canWrite ? () => create(undefined, 'folder', false) : undefined}
+                      onConnect={
+                        canSource || canFlow ? () => route.go({ view: canSource ? 'source' : 'stream' }) : undefined
+                      }
+                    />
+                  </div>
+                ) : (
+                  content
+                )}
+              </ComContent>
+            )}
+          </>
+        )}
+      </div>
       {copyDialog && (
         <CopyDialog {...copyDialog} items={items} onClose={() => setCopyDialog(undefined)} onSaved={onCopied} />
       )}

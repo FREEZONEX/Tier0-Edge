@@ -321,7 +321,7 @@ func (d SourceDefinition) Connection() RuntimeSource {
 
 func (d SourceDefinition) Validate() error {
 	if d.Protocol == CenterEdgeSource {
-		return validateCenterSource(d)
+		return invalid("protocol", "unsupportedCapability")
 	}
 	if _, err := d.tlsReferences(); err != nil {
 		return err

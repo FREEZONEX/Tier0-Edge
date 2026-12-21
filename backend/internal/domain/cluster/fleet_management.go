@@ -4,66 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand/v2"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"backend/internal/domain/license"
 	"backend/internal/fleetlink"
 	"backend/internal/fleetprotocol"
-	"backend/internal/repo"
 
 	"github.com/google/uuid"
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type fleetManagement struct {
-	hub       fleetlink.Hub
-	edge      atomic.Pointer[fleetlink.Edge]
-	snapshots sync.Map
+	edge atomic.Pointer[fleetlink.Edge]
 }
 type managementContextKey struct{}
-
-func managementBinding(center string, n repo.FleetCollaborationNode) fleetlink.Binding {
-	return fleetlink.Binding{Center: center, Node: n.NodeID, Installation: n.InstallationID, Registered: n.RegisteredAt, Mode: n.ManagementTransport}
-}
 
 func (s *Service) installationID() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	identity, err := s.fleetIdentity()
 	return identity.InstallationID, err
-}
-
-func (s *Service) currentManagementBinding(n repo.FleetCollaborationNode) (fleetlink.Binding, error) {
-	id, err := s.installationID()
-	return managementBinding(id, n), err
-}
-
-func (s *Service) disconnectManagement(node string) {
-	if center, err := s.installationID(); err == nil {
-		s.management.hub.Disconnect(center, node)
-	} else {
-		// An unreadable local identity cannot safely retain any session.
-		s.management.hub.Reset()
-	}
-	s.management.snapshots.Delete(node)
-}
-
-func (s *Service) validManagement(ctx context.Context, b fleetlink.Binding) bool {
-	if !s.CollaborationEnabled() || !license.Default().CenterManagementEnabled() || !license.Default().IsHost() || !fleetlink.Outbound(b.Mode) || !s.acceptsManagement(b.Mode) {
-		return false
-	}
-	id, err := s.installationID()
-	if err != nil || id != b.Center {
-		return false
-	}
-	active, err := s.fleetRepo.ManagementActive(ctx, b.Node, b.Installation, b.Mode, b.Registered)
-	return err == nil && active
-}
-
-func (s *Service) managementHandler() fleetlink.Handler {
-	return fleetlink.Handler{Validate: s.validManagement, Event: s.receiveManagementHeartbeat}
 }
 
 func (s *Service) managementReady(c storageConnection) bool {
@@ -110,15 +71,13 @@ func (s *Service) dialManagement(ctx context.Context, c storageConnection) (*fle
 	return enterpriseFleet.openEdge(ctx, s, c, t)
 }
 
-// One supervisor for the current role. A role change, cancellation or center
-// switch cancels the old reader and commands before starting another session.
+// A connection switch cancels the previous reader and commands before reconnecting.
 func (s *Service) runManagement(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var running chan error
 	var stop context.CancelFunc
 	var current storageConnection
-	var host bool
 	var retry time.Time
 	backoff := time.Second
 	var nextCleanup time.Time
@@ -138,32 +97,20 @@ func (s *Service) runManagement(ctx context.Context) {
 				backoff = min(30*time.Second, 2*backoff)
 			}
 		case now := <-ticker.C:
-			s.management.hub.Expire()
 			if now.After(nextCleanup) {
 				check, cancel := context.WithTimeout(ctx, 3*time.Second)
 				_ = s.fleetRepo.ExpireManagementOperations(check, now.UnixMilli())
 				cancel()
 				nextCleanup = now.Add(time.Minute)
 			}
-			isHost := license.Default().IsHost()
-			var c storageConnection
-			var want bool
-			if isHost {
-				broker, err := enterpriseFleet.broker(s.cfg)
-				want = err == nil && broker.Provider != "" && !s.legacyEnrollmentAllowed() && license.Default().CenterManagementEnabled()
-			} else {
-				c, _, want = s.managementConnection(ctx)
-			}
-			if current != c || host != isHost || !want {
+			c, _, want := s.managementConnection(ctx)
+			if current != c || !want {
 				if running != nil {
 					stop()
 					<-running
 					running = nil
 				}
-				if host && !isHost {
-					s.management.hub.Reset()
-				}
-				current, host = c, isHost
+				current = c
 				retry = time.Time{}
 				backoff = time.Second
 			}
@@ -180,25 +127,14 @@ func (s *Service) runManagement(ctx context.Context) {
 			stop = cancel
 			running = make(chan error, 1)
 			go func(done chan error) {
-				err := s.serveManagement(child, c, isHost)
+				err := s.serveManagement(child, c)
 				cancel()
 				done <- err
 			}(running)
 		}
 	}
 }
-func (s *Service) serveManagement(ctx context.Context, c storageConnection, host bool) error {
-	if host {
-		id, err := s.installationID()
-		if err != nil {
-			return err
-		}
-		transport, err := enterpriseFleet.subscribe(ctx, s, id)
-		if err != nil {
-			return err
-		}
-		return s.management.hub.Serve(ctx, transport, "", s.managementHandler())
-	}
+func (s *Service) serveManagement(ctx context.Context, c storageConnection) error {
 	e, err := s.dialManagement(ctx, c)
 	if err != nil {
 		return err

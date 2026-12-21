@@ -98,14 +98,10 @@ func TestHomeRecentListLogic_Recent_ProjectApp(t *testing.T) {
 	list, ok := view["list"].([]domainhome.RecentItem)
 	require.True(t, ok)
 
-	var found bool
 	for _, item := range list {
-		if item.ResourceKey == "project.view" && item.ResourceName == "my-app" {
-			found = true
-			assert.Equal(t, "App", item.ResourceType)
-		}
+		require.NotEqual(t, "launchpad.view", item.ResourceKey)
+		require.NotEqual(t, "my-app", item.ResourceName, "disabled Apps must stay out of recent items")
 	}
-	assert.True(t, found, "project app recent item should be returned")
 }
 
 func TestHomeRecentListLogic_Recent_MissingEntitySkipped(t *testing.T) {

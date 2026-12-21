@@ -204,9 +204,7 @@ func (s *Service) WatchMappedInputs(ctx context.Context, id, revision int64, pla
 		targets = append(targets, plan.ExecutionRef)
 	}
 	if source.Protocol == string(CenterEdgeSource) {
-		return s.runObservedWatch(ctx, id, targets, emit, func(observe func(SourceInput) error) error {
-			return s.watchCenterSource(ctx, source, plans, observe)
-		})
+		return ErrForbidden
 	}
 	def, credential, actual, err := s.connection(ctx, id, nil)
 	if err != nil {

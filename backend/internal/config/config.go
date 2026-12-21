@@ -39,7 +39,6 @@ type Config struct {
 	MCP            MCPConf          `json:"mcp,optional"`
 	Cluster        ClusterConf
 	Video          VideoConf
-	AIGateway      AIGatewayConf
 	FleetAgent     FleetAgentConf
 	License        LicenseConf
 	AppGateway     AppGatewayConfig `json:"appGateway,optional"`
@@ -300,16 +299,6 @@ type VideoConf struct {
 	WorkerToken       string `json:"workerToken,optional,env=VISION_WORKER_TOKEN"`
 	// 内置算法包 catalog 目录(models.json + algorithms/*.json),启动时同步进注册表。
 	CatalogDir string `json:"catalogDir,optional,env=VISION_CATALOG_DIR"`
-}
-
-// AIGatewayConf controls backend-owned model credential encryption and egress.
-type AIGatewayConf struct {
-	CredentialKey string `json:"credentialKey,optional,env=AI_GATEWAY_CREDENTIAL_KEY"`
-	NotebookToken string `json:"notebookToken,optional,env=AI_GATEWAY_NOTEBOOK_TOKEN"`
-	// AllowedHosts sets the initial public hosts and the deployment ceiling for project models.
-	AllowedHosts string `json:"allowedHosts,optional,env=AI_GATEWAY_ALLOWED_HOSTS"`
-	// AllowedPrivateHosts admits only explicitly listed private IP literals for project models.
-	AllowedPrivateHosts string `json:"allowedPrivateHosts,optional,env=AI_GATEWAY_ALLOWED_PRIVATE_HOSTS"`
 }
 
 // AppGatewayConfig 应用网关配置
@@ -674,22 +663,6 @@ func (c *Config) Normalize() {
 	c.Video.CatalogDir = expandEnv(c.Video.CatalogDir)
 	if c.Video.CatalogDir == "" {
 		c.Video.CatalogDir = getenv("VISION_CATALOG_DIR", "etc/vision/catalog")
-	}
-	c.AIGateway.CredentialKey = expandEnv(c.AIGateway.CredentialKey)
-	if c.AIGateway.CredentialKey == "" {
-		c.AIGateway.CredentialKey = getenv("AI_GATEWAY_CREDENTIAL_KEY", "")
-	}
-	c.AIGateway.NotebookToken = expandEnv(c.AIGateway.NotebookToken)
-	if c.AIGateway.NotebookToken == "" {
-		c.AIGateway.NotebookToken = getenv("AI_GATEWAY_NOTEBOOK_TOKEN", "")
-	}
-	c.AIGateway.AllowedHosts = expandEnv(c.AIGateway.AllowedHosts)
-	if c.AIGateway.AllowedHosts == "" {
-		c.AIGateway.AllowedHosts = getenv("AI_GATEWAY_ALLOWED_HOSTS", "")
-	}
-	c.AIGateway.AllowedPrivateHosts = expandEnv(c.AIGateway.AllowedPrivateHosts)
-	if c.AIGateway.AllowedPrivateHosts == "" {
-		c.AIGateway.AllowedPrivateHosts = getenv("AI_GATEWAY_ALLOWED_PRIVATE_HOSTS", "")
 	}
 	if c.Database.UnsDbUrl == "" {
 		c.Database.UnsDbUrl = getenv("UNS_DB_URL", "postgres://postgres:postgres@localhost:5432/edge?sslmode=disable")

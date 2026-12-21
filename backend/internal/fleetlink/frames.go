@@ -40,17 +40,6 @@ func (t *framedTransport) send(ctx context.Context, p packet) error {
 	return t.WriteFrame(ctx, p.data)
 }
 
-func (h *Hub) ServeStream(ctx context.Context, stream BinaryStream, id string, handler Handler) error {
-	if stream == nil {
-		return ErrInvalid
-	}
-	if len(id) != sessionLength || !h.CanUpgrade(id) {
-		stream.Close()
-		return ErrInvalid
-	}
-	return h.Serve(ctx, &framedTransport{BinaryStream: stream}, id, handler)
-}
-
 // OperationDigest is also the fingerprint of a durable operation receipt.
 // A fresh service token must not change the identity of a command.
 func OperationDigest(req Request, subject, grant string, revision int64, automatic bool) string {

@@ -146,8 +146,12 @@ func TestIAMRolesAndResources(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, menus)
 
-	// 保存资源（先取一个已存在资源做更新）
-	existing := resources[0]
+	// Seed resources are read-only. Updates apply only to a custom resource.
+	seed := resources[0]
+	_, err = svc.SaveResource(ctx, ResourceSaveCommand{ResourceID: seed.ID, ResourceKey: seed.ResourceKey, Name: seed.Name, Type: seed.Type, Enabled: 1}, 1)
+	require.ErrorIs(t, err, repo.ErrSystemReadonly)
+	existing, err := svc.SaveResource(ctx, ResourceSaveCommand{ResourceKey: "custom.test", Name: "Custom resource", Type: 1, Enabled: 1}, 1)
+	require.NoError(t, err)
 	saved, err := svc.SaveResource(ctx, ResourceSaveCommand{
 		ResourceID:  existing.ID,
 		ResourceKey: existing.ResourceKey,
@@ -196,25 +200,10 @@ func TestIAMResolveUserHomePage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, page, updated)
 
-	// 不存在的用户
-	_, err = svc.ResolveUserHomePage(ctx, 999999, "")
-	require.Error(t, err)
-}
-
-func TestIAMLaunchpadHomePageFallback(t *testing.T) {
-	// 纯函数路径：/launchpad/xx/yy 前缀且非法 ID 时回退默认
-	svc, ctx := newTestIAM(t)
-
-	resolved, matched, err := svc.resolveLaunchpadAppHomePage(ctx, 1, "/launchpad/not-a-number/2")
+	// A missing role or stale Launchpad preference must not select a retired page.
+	page, err = svc.ResolveUserHomePage(ctx, 999999, "/launchpad")
 	require.NoError(t, err)
-	require.True(t, matched)
-	require.Equal(t, repo.DefaultOperatorHomePage, resolved)
-
-	// 非 launchpad 前缀不处理
-	resolved, matched, err = svc.resolveLaunchpadAppHomePage(ctx, 1, "/home")
-	require.NoError(t, err)
-	require.False(t, matched)
-	require.Empty(t, resolved)
+	require.Equal(t, "/uns", page)
 }
 
 func TestIAMCountEnabledUsers(t *testing.T) {
@@ -247,12 +236,14 @@ func TestIAMFilterHelpers(t *testing.T) {
 		{ID: 1, Name: "r1", ResourceList: []map[string]string{{"resourceKey": "launchpad.view", "routePath": "/launchpad"}}},
 		{ID: 2, Name: "r2", ResourceList: []map[string]string{{"resourceKey": "", "routePath": "/x"}}},
 	}
-	// license nil 时不过滤
-	filtered := filterRoleResourceList(roles[0].ResourceList, nil)
-	require.Len(t, filtered, 1)
+	// Edge filters Launchpad entries even for callers with a stale role assignment.
+	resources := append(roles[0].ResourceList, map[string]string{"resourceKey": "home.page", "routePath": "/home"})
+	filtered := filterRoleResourceList(resources, license.Default())
+	require.Equal(t, resources[1:], filtered)
+	require.Equal(t, "/home", normalizeRoleHomePage("/launchpad", filtered))
 	page := normalizeRoleHomePage("/launchpad", roles[0].ResourceList)
 	require.Equal(t, "/launchpad", page)
-	require.Equal(t, repo.DefaultOperatorHomePage, normalizeRoleHomePage("/nope", roles[0].ResourceList))
+	require.Equal(t, repo.DefaultOperatorHomePage, normalizeRoleHomePage("/nope", filterRoleResourceList(roles[0].ResourceList, license.Default())))
 	// 非法 routePath 跳过
 	require.Equal(t, repo.DefaultOperatorHomePage, normalizeRoleHomePage("", []map[string]string{{"routePath": "relative"}}))
 

@@ -22,7 +22,6 @@ const localizedReasons = new Set([
 
 interface Props {
   record: AlarmRecord;
-  nodeId: string;
   name?: string;
   path: string;
   value: string;
@@ -34,7 +33,6 @@ interface Props {
 
 export default function AlarmEventDetail({
   record,
-  nodeId,
   name,
   path,
   value,
@@ -77,7 +75,6 @@ export default function AlarmEventDetail({
     [t('streamVersion'), rule.binding.versionId],
     [t('ruleRevision'), rule.revision],
     [t('instance'), record.instanceId],
-    ...(nodeId ? [[t('node'), record.nodeId]] : []),
   ];
 
   return (
@@ -117,7 +114,7 @@ export default function AlarmEventDetail({
           <dd>{elapsed}</dd>
         </div>
       </dl>
-      {threshold && <AlarmTrend rule={rule} nodeId={nodeId} at={start || occurredAt} />}
+      {threshold && <AlarmTrend rule={rule} at={start || occurredAt} />}
       <footer>
         <div className={styles.actions}>
           {acknowledgedAt ? (

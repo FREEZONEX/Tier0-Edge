@@ -100,17 +100,3 @@ func dialSocket(ctx context.Context, origin, path string, headers http.Header, c
 	}
 	return conn, status, err
 }
-
-func (h *Hub) Upgrade(ctx context.Context, w http.ResponseWriter, r *http.Request, handler Handler) {
-	id := r.Header.Get(sessionHeader)
-	if r.Method != "GET" || r.URL.Path != Path || r.URL.RawQuery != "" || r.Header.Get("Origin") != "" || !websocket.IsWebSocketUpgrade(r) || !h.CanUpgrade(id) {
-		http.Error(w, "Fleet session unavailable", http.StatusForbidden)
-		return
-	}
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
-	conn, err := up.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-	_ = h.Serve(ctx, websocketTransport(conn), id, handler)
-}

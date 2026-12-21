@@ -15,7 +15,6 @@ import { useBaseStore } from '@/stores/base';
 import Cookies from 'js-cookie';
 import { isPublicAccessPath } from '@/utils/public-access';
 import { hasSession } from '@/utils/auth';
-import { getLaunchpadStandaloneLoginPath } from '@/utils/launchpad-site';
 
 let isRedirectingForExpiredCookie = false;
 
@@ -52,7 +51,7 @@ const CookieContext = () => {
       } else {
         const handleRedirect = async () => {
           console.log('登录cookie不存在，要跳转到登录页');
-          window.location.replace(getLaunchpadStandaloneLoginPath(systemInfo?.loginPath || LOGIN_URL));
+          window.location.replace(systemInfo?.loginPath || LOGIN_URL);
         };
 
         handleRedirect();

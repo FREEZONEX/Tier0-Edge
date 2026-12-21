@@ -1,7 +1,6 @@
 package unsv2
 
 import (
-	"backend/internal/domain/license"
 	"backend/internal/domain/sourcestream"
 	"encoding/json"
 	"fmt"
@@ -92,7 +91,7 @@ func sourceProtocolCatalog(runtime *sourcestream.Service) map[string]any {
 			fields = append(fields, "nodeIds", "samplingIntervalMs", "discovery", "pointIdentity", "pointSchema", "namespaceUris", "method")
 		}
 		item["sourceBindingsAcquisitionFields"] = fields
-		item["remoteStreamTarget"] = license.Default().IsHost() && sourcestream.CenterSourceTargetProtocol(protocol)
+		item["remoteStreamTarget"] = false
 		if protocol == "edge-sql" {
 			item["queryKinds"] = []string{"fixed", "named"}
 			item["namedQuerySupported"] = true

@@ -29,7 +29,6 @@ import {
 import { useFleetContainerLogs } from '@/pages/fleet-shared/useFleetContainerLogs';
 import { hasPermission } from '@/utils/auth';
 import { useBaseStore } from '@/stores/base';
-import { FleetHAPanel } from './FleetHAPanel';
 import styles from './index.module.scss';
 
 const formatTimestamp = (value?: number) => (value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-');
@@ -406,7 +405,6 @@ const FleetRuntimePage = () => {
             </div>
           ) : (
             <Space className={styles.runtimeContent} direction="vertical" size={16}>
-              {!k3sRuntime && <FleetHAPanel ha={current?.ha} />}
               {k3sRuntime && runtimeUnavailable && (
                 <Alert type="warning" showIcon message={formatMessage('fleet.detail.remoteServicesUnavailable')} />
               )}

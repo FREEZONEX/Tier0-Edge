@@ -15,7 +15,6 @@ import {
   Landmark,
   LayoutGrid,
   ListTree,
-  Play,
   Settings,
   Shield,
   User,
@@ -39,7 +38,6 @@ const legacyIconMap: Record<string, LucideIcon> = {
   homeEventFlow: Zap,
   MqttBroker: GitFork,
   Project: LayoutGrid,
-  Launchpad: Play,
   Marimo: Book,
   Notebook: Book,
   SystemCascade: Box,
@@ -127,7 +125,6 @@ export const resolveLegacyLucideIcon = (iconName?: string): LucideIcon => {
   if (lower.includes('event') && lower.includes('flow')) return Zap;
   if (lower.includes('source') && lower.includes('flow')) return GitMerge;
   if (lower.includes('collection') && lower.includes('flow')) return GitMerge;
-  if (lower.includes('launchpad') || lower === 'launch') return Play;
   if (lower.includes('project')) return LayoutGrid;
   if (lower.includes('home')) return Home;
   if (lower.includes('notebook') || lower.includes('marimo')) return Book;

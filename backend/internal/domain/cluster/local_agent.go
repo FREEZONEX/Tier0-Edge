@@ -8,8 +8,6 @@ import (
 
 	domainlicense "backend/internal/domain/license"
 	"backend/internal/fleetprotocol"
-	"backend/internal/infra/k3sruntime"
-	"backend/internal/runtimeenv"
 
 	"github.com/google/uuid"
 )
@@ -115,9 +113,6 @@ func (s *Service) CurrentNode(ctx context.Context) (map[string]any, error) {
 	}
 	var agentStatus map[string]any
 	currentStatus := *status
-	if runtimeenv.IsK3s() {
-		currentStatus.Host = k3sruntime.HostMetrics(ctx)
-	}
 	rawStatus, err := json.Marshal(currentStatus)
 	if err != nil {
 		result["agent"] = map[string]any{"availability": "error", "errorCode": "FLEET_AGENT_INVALID_RESPONSE"}
@@ -153,10 +148,6 @@ func fleetAgentErrorCode(err error) string {
 
 // CurrentHost reads host-level metrics from the installation's Fleet Agent.
 func (s *Service) CurrentHost(ctx context.Context) (*fleetprotocol.HostSnapshot, error) {
-	if runtimeenv.IsK3s() {
-		host := k3sruntime.HostMetrics(ctx)
-		return &host, nil
-	}
 	if s.localAgent == nil {
 		return nil, ErrFleetAgentNotConfigured
 	}
@@ -168,9 +159,6 @@ func (s *Service) CurrentHost(ctx context.Context) (*fleetprotocol.HostSnapshot,
 }
 
 func (s *Service) CurrentContainers(ctx context.Context) (*fleetprotocol.ContainerSnapshot, error) {
-	if s.k3sRuntime != nil {
-		return s.currentK3sContainers(ctx), nil
-	}
 	if s.localAgent == nil {
 		return nil, ErrFleetAgentNotConfigured
 	}
@@ -189,10 +177,6 @@ func (s *Service) CurrentContainers(ctx context.Context) (*fleetprotocol.Contain
 }
 
 func (s *Service) CurrentContainer(ctx context.Context, containerID string) (*fleetprotocol.Detail, error) {
-	if s.k3sRuntime != nil {
-		detail, err := s.k3sRuntime.Container(ctx, strings.TrimSpace(containerID))
-		return &detail, k3sRuntimeError(err)
-	}
 	if s.localAgent == nil {
 		return nil, ErrFleetAgentNotConfigured
 	}
@@ -200,9 +184,6 @@ func (s *Service) CurrentContainer(ctx context.Context, containerID string) (*fl
 }
 
 func (s *Service) CurrentContainerLogs(ctx context.Context, cmd CurrentContainerLogsCommand) (*fleetprotocol.ContainerLogsResult, error) {
-	if s.k3sRuntime != nil {
-		return s.currentK3sContainerLogs(ctx, cmd)
-	}
 	if s.localAgent == nil {
 		return nil, ErrFleetAgentNotConfigured
 	}
@@ -219,11 +200,19 @@ func (s *Service) RestartCurrentContainer(ctx context.Context, cmd CurrentContai
 	if operationID == "" {
 		operationID = uuid.NewString()
 	}
-	if s.k3sRuntime != nil {
-		return s.restartK3sContainer(ctx, strings.TrimSpace(cmd.ContainerID), operationID)
-	}
 	if s.localAgent == nil {
 		return nil, ErrFleetAgentNotConfigured
 	}
 	return s.localAgent.RestartContainer(ctx, strings.TrimSpace(cmd.ContainerID), FleetAgentRestartRequest{OperationID: operationID})
+}
+
+type localFleetNetwork interface {
+	NetworkStatus(context.Context) (*fleetprotocol.NetworkStatus, error)
+	EnrollNetwork(context.Context, fleetprotocol.NetworkEnrollRequest) (*fleetprotocol.NetworkStatus, error)
+}
+
+func normalizeFleetContainerSummary(snapshot *fleetprotocol.ContainerSnapshot) {
+	if snapshot != nil {
+		snapshot.Summary = fleetprotocol.SummarizeContainers(snapshot.Containers)
+	}
 }

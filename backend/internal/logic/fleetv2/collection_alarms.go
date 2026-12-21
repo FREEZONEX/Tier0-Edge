@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strconv"
-	"strings"
 
 	"backend/internal/contextx"
 	"backend/internal/domain/cluster"
 	"backend/internal/domain/collectionalarm"
 	"backend/internal/domain/collectionalarmcenter"
-	"backend/internal/domain/license"
 	"backend/internal/domain/unsv2"
 	"backend/internal/permission"
 	"backend/internal/repo"
@@ -217,146 +214,7 @@ func dispatchAlarm(ctx context.Context, services *svc.ServiceContext, op string,
 	if op == "alarmsLocalRulesGet" || op == "alarmsLocalRulesPut" {
 		return dispatchLocalAlarmRules(ctx, services, subject, op, raw)
 	}
-	if !license.Default().IsHost() || !app.Cluster.CollaborationEnabled() ||
-		!permission.AllowsResource(subject, "cluster.edge.manage") {
-		return nil, cluster.ErrUnauthorized
-	}
-	if op == "alarmsNotificationsGet" || op == "alarmsNotificationsPut" {
-		return dispatchAlarmNotification(ctx, services, subject, op, raw)
-	}
-	var target struct {
-		NodeID string `json:"nodeId"`
-	}
-	if json.Unmarshal(raw, &target) != nil || target.NodeID == "" || len(target.NodeID) > 128 || strings.TrimSpace(target.NodeID) != target.NodeID {
-		return nil, ErrInvalid
-	}
-	if _, err := app.Cluster.FleetNode(ctx, target.NodeID, false); err != nil {
-		return nil, err
-	}
-	if op != "alarmsRulesGet" && op != "alarmsRulesPut" && !app.CollectionAlarmCenterReady() {
-		return nil, collectionalarmcenter.ErrUnavailable
-	}
-	switch op {
-	case "alarmsRulesGet":
-		var request struct {
-			NodeID string `json:"nodeId"`
-			alarmReadRequest
-		}
-		if unsv2.Decode(raw, &request) != nil {
-			return nil, ErrInvalid
-		}
-		owner, err := request.owner(false)
-		if err != nil {
-			return nil, err
-		}
-		if err := request.authorize(ctx, subject, target.NodeID, owner); err != nil {
-			return nil, err
-		}
-		raw, err := app.Cluster.CallFleetNode(ctx, target.NodeID, "alarms.rules.get", owner.resourceID(), request.alarmReadRequest)
-		if err != nil {
-			return nil, err
-		}
-		var snapshot alarmRuleSnapshot
-		if err := json.Unmarshal(raw, &snapshot); err != nil {
-			return nil, err
-		}
-		if owner == (alarmOwner{}) {
-			if err := snapshot.filterNodeRules(ctx, subject, target.NodeID); err != nil {
-				return nil, err
-			}
-		}
-		err = exposeRuleAudiences(ctx, target.NodeID, snapshot.Items, subject)
-		return snapshot, err
-	case "alarmsRulesPut":
-		var request struct {
-			NodeID string `json:"nodeId"`
-			alarmRuleRequest
-		}
-		if unsv2.Decode(raw, &request) != nil {
-			return nil, ErrInvalid
-		}
-		owner, err := request.owner(false)
-		if err != nil || !owner.matches(request.Rule) {
-			return nil, ErrInvalid
-		}
-		if err := authorizeAlarmRuleWrite(ctx, subject, target.NodeID, request.Rule); err != nil {
-			return nil, err
-		}
-		if err := request.prepare(ctx, target.NodeID); err != nil {
-			return nil, err
-		}
-		raw, err := app.Cluster.CallFleetNode(ctx, target.NodeID, "alarms.rules.put", owner.resourceID(), request.alarmRuleRequest)
-		if err != nil {
-			return nil, err
-		}
-		var saved collectionalarm.Rule
-		if err := json.Unmarshal(raw, &saved); err != nil {
-			return nil, err
-		}
-		return publicRule(ctx, target.NodeID, saved, nil)
-	case "alarmsRecordsList":
-		var request struct {
-			NodeID string `json:"nodeId"`
-			collectionalarmcenter.ListFilter
-		}
-		if unsv2.Decode(raw, &request) != nil {
-			return nil, ErrInvalid
-		}
-		access, err := alarmRecordListAccess(ctx, subject, target.NodeID, request.ListFilter)
-		if err != nil {
-			return nil, err
-		}
-		request.ListFilter.Access = access
-		return app.AlarmCenter.List(ctx, target.NodeID, request.ListFilter)
-	case "alarmsRecordsAck":
-		var request struct {
-			NodeID     string `json:"nodeId"`
-			InstanceID string `json:"instanceId"`
-		}
-		if unsv2.Decode(raw, &request) != nil {
-			return nil, ErrInvalid
-		}
-		record, err := app.AlarmCenter.Record(ctx, target.NodeID, request.InstanceID)
-		if err != nil {
-			return nil, err
-		}
-		if err := authorizeAlarmRecordAccess(ctx, subject, target.NodeID, record.Rule); err != nil {
-			return nil, err
-		}
-		return app.AlarmCenter.Acknowledge(ctx, target.NodeID, request.InstanceID, subject.UserID)
-	}
-	return nil, ErrInvalid
-}
-
-func dispatchAlarmNotification(ctx context.Context, services *svc.ServiceContext, subject contextx.Subject, op string, raw []byte) (any, error) {
-	if !contextx.HasResource(subject, "notify.manage") {
-		return nil, cluster.ErrUnauthorized
-	}
-	var request struct {
-		collectionalarmcenter.Notification
-		Revision *int64 `json:"revision"`
-	}
-	if op == "alarmsNotificationsGet" {
-		var empty *struct{}
-		if unsv2.Decode(raw, &empty) != nil || empty == nil {
-			return nil, ErrInvalid
-		}
-	} else if unsv2.Decode(raw, &request) != nil || request.Revision == nil {
-		return nil, ErrInvalid
-	}
-
-	if len(request.ConnectorIDs) > 0 && !permission.AllowsResource(subject, "system.connector.send") {
-		return nil, cluster.ErrUnauthorized
-	}
-	app := services.App
-	if !app.CollectionAlarmCenterReady() {
-		return nil, collectionalarmcenter.ErrUnavailable
-	}
-	if request.Revision == nil {
-		return app.AlarmCenter.GetNotification(ctx)
-	}
-	request.Notification.Revision = *request.Revision
-	return app.AlarmCenter.PutNotification(ctx, request.Notification)
+	return nil, cluster.ErrUnauthorized
 }
 
 func dispatchLocalAlarmRules(ctx context.Context, services *svc.ServiceContext, subject contextx.Subject, op string, raw []byte) (any, error) {
@@ -406,7 +264,7 @@ func dispatchLocalAlarmRules(ctx context.Context, services *svc.ServiceContext, 
 		return nil, err
 	}
 	var target string
-	if !license.Default().IsHost() && app.Cluster.CollaborationEnabled() {
+	if app.Cluster.CollaborationEnabled() {
 		target, _ = app.Cluster.CollectionAlarmTarget()
 	}
 	if err := request.prepare(ctx, ""); err != nil {
@@ -427,55 +285,6 @@ func authorizeAlarmRuleWrite(ctx context.Context, subject contextx.Subject, node
 	return checkAlarmStreamAccess(ctx, subject.UserID, node, streamID)
 }
 
-func alarmRecordListAccess(ctx context.Context, subject contextx.Subject, node string, filter collectionalarmcenter.ListFilter) (*collectionalarmcenter.RecordAccess, error) {
-	canReadStreams := permission.AllowsResource(subject, "uns.stream")
-	canReadSources := permission.AllowsResource(subject, "uns.source")
-	if filter.StreamID > 0 {
-		if !canReadStreams {
-			return nil, cluster.ErrUnauthorized
-		}
-		if err := checkAlarmStreamAccess(ctx, subject.UserID, node, filter.StreamID); err != nil {
-			return nil, err
-		}
-	}
-	var hidden []string
-	if canReadStreams {
-		ids, err := repo.RestrictedStreamIDs(ctx, subject.UserID, node)
-		if err != nil {
-			return nil, err
-		}
-		if len(ids) > 0 {
-			hidden = make([]string, len(ids))
-			for i, id := range ids {
-				hidden[i] = strconv.FormatInt(id, 10)
-			}
-		}
-	}
-	return &collectionalarmcenter.RecordAccess{
-		Streams:         canReadStreams,
-		Sources:         canReadSources,
-		HiddenStreamIDs: hidden,
-	}, nil
-}
-
-func authorizeAlarmRecordAccess(ctx context.Context, subject contextx.Subject, node string, rule collectionalarm.Rule) error {
-	streamID, sourceID := rule.Owner()
-	switch {
-	case streamID > 0:
-		if !permission.AllowsResource(subject, "uns.stream") {
-			return cluster.ErrUnauthorized
-		}
-		return checkAlarmStreamAccess(ctx, subject.UserID, node, streamID)
-	case sourceID > 0:
-		if !permission.AllowsResource(subject, "uns.source") {
-			return cluster.ErrUnauthorized
-		}
-		return nil
-	default:
-		return cluster.ErrUnauthorized
-	}
-}
-
 func alarmRuleAccess(subject contextx.Subject, kind string) bool {
 	switch kind {
 	case collectionalarm.KindSourceWatch:
@@ -494,28 +303,6 @@ func dispatchPeerAlarm(ctx context.Context, services *svc.ServiceContext, scope,
 		return nil, ErrInvalid
 	}
 	app := services.App
-	if scope == "alarms.ingest" {
-		if resourceID != "node" {
-			return nil, ErrInvalid
-		}
-		if !app.CollectionAlarmCenterReady() {
-			return nil, collectionalarmcenter.ErrUnavailable
-		}
-		var request struct {
-			Events []collectionalarm.Event `json:"events"`
-		}
-		if unsv2.Decode(raw, &request) != nil || len(request.Events) == 0 || len(request.Events) > 64 {
-			return nil, ErrInvalid
-		}
-		target := cluster.AlarmDeliveryTarget(claims.Issuer, claims.Subject)
-		for _, event := range request.Events {
-			if event.Target != target {
-				return nil, cluster.ErrUnauthorized
-			}
-		}
-		accepted, err := app.AlarmCenter.Ingest(ctx, claims.Subject, request.Events)
-		return map[string]any{"accepted": accepted}, err
-	}
 	edge := app.AlarmEdge
 	if edge == nil {
 		return nil, ErrUnavailable
@@ -568,42 +355,6 @@ func dispatchPeerAlarm(ctx context.Context, services *svc.ServiceContext, scope,
 	}
 	result.LocalAudience = ""
 	return result, nil
-}
-
-type alarmRuleSnapshot struct {
-	PointPage *repo.AlarmPointPage   `json:"pointPage,omitempty"`
-	Items     []collectionalarm.Rule `json:"items"`
-	Stale     []string               `json:"staleRuleIds"`
-	Dropped   uint64                 `json:"droppedObservations"`
-}
-
-// An unscoped node snapshot mixes Source and Stream rules. Filter both the
-// rules and their stale markers before resolving audiences in the center.
-func (snapshot *alarmRuleSnapshot) filterNodeRules(ctx context.Context, subject contextx.Subject, node string) error {
-	canReadStreams := permission.AllowsResource(subject, "uns.stream")
-	canReadSources := permission.AllowsResource(subject, "uns.source")
-	var hidden map[int64]bool
-	if canReadStreams && slices.ContainsFunc(snapshot.Items, func(rule collectionalarm.Rule) bool { id, _ := rule.Owner(); return id > 0 }) {
-		ids, err := repo.RestrictedStreamIDs(ctx, subject.UserID, node)
-		if err != nil {
-			return err
-		}
-		hidden = make(map[int64]bool, len(ids))
-		for _, id := range ids {
-			hidden[id] = true
-		}
-	}
-	visible := make(map[string]bool, len(snapshot.Items))
-	snapshot.Items = slices.DeleteFunc(snapshot.Items, func(rule collectionalarm.Rule) bool {
-		streamID, sourceID := rule.Owner()
-		if streamID > 0 && canReadStreams && !hidden[streamID] || sourceID > 0 && canReadSources {
-			visible[rule.ID] = true
-			return false
-		}
-		return true
-	})
-	snapshot.Stale = slices.DeleteFunc(snapshot.Stale, func(id string) bool { return !visible[id] })
-	return nil
 }
 
 func listAlarmRules(ctx context.Context, edge *collectionalarm.Service, owner alarmOwner, points *alarmPointQuery) (map[string]any, error) {

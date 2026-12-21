@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -142,114 +141,6 @@ func (r *ProjectRepo) UpdateProjectAppManifest(ctx context.Context, projectID, a
 	return nil
 }
 
-func (r *ProjectRepo) ListProjectApps(ctx context.Context, projectID int64) ([]ProjectApp, error) {
-	var out []ProjectApp
-	err := r.db.WithContext(ctx).
-		Table("project_app pa").
-		Select(`pa.*, COALESCE(u.nick_name, '') AS creator_nick_name, COALESCE(u.user_name, '') AS creator_user_name`).
-		Joins("LEFT JOIN sys_user_info u ON u.user_id = pa.created_by AND u.deleted_time = 0").
-		Where("pa.project_id = ? AND pa.deleted_time = 0", projectID).
-		Order("pa.id DESC").
-		Scan(&out).Error
-	return out, err
-}
-
-// ListAllProjectAppManifests 返回全部存活应用的 id/project_id/manifest_json（跨 Project）。
-// 删除 App 清理其导入的 Flow/UNS 时，据此判断资源是否仍被其他存活 App 的 manifest 引用，
-// 避免误删共享资源（Flow 顶层 id 全局命中后可能被其他 Project 的 App 引用）。
-func (r *ProjectRepo) ListAllProjectAppManifests(ctx context.Context) ([]ProjectApp, error) {
-	var out []ProjectApp
-	err := r.db.WithContext(ctx).
-		Select("id, project_id, manifest_json").
-		Where("deleted_time = 0").
-		Find(&out).Error
-	return out, err
-}
-
-func (r *ProjectRepo) ListContainerApps(ctx context.Context) ([]ProjectApp, error) {
-	var out []ProjectApp
-	err := r.db.WithContext(ctx).
-		Where("project_id = 0 AND site_type = ? AND deleted_time = 0", "externalContainer").
-		Order("id DESC").
-		Find(&out).Error
-	return out, err
-}
-
-func (r *ProjectRepo) GetContainerApp(ctx context.Context, appID int64) (ProjectApp, error) {
-	var item ProjectApp
-	err := r.db.WithContext(ctx).
-		Where("id = ? AND project_id = 0 AND site_type = ? AND deleted_time = 0", appID, "externalContainer").
-		Take(&item).Error
-	return item, err
-}
-
-func (r *ProjectRepo) GetProjectAppByKey(ctx context.Context, projectID int64, appKey string) (ProjectApp, error) {
-	var item ProjectApp
-	err := r.db.WithContext(ctx).Where("project_id = ? AND app_key = ? AND deleted_time = 0", projectID, appKey).Take(&item).Error
-	return item, err
-}
-
-// GetProjectAppByDeployAppID 按部署产物 UUID（manifest_json.app_id）查询应用记录。
-// 应用网关做项目角色门控时，需要把路由表里的部署 appID 映射回 project_app 主键。
-func (r *ProjectRepo) GetProjectAppByDeployAppID(ctx context.Context, projectID int64, deployAppID string) (ProjectApp, error) {
-	var item ProjectApp
-	err := r.db.WithContext(ctx).
-		Where("project_id = ? AND deleted_time = 0 AND manifest_json->>'app_id' = ?", projectID, deployAppID).
-		Take(&item).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ProjectApp{}, ErrNotFound
-	}
-	return item, err
-}
-
-// GetProjectAppBySourceAppID 按导出包来源应用 ID（manifest_json.sourceAppId）查询应用记录。
-// 同名 artifact 包更新导入优先按来源身份定位目标，应用重命名后仍能命中原记录。
-func (r *ProjectRepo) GetProjectAppBySourceAppID(ctx context.Context, projectID int64, sourceAppID string) (ProjectApp, error) {
-	var item ProjectApp
-	err := r.db.WithContext(ctx).
-		Where("project_id = ? AND deleted_time = 0 AND manifest_json->>'sourceAppId' = ?", projectID, sourceAppID).
-		Take(&item).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ProjectApp{}, ErrNotFound
-	}
-	return item, err
-}
-
-// GetProjectAppBySourceAppIDGlobal 按包内来源 appId（manifest_json.sourceAppId）全局查询应用记录。
-// 导入为新 App 时据此校验包内来源 appId 是否已在平台其他/当前 Project 中存在。
-// 同一来源 appId 可能被多个 Project 导入，按 id 升序取最早导入的记录，保证阻断文案中的 Project 名可预期。
-func (r *ProjectRepo) GetProjectAppBySourceAppIDGlobal(ctx context.Context, sourceAppID string) (ProjectApp, error) {
-	var item ProjectApp
-	err := r.db.WithContext(ctx).
-		Where("deleted_time = 0 AND manifest_json->>'sourceAppId' = ?", sourceAppID).
-		Order("id").
-		Take(&item).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ProjectApp{}, ErrNotFound
-	}
-	return item, err
-}
-
-// GetProjectMemberWithRoles 按 (project_id, user_id) 定向查询成员并加载其角色。
-// 供应用网关等热路径使用，避免 GetProjectMember 的全量成员枚举 + 逐成员角色加载。
-func (r *ProjectRepo) GetProjectMemberWithRoles(ctx context.Context, projectID, userID int64) (ProjectMember, error) {
-	return r.GetEffectiveProjectMember(ctx, projectID, userID)
-}
-
-func (r *ProjectRepo) GetProjectAppByName(ctx context.Context, projectID int64, name string) (ProjectApp, error) {
-	var item ProjectApp
-	err := r.db.WithContext(ctx).
-		Where("project_id = ? AND LOWER(name) = LOWER(?) AND deleted_time = 0", projectID, name).
-		Take(&item).Error
-	return item, err
-}
-
-func (r *ProjectRepo) GetProjectApp(ctx context.Context, projectID, appID int64) (ProjectApp, error) {
-	var item ProjectApp
-	err := r.db.WithContext(ctx).Where("id = ? AND project_id = ? AND deleted_time = 0", appID, projectID).Take(&item).Error
-	return item, err
-}
-
 // GetProjectAppByID 按应用 ID 查询，不限制项目 ID，用于最近应用等跨项目场景。
 func (r *ProjectRepo) GetProjectAppByID(ctx context.Context, appID int64) (ProjectApp, error) {
 	var item ProjectApp
@@ -284,11 +175,6 @@ func (r *ProjectRepo) ProjectAppPrincipalReserved(ctx context.Context, id string
 	return count > 0, err
 }
 
-// GetProjectAppByDockerAppID 按平台注入容器的 docker app UUID 反查应用。
-//
-// 部署时 APP_ID 被注入容器（见 logic/core/project/deploy.go 的 generateExtraEnvs），
-// SDK 用它作 sender.id 发通知；该 UUID 落在 manifest_json.app_id 里，是平台侧唯一
-// 能把"发通知的那个容器"对回 Launchpad 应用的线索。
 func (r *ProjectRepo) GetProjectAppByDockerAppID(ctx context.Context, dockerAppID string) (ProjectApp, error) {
 	var item ProjectApp
 	if strings.TrimSpace(dockerAppID) == "" {
@@ -314,26 +200,6 @@ func (r *ProjectRepo) CreateProjectApp(ctx context.Context, item ProjectApp) (Pr
 	}
 	err := r.db.WithContext(ctx).Create(&item).Error
 	return item, normalizeDBError(err)
-}
-
-func (r *ProjectRepo) CountProjectApps(ctx context.Context) (int64, error) {
-	var count int64
-	err := r.db.WithContext(ctx).Model(&ProjectApp{}).
-		Where("deleted_time = 0 AND project_id > 0 AND status IN ?", []string{"active", "deploying"}).
-		Count(&count).Error
-	return count, err
-}
-
-func (r *ProjectRepo) CountLicensedApps(ctx context.Context) (int64, error) {
-	projectApps, err := r.CountProjectApps(ctx)
-	if err != nil {
-		return 0, err
-	}
-	nativeApps, err := NewAppInstallationRepo(r.db).CountInstalled(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return projectApps + nativeApps, nil
 }
 
 func (r *ProjectRepo) UpdateProjectApp(ctx context.Context, id int64, item ProjectApp) (ProjectApp, error) {
@@ -366,114 +232,9 @@ func (r *ProjectRepo) UpdateProjectApp(ctx context.Context, id int64, item Proje
 	return out, nil
 }
 
-// UpdateGeneratedAppEntryURLByRuntimeID updates only installer-generated
-// dynamic Apps. Manual App URLs do not carry the runtime app_id marker and are
-// intentionally left untouched.
-func (r *ProjectRepo) UpdateGeneratedAppEntryURLByRuntimeID(ctx context.Context, runtimeAppID, entryURL string) error {
-	return normalizeDBError(r.db.WithContext(ctx).Model(&ProjectApp{}).
-		Where("deleted_time = 0 AND manifest_json ->> 'app_type' = ? AND manifest_json ->> 'app_id' = ? AND entry_url IS DISTINCT FROM ?", "dynamic", runtimeAppID, entryURL).
-		Updates(map[string]any{
-			"entry_url":    entryURL,
-			"updated_time": time.Now(),
-		}).Error)
-}
-
-func (r *ProjectRepo) UpdateProjectAppMetadata(
-	ctx context.Context,
-	projectID, appID int64,
-	name, description string,
-	iconAssetID, coverAssetID int64,
-	userID int64,
-) (ProjectApp, error) {
-	var out ProjectApp
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND project_id = ? AND deleted_time = 0", appID, projectID).
-			Take(&out).Error; err != nil {
-			return err
-		}
-
-		manifest := map[string]any{}
-		if len(out.ManifestJSON) > 0 {
-			_ = json.Unmarshal(out.ManifestJSON, &manifest)
-		}
-		if iconAssetID <= 0 {
-			iconAssetID = out.IconAssetID
-		}
-		if coverAssetID <= 0 {
-			if value, ok := manifest["coverAssetId"].(float64); ok {
-				coverAssetID = int64(value)
-			}
-		}
-		manifest["name"] = name
-		manifest["displayName"] = name
-		manifest["description"] = description
-		manifest["coverAssetId"] = coverAssetID
-		raw, err := json.Marshal(manifest)
-		if err != nil {
-			return err
-		}
-
-		res := tx.Model(&out).Clauses(returningAll()).
-			Where("id = ? AND project_id = ? AND deleted_time = 0", appID, projectID).
-			Updates(touchByValues(map[string]any{
-				"name":          name,
-				"icon_asset_id": iconAssetID,
-				"manifest_json": json.RawMessage(raw),
-			}, userID, repoNowMilli()))
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
-	return out, normalizeDBError(err)
-}
-
 func (r *ProjectRepo) UpdateProjectAppStatus(ctx context.Context, projectID, appID int64, status string, userID int64) error {
 	res := r.db.WithContext(ctx).Model(&ProjectApp{}).
 		Where("id = ? AND project_id = ? AND deleted_time = 0", appID, projectID).
-		Updates(touchByValues(map[string]any{"status": status}, userID, 0))
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// ErrAppDeployInProgress 应用正在部署中（CAS 标记 deploying 未命中），
-// 由调用方映射为可读的并发冲突错误。
-var ErrAppDeployInProgress = errors.New("app deploy in progress")
-
-// UpdateProjectAppStatusDeployingCAS 以 CAS 语义把应用标记为 deploying：
-// 仅当当前 status 不是 deploying 时更新成功；0 行命中（应用不存在或已在部署中）返回 ErrAppDeployInProgress。
-// 用于覆盖导入/更新导入的并发互斥，防止同一应用被并发重建。
-func (r *ProjectRepo) UpdateProjectAppStatusDeployingCAS(ctx context.Context, projectID, appID int64, userID int64) error {
-	res := r.db.WithContext(ctx).Model(&ProjectApp{}).
-		Where("id = ? AND project_id = ? AND status <> 'deploying' AND deleted_time = 0", appID, projectID).
-		Updates(touchByValues(map[string]any{"status": "deploying"}, userID, 0))
-	if res.Error != nil {
-		return res.Error
-	}
-	return casDeployStatusError(res.RowsAffected)
-}
-
-// casDeployStatusError 把 CAS 更新的影响行数转换为结果：0 行命中视为并发冲突
-// （应用不存在或已在部署中）。纯函数，便于单测。
-func casDeployStatusError(rowsAffected int64) error {
-	if rowsAffected == 0 {
-		return ErrAppDeployInProgress
-	}
-	return nil
-}
-
-func (r *ProjectRepo) UpdateContainerAppStatus(ctx context.Context, appID int64, status string, userID int64) error {
-	res := r.db.WithContext(ctx).Model(&ProjectApp{}).
-		Where("id = ? AND project_id = 0 AND site_type = ? AND deleted_time = 0", appID, "externalContainer").
 		Updates(touchByValues(map[string]any{"status": status}, userID, 0))
 	if res.Error != nil {
 		return res.Error
@@ -497,85 +258,6 @@ func (r *ProjectRepo) DeleteProjectApp(ctx context.Context, projectID, appID, us
 	return nil
 }
 
-func (r *ProjectRepo) DeleteContainerApp(ctx context.Context, appID, userID int64) error {
-	res := r.db.WithContext(ctx).Model(&ProjectApp{}).
-		Where("id = ? AND project_id = 0 AND site_type = ? AND deleted_time = 0", appID, "externalContainer").
-		Updates(softDeleteNoDelByValues(userID, 0))
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *ProjectRepo) UpsertProjectRole(ctx context.Context, item ProjectRole) (ProjectRole, error) {
-	now := time.Now().UTC().UnixMilli()
-	ts := repoTimeFromMilli(now)
-	if item.RoleKey == "" {
-		item.RoleKey = "role_" + randomHex(8)
-	}
-	var existing ProjectRole
-	err := r.db.WithContext(ctx).Where("project_id = ? AND role_key = ?", item.ProjectID, item.RoleKey).Order("id").Take(&existing).Error
-	if err == nil {
-		var out ProjectRole
-		if err := r.db.WithContext(ctx).Model(&out).Clauses(returningAll()).
-			Where("id = ?", existing.ID).
-			Updates(map[string]any{"name": item.Name, "description": item.Description, "updated_time": ts}).Error; err != nil {
-			return ProjectRole{}, normalizeDBError(err)
-		}
-		return out, nil
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return ProjectRole{}, err
-	}
-	row := ProjectRole{ProjectID: item.ProjectID, RoleKey: item.RoleKey, Name: item.Name, Description: item.Description}
-	row.CreatedTime = ts
-	row.UpdatedTime = ts
-	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
-		return ProjectRole{}, normalizeDBError(err)
-	}
-	return row, nil
-}
-
-func (r *ProjectRepo) InsertProjectRoleApps(ctx context.Context, projectID, roleID int64, appIDs []int64) error {
-	if len(appIDs) == 0 {
-		return nil
-	}
-	now := time.Now().UTC().UnixMilli()
-	records := make([]ProjectRoleApp, 0, len(appIDs))
-	for _, appID := range appIDs {
-		if appID == 0 {
-			continue
-		}
-		records = append(records, ProjectRoleApp{
-			ProjectID:   projectID,
-			RoleID:      roleID,
-			AppID:       appID,
-			CreatedTime: now,
-		})
-	}
-	if len(records) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "role_id"}, {Name: "app_id"}},
-		DoNothing: true,
-	}).Create(&records).Error
-}
-
-func (r *ProjectRepo) ListProjectRoleAppsByRoleIDs(ctx context.Context, projectID int64, roleIDs []int64) ([]ProjectRoleApp, error) {
-	if len(roleIDs) == 0 {
-		return nil, nil
-	}
-	var out []ProjectRoleApp
-	err := r.db.WithContext(ctx).
-		Where("project_id = ? AND role_id IN ?", projectID, roleIDs).
-		Find(&out).Error
-	return out, err
-}
-
 func (r *ProjectRepo) ListProjectRoleAppIDsByAppIDs(ctx context.Context, projectID int64, appIDs []int64) ([]ProjectRoleApp, error) {
 	if len(appIDs) == 0 {
 		return nil, nil
@@ -585,99 +267,6 @@ func (r *ProjectRepo) ListProjectRoleAppIDsByAppIDs(ctx context.Context, project
 		Where("project_id = ? AND app_id IN ?", projectID, appIDs).
 		Find(&out).Error
 	return out, err
-}
-
-func (r *ProjectRepo) DeleteProjectRoleAppsByAppID(ctx context.Context, projectID, appID int64) error {
-	return r.db.WithContext(ctx).
-		Where("project_id = ? AND app_id = ?", projectID, appID).
-		Delete(&ProjectRoleApp{}).Error
-}
-
-func (r *ProjectRepo) DeleteProjectRoleAppsByRoleID(ctx context.Context, projectID, roleID int64) error {
-	return r.db.WithContext(ctx).
-		Where("project_id = ? AND role_id = ?", projectID, roleID).
-		Delete(&ProjectRoleApp{}).Error
-}
-
-func (r *ProjectRepo) DeleteProjectMemberRolesByRoleID(ctx context.Context, projectID, roleID int64) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("DELETE FROM project_member_role WHERE project_id = ? AND role_id = ?", projectID, roleID).Error; err != nil {
-			return err
-		}
-		return tx.Exec("DELETE FROM project_user_group_role WHERE project_id = ? AND role_id = ?", projectID, roleID).Error
-	})
-}
-
-// DeleteProjectRolesIfNoApps deletes roles (and their member bindings) that have no app associations.
-// It returns the IDs of the roles that were deleted.
-func (r *ProjectRepo) DeleteProjectRolesIfNoApps(ctx context.Context, projectID int64, roleIDs []int64) ([]int64, error) {
-	if len(roleIDs) == 0 {
-		return nil, nil
-	}
-	var stillBound []int64
-	err := r.db.WithContext(ctx).
-		Model(&ProjectRoleApp{}).
-		Where("project_id = ? AND role_id IN ?", projectID, roleIDs).
-		Distinct("role_id").
-		Pluck("role_id", &stillBound).Error
-	if err != nil {
-		return nil, err
-	}
-	stillBoundSet := make(map[int64]struct{}, len(stillBound))
-	for _, id := range stillBound {
-		stillBoundSet[id] = struct{}{}
-	}
-	var toDelete []int64
-	for _, id := range roleIDs {
-		if _, ok := stillBoundSet[id]; !ok {
-			toDelete = append(toDelete, id)
-		}
-	}
-	if len(toDelete) == 0 {
-		return nil, nil
-	}
-	return toDelete, r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("DELETE FROM project_member_role WHERE project_id = ? AND role_id IN ?", projectID, toDelete).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("DELETE FROM project_user_group_role WHERE project_id = ? AND role_id IN ?", projectID, toDelete).Error; err != nil {
-			return err
-		}
-		return tx.Where("project_id = ? AND id IN ?", projectID, toDelete).Delete(&ProjectRole{}).Error
-	})
-}
-
-func (r *ProjectRepo) ListProjectRoles(ctx context.Context, projectID int64) ([]ProjectRole, error) {
-	type roleRow struct {
-		ID          int64     `gorm:"column:id"`
-		ProjectID   int64     `gorm:"column:project_id"`
-		RoleKey     string    `gorm:"column:role_key"`
-		Name        string    `gorm:"column:name"`
-		Description string    `gorm:"column:description"`
-		MemberCount int64     `gorm:"column:member_count"`
-		CreatedTime time.Time `gorm:"column:created_time"`
-		UpdatedTime time.Time `gorm:"column:updated_time"`
-	}
-	var rows []roleRow
-	err := r.db.WithContext(ctx).Table("project_role r").
-		Select("r.id, r.project_id, r.role_key, r.name, r.description, r.created_time, r.updated_time").
-		Where("r.project_id = ?", projectID).
-		Order("r.id").Scan(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	counts, err := r.effectiveProjectRoleCounts(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ProjectRole, 0, len(rows))
-	for _, r := range rows {
-		item := ProjectRole{ID: r.ID, ProjectID: r.ProjectID, RoleKey: r.RoleKey, Name: r.Name, Description: r.Description, MemberCount: counts[r.ID]}
-		item.CreatedTime = r.CreatedTime
-		item.UpdatedTime = r.UpdatedTime
-		out = append(out, item)
-	}
-	return out, nil
 }
 
 func (r *ProjectRepo) ListProjectMembers(ctx context.Context, projectID int64) ([]ProjectMember, error) {
@@ -752,49 +341,6 @@ func (r *ProjectRepo) UpsertProjectMember(ctx context.Context, item ProjectMembe
 		return ProjectMember{}, normalizeDBError(err)
 	}
 	return r.GetProjectMember(ctx, item.ProjectID, 0, item.UserID)
-}
-
-func (r *ProjectRepo) UpdateProjectMember(ctx context.Context, item ProjectMemberSave) (ProjectMember, error) {
-	now := time.Now().UTC().UnixMilli()
-	if item.ProjectID == 0 || item.MemberID == 0 {
-		return ProjectMember{}, ErrInvalidArgument
-	}
-	const memberStatus = "active"
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Table("project_member").
-			Where("project_id = ? AND id = ?", item.ProjectID, item.MemberID).
-			Updates(map[string]any{"status": memberStatus, "updated_time": now})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return ErrNotFound
-		}
-		return replaceProjectMemberRoles(tx, item.ProjectID, item.MemberID, item.RoleIDs, now)
-	})
-	if err != nil {
-		return ProjectMember{}, normalizeDBError(err)
-	}
-	return r.GetProjectMember(ctx, item.ProjectID, item.MemberID, 0)
-}
-
-func (r *ProjectRepo) DeleteProjectMember(ctx context.Context, projectID, memberID int64) error {
-	if projectID == 0 || memberID == 0 {
-		return ErrInvalidArgument
-	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("DELETE FROM project_member_role WHERE project_id = ? AND member_id = ?", projectID, memberID).Error; err != nil {
-			return err
-		}
-		res := tx.Exec("DELETE FROM project_member WHERE project_id = ? AND id = ?", projectID, memberID)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
 }
 
 func (r *ProjectRepo) GetProjectMember(ctx context.Context, projectID, memberID, userID int64) (ProjectMember, error) {
@@ -1049,95 +595,6 @@ func (r *ProjectRepo) GetProject(ctx context.Context, id int64) (Project, error)
 	var item Project
 	err := r.db.WithContext(ctx).Where("id = ? AND deleted_time = 0", id).Take(&item).Error
 	return item, err
-}
-
-func (r *ProjectRepo) GetProjectByNameOrID(ctx context.Context, nameOrID string) (Project, error) {
-	value := strings.TrimSpace(nameOrID)
-	if value == "" {
-		return Project{}, ErrInvalidArgument
-	}
-	if id, err := strconv.ParseInt(value, 10, 64); err == nil {
-		item, err := r.GetProject(ctx, id)
-		if err == nil {
-			return item, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return Project{}, err
-		}
-	}
-	var item Project
-	err := r.db.WithContext(ctx).
-		Where("deleted_time = 0 AND (project_key = ? OR name = ?)", value, value).
-		Order("id").
-		Take(&item).Error
-	return item, err
-}
-
-func (r *ProjectRepo) UpdateProject(ctx context.Context, id int64, item Project) (Project, error) {
-	var out Project
-	res := r.db.WithContext(ctx).Model(&out).Clauses(returningAll()).
-		Where("id = ? AND deleted_time = 0", id).
-		Updates(touchByValues(map[string]any{"name": item.Name, "description": item.Description}, item.UpdatedBy, 0))
-	if res.Error != nil {
-		return Project{}, normalizeDBError(res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return Project{}, ErrNotFound
-	}
-	return out, nil
-}
-
-func (r *ProjectRepo) UpdateProjectDatabaseName(ctx context.Context, id int64, databaseName string) error {
-	res := r.db.WithContext(ctx).Model(&Project{}).
-		Where("id = ? AND deleted_time = 0", id).
-		Update("database_name", databaseName)
-	if res.Error != nil {
-		return normalizeDBError(res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *ProjectRepo) UpdateProjectAppSchemaName(ctx context.Context, id int64, schemaName string) error {
-	res := r.db.WithContext(ctx).Model(&ProjectApp{}).
-		Where("id = ? AND deleted_time = 0", id).
-		Update("schema_name", schemaName)
-	if res.Error != nil {
-		return normalizeDBError(res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// UpdateProjectAppIconAsset 单独更新应用图标 asset ID，避免整体覆盖 manifest 等其他字段
-func (r *ProjectRepo) UpdateProjectAppIconAsset(ctx context.Context, projectID, appID, iconAssetID int64, userID int64) error {
-	res := r.db.WithContext(ctx).Model(&ProjectApp{}).
-		Where("id = ? AND project_id = ? AND deleted_time = 0", appID, projectID).
-		Updates(touchByValues(map[string]any{"icon_asset_id": iconAssetID}, userID, repoNowMilli()))
-	if res.Error != nil {
-		return normalizeDBError(res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (r *ProjectRepo) DeleteProject(ctx context.Context, id, userID int64) error {
-	res := r.db.WithContext(ctx).Model(&Project{}).
-		Where("id = ? AND deleted_time = 0", id).
-		Updates(softDeleteValues(userID, 0))
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 type ProjectRepo struct{ db *gorm.DB }

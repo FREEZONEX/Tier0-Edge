@@ -1,7 +1,8 @@
 // TASK-028 CurrentUserConfigUpdateLogic 单元测试：
-//   目标：覆盖当前用户个性化配置的 upsert 更新（homePage/mainLanguage 均可选，逐字段生效）。
-//   正常路径：仅更新主页、仅更新语言、两者同时更新，均落库 sys_user_config 且响应为最新配置。
-//   异常情况：ctx 无登录 Subject 时返回 401。
+//
+//	目标：覆盖当前用户个性化配置的 upsert 更新（homePage/mainLanguage 均可选，逐字段生效）。
+//	正常路径：仅更新主页、仅更新语言、两者同时更新，均落库 sys_user_config 且响应为最新配置。
+//	异常情况：ctx 无登录 Subject 时返回 401。
 package auth
 
 import (
@@ -47,7 +48,7 @@ func TestCurrentUserConfigUpdate_OnlyHomePageKeepsLanguage(t *testing.T) {
 	require.NoError(t, err)
 	data, ok := resp.Data.(types.CurrentUserConfigResp)
 	require.True(t, ok)
-	require.Equal(t, "/launchpad", data.HomePage)
+	require.Equal(t, repo.DefaultHomePage, data.HomePage, "a retired Launchpad preference falls back to the authorized admin page")
 	// mainLanguage 未传，保持原值
 	require.Equal(t, "en-US", data.MainLanguage)
 }

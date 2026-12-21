@@ -2,7 +2,11 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { stripTypeScriptTypes } = require('node:module');
+const ts = require('typescript');
+const transpile = (source) =>
+  ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
 
 // Load the real service with only its transport dependencies replaced.
 async function service(options = {}) {
@@ -50,7 +54,7 @@ async function service(options = {}) {
     );
   try {
     const imported = await import(
-      `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString('base64')}`
+      `data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`
     );
     return { api: imported.unsGraphApi, calls, list };
   } finally {
@@ -158,11 +162,11 @@ test('table and history adapters send collection actions and preserve nested bus
   }};
   const source=fs.readFileSync(path.join(__dirname,'../../apis/core-api/uns-v2.ts'),'utf8')
     .replace("import { v4 as uuidv4 } from 'uuid';", 'const uuidv4 = () => crypto.randomUUID();')
-    .replace("import { ApiWrapper, CustomAxiosConfigEnum } from '@/utils/request';", `const {ApiWrapper}=globalThis['${key}']; const CustomAxiosConfigEnum = {NoMessage:'noMessage'};`)
+    .replace("import { ApiWrapper } from '@/utils/request';", `const {ApiWrapper}=globalThis['${key}'];`)
     .replace("import { message } from 'antd';",'')
     .replace("import { getIntl } from '@/stores/i18n-store';",'');
   try {
-    const api=await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source,{mode:'transform'})).toString('base64')}`);
+    const api=await import(`data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`);
     const page=await api.recordPage('c1',{page:2,size:20,search:'r1'});
     assert.deepEqual(page.list,[record]);
     assert.equal(page.total,21);

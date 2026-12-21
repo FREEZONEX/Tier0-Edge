@@ -62,25 +62,3 @@ func (s *Service) validateCollectionSync(ctx context.Context, collectionID strin
 		SourceRevision: local.Revision, TargetRevision: confirmation.TargetRevision,
 	}, nil
 }
-
-// CheckStorageValidation compares a signed Edge readback against the local
-// installation and authoritative center mapping at the time it is consumed.
-func (s *Service) CheckStorageValidation(ctx context.Context, nodeID string, verified CollectionSyncValidation) (repo.StorageInboundCollection, error) {
-	var inbound repo.StorageInboundCollection
-	if nodeID == "" || !unsmeta.ValidID(verified.CollectionID) || !unsmeta.ValidID(verified.TargetCollectionID) ||
-		verified.SourceRevision <= 0 || verified.TargetRevision <= 0 {
-		return inbound, ErrInvalid
-	}
-	identity, err := s.fleetIdentity()
-	if err != nil {
-		return inbound, err
-	}
-	if identity.InstallationID != verified.CenterID {
-		return inbound, ErrUnauthorized
-	}
-	err = repo.GetUnsConn(ctx).WithContext(ctx).
-		Where("node_id=? AND collection_id=? AND target_collection_id=? AND source_revision=? AND target_revision=?",
-			nodeID, verified.CollectionID, verified.TargetCollectionID, verified.SourceRevision, verified.TargetRevision).
-		Take(&inbound).Error
-	return inbound, err
-}

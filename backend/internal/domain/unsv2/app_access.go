@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
 	"backend/internal/contextx"
-	"backend/internal/domain/common"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/repo"
+
 	"github.com/google/uuid"
 )
 
@@ -400,7 +399,7 @@ func (s *Service) appContext(ctx context.Context) (any, error) {
 func appCollectionDirectoryPath(ctx context.Context, parentID, appID string) ([]string, error) {
 	names := []string{}
 	importRoot := uuid.NewSHA1(uuid.NameSpaceOID, []byte("native-cloud-import/"+appID+"/root-directory/")).String()
-	runtimeRoot := runtimeAppCollectionResourceID(appID, "root", "")
+	runtimeRoot := uuid.NewSHA1(uuid.NameSpaceOID, []byte("native-app-runtime/"+appID+"/root/")).String()
 	seen := map[string]bool{}
 	for parentID != "" && parentID != importRoot && parentID != runtimeRoot {
 		if seen[parentID] || len(names) == 128 {
@@ -459,114 +458,6 @@ type AppKeyCreated struct {
 type AppKeyRevoked struct {
 	KeyID   string `json:"keyId"`
 	Revoked bool   `json:"revoked"`
-}
-
-type AppKeyRequest struct {
-	AppID string `json:"appId"`
-	Name  string `json:"name,omitempty"`
-	KeyID string `json:"keyId,omitempty"`
-}
-
-func (s *Service) appKey(ctx context.Context, operation string, request AppKeyRequest) (any, error) {
-	if appIdentity(ctx) != "" {
-		return nil, problem("FORBIDDEN", "App keys cannot issue credentials")
-	}
-	if err := require(ctx, "uns.app.manage", "uns.app.credentials"); err != nil {
-		return nil, err
-	}
-	if !unsmeta.ValidID(request.AppID) || len(request.AppID) > repo.APIKeyAppIDMaxLen {
-		return nil, invalid("appId", "App identity must fit the API key identity")
-	}
-	subject, _ := contextx.SubjectFrom(ctx)
-	keys := repo.NewAPIKeyRepo(ctx)
-	if operation == "appKeyRevoke" {
-		id, err := strconv.ParseInt(request.KeyID, 10, 64)
-		if err != nil || id <= 0 || request.Name != "" {
-			return nil, invalid("keyId", "valid key ID required")
-		}
-		key, err := keys.ValidateAPIKeyByIDDetail(ctx, id)
-		if err != nil || key.UsageType != repo.APIKeyUsageAppData || key.OwnerID != subject.UserID || key.AppID != request.AppID {
-			return nil, problem("NOT_FOUND", "App key not found")
-		}
-		if err := keys.DeleteAppDataKey(ctx, id, subject.UserID, request.AppID); err != nil {
-			return nil, err
-		}
-		return AppKeyRevoked{Revoked: true, KeyID: request.KeyID}, nil
-	}
-	if strings.TrimSpace(request.Name) != request.Name || request.Name == "" || common.ExceedMaxLength(request.Name, common.APIKeyNameMaxLen) || request.KeyID != "" {
-		return nil, invalid("name", "valid credential name required")
-	}
-	// Installation/rotation may wait for an App lock. Recheck the issuer at
-	// issuance, retaining the original request's ceiling even if roles expanded.
-	if s.refresh == nil {
-		return nil, problem("TEMPORARILY_UNAVAILABLE", "current credential issuer authority is unavailable")
-	}
-	current, err := s.refresh(ctx, subject)
-	if err != nil {
-		return nil, problem("FORBIDDEN", "App credential issuer authority was revoked")
-	}
-	resourcesNow := map[string]struct{}{}
-	for key := range subject.ResourceKeys {
-		if contextx.HasResource(current, key) {
-			resourcesNow[key] = struct{}{}
-		}
-	}
-	current.ResourceKeys = resourcesNow
-	ctx = contextx.WithSubject(ctx, current)
-	if err := require(ctx, "uns.app.manage", "uns.app.credentials"); err != nil {
-		return nil, err
-	}
-	row, app, err := appDefinitionFor(ctx, request.AppID, true)
-	if err != nil {
-		return nil, err
-	}
-	// Grant only capabilities the issuer currently has; no default full-access profile.
-	resources := []string{"uns.read"}
-	for _, grant := range app.Collections {
-		for _, permission := range grant.Permissions {
-			key := grantResource(permission)
-			if key == "" {
-				return nil, invalid("permissions", "unknown App permission")
-			}
-			if !contains(resources, key) {
-				resources = append(resources, key)
-			}
-		}
-	}
-	if err := require(ctx, resources...); err != nil {
-		return nil, err
-	}
-	// Active local native Apps may provision and manage their own runtime
-	// Collections via appCollectionsEnsure/appCollectionsState even when
-	// installed with zero initial Collections. Cap the issued key strictly by
-	// the issuer's currently held permissions; per-Collection isolation remains
-	// enforced by appCollectionAccess and native_owner_app.
-	if row.MountID == nil && app.Status != "disabled" && IsNativeAppEntry(row.ID, app) && require(ctx, "uns.write") == nil {
-		for _, key := range []string{"uns.write", "uns.delete"} {
-			if require(ctx, key) == nil && !contains(resources, key) {
-				resources = append(resources, key)
-			}
-		}
-	}
-	for _, permission := range app.PlatformPermissions {
-		if !contains(AppPlatformPermissions(), permission) {
-			return nil, invalid("platformPermissions", "unknown App platform permission")
-		}
-		if subject.MCPRestricted {
-			return nil, problem("FORBIDDEN", "MCP cannot issue App platform permissions")
-		}
-		if err := require(ctx, permission); err != nil {
-			return nil, err
-		}
-		if !contains(resources, permission) {
-			resources = append(resources, permission)
-		}
-	}
-	key, raw, err := keys.CreateAppDataKey(ctx, request.Name, request.AppID, subject.UserID, common.PlatformWorkspaceID, resources)
-	if err != nil {
-		return nil, classify(err)
-	}
-	return AppKeyCreated{KeyID: strconv.FormatInt(key.ID, 10), AppID: request.AppID, APIKey: raw, ResourceKeys: resources}, nil
 }
 
 // DiscoveryAccess validates App identity without introducing a platform grant.

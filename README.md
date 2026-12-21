@@ -4,6 +4,12 @@
 
 旧版 UNS 的目录、Flow 和历史数据需要单独转换和核对。验证新版前请备份数据，使用独立的安装和数据目录。参见 [UNS 数据模型](doc/uns-data-model.md) 和 [原生包卸载与数据保留](doc/native-uninstall.md)。
 
+## 源码范围和远程连接
+
+本仓库包含本地采集、告警和 Fleet 节点客户端。Fleet 中心管理、企业应用部署和 Launchpad 在 Edge 上不可用。共享 API 契约保留了部分兼容路由，Edge 会拒绝对应的管理请求。
+
+连接 Fleet 前请核实目标站点和令牌来源。Edge 首次初始化时允许远程控制和元数据写入，连接页保存时会将这两项和 SSH 授权标志设为开启。远程请求仍需通过会话和操作权限校验。可查看[连接页](frontend/apps/web/src/pages/fleet-management/FleetCenterConnection.tsx)、[本地授权逻辑](backend/internal/domain/cluster/fleet_access.go)和[通道说明](backend/internal/fleetlink/README.md)。
+
 ## Docker 部署
 
 [Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。

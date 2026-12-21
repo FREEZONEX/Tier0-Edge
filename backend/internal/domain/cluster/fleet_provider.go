@@ -124,21 +124,6 @@ func (s *Service) reportCarrier(p fleetlink.Plan) string {
 	return enterpriseFleet.registry.ReportCarrier(p, endpoint)
 }
 
-func (r fleetProviders) subscribe(ctx context.Context, s *Service, center string) (fleetlink.Transport, error) {
-	b, err := r.broker(s.cfg)
-	if err != nil || b.Provider == "" {
-		return nil, ErrInvalid
-	}
-	channel := fleetlink.ReportChannel
-	if s.managementPreference() == b.Provider {
-		channel = fleetlink.ManagementChannel
-	}
-	if !r.registry.Supports(b.Provider, channel) {
-		return nil, ErrInvalid
-	}
-	return r.adapters[b.Provider].dial(s, ctx, channel, sessionTarget{center: center})
-}
-
 func (r fleetProviders) openEdge(ctx context.Context, s *Service, c storageConnection, t fleetlink.Ticket) (*fleetlink.Edge, error) {
 	if t.Mode != c.ManagementTransport || c.Channels != (fleetlink.Plan{}) &&
 		(!r.acceptsPlan(s.cfg, c.Channels) || !r.registry.Matches(t, c.Channels)) {

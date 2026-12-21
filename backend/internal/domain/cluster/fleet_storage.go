@@ -15,15 +15,14 @@ import (
 
 	"backend/internal/domain/license"
 	"backend/internal/domain/unsmeta"
-	"backend/internal/domain/unsv2"
 	"backend/internal/fleetlink"
 	"backend/internal/infra/outbox"
 	"backend/internal/nativedesktop"
 	"backend/internal/repo"
+
 	"github.com/google/uuid"
 	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -183,15 +182,13 @@ func (s *Service) callStorageConsumer(ctx context.Context, c storageConnection, 
 	return result, err
 }
 
-// FleetStorage reports replication status for the local or selected Edge.
+// FleetStorage reports replication status for the local Edge.
 func (s *Service) FleetStorage(ctx context.Context, action string, req FleetStorageRequest) (any, error) {
 	if action != "get" || req.TargetCollectionID != "" && !unsmeta.ValidID(req.TargetCollectionID) {
 		return nil, ErrInvalid
 	}
 	if req.NodeID != "" {
-		node := req.NodeID
-		req.NodeID = ""
-		return s.CallFleetNode(ctx, node, "storage.get", "node", req)
+		return nil, ErrUnauthorized
 	}
 	c, connectionErr := s.storageConnection()
 	p, err := repo.GlobalStorage(ctx)
@@ -415,11 +412,10 @@ func (s *Service) StartCollectionStorage() {
 	// keeps later Samples for the same point behind their predecessors.
 	workers := collectionStorageBackfillWorkerCount()
 	repo.SetCollectionStorageBatchAdmissionSlots(workers)
-	tasks := make([]func(), 0, 1+workers+4)
+	tasks := make([]func(), 0, workers+4)
 	tasks = append(tasks,
 		func() { s.runCollectionStorageWindowExpander(ctx) },
 		func() { s.runFleetSharedWorker(ctx, s.runCollectionStorageRecordBackfill, time.Second) },
-		func() { s.runStorageSampleAppendNotifications(ctx) },
 		func() { s.runFleetSharedWorker(ctx, s.reconcileStorageSampleRetention, time.Second) },
 		func() { s.runCollectionStorageWindowRetention(ctx) },
 	)
@@ -574,186 +570,6 @@ type FleetStorageTargetRequest struct {
 	Operation          string                           `json:"operation,omitempty"`
 	Body               json.RawMessage                  `json:"body,omitempty"`
 	Delivery           repo.CollectionStorageDelivery   `json:"delivery,omitempty"`
-}
-
-func (s *Service) AcceptCollectionStorage(ctx context.Context, claims FleetServiceClaims, req FleetStorageTargetRequest, uns *unsv2.Service) (any, error) {
-	if claims.Scope != "storage.target" {
-		return nil, ErrUnauthorized
-	}
-	switch req.Action {
-	case "capabilities":
-		return storagePeerCapabilities{Limits: s.storageBatches(), SupportedReceiptMode: storageMemberMode}, nil
-	case storageSampleAppendAction:
-		admission, err := s.acceptStorageSampleAppend(ctx, claims, req.AppendBatch)
-		if _, direct := ctx.Value(dataBindingKey{}).(dataBinding); err != nil || !direct {
-			return admission, err
-		}
-		// Wait for the same transaction as HTTPS. A closed socket or a
-		// missing receipt never turns admission into a completed batch.
-		return s.readStorageSampleAppendAcks(ctx, claims, []string{req.AppendBatch.BatchID})
-	case storageSampleAppendAckAction:
-		return s.readStorageSampleAppendAcks(ctx, claims, req.BatchIDs)
-	}
-	// Refuse an obsolete Sample write before any member can be committed.
-	if req.Action == "commit" && carriesStorageSample(req.Delivery) {
-		return nil, errSampleBatchRequired
-	}
-	if req.Action == "commitBatch" {
-		for _, delivery := range req.Deliveries {
-			if carriesStorageSample(delivery) {
-				return nil, errSampleBatchRequired
-			}
-		}
-	}
-	target := claims.ResourceID
-	if err := repo.RequireLocalCollectionStorage(ctx, target); err != nil {
-		return nil, err
-	}
-	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, target, false, "collection")
-	if err != nil || row.MountID != nil {
-		return nil, ErrInvalid
-	}
-	var doc unsmeta.Document
-	_ = json.Unmarshal(row.Data, &doc)
-	if req.Action == "validate" {
-		if req.SourceCollectionID != "" || req.SourceRevision != 0 {
-			if !unsmeta.ValidID(req.SourceCollectionID) || req.SourceRevision <= 0 {
-				return nil, ErrInvalid
-			}
-			var linked repo.StorageInboundCollection
-			err := repo.GetUnsConn(ctx).WithContext(ctx).
-				Where("node_id=? AND collection_id=? AND target_collection_id=?", claims.Subject, req.SourceCollectionID, target).
-				Take(&linked).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) || err == nil &&
-				(linked.SourceRevision != req.SourceRevision || linked.TargetRevision != row.Revision) {
-				return nil, &unsv2.Fault{Code: "COLLECTION_MAPPING_STALE", Message: "The authenticated Collection binding changed"}
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
-		if req.SampleSchemaMode != doc.SampleSchemaMode || !unsmeta.StorageSchemaCompatible(req.RecordSchema, doc.RecordSchema) || !unsmeta.StorageSchemaCompatible(req.SampleSchema, doc.SampleSchema) {
-			return nil, &unsv2.Fault{Code: "SCHEMA_MISMATCH", Message: "Target Collection fields are incompatible"}
-		}
-		return map[string]any{"compatible": true, "targetRevision": row.Revision}, nil
-	}
-	if req.Action == "read" {
-		if !unsmeta.ValidID(req.SourceCollectionID) {
-			return nil, ErrUnauthorized
-		}
-		var result any
-		err := repo.GetUnsConn(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(814206108)").Error; err != nil {
-				return err
-			}
-			var origin repo.StorageInboundCollection
-			err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-				Where("node_id=? AND collection_id=? AND target_collection_id=?", claims.Subject, req.SourceCollectionID, target).
-				Take(&origin).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrUnauthorized
-			}
-			if err != nil {
-				return err
-			}
-			result, err = uns.CollectionStorageRead(repo.WithUnsTransaction(ctx, tx), target, req.Operation, req.Body)
-			return err
-		})
-		return result, err
-	}
-	if req.Action == storageRecordProjectionAction {
-		return s.acceptStorageRecordProjection(ctx, claims, req.RecordProjection)
-	}
-	if req.Action == "commitBatch" {
-		switch req.ReceiptMode {
-		case storageMemberMode:
-			return s.acceptCollectionStorageMembers(ctx, claims, req.Deliveries)
-		case "":
-			result, err := s.acceptCollectionStorageBatch(ctx, claims, req.Deliveries)
-			if reply, ok := result.(map[string]any); ok {
-				reply["supportedReceiptMode"] = storageMemberMode
-			}
-			return result, err
-		default:
-			return nil, ErrInvalid
-		}
-	}
-	d := req.Delivery
-	identity, err := s.fleetIdentity()
-	if err != nil {
-		return nil, err
-	}
-	if req.Action != "commit" || !validStorageDelivery(d, target, identity.InstallationID) {
-		return nil, ErrInvalid
-	}
-	var value unsmeta.IngestValue
-	if unsv2.Decode(d.Value, &value) != nil {
-		return nil, ErrInvalid
-	}
-	if !unsmeta.ValidID(value.RecordID) || d.Kind != "create" && d.Kind != "upsert" || value.Sample != nil {
-		return nil, ErrInvalid
-	}
-	hash := storageDeliveryHash(d)
-	key := claims.Subject + "/" + d.EventID
-	err = repo.MetadataEventTransaction(ctx, repo.GetUnsConn(ctx), func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(814206108)").Error; err != nil {
-			return err
-		}
-		if err := repo.RequireLocalCollectionStorage(tx, target); err != nil {
-			return err
-		}
-		if err := repo.LockUnsRecords(tx, repo.UnsRecordLock{CollectionID: target, RecordID: value.RecordID}); err != nil {
-			return err
-		}
-		var prior struct{ PayloadHash string }
-		e := tx.Table("uns_collection_storage_receipt").Where("event_id=?", key).Take(&prior).Error
-		if e == nil {
-			if prior.PayloadHash != hash {
-				return repo.ErrConflict
-			}
-			return nil
-		}
-		if !errors.Is(e, gorm.ErrRecordNotFound) {
-			return e
-		}
-		// Definition synchronization holds the exclusive form of this advisory
-		// lock. Check the current binding inside the commit transaction, and lock
-		// its row so concurrent removal cannot authorize a new Sample. A previous
-		// receipt was handled above, allowing lost-ACK replay without a new write.
-		// Do not compare source revisions: already queued events keep their frozen
-		// destination when a compatible definition revision is synchronized.
-		var origin repo.StorageInboundCollection
-		e = tx.Clauses(clause.Locking{Strength: "SHARE"}).
-			Where("node_id=? AND collection_id=? AND target_collection_id=?", claims.Subject, d.Policy.CollectionID, target).
-			Take(&origin).Error
-		if errors.Is(e, gorm.ErrRecordNotFound) {
-			return ErrUnauthorized
-		}
-		if e != nil {
-			return e
-		}
-		tctx := repo.WithCollectionReplicaWriter(repo.WithUnsTransaction(ctx, tx), origin)
-		service := unsmeta.New()
-		revision := int64(0)
-		var old repo.UnsRecord
-		e = tx.Where("collection_id=? AND id=?", target, value.RecordID).Take(&old).Error
-		if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
-			return e
-		}
-		if e == nil {
-			if d.Kind == "create" {
-				return repo.ErrConflict
-			}
-			revision = old.Revision
-		}
-		if _, e := service.SaveRecord(tctx, target, value.RecordID, revision, value.Record); e != nil {
-			return e
-		}
-		receipt := map[string]any{"event_id": key, "payload_hash": hash, "committed_at": time.Now().UnixMilli()}
-		return tx.Table("uns_collection_storage_receipt").Create(receipt).Error
-	})
-	receipt := map[string]any{"eventId": d.EventID, "committed": err == nil}
-	return receipt, err
 }
 
 func validStorageDelivery(d repo.CollectionStorageDelivery, target, center string) bool {

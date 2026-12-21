@@ -2,11 +2,9 @@ package fleetlink
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"golang.org/x/sync/semaphore"
 )
 
 // DataPath is a separate, Edge-initiated socket. Each binary message is a
@@ -84,53 +81,6 @@ func (h *dataHeader) parse(line []byte, limit int) bool {
 // Native WebSockets can wait for admission before allocating the body.
 // A gRPC frame already owns its entire payload. Keep a slice of it and
 // never retain a second multi-MiB copy or a backlog outside the budget.
-type incomingData struct {
-	dataHeader
-	reader *bufio.Reader
-	body   []byte
-}
-
-var errDataBusy = errors.New("Fleet data buffer budget exhausted")
-
-func (d *dataSocket) readRequest(limit int) (incomingData, error) {
-	var in incomingData
-	if d.stream == nil {
-		var err error
-		in.dataHeader, in.reader, err = d.readHeader(limit)
-		return in, err
-	}
-	ctx, cancel := context.WithTimeout(d.parent, time.Minute)
-	defer cancel()
-	frame, err := d.stream.ReadFrame(ctx)
-	if err != nil {
-		return in, err
-	}
-	end := bytes.IndexByte(frame, '\n') + 1
-	if end == 0 || !in.parse(frame[:end], limit) || len(frame)-end != in.Size {
-		return in, ErrInvalid
-	}
-	in.body = frame[end:]
-	return in, nil
-}
-
-func (in incomingData) acquire(ctx context.Context, budget *semaphore.Weighted) ([]byte, error) {
-	size := int64(in.Size)
-	if in.reader == nil {
-		if !budget.TryAcquire(size) {
-			return nil, errDataBusy
-		}
-		return in.body, nil
-	}
-	if err := budget.Acquire(ctx, size); err != nil {
-		return nil, err
-	}
-	body, err := readDataBody(in.reader, in.Size)
-	if err != nil {
-		budget.Release(size)
-	}
-	return body, err
-}
-
 func readDataBody(reader *bufio.Reader, size int) ([]byte, error) {
 	body := make([]byte, size)
 	if _, err := io.ReadFull(reader, body); err != nil {
@@ -295,145 +245,5 @@ func (c *DataClient) Call(ctx context.Context, scope, token string, body []byte)
 		return Result{}, ErrOffline
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
-	}
-}
-
-// DataServer tracks hijacked sockets for shutdown. One reader, at most Window
-// workers per node, and one writer allow committed batches to finish out of order.
-type DataServer struct {
-	mu     sync.Mutex
-	nodes  map[string]*dataSocket
-	budget *semaphore.Weighted
-	closed bool
-}
-
-type DataHandler func(ctx context.Context, scope, token string, body []byte) Result
-
-func (s *DataServer) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	for _, d := range s.nodes {
-		d.close()
-	}
-}
-
-// The caller authenticates the upgrade and checks the live grant again in
-// handler. This ingress has no arbitrary method, path, or user headers.
-func (s *DataServer) Upgrade(w http.ResponseWriter, r *http.Request, node string, limits DataLimits, handler DataHandler) {
-	if node == "" || r.Method != "GET" || r.URL.Path != DataPath || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		r.Header.Get("Origin") != "" || !websocket.IsWebSocketUpgrade(r) || handler == nil ||
-		limits.Window < 1 || limits.Request < 1 || limits.Request > dataReadBudget || limits.Response < 1 {
-		http.Error(w, "Fleet data unavailable", http.StatusForbidden)
-		return
-	}
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, ReadBufferSize: dataBuffer, WriteBufferSize: dataBuffer}
-	ws, err := up.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-	ws.SetReadLimit(int64(limits.Request + dataHeaderLimit))
-	s.serve(r.Context(), &dataSocket{ws: ws}, node, limits, handler)
-}
-
-// ServeStream uses exactly the same bounds, ordering and receipt handling as
-// Upgrade. Authentication of the opening credential belongs to the caller.
-func (s *DataServer) ServeStream(ctx context.Context, stream BinaryStream, node string, limits DataLimits, handler DataHandler) {
-	if stream == nil {
-		return
-	}
-	if node == "" || handler == nil || limits.Request < 1 || limits.Request > dataReadBudget || limits.Response < 1 || limits.Window < 1 {
-		stream.Close()
-		return
-	}
-	s.serve(ctx, &dataSocket{stream: stream, parent: ctx}, node, limits, handler)
-}
-
-func (s *DataServer) serve(parent context.Context, d *dataSocket, node string, limits DataLimits, handler DataHandler) {
-	defer d.close()
-	d.writer = make(chan struct{}, 1)
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	if s.nodes == nil {
-		s.nodes = make(map[string]*dataSocket)
-		s.budget = semaphore.NewWeighted(dataReadBudget)
-	}
-	if old := s.nodes[node]; old != nil {
-		old.close()
-	}
-	s.nodes[node] = d
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if s.nodes[node] == d {
-			delete(s.nodes, node)
-		}
-		s.mu.Unlock()
-	}()
-	slots := make(chan struct{}, limits.Window)
-	ctx, cancel := context.WithCancel(parent)
-	var workers sync.WaitGroup
-	defer func() { cancel(); d.close(); workers.Wait() }()
-	var last uint64
-	for {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			return
-		}
-		in, err := d.readRequest(limits.Request)
-		h := in.dataHeader
-		if err != nil || h.ID <= last || h.Status != 0 || !validDataToken(h.Token) || h.Scope == "" || len(h.Scope) > 64 {
-			return
-		}
-		last = h.ID
-		call, finish := context.WithTimeout(ctx, dataTimeout)
-		body, err := in.acquire(call, s.budget)
-		busy := err == errDataBusy
-		if err != nil && !busy {
-			finish()
-			return
-		}
-		workers.Go(func() {
-			defer finish()
-			if !busy {
-				defer s.budget.Release(int64(h.Size))
-			}
-			defer func() { <-slots }()
-			defer func() {
-				if recover() != nil {
-					d.close()
-				}
-			}()
-			if call.Err() != nil {
-				d.close()
-				return
-			}
-			// Reject only this frame. Closing the socket here could make a
-			// different in-flight write lose its committed receipt.
-			var reply Result
-			if busy {
-				reply = Result{Status: http.StatusTooManyRequests, Body: []byte(`{"code":429,"msg":"FLEET_BUSY","error":{"code":"FLEET_BUSY"}}`)}
-			} else {
-				reply = handler(call, h.Scope, h.Token, body)
-			}
-			if reply.Status < 200 || reply.Status > 599 || len(reply.Body) == 0 || len(reply.Body) > limits.Response {
-				d.close()
-				return
-			}
-			select {
-			case d.writer <- struct{}{}:
-				defer func() { <-d.writer }()
-			case <-call.Done():
-				d.close()
-				return
-			}
-			if err := d.write(call, dataHeader{ID: h.ID, Status: reply.Status}, reply.Body); err != nil {
-				d.close()
-			}
-		})
 	}
 }

@@ -9,7 +9,6 @@ const kindPermissions = {
   directory: 'uns.read',
   source: 'uns.source',
   stream: 'uns.stream',
-  app: 'uns.app.read',
 } as const;
 
 export function readableMetadataKinds(resourceKeys: readonly string[] = []) {
@@ -27,7 +26,6 @@ const scalarFields: Record<string, string[]> = {
   source_state: ['health', 'configRevision', 'activeVersion', 'checkedAt', 'lastDataAt'],
   source_plan: ['sourceId', 'streamId', 'status', 'version'],
   source_version: ['sourceId', 'streamId', 'status', 'version', 'publishedAt'],
-  app: ['status'],
 };
 
 // 进入表格状态前投影，避免把连接配置、脚本、扩展或运行数据交给 JSON 展开器。

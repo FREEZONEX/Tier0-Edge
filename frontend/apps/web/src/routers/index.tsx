@@ -1,12 +1,9 @@
-import { isRemovedFeatureEntry } from '@/utils/removed-feature-pages';
+import { isRemovedFeatureEntry, isRemovedFeaturePath } from '@/utils/removed-feature-pages';
 import { capabilityAllowsPath, localRuntimeEnabled } from '@/utils/product-capabilities';
 import { LOGIN_URL, OMC_MODEL } from '@/common-types/constans';
-import LaunchpadShell from '@/layout/LaunchpadShell';
 import Layout from '@/layout';
-import AuditLogPage from '@/pages/audit-log';
 import LoginLogPage from '@/pages/login-log';
 import DevPage from '@/pages/dev-page';
-import GlobalLoading from '@/components/loading/global';
 import DynamicIframe from '@/pages/dynamic-iframe';
 import Home from '@/pages/home';
 import MenuConfiguration from '@/pages/menu-configuration';
@@ -28,22 +25,13 @@ import SettingsPage from '@/pages/settings';
 import Uns from '@/pages/uns';
 import Collections from '@/pages/collections';
 import DataTopologyPage, { OverviewRedirect } from '@/pages/uns/components/relationship-canvas/page';
-import UnsAppPage from '@/pages/uns/app-page';
 import DataQualityAlarmsPage from '@/pages/uns-quality-alarms';
 import { useBaseStore } from '@/stores/base';
 import type { ResourceProps, SystemInfoProps, UserInfoProps } from '@/stores/types.ts';
-import {
-  getLaunchpadStandaloneLoginPath,
-  getUserDefaultHomePath,
-  isLaunchpadStandaloneAllowedPath,
-  isLaunchpadStandaloneSite,
-  isNativeAppOpenPath,
-  isSafeNativeAppOpenRedirect,
-  withLaunchpadStandaloneQuery,
-} from '@/utils/launchpad-site';
+import { getUserDefaultHomePath } from '@/utils/home-path';
 import Cookies from 'js-cookie';
 import qs from 'qs';
-import { lazy, type ReactNode, Suspense, useEffect } from 'react';
+import { lazy, type ReactNode, useEffect } from 'react';
 import {
   matchPath,
   type Location,
@@ -57,14 +45,6 @@ import DynamicMFComponent from '../components/dynamic-mf-component';
 
 // 根路径重定向到外部login页
 
-const getDefaultPostLoginPath = () =>
-  isLaunchpadStandaloneSite() && capabilityAllowsPath(useBaseStore.getState().systemInfo, '/launchpad')
-    ? withLaunchpadStandaloneQuery('/launchpad')
-    : '/home';
-const LaunchpadPage = lazy(() => import('@/pages/launchpad'));
-const LaunchpadProjectDetail = lazy(() => import('@/pages/launchpad/project-detail'));
-const MiniAppPage = lazy(() => import('@/pages/launchpad/mini-app'));
-const LaunchpadAppDetail = lazy(() => import('@/pages/launchpad/app-detail'));
 const MessageCenterPage = lazy(() => import('@/pages/message-center'));
 const NotificationManageRedirect = () => <Navigate to="/settings/notifications" replace />;
 const AccountManagementRedirect = () => {
@@ -99,7 +79,7 @@ const normalizeRedirectUri = (redirectUri?: string | string[] | null) => {
     next.startsWith('//') ||
     next.includes('\\') ||
     /%5c/i.test(next) ||
-    /[\u0000-\u001f\u007f]/.test(next)
+    /\p{Cc}/u.test(next)
   ) {
     return '';
   }
@@ -115,18 +95,11 @@ const normalizeRedirectUri = (redirectUri?: string | string[] | null) => {
   const pathname = targetUrl.pathname;
   const normalized = `${pathname}${targetUrl.search}${targetUrl.hash}`;
   if (!capabilityAllowsPath(useBaseStore.getState().systemInfo, pathname)) return '';
-  if (isNativeAppOpenPath(pathname)) return isSafeNativeAppOpenRedirect(targetUrl) ? normalized : '';
-  const isStandaloneContext = isLaunchpadStandaloneSite() || isLaunchpadStandaloneSite(pathname, targetUrl.search);
-  if (
-    normalized === '/' ||
-    normalized === '/?isLogin=true' ||
-    normalized === '/login' ||
-    normalized === LOGIN_URL ||
-    (isStandaloneContext && pathname !== '/' && !isLaunchpadStandaloneAllowedPath(pathname))
-  ) {
+  if (isRemovedFeaturePath(pathname)) return '';
+  if (normalized === '/' || normalized === '/?isLogin=true' || normalized === '/login' || normalized === LOGIN_URL) {
     return '';
   }
-  return isStandaloneContext ? withLaunchpadStandaloneQuery(normalized) : normalized;
+  return normalized;
 };
 
 const RootRedirect = () => {
@@ -138,16 +111,12 @@ const RootRedirect = () => {
   useEffect(() => {
     const handleRedirect = async () => {
       if (params?.isLogin) {
-        window.location.replace(
-          normalizeRedirectUri(getUserDefaultHomePath(currentUserInfo, '')) || getDefaultPostLoginPath()
-        );
+        window.location.replace(normalizeRedirectUri(getUserDefaultHomePath(currentUserInfo, '')) || '/home');
         return;
       }
 
       if (currentUserInfo?.homePage) {
-        window.location.replace(
-          normalizeRedirectUri(getUserDefaultHomePath(currentUserInfo, '')) || getDefaultPostLoginPath()
-        );
+        window.location.replace(normalizeRedirectUri(getUserDefaultHomePath(currentUserInfo, '')) || '/home');
         return;
       }
 
@@ -157,7 +126,7 @@ const RootRedirect = () => {
         return;
       }
 
-      window.location.replace(getLaunchpadStandaloneLoginPath(systemInfo?.loginPath || LOGIN_URL));
+      window.location.replace(systemInfo?.loginPath || LOGIN_URL);
     };
 
     handleRedirect();
@@ -182,11 +151,6 @@ export const childrenRoutes = [
     handle: { parentPath: '/uns', code: 'UnsGraph.title', showName: 'UnsGraph.title' },
   },
   { path: '/collections', Component: Collections },
-  {
-    path: '/uns/apps/:appId',
-    Component: UnsAppPage,
-    handle: { parentPath: '/uns', multiInstance: true, dynamicTabName: true, showName: 'AppEntry.open' },
-  },
   {
     path: '/collections/:collectionId',
     Component: Collections,
@@ -226,38 +190,6 @@ export const childrenRoutes = [
       code: 'dataQuality.alarmWorkbench',
     },
   },
-  // {
-  //   path: '/app-display',
-  //   Component: AppDisplay,
-  // },
-  // {
-  //   path: '/app-iframe',
-  //   Component: AppIframe,
-  //   handle: {
-  //     parentPath: '/app-display',
-  //     code: 'route.appIframe',
-  //   },
-  // },
-  // {
-  //   path: '/app-space',
-  //   Component: AppSpace,
-  // },
-  // {
-  //   path: '/app-gui',
-  //   Component: AppGUI,
-  //   handle: {
-  //     parentPath: '/app-space',
-  //     code: 'route.appGUI',
-  //   },
-  // },
-  // {
-  //   path: '/app-preview',
-  //   Component: AppPreview,
-  //   handle: {
-  //     parentPath: '/app-space',
-  //     code: 'route.appPreview',
-  //   },
-  // },
   {
     path: '/account-management',
     Component: AccountManagementRedirect,
@@ -285,15 +217,6 @@ export const childrenRoutes = [
     path: '/login-log',
     Component: LoginLogPage,
     handle: { parentPath: '/_common', code: 'route.loginLog', type: 'all' },
-  },
-  {
-    path: '/audit-log',
-    Component: AuditLogPage,
-    handle: {
-      parentPath: '/_common',
-      code: 'route.auditLog',
-      type: 'all',
-    },
   },
   {
     path: '/message-center',
@@ -369,11 +292,6 @@ export const childrenRoutes = [
     },
   },
   {
-    path: '/app',
-    Component: lazy(() => import('@/pages/native-app')),
-    handle: { code: 'nativeApp.title', showName: 'nativeApp.title' },
-  },
-  {
     path: '/edge-connection',
     Component: EdgeConnectionPage,
     handle: {
@@ -385,108 +303,8 @@ export const childrenRoutes = [
   },
 ];
 
-export const launchpadChildRoutes = [
-  {
-    path: '/launchpad',
-    Component: LaunchpadPage,
-    handle: {
-      parentPath: '/_common',
-      code: 'Launchpad.title',
-      type: 'all',
-    },
-  },
-  {
-    path: '/launchpad/:projectName',
-    Component: LaunchpadProjectDetail,
-    handle: {
-      parentPath: '/launchpad',
-      code: 'Launchpad.title',
-      showName: 'Launchpad.title',
-      type: 'all',
-      multiInstance: true,
-    },
-  },
-  {
-    path: '/launchpad/:projectName/:appName',
-    Component: LaunchpadAppDetail,
-    handle: {
-      parentPath: '/launchpad',
-      code: 'Launchpad.title',
-      showName: 'Launchpad.title',
-      type: 'all',
-      multiInstance: true,
-    },
-  },
-];
-
-const launchpadSettingsChildRoutes = [
-  {
-    path: '/message-center',
-    Component: MessageCenterPage,
-    handle: {
-      parentPath: '/_common',
-      code: 'messageCenter.title',
-      type: 'all',
-    },
-  },
-  {
-    path: '/settings',
-    Component: SettingsPage,
-    handle: {
-      parentPath: '/_common',
-      code: 'common.settings',
-      type: 'all',
-    },
-  },
-  {
-    path: '/settings/:section',
-    Component: SettingsPage,
-    handle: {
-      parentPath: '/settings',
-      code: 'common.settings',
-      type: 'all',
-    },
-  },
-];
-
-const getStandaloneLaunchpadChildRoutes = () =>
-  launchpadChildRoutes.map((route) => {
-    if (route.path !== '/launchpad') {
-      return route;
-    }
-    return {
-      ...route,
-      handle: {
-        ...route.handle,
-        closable: false,
-      },
-    };
-  });
-
-const getLaunchpadRoutes = () =>
-  isLaunchpadStandaloneSite()
-    ? [
-        {
-          path: '/',
-          element: <LaunchpadShell />,
-          handle: {
-            layout: 'launchpad',
-          },
-          children: [...getStandaloneLaunchpadChildRoutes(), ...launchpadSettingsChildRoutes],
-        },
-      ]
-    : [];
-
-const getMainChildrenRoutes = () => [...childrenRoutes, ...(!isLaunchpadStandaloneSite() ? launchpadChildRoutes : [])];
-
 // 前端路由路径
-export const frontendPathList = [
-  '/uns/overview',
-  '/mini-app/:projectName/:appName',
-  ...childrenRoutes.map((item) => item.path),
-  ...launchpadChildRoutes.map((item) => item.path),
-  ...launchpadSettingsChildRoutes.map((item) => item.path),
-];
+export const frontendPathList = ['/uns/overview', ...childrenRoutes.map((item) => item.path)];
 
 const getRoutes = () => [
   { path: '/uns/overview', Component: OverviewRedirect },
@@ -495,22 +313,12 @@ const getRoutes = () => [
     element: <RootRedirect />,
   },
   {
-    path: '/mini-app/:projectName/:appName',
-    // 独立路由不经过 TabWrapper，需要自行承接异步页面加载。
-    element: (
-      <Suspense fallback={<GlobalLoading />}>
-        <MiniAppPage />
-      </Suspense>
-    ),
-  },
-  ...getLaunchpadRoutes(),
-  {
     path: '/',
     element: <Layout />,
     handle: {
       layout: 'main',
     },
-    children: getMainChildrenRoutes(),
+    children: childrenRoutes,
   },
   {
     path: LOGIN_URL,
@@ -552,12 +360,6 @@ export const getRoutesDom = ({
   return getRoutes().map((route) => {
     if (!capabilityAllowsPath(systemInfo || {}, route.path)) {
       return { path: route.path, element: <NoPermission /> };
-    }
-    if ((route.handle as any)?.layout === 'launchpad') {
-      if (!capabilityAllowsPath(systemInfo || {}, '/launchpad')) {
-        return { ...route, element: <NoPermission />, children: [] };
-      }
-      return route;
     }
     if (route.children) {
       return {
@@ -686,6 +488,6 @@ export const useLocationNavigate = () => {
   const navigate = useNavigate();
   return (location: Partial<Location>) => {
     const { pathname, search, hash, state } = location;
-    navigate(withLaunchpadStandaloneQuery(pathname + (search ?? '') + (hash ?? '')), { state });
+    navigate(pathname + (search ?? '') + (hash ?? ''), { state });
   };
 };

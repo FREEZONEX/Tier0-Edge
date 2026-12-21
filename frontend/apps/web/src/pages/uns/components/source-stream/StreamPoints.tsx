@@ -7,7 +7,6 @@ import { Alert, Spin } from 'antd';
 import { RecentlyViewed, Renew } from '@carbon/icons-react';
 import { useDebounce } from 'ahooks';
 import { getAlarmPoints, type AlarmPoint } from '@/apis/core-api/fleet-alarms';
-import { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import { useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import {
   isProgramDocument,
@@ -195,7 +194,6 @@ function PointPage({
           activeVersion && entryId
             ? await api.streamPoints(streamId, { activeVersion, entryId, page, size, search }, signal)
             : await getAlarmPoints(
-                nodeId,
                 streamId,
                 { activeVersion: sampleVersion, sampleStatus: notGood ? 'notGood' : 'all', page, size, search },
                 signal
@@ -229,21 +227,7 @@ function PointPage({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [
-    api,
-    nodeId,
-    streamId,
-    sampleVersion,
-    activeVersion,
-    entryId,
-    page,
-    size,
-    search,
-    pageKey,
-    typing,
-    notGood,
-    reload,
-  ]);
+  }, [api, streamId, sampleVersion, activeVersion, entryId, page, size, search, pageKey, typing, notGood, reload]);
   const schema = (row: StreamPoint) =>
     row.record && sampleSchemaForRecord(tables.get(row.record.collectionId)?.data, row.record)?.properties?.value;
   const description = (row: StreamPoint) => row.description || schema(row)?.description;
@@ -461,7 +445,6 @@ function PointPage({
           record={history.record}
           collection={history.collection}
           nodeId={nodeId}
-          loadSamples={nodeId ? fleetMetadata(nodeId).samples : undefined}
           onClose={() => setHistory(undefined)}
         />
       )}

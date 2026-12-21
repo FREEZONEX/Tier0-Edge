@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"backend/internal/fleetprotocol"
-	"backend/internal/infra/k3sruntime"
-	"backend/internal/repo"
-	"backend/internal/runtimeenv"
 )
 
 const (
@@ -75,13 +72,13 @@ func (s *Service) applyFleetInfrastructureRequest(ctx context.Context, request f
 }
 
 func (s *Service) currentFleetInfrastructureSnapshot(ctx context.Context) (*fleetInfrastructureSnapshotResult, error) {
-	if s.localAgent == nil && s.k3sRuntime == nil {
+	if s.localAgent == nil {
 		return nil, ErrFleetAgentNotConfigured
 	}
 	status := &fleetprotocol.AgentStatus{}
 	if s.localAgent != nil {
 		agent, err := s.localAgent.Status(ctx)
-		if err != nil && s.k3sRuntime == nil {
+		if err != nil {
 			return nil, err
 		}
 		if agent != nil {
@@ -91,9 +88,6 @@ func (s *Service) currentFleetInfrastructureSnapshot(ctx context.Context) (*flee
 	containers, err := s.CurrentContainers(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if runtimeenv.IsK3s() {
-		status.Host = k3sruntime.HostMetrics(ctx)
 	}
 	observedAt := containers.ObservedAt
 	if observedAt <= 0 {
@@ -132,23 +126,4 @@ func fleetInfrastructureFailure(err error) fleetInfrastructureResponse {
 		code = strings.TrimSpace(responseErr.Code)
 	}
 	return fleetInfrastructureResponse{ErrorCode: code, StatusCode: statusCode}
-}
-
-func (s *Service) storeFleetInfrastructureSnapshot(ctx context.Context, fleetNodeID string, snapshot fleetprotocol.SnapshotPayload) error {
-	payload, err := json.Marshal(snapshot)
-	if err != nil {
-		return err
-	}
-	_, err = s.fleetRepo.SaveContainerSnapshot(ctx, repo.FleetContainerSnapshot{
-		FleetNodeID: fleetNodeID, SnapshotID: snapshot.SnapshotID,
-		ObservedAt: snapshot.ObservedAt, InstallationID: snapshot.Containers.InstallationID,
-		Payload: payload,
-	})
-	if err != nil {
-		return err
-	}
-	s.fleet.mu.Lock()
-	s.fleet.snapshots[fleetNodeID] = snapshot
-	s.fleet.mu.Unlock()
-	return nil
 }

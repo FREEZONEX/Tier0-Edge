@@ -250,11 +250,6 @@ const OpenData = () => {
                 value: 'uns.stream',
                 disabled: !mcp.availableScopes.includes('uns.stream'),
               },
-              {
-                label: mcpT('scopeApp'),
-                value: 'uns.app.read',
-                disabled: !mcp.availableScopes.includes('uns.app.read'),
-              },
             ]}
           />
         </Form.Item>

@@ -1,28 +1,10 @@
 package cluster
 
 import (
-	"backend/internal/domain/license"
 	"backend/internal/repo"
 	"context"
 )
 
-type FleetCollectionSyncRequest struct {
-	NodeID string `json:"nodeId"`
-	Page   int    `json:"page,omitempty"`
-}
-
-func (s *Service) FleetCollectionSync(ctx context.Context, action string, req FleetCollectionSyncRequest) (any, error) {
-	if action != "catalog" {
-		return nil, ErrInvalid
-	}
-	if !license.Default().IsHost() {
-		return nil, ErrUnauthorized
-	}
-	if _, err := s.fleetRepo.CollaborationNode(ctx, req.NodeID); err != nil {
-		return nil, err
-	}
-	return s.CallFleetNode(ctx, req.NodeID, "collections.catalog", "node", map[string]any{"page": req.Page})
-}
 func (s *Service) FleetCollectionCatalog(ctx context.Context, page int) (any, error) {
 	if page < 1 {
 		page = 1

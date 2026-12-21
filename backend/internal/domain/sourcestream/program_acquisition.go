@@ -25,8 +25,7 @@ const (
 func programAcquiredSource(source SourceDefinition, resources []string, acquisition map[string]json.RawMessage) (SourceDefinition, error) {
 	result := source.Connection()
 	if source.Protocol == CenterEdgeSource {
-		var request EdgeSubscriptionRequest
-		return result, applyCenterAcquisition(&request, acquisition)
+		return result, repo.ErrInvalidArgument
 	}
 	allowed := map[string]bool{"resourceRefs": true}
 	switch source.Protocol {
@@ -603,7 +602,7 @@ func synthesizedDirectResource(def SourceDefinition, ref string) *NativeResource
 func (d StreamDefinition) programSourceBinding(id, alias string) ProgramSourceBinding {
 	var match ProgramSourceBinding
 	for _, binding := range d.programBindings() {
-		if binding.executionSourceID() != id || alias != "" && binding.Alias != alias {
+		if binding.SourceID != id || alias != "" && binding.Alias != alias {
 			continue
 		}
 		if match.SourceID != "" {

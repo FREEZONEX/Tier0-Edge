@@ -3,19 +3,14 @@ package cluster
 import (
 	"backend/internal/fleetprotocol"
 	"backend/internal/runtimeenv"
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,9 +18,7 @@ import (
 )
 
 const (
-	headscaleAPI     = "http://headscale:8080/api/v1/preauthkey"
 	fleetOverlayPort = "9443"
-	fleetCenterTag   = "tag:tier0-center"
 	fleetEdgeTag     = "tag:tier0-edge"
 )
 
@@ -154,22 +147,7 @@ func forwardFleetOverlay(listener net.Listener, target string) {
 	}
 }
 
-func (s *Service) centerFleetOverlay(ctx context.Context) (string, error) {
-	s.mu.Lock()
-	identity, err := s.fleetIdentity()
-	s.mu.Unlock()
-	if err != nil {
-		return "", err
-	}
-	return s.joinFleetOverlay(ctx, s.cfg.HeadscaleOrigin, identity.InstallationID, fleetCenterTag,
-		func(ctx context.Context) (string, error) { return s.newHeadscaleKey(ctx, fleetCenterTag) })
-}
-
 func (s *Service) restoreFleetOverlay(ctx context.Context) {
-	if s.cfg.HeadscaleOrigin != "" {
-		_, _ = s.centerFleetOverlay(ctx)
-		return
-	}
 	s.connectionMu.Lock()
 	defer s.connectionMu.Unlock()
 	if job, err := s.loadConnectionSwitch(); err == nil && job.State == "cancelled" {
@@ -179,63 +157,4 @@ func (s *Service) restoreFleetOverlay(ctx context.Context) {
 	if err == nil && connection.CenterType == "enterprise" && connection.NetworkMode == fleetprotocol.NetworkModeTailscale && connection.LoginServer != "" {
 		_, _ = s.joinFleetOverlay(ctx, connection.LoginServer, connection.NodeID, fleetEdgeTag, nil)
 	}
-}
-
-func (s *Service) HeadscaleReady() bool {
-	s.overlay.mu.Lock()
-	defer s.overlay.mu.Unlock()
-	return s.overlay.server != nil
-}
-
-func (s *Service) newHeadscaleKey(ctx context.Context, tag string) (string, error) {
-	if s.cfg.HeadscaleOrigin == "" || !runtimeenv.IsK3s() {
-		return "", ErrUnauthorized
-	}
-	key, err := os.ReadFile(s.cfg.HeadscaleAPIKeyFile)
-	if err != nil || strings.TrimSpace(string(key)) == "" {
-		return "", errors.New("Headscale administration credentials unavailable")
-	}
-	userFile, err := os.ReadFile(s.cfg.HeadscaleUserIDFile)
-	if err != nil {
-		return "", errors.New("Headscale enrollment user unavailable")
-	}
-	user, err := strconv.ParseUint(strings.TrimSpace(string(userFile)), 10, 64)
-	if err != nil || user == 0 {
-		return "", errors.New("Headscale enrollment user unavailable")
-	}
-	payload, err := json.Marshal(map[string]any{
-		"user": strconv.FormatUint(user, 10), "reusable": false, "ephemeral": false,
-		"expiration": time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
-		"aclTags":    []string{tag},
-	})
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, headscaleAPI, bytes.NewReader(payload))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(key)))
-	client := &http.Client{
-		Timeout:       5 * time.Second,
-		Transport:     &http.Transport{},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	defer client.CloseIdleConnections()
-	response, err := client.Do(req)
-	if err != nil {
-		return "", ErrFleetPeerUnavailable
-	}
-	defer response.Body.Close()
-	var result struct {
-		PreAuthKey struct {
-			Key string `json:"key"`
-		} `json:"preAuthKey"`
-	}
-	if response.StatusCode != http.StatusOK ||
-		json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&result) != nil || result.PreAuthKey.Key == "" {
-		return "", errors.New("Headscale rejected the Fleet enrollment request")
-	}
-	return result.PreAuthKey.Key, nil
 }

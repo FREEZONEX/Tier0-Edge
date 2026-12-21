@@ -201,7 +201,6 @@ func (s *Service) ExecuteFleetRuntime(ctx context.Context, peer, target string, 
 			dataWork:         s.dataWork,
 			sourceRuntime:    s.sourceRuntime,
 			edgeConfig:       s.edgeConfig,
-			edgeDirectory:    s.edgeDirectory,
 			queryCursorKey:   s.queryCursorKey,
 		}
 		execution.refresh = func(check context.Context, actor contextx.Subject) (contextx.Subject, error) {

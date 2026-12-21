@@ -217,9 +217,11 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 		vendorFetch := fetch && call.Kind == "source.read" && strings.HasPrefix(call.ResourceRef, "vendor:")
 		nativeFetch := fetch && call.Kind == "source.read" && strings.HasPrefix(call.ResourceRef, "sql:")
 		previewDef, _ := ctx.Value(programPreviewDefKey{}).(StreamDefinition)
-		centerFetch := fetch && call.Kind == "source.read" && previewDef.programSourceBinding(call.SourceID, call.SourceAlias).Target != nil
-		pointFetch := pointEntry.ID != "" && call.Kind == "source.read" && call.SourceKey() == pointEntry.SourceKey() && call.ResourceRef == pointEntry.ResourceRefs[0] && !centerFetch
-		if fetch && call.Kind != "source.request" && !vendorFetch && !nativeFetch && !centerFetch && !pointFetch {
+		if previewDef.programSourceBinding(call.SourceID, call.SourceAlias).Target != nil {
+			return nil, streamexec.ErrSourceDenied
+		}
+		pointFetch := pointEntry.ID != "" && call.Kind == "source.read" && call.SourceKey() == pointEntry.SourceKey() && call.ResourceRef == pointEntry.ResourceRefs[0]
+		if fetch && call.Kind != "source.request" && !vendorFetch && !nativeFetch && !pointFetch {
 			return nil, streamexec.ErrSourceDenied
 		}
 		timeout := streamexec.MaxProgramSourceTimeoutMs
@@ -295,15 +297,8 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 			return s.fetchOPCUATriggerPoint(operationCtx, frozen, previewDef.programSourceBinding(call.SourceID, call.SourceAlias), call.ResourceRef)
 		}
 		r := repo.NewSourceStreamRepo(operationCtx)
-		var source repo.Source
-		var sourceErr error
-		if previews, _ := ctx.Value(previewCenterReferencesKey{}).(map[int64]repo.Source); dryRun && previews[frozen.SourceID].ID != 0 {
-			source = previews[frozen.SourceID]
-		} else {
-			source, sourceErr = r.Source(operationCtx, frozen.SourceID)
-		}
-		err = sourceErr
-		if errors.Is(sourceErr, repo.ErrNotFound) {
+		source, err := r.Source(operationCtx, frozen.SourceID)
+		if errors.Is(err, repo.ErrNotFound) {
 			return nil, errors.Join(repo.ErrStreamDependencyDeleted, repo.ErrNotFound)
 		}
 		if err != nil || source.ConfigRevision != frozen.ConfigRevision {
@@ -338,12 +333,6 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 				return nil, streamexec.ErrSourceDenied
 			}
 			localPublishTopic = topic
-		}
-		if def.Protocol == CenterEdgeSource {
-			if dryRun && !fetch {
-				return programV2Sample(copiedSources[call.SourceKey()][call.ResourceRef])
-			}
-			return s.readCenterSource(operationCtx, executionVersion, def, call)
 		}
 		if passive && def.Protocol != OPCUA && def.Protocol != ModbusTCP {
 			return nil, ErrForbidden

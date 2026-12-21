@@ -119,7 +119,7 @@ func (s *Service) compileBoundProgramV2(ctx context.Context, def StreamDefinitio
 	declared := map[string]ProgramSourceBinding{}
 	counts := def.programSourceBindingCounts()
 	for _, binding := range def.programBindings() {
-		id := binding.executionSourceID()
+		id := binding.SourceID
 		declared[streamexec.SourceKey(id, binding.aliasForManifest(counts[id]))] = binding
 	}
 	if def.ProgramSources != nil || def.ProgramSourceBindings != nil {
@@ -161,16 +161,8 @@ func (s *Service) compileBoundProgramV2(ctx context.Context, def StreamDefinitio
 	snapshots := make([]repo.StreamSourceSnapshot, 0, len(manifest.Sources))
 	for _, dependency := range manifest.Sources {
 		id, _ := strconv.ParseInt(dependency.ID, 10, 64)
-		if binding := declared[dependency.Key()]; binding.Target != nil {
-			if def.pointOutput != nil && manifest.Entries[0].SourceKey() == dependency.Key() {
-				return empty, nil, invalid("extensions.pointOutput", "unsupported")
-			}
-			snapshot, err := s.compileCenterSource(ctx, binding, dependency, manifest)
-			if err != nil {
-				return empty, nil, err
-			}
-			snapshots = append(snapshots, snapshot)
-			continue
+		if declared[dependency.Key()].Target != nil {
+			return empty, nil, ErrForbidden
 		}
 		source, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
 		if err != nil {
@@ -329,7 +321,6 @@ func (s *Service) compileBoundProgramV2(ctx context.Context, def StreamDefinitio
 }
 
 func (s *Service) saveProgramV2(ctx context.Context, id, revision int64, def StreamDefinition, raw string) (map[string]any, error) {
-	ctx = context.WithValue(ctx, persistCenterReferencesKey{}, true)
 	var allowed *streamexec.ProgramManifest
 	actor, _ := contextx.SubjectFrom(ctx)
 	if task := actor.FleetTask; task != nil && task.EngineerAction == "edit" && !task.EngineerSiteWide {
@@ -357,7 +348,6 @@ func (s *Service) saveProgramV2(ctx context.Context, id, revision int64, def Str
 }
 
 func (s *Service) deployProgramV2(ctx context.Context, item repo.Stream, revision, versionID int64, def StreamDefinition, raw string) (map[string]any, error) {
-	ctx = context.WithValue(ctx, persistCenterReferencesKey{}, true)
 	manifest, snapshots, err := s.compileProgramV2(ctx, def, true)
 	if err != nil {
 		return nil, err
@@ -450,7 +440,6 @@ func (s *Service) deployProgramV2(ctx context.Context, item repo.Stream, revisio
 }
 
 func (s *Service) testProgramV2(ctx context.Context, def StreamDefinition, payload any, entryID string) (map[string]any, error) {
-	ctx = context.WithValue(ctx, previewCenterReferencesKey{}, map[int64]repo.Source{})
 	fetch, _ := ctx.Value(programFetchPreviewKey{}).(bool)
 	if fetch {
 		subject, ok := contextx.SubjectFrom(ctx)

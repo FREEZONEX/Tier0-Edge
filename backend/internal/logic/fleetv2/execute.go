@@ -17,13 +17,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5/pgconn"
-	zerohttp "github.com/zeromicro/go-zero/rest/httpx"
-	"gorm.io/gorm"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	zerohttp "github.com/zeromicro/go-zero/rest/httpx"
+	"gorm.io/gorm"
 )
 
 var ErrUnavailable = fleetapi.ErrUnavailable
@@ -39,11 +40,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	var fault *unsv2.Fault
 	var databaseError *pgconn.PgError
 	var agentError *cluster.FleetAgentResponseError
-	var sshError *cluster.FleetSSHConnectError
-	var streamOutput *cluster.StreamOutputError
 	switch {
-	case errors.As(err, &streamOutput):
-		status, code, msg = streamOutput.Status, streamOutput.Code, streamOutput.Code
 	case errors.Is(err, cluster.ErrFleetCenterType):
 		status, code, msg = 422, "CENTER_TYPE_MISMATCH", err.Error()
 	case errors.Is(err, cluster.ErrHostCannotConnect):
@@ -54,14 +51,6 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, msg = 403, "EDGE_SSH_DISABLED", "SSH is disabled by the Edge owner"
 	case errors.Is(err, cluster.ErrFleetMetadataNotAllowed):
 		status, code, msg = 403, "EDGE_METADATA_READ_ONLY", "Metadata changes are disabled by the Edge owner"
-	case errors.As(err, &sshError):
-		status, code, msg = 422, sshError.Code, "fleet.ssh.reason."+sshError.Code
-	case errors.Is(err, cluster.ErrFleetSSHConnection):
-		status, code, msg = 422, "SSH_CONNECTION_FAILED", "fleet.ssh.candidateFailed"
-	case errors.Is(err, cluster.ErrFleetSSHNetwork):
-		status, code, msg = 503, "SSH_NETWORK_UNAVAILABLE", "fleet.ssh.reason.SSH_NETWORK_UNAVAILABLE"
-	case errors.Is(err, cluster.ErrFleetSSHIdentity):
-		status, code, msg = 409, "SSH_HOST_KEY_CHANGED", "fleet.ssh.reason.SSH_HOST_KEY_CHANGED"
 	case errors.As(err, &agentError):
 		status, code, msg = 503, "FLEET_AGENT_UNAVAILABLE", "Fleet Agent or container is unavailable"
 		switch agentError.StatusCode {
@@ -234,12 +223,6 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 		if strings.HasPrefix(scope, "alarms.") {
 			return dispatchPeerAlarm(ctx, svcCtx, scope, req.ResourceID, req.Payload, claims)
 		}
-		if scope == cluster.FleetHeartbeatScope {
-			if err := svcCtx.App.Cluster.AcceptFleetHeartbeat(ctx, claims, req.Payload); err != nil {
-				return nil, err
-			}
-			return map[string]bool{"accepted": true}, nil
-		}
 		if scope == "runtime.execute" {
 			var packet unsv2.FleetRuntimePacket
 			if unsv2.Decode(req.Payload, &packet) != nil {
@@ -259,27 +242,6 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 				return nil, ErrInvalid
 			}
 			return svcCtx.App.Cluster.FleetStorage(ctx, strings.TrimPrefix(scope, "storage."), payload)
-		}
-		if scope == "storage.definition" {
-			var payload cluster.FleetStorageDefinition
-			if unsv2.Decode(req.Payload, &payload) != nil {
-				return nil, ErrInvalid
-			}
-			return svcCtx.App.Cluster.AcceptStorageDefinition(ctx, claims, payload)
-		}
-		if scope == "storage.target" {
-			if claims.GrantID == cluster.StreamOutputConsumerID {
-				var payload cluster.FleetStreamOutputRequest
-				if unsv2.Decode(req.Payload, &payload) != nil {
-					return nil, &cluster.StreamOutputError{Status: 400, Code: "STREAM_OUTPUT_INVALID_REQUEST"}
-				}
-				return svcCtx.App.Cluster.AcceptProgramStreamOutput(ctx, claims, payload)
-			}
-			var payload cluster.FleetStorageTargetRequest
-			if unsv2.Decode(req.Payload, &payload) != nil {
-				return nil, ErrInvalid
-			}
-			return svcCtx.App.Cluster.AcceptCollectionStorage(ctx, claims, payload, svcCtx.App.UnsV2)
 		}
 		if scope == "collections.catalog" {
 			if req.ResourceID != "node" {
@@ -309,7 +271,7 @@ func Dispatch(ctx context.Context, svcCtx *svc.ServiceContext, handler string, r
 			identity := runtimeenv.Identity()
 			result := map[string]any{
 				"protocolVersion": 1, "businessStatus": "available", "access": access,
-				"runtimeMode": identity.Deployment, "managedRuntime": svcCtx.App.Cluster.ManagedRuntimeAvailable(),
+				"runtimeMode": identity.Deployment, "managedRuntime": true,
 				"edition": identity.Edition, "platform": identity.Platform, "deployment": identity.Deployment,
 				"productVersion": svcCtx.Config.ProductVersion,
 				"capabilities":   domainlicense.Default().Capabilities(),

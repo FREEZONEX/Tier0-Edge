@@ -1,6 +1,5 @@
 import { useCallback, useState, type FormEvent } from 'react';
 import {
-  Add,
   ArrowRight,
   Checkmark,
   ChevronLeft,
@@ -13,7 +12,7 @@ import {
 } from '@carbon/icons-react';
 import dayjs from 'dayjs';
 import { useDebounce, useInterval } from 'ahooks';
-import { hasRuntimeID, positiveRuntimeInt64 } from '@/apis/core-api/runtime-int64';
+import { positiveRuntimeInt64 } from '@/apis/core-api/runtime-int64';
 import AlarmEventDetail from './AlarmEventDetail';
 import { alarmCondition } from './alarm-preview';
 import { useTranslate } from '@/hooks';
@@ -23,7 +22,6 @@ import {
   alarmKinds,
   alarmSeverities,
   getAlarmRecords,
-  getAlarmRules,
   type AlarmRule,
   type AlarmKind,
   type AlarmRecord,
@@ -32,9 +30,6 @@ import {
 } from '@/apis/core-api/fleet-alarms';
 import { displayTime } from '@/pages/uns/components/metadata/data-values';
 import { alarmRateUnit, displayAlarmScalar, useAlarmRead } from './alarm-targets';
-import { fleetNativeSources } from '@/apis/core-api/fleet-native-sources';
-import { ButtonPermission } from '@/common-types/button-permission';
-import { hasPermission } from '@/utils/auth';
 import styles from './FleetAlarmHistory.module.scss';
 
 const pageSize = 20;
@@ -67,52 +62,6 @@ function observedValue(record: AlarmRecord, secondsUnit: string) {
   return unit ? `${record.value} ${unit}` : String(record.value);
 }
 
-function ChooseAlarmStream({ nodeId, onSelect }: { nodeId: string; onSelect: (id: string) => void }) {
-  const t = useTranslate('fleet.alarm');
-  const [query, setQuery] = useState('');
-  const search = useDebounce(query.trim(), { wait: 250 });
-  const load = useCallback(
-    (signal: AbortSignal) =>
-      fleetNativeSources(nodeId, { listDocuments: false }).api.streams(
-        { page: 1, size: 100, search: search || undefined },
-        signal
-      ),
-    [nodeId, search]
-  );
-  const streams = useAlarmRead(load);
-  const active = streams.data?.list.filter((s) => hasRuntimeID(s.activeVersion));
-  return (
-    <div className={styles.picker}>
-      <input
-        type="search"
-        aria-label={t('chooseStream')}
-        placeholder={t('chooseStream')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      {streams.failed ? (
-        <span role="alert">{t('streamLoadFailed')}</span>
-      ) : (
-        <select
-          aria-label={t('chooseStream')}
-          value=""
-          disabled={!active?.length}
-          onChange={(e) => onSelect(e.target.value)}
-        >
-          <option disabled value="">
-            {t('chooseStream')}
-          </option>
-          {active?.map((s) => (
-            <option key={s.id} value={String(s.id)}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-      )}
-    </div>
-  );
-}
-
 type Filters = {
   ack?: 'yes' | 'no';
   kind?: AlarmKind;
@@ -123,17 +72,7 @@ type Filters = {
   to?: number;
 };
 
-function RecordFilters({
-  filters,
-  rules,
-  local,
-  onApply,
-}: {
-  filters: Filters;
-  rules: boolean;
-  local: boolean;
-  onApply: (filters: Filters) => void;
-}) {
+function RecordFilters({ filters, onApply }: { filters: Filters; onApply: (filters: Filters) => void }) {
   const t = useTranslate('fleet.alarm');
   const common = useTranslate('common');
   const [objectKind, setObjectKind] = useState(filters.objectKind ?? 'recordId');
@@ -179,62 +118,52 @@ function RecordFilters({
           ))}
         </select>
       </label>
-      {!rules && (
-        <>
-          <label>
-            {t('ackStatus')}
-            <select name="ack" defaultValue={filters.ack}>
-              <option value="">{t('allAcks')}</option>
-              <option value="yes">{t('acknowledged')}</option>
-              <option value="no">{t('unconfirmed')}</option>
-            </select>
-          </label>
-          <label>
-            {t('rangeStart')}
-            <input
-              name="from"
-              type="datetime-local"
-              step="1"
-              value={start}
-              onChange={(e) => setStart(e.target.value)}
-            />
-          </label>
-          <label>
-            {t('rangeEnd')}
-            <input
-              name="to"
-              type="datetime-local"
-              step="1"
-              min={start || undefined}
-              defaultValue={filters.to ? dayjs(filters.to).format('YYYY-MM-DDTHH:mm:ss') : ''}
-            />
-          </label>
-          <div>
-            <select
-              aria-label={t('objectFilter')}
-              value={objectKind}
-              onChange={(e) => setObjectKind(e.target.value as ObjectKind)}
-            >
-              {objectKinds
-                .filter((v) => !local || (v !== 'streamId' && v !== 'sourceId'))
-                .map((v) => (
-                  <option key={v} value={v}>
-                    {t(v)}
-                  </option>
-                ))}
-            </select>
-            <input
-              key={objectKind}
-              name="object"
-              aria-label={t('objectId')}
-              placeholder={t('objectId')}
-              defaultValue={filters.objectKind === objectKind ? filters.objectFilter : ''}
-              pattern={objectKind === 'sourceId' || objectKind === 'streamId' ? '[1-9][0-9]*' : undefined}
-              title={objectKind === 'sourceId' || objectKind === 'streamId' ? t('invalidObjectId') : undefined}
-            />
-          </div>
-        </>
-      )}
+      <label>
+        {t('ackStatus')}
+        <select name="ack" defaultValue={filters.ack}>
+          <option value="">{t('allAcks')}</option>
+          <option value="yes">{t('acknowledged')}</option>
+          <option value="no">{t('unconfirmed')}</option>
+        </select>
+      </label>
+      <label>
+        {t('rangeStart')}
+        <input name="from" type="datetime-local" step="1" value={start} onChange={(e) => setStart(e.target.value)} />
+      </label>
+      <label>
+        {t('rangeEnd')}
+        <input
+          name="to"
+          type="datetime-local"
+          step="1"
+          min={start || undefined}
+          defaultValue={filters.to ? dayjs(filters.to).format('YYYY-MM-DDTHH:mm:ss') : ''}
+        />
+      </label>
+      <div>
+        <select
+          aria-label={t('objectFilter')}
+          value={objectKind}
+          onChange={(e) => setObjectKind(e.target.value as ObjectKind)}
+        >
+          {objectKinds
+            .filter((v) => v !== 'streamId' && v !== 'sourceId')
+            .map((v) => (
+              <option key={v} value={v}>
+                {t(v)}
+              </option>
+            ))}
+        </select>
+        <input
+          key={objectKind}
+          name="object"
+          aria-label={t('objectId')}
+          placeholder={t('objectId')}
+          defaultValue={filters.objectKind === objectKind ? filters.objectFilter : ''}
+          pattern={objectKind === 'sourceId' || objectKind === 'streamId' ? '[1-9][0-9]*' : undefined}
+          title={objectKind === 'sourceId' || objectKind === 'streamId' ? t('invalidObjectId') : undefined}
+        />
+      </div>
       <footer>
         <button type="button" onClick={() => onApply({})}>
           {common('reset')}
@@ -248,16 +177,14 @@ function RecordFilters({
 }
 
 export default function FleetAlarmHistory({
-  nodeId,
   instanceId,
   localStreamId,
   localStreamName,
   canAcknowledge = true,
   onGotoRule,
 }: {
-  nodeId: string;
   instanceId?: string;
-  localStreamId?: string;
+  localStreamId: string;
   localStreamName?: string;
   canAcknowledge?: boolean;
   onGotoRule: (streamId: string, alarmRuleId?: string) => void;
@@ -266,25 +193,18 @@ export default function FleetAlarmHistory({
   const common = useTranslate('common');
   const [related, setRelated] = useState(instanceId);
   const [page, setPage] = useState(1);
-  const [tab, setTab] = useState<AlarmState | 'rules'>('open');
+  const [tab, setTab] = useState<AlarmState>('open');
   const [filters, setFilters] = useState<Filters>({});
   const { ack, severity, kind, objectKind = 'recordId', objectFilter, from, to } = filters;
   const [showFilters, setShowFilters] = useState(false);
-  const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState('');
   const search = useDebounce(query.trim(), { wait: 250 });
-  const state = related || tab === 'rules' ? undefined : tab;
+  const state = related ? undefined : tab;
   const [revision, refresh] = useState(0);
-  const loadRules = useCallback((signal: AbortSignal) => getAlarmRules(nodeId, signal), [nodeId]);
-  const rules = useAlarmRead(tab === 'rules' ? loadRules : undefined, revision);
   const loadMissed = useCallback(
     (signal: AbortSignal) =>
-      getAlarmRecords(
-        nodeId,
-        { streamId: localStreamId, state: 'resolved', acknowledged: false, page: 1, size: 1 },
-        signal
-      ),
-    [nodeId, localStreamId]
+      getAlarmRecords({ streamId: localStreamId, state: 'resolved', acknowledged: false, page: 1, size: 1 }, signal),
+    [localStreamId]
   );
   const missed = useAlarmRead(tab === 'open' && !related ? loadMissed : undefined, revision, 30000);
   const [detailId, setDetailId] = useState<string>();
@@ -292,7 +212,6 @@ export default function FleetAlarmHistory({
   const request = useCallback(
     (signal: AbortSignal) =>
       getAlarmRecords(
-        nodeId,
         {
           page,
           size: pageSize,
@@ -305,13 +224,13 @@ export default function FleetAlarmHistory({
           from,
           to,
           ...(objectFilter ? { [objectKind]: objectFilter } : {}),
-          ...(localStreamId ? { streamId: localStreamId } : {}),
+          streamId: localStreamId,
         },
         signal
       ),
-    [nodeId, localStreamId, page, state, search, ack, kind, severity, related, from, to, objectFilter, objectKind]
+    [localStreamId, page, state, search, ack, kind, severity, related, from, to, objectFilter, objectKind]
   );
-  const history = useAlarmRead(tab === 'rules' ? undefined : request, revision, 30000);
+  const history = useAlarmRead(request, revision, 30000);
   const items = history.data?.items ?? [];
   const detail = items.find((r) => r.instanceId === detailId) ?? items[0];
   const streamPrefix = localStreamName && localStreamName + ' · ';
@@ -324,12 +243,11 @@ export default function FleetAlarmHistory({
     setFilters(unseen ? { ack: 'no' } : {});
     setQuery('');
     setShowFilters(false);
-    setAdding(false);
   };
   const acknowledge = async (record: AlarmRecord) => {
     setAcknowledging(record.instanceId);
     try {
-      await acknowledgeAlarmRecord(nodeId, record.instanceId, localStreamId);
+      await acknowledgeAlarmRecord(record.instanceId, localStreamId);
       if (ack === 'no' && items.length === 1 && page > 1) setPage(page - 1);
       refresh((n) => n + 1);
     } catch {
@@ -351,19 +269,9 @@ export default function FleetAlarmHistory({
       .map((n) => String(n).padStart(2, '0'))
       .join(':');
   };
-  const filteredRules = (rules.data?.items ?? []).filter(
-    (r) =>
-      (!kind || kind === r.kind) &&
-      (!severity || severity === r.severity) &&
-      [objectPath(r, t), r.binding.resourceRef, r.binding.streamId, r.binding.sourceId].some((v) =>
-        v?.toLowerCase().includes(search.toLowerCase())
-      )
-  );
-  const isRules = tab === 'rules';
-  const result = isRules ? rules : history;
   const count = [kind, severity, ack, objectFilter, from || to].filter(Boolean).length;
   const filtered = count > 0 || !!search;
-  const empty = !result.failed && !result.loading && !(isRules ? filteredRules.length : items.length);
+  const empty = !history.failed && !history.loading && !items.length;
   const missedLink = !!missed.data?.total && !filtered && (
     <button type="button" className={styles.missed} onClick={() => switchTab('resolved', true)}>
       {t('missed', { count: missed.data.total })}
@@ -389,21 +297,18 @@ export default function FleetAlarmHistory({
     <section className={styles.history} aria-label={t('history')}>
       <div className={styles.toolbar}>
         <div className={styles.states} role="group" aria-label={t('state')}>
-          {(['open', 'resolved', 'rules'] as const).map(
-            (key) =>
-              (key !== 'rules' || !localStreamId) && (
-                <button
-                  type="button"
-                  key={key}
-                  aria-pressed={!related && tab === key}
-                  onClick={() => {
-                    if (related || tab !== key) switchTab(key);
-                  }}
-                >
-                  {t(key)}
-                </button>
-              )
-          )}
+          {(['open', 'resolved'] as const).map((key) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={!related && tab === key}
+              onClick={() => {
+                if (related || tab !== key) switchTab(key);
+              }}
+            >
+              {t(key)}
+            </button>
+          ))}
           {related && <strong>{t('linkedRecord')}</strong>}
         </div>
         {!related && (
@@ -434,26 +339,15 @@ export default function FleetAlarmHistory({
           title={t('refresh')}
           aria-label={t('refresh')}
           onClick={() => {
-            result.refresh();
+            history.refresh();
             missed.refresh();
           }}
         >
           <Renew aria-hidden />
         </button>
-        {isRules &&
-          hasPermission(ButtonPermission['uns.streams']) &&
-          hasPermission(ButtonPermission['uns.streamManage']) && (
-            <button type="button" className={styles.primary} aria-expanded={adding} onClick={() => setAdding(!adding)}>
-              <Add aria-hidden />
-              {t('addRule')}
-            </button>
-          )}
       </div>
-      {isRules && adding && <ChooseAlarmStream nodeId={nodeId} onSelect={onGotoRule} />}
       {showFilters && (
         <RecordFilters
-          local={!!localStreamId}
-          rules={isRules}
           filters={filters}
           onApply={(next) => {
             setFilters(next);
@@ -490,23 +384,21 @@ export default function FleetAlarmHistory({
           </button>
         </div>
       )}
-      {result.failed && (
+      {history.failed && (
         <div className={styles.feedback} role="alert">
-          {t(isRules ? 'rulesLoadFailed' : 'historyLoadFailed')}
-          <button type="button" onClick={result.refresh}>
+          {t('historyLoadFailed')}
+          <button type="button" onClick={history.refresh}>
             {t('refresh')}
           </button>
         </div>
       )}
-      {result.loading && !result.data && (
+      {history.loading && !history.data && (
         <div className={styles.loading} role="status" aria-label={common('loading')} />
       )}
       {empty && (
         <div className={styles.empty} role="status">
           {filtered ? <Search size={24} aria-hidden /> : <Notification size={24} aria-hidden />}
-          <strong>
-            {t(filtered || related ? 'noMatches' : isRules ? 'emptyRules' : tab === 'open' ? 'noActive' : 'noResolved')}
-          </strong>
+          <strong>{t(filtered || related ? 'noMatches' : tab === 'open' ? 'noActive' : 'noResolved')}</strong>
           {filtered ? (
             <button type="button" onClick={() => switchTab(tab)}>
               {common('clearFilters')}
@@ -516,140 +408,104 @@ export default function FleetAlarmHistory({
           )}
         </div>
       )}
-      {isRules
-        ? filteredRules.map((rule) => {
-            const stream = positiveRuntimeInt64(rule.binding.streamId);
-            return (
-              <div key={rule.id} className={styles.rule}>
-                {severityLabel(rule.severity)}
-                <div>
-                  <strong>
-                    {objectPath(rule, t)} · {t(alarmKindLabelKey(rule.kind))}
-                  </strong>
-                  <div>{alarmCondition(rule, t)}</div>
-                </div>
-                <span>
-                  {t(
-                    rules.data?.staleRuleIds?.includes(rule.id)
-                      ? 'needsBinding'
-                      : rule.enabled
-                        ? 'effective'
-                        : 'inactive'
-                  )}
-                </span>
-                {stream && (
-                  <button type="button" onClick={() => onGotoRule(stream, rule.id)}>
-                    {t('gotoRule')}
-                  </button>
-                )}
-              </div>
-            );
-          })
-        : detail && (
-            <>
-              {missedLink}
-              <div className={styles.board}>
-                <div className={styles.feed}>
-                  <div className={styles.list}>
-                    {items.map((record) => {
-                      const open = record.state === 'open';
-                      const title = nameFor(record) || objectPath(record.rule, t);
-                      const time = record.resolvedAt || record.occurredAt;
-                      const condition = alarmCondition(record.rule, t);
-                      const value = open ? observedValue(record, t('secondsUnit')) : '—';
-                      return (
-                        <article key={record.instanceId} data-selected={record === detail}>
+      {detail && (
+        <>
+          {missedLink}
+          <div className={styles.board}>
+            <div className={styles.feed}>
+              <div className={styles.list}>
+                {items.map((record) => {
+                  const open = record.state === 'open';
+                  const title = nameFor(record) || objectPath(record.rule, t);
+                  const time = record.resolvedAt || record.occurredAt;
+                  const condition = alarmCondition(record.rule, t);
+                  const value = open ? observedValue(record, t('secondsUnit')) : '—';
+                  return (
+                    <article key={record.instanceId} data-selected={record === detail}>
+                      <button
+                        type="button"
+                        className={styles.item}
+                        aria-pressed={detail === record}
+                        onClick={() => setDetailId(record.instanceId)}
+                      >
+                        <strong title={title}>{title}</strong>
+                        <time title={open ? t('elapsed') : t('resolvedAt') + ' · ' + displayTime(time)}>
+                          {open
+                            ? age(record)
+                            : dayjs(time).format(dayjs(time).isSame(dayjs(), 'day') ? 'HH:mm:ss' : 'MM-DD HH:mm:ss')}
+                        </time>
+                        <span className={styles.condition} title={condition}>
+                          {value !== '—' && value + ' · '}
+                          {condition || t(alarmKindLabelKey(record.rule.kind))}
+                        </span>
+                        {severityLabel(record.rule.severity)}
+                      </button>
+                      {record.acknowledgedAt ? (
+                        <span className={styles.ack}>
+                          <Checkmark aria-hidden />
+                          {t('acknowledged')}
+                        </span>
+                      ) : (
+                        canAcknowledge && (
                           <button
                             type="button"
-                            className={styles.item}
-                            aria-pressed={detail === record}
-                            onClick={() => setDetailId(record.instanceId)}
+                            className={styles.ack}
+                            aria-busy={acknowledging === record.instanceId}
+                            disabled={!!acknowledging}
+                            onClick={() => void acknowledge(record)}
                           >
-                            <strong title={title}>{title}</strong>
-                            <time title={open ? t('elapsed') : t('resolvedAt') + ' · ' + displayTime(time)}>
-                              {open
-                                ? age(record)
-                                : dayjs(time).format(
-                                    dayjs(time).isSame(dayjs(), 'day') ? 'HH:mm:ss' : 'MM-DD HH:mm:ss'
-                                  )}
-                            </time>
-                            <span className={styles.condition} title={condition}>
-                              {value !== '—' && value + ' · '}
-                              {condition || t(alarmKindLabelKey(record.rule.kind))}
-                            </span>
-                            {severityLabel(record.rule.severity)}
+                            {t('acknowledge')}
                           </button>
-                          {record.acknowledgedAt ? (
-                            <span className={styles.ack}>
-                              <Checkmark aria-hidden />
-                              {t('acknowledged')}
-                            </span>
-                          ) : (
-                            canAcknowledge && (
-                              <button
-                                type="button"
-                                className={styles.ack}
-                                aria-busy={acknowledging === record.instanceId}
-                                disabled={!!acknowledging}
-                                onClick={() => void acknowledge(record)}
-                              >
-                                {t('acknowledge')}
-                              </button>
-                            )
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                  {pages > 1 && (
-                    <div className={styles.pager}>
-                      <button
-                        type="button"
-                        aria-label={common('prev_page')}
-                        disabled={page <= 1}
-                        onClick={() => changePage(page - 1)}
-                      >
-                        <ChevronLeft aria-hidden />
-                      </button>
-                      <select
-                        aria-label={common('page')}
-                        value={page}
-                        onChange={(e) => changePage(Number(e.target.value))}
-                      >
-                        {Array.from({ length: pages }, (_, i) => (
-                          <option key={i} value={i + 1}>
-                            {i + 1} / {pages}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        aria-label={common('next_page')}
-                        disabled={page >= pages}
-                        onClick={() => changePage(page + 1)}
-                      >
-                        <ChevronRight aria-hidden />
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <div className={styles.detail}>
-                  <AlarmEventDetail
-                    key={detail.instanceId}
-                    record={detail}
-                    nodeId={nodeId}
-                    name={nameFor(detail)}
-                    path={objectPath(detail.rule, t)}
-                    value={observedValue(detail, t('secondsUnit'))}
-                    elapsed={age(detail)}
-                    acknowledging={!!acknowledging}
-                    onAcknowledge={canAcknowledge ? () => acknowledge(detail) : undefined}
-                    onViewRule={detailStreamId ? () => onGotoRule(detailStreamId, detail.rule.id) : undefined}
-                  />
-                </div>
+                        )
+                      )}
+                    </article>
+                  );
+                })}
               </div>
-            </>
-          )}
+              {pages > 1 && (
+                <div className={styles.pager}>
+                  <button
+                    type="button"
+                    aria-label={common('prev_page')}
+                    disabled={page <= 1}
+                    onClick={() => changePage(page - 1)}
+                  >
+                    <ChevronLeft aria-hidden />
+                  </button>
+                  <select aria-label={common('page')} value={page} onChange={(e) => changePage(Number(e.target.value))}>
+                    {Array.from({ length: pages }, (_, i) => (
+                      <option key={i} value={i + 1}>
+                        {i + 1} / {pages}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-label={common('next_page')}
+                    disabled={page >= pages}
+                    onClick={() => changePage(page + 1)}
+                  >
+                    <ChevronRight aria-hidden />
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className={styles.detail}>
+              <AlarmEventDetail
+                key={detail.instanceId}
+                record={detail}
+                name={nameFor(detail)}
+                path={objectPath(detail.rule, t)}
+                value={observedValue(detail, t('secondsUnit'))}
+                elapsed={age(detail)}
+                acknowledging={!!acknowledging}
+                onAcknowledge={canAcknowledge ? () => acknowledge(detail) : undefined}
+                onViewRule={detailStreamId ? () => onGotoRule(detailStreamId, detail.rule.id) : undefined}
+              />
+            </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }

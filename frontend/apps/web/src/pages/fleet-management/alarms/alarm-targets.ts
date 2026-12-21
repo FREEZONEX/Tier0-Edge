@@ -1,11 +1,17 @@
 import { useEffect, useState } from 'react';
 import type { AlarmBinding, AlarmKind, AlarmRule, AlarmScalar } from '@/apis/core-api/fleet-alarms';
-import { type MetaDocument, type MetaSchema, metadataApi, type UnsRecord } from '@/apis/core-api/uns-metadata';
+import {
+  type MetaKind,
+  type UnsMetadata,
+  type MetaDocument,
+  type MetaSchema,
+  metadataApi,
+  type UnsRecord,
+} from '@/apis/core-api/uns-metadata';
 import { isProgramDocument, type ProgramEntry, type ProgramManifest, type Stream } from '@/apis/core-api/source-stream';
-import type { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import { sampleSchemaForRecord } from '@/pages/uns/components/metadata/data-values';
 
-export type AlarmMetadata = Pick<ReturnType<typeof fleetMetadata>, 'find'>;
+export type AlarmMetadata = { find: (kind: MetaKind, id: string, signal?: AbortSignal) => Promise<UnsMetadata> };
 
 export const MAX_STATE_TEXT_LENGTH = 128;
 

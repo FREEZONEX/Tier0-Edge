@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useId, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useId, useState } from 'react';
 import PointBatch from './PointBatch';
 import AlarmOptions from './AlarmOptions';
 import { Alert, Button, Empty, Pagination, Spin, Typography } from 'antd';
@@ -13,7 +13,6 @@ import {
   type AlarmRule,
   dataAlarmKinds,
 } from '@/apis/core-api/fleet-alarms';
-import { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import type { ProgramEntry, Stream } from '@/apis/core-api/source-stream';
 import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
 import { useTranslate } from '@/hooks';
@@ -65,7 +64,6 @@ export type RenderAlarmRule = (
 
 interface RecordWorkspaceProps {
   collections: UnsMetadata[];
-  nodeId?: string;
   initialCollectionId?: string;
   stream: Stream;
   entry?: ProgramEntry;
@@ -143,7 +141,6 @@ export default function FleetAlarmDataRules({
   initialView,
   history,
   onEntryChange,
-  nodeId,
   initialCollectionId,
   stream,
   entry,
@@ -166,7 +163,7 @@ export default function FleetAlarmDataRules({
   const user = useBaseStore((state) => state.currentUserInfo);
   const authEnable = useBaseStore((state) => state.systemInfo?.authEnable);
   const metadataAllowed = canReadUnsMetadata(user, authEnable);
-  const metadata = useMemo(() => (nodeId ? fleetMetadata(nodeId) : localAlarmMetadata), [nodeId]);
+  const metadata = localAlarmMetadata;
   const manifest = stream.manifest;
   const loadCollections = useCallback(
     (signal: AbortSignal) => (manifest ? streamOutputCollections(manifest, metadata, signal) : Promise.resolve([])),
@@ -217,7 +214,6 @@ export default function FleetAlarmDataRules({
   const loadRecords = useCallback(
     (signal: AbortSignal) =>
       getAlarmPoints(
-        nodeId,
         streamId,
         {
           page,
@@ -229,7 +225,7 @@ export default function FleetAlarmDataRules({
         },
         signal
       ),
-    [nodeId, streamId, pageSize, page, search, filterTable, hasRules, locate, recordId, linkedCollection]
+    [streamId, pageSize, page, search, filterTable, hasRules, locate, recordId, linkedCollection]
   );
   const records = useAlarmRead(collections.length ? loadRecords : undefined, hasRules === undefined ? 0 : rules.length);
   const recordRows = records.data?.list ?? [];
@@ -312,7 +308,7 @@ export default function FleetAlarmDataRules({
         {t('configuredShort', { count })}
       </span>
     );
-  const batch = requested === 'batch' && !nodeId && !!entry;
+  const batch = requested === 'batch' && !!entry;
   const resetPage = () => {
     if (!batch) onSelect('points');
     setPage(1);
@@ -412,7 +408,7 @@ export default function FleetAlarmDataRules({
             ]}
             onChange={(value) => onSelect(value)}
           />
-          {!nodeId && isData && !!entry && !!collections.length && (batch || !readOnly) && (
+          {isData && !!entry && !!collections.length && (batch || !readOnly) && (
             <div className={styles.actions}>
               <button
                 type="button"
@@ -584,7 +580,6 @@ export default function FleetAlarmDataRules({
             <>
               <h3>{t('pointAlarms')}</h3>
               <PointRuleList
-                nodeId={nodeId}
                 stream={stream}
                 entry={entry}
                 readOnly={readOnly}
@@ -715,14 +710,14 @@ export default function FleetAlarmDataRules({
   );
 }
 
-function PointRuleList({ nodeId, stream, collections, rules, renderRule }: RecordWorkspaceProps) {
+function PointRuleList({ stream, collections, rules, renderRule }: RecordWorkspaceProps) {
   const t = useTranslate('fleet.alarm');
   const [page, setPage] = useState(1);
   const streamId = String(stream.id);
   const loadPoints = useCallback(
     (signal: AbortSignal) =>
-      getAlarmPoints(nodeId, streamId, { page, size: RECORD_PAGE_SIZE, search: '', hasRules: true }, signal),
-    [nodeId, streamId, page]
+      getAlarmPoints(streamId, { page, size: RECORD_PAGE_SIZE, search: '', hasRules: true }, signal),
+    [streamId, page]
   );
   const points = useAlarmRead(loadPoints, rules.length);
   if (points.failed)

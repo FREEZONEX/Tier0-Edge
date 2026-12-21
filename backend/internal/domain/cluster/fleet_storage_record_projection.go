@@ -4,13 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"strings"
-	"time"
 
-	"backend/internal/domain/unsmeta"
 	"backend/internal/repo"
-
-	"gorm.io/gorm"
 )
 
 const storageRecordProjectionAction = "commitRecordProjection"
@@ -115,78 +110,4 @@ func (s *Service) deliverStoredRecordProjection(ctx context.Context, conn storag
 		return repo.RecordCollectionLegacySampleBatchAck(ctx, result.ack.BatchID, []string{projection.Record.EventID})
 	}
 	return nil
-}
-
-func (s *Service) acceptStorageRecordProjection(ctx context.Context, claims FleetServiceClaims, projection *storageRecordProjection) (any, error) {
-	if projection == nil || len(projection.LegacyHash) != 64 || strings.Trim(projection.LegacyHash, "0123456789abcdef") != "" {
-		return nil, ErrInvalid
-	}
-	record := projection.Record
-	var value struct {
-		RecordID string          `json:"recordId"`
-		Sample   json.RawMessage `json:"sample"`
-	}
-	if record.Kind != "create" && record.Kind != "upsert" || json.Unmarshal(record.Value, &value) != nil ||
-		!unsmeta.ValidID(value.RecordID) || len(value.Sample) != 0 {
-		return nil, ErrInvalid
-	}
-	identity, err := s.fleetIdentity()
-	if err != nil || !validStorageDelivery(record, claims.ResourceID, identity.InstallationID) {
-		return nil, ErrInvalid
-	}
-	legacyID := record.EventID
-	record.EventID = projectedStorageRecordID(legacyID)
-	var result any
-	err = repo.MetadataEventTransaction(ctx, repo.GetUnsConn(ctx), func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(814206108)").Error; err != nil {
-			return err
-		}
-		if err := repo.LockUnsRecords(tx, repo.UnsRecordLock{CollectionID: claims.ResourceID, RecordID: value.RecordID}); err != nil {
-			return err
-		}
-		var hash string
-		if err := tx.Table("public.uns_collection_storage_receipt").Select("payload_hash").
-			Where("event_id=?", claims.Subject+"/"+legacyID).Scan(&hash).Error; err != nil {
-			return err
-		}
-		if hash != "" {
-			if hash != projection.LegacyHash {
-				return repo.ErrConflict
-			}
-			result = map[string]any{"receiptMode": storageMemberMode, "receipts": []map[string]any{
-				{"eventId": record.EventID, "status": "committed", "committed": true},
-			}}
-			return nil
-		}
-		var writeErr error
-		result, writeErr = s.acceptCollectionStorageMembers(repo.WithUnsTransaction(tx.Statement.Context, tx), claims, []repo.CollectionStorageDelivery{record})
-		if writeErr != nil {
-			return writeErr
-		}
-		var response storageMemberResponse
-		if json.Unmarshal(storageJSON(result), &response) != nil {
-			return errStorageBatchReceipt
-		}
-		members, err := response.members([]repo.CollectionStorageDelivery{record})
-		if err != nil {
-			return err
-		}
-		if members[record.EventID].Status != "committed" {
-			return nil
-		}
-		proofID := repo.FleetProjectedRecordProofID(claims.Subject, legacyID, claims.ResourceID, value.RecordID)
-		if err := tx.Exec(`INSERT INTO public.uns_collection_storage_receipt(event_id,payload_hash,committed_at)
-			VALUES(?,?,?) ON CONFLICT(event_id) DO NOTHING`, proofID, projection.LegacyHash, time.Now().UnixMilli()).Error; err != nil {
-			return err
-		}
-		var saved string
-		if err := tx.Table("public.uns_collection_storage_receipt").Select("payload_hash").Where("event_id=?", proofID).Scan(&saved).Error; err != nil {
-			return err
-		}
-		if saved != projection.LegacyHash {
-			return repo.ErrConflict
-		}
-		return nil
-	})
-	return result, err
 }

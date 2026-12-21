@@ -13,7 +13,6 @@ import (
 
 	"backend/internal/contextx"
 	"backend/internal/domain/collectionalarm"
-	"backend/internal/domain/license"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/domain/unsv2"
 	"backend/internal/repo"
@@ -182,7 +181,7 @@ func dispatchPointBatch(ctx context.Context, services *svc.ServiceContext, subje
 		return nil, repo.ErrConflict
 	}
 	app := services.App
-	if !license.Default().IsHost() && app.Cluster.CollaborationEnabled() {
+	if app.Cluster.CollaborationEnabled() {
 		if target, _ := app.Cluster.CollectionAlarmTarget(); target != "" {
 			if err := edge.SetTarget(target); err != nil {
 				return nil, err

@@ -523,7 +523,7 @@ const SourceCreateDialog: FC<{
         (document.sourceType === 'ngp' && authorize)
       ) {
         failureKey = 'SourceStream.oauth.startFailed';
-        await authorizeSource(source.id, sourceStreamApi, sourceScope.nodeId);
+        await authorizeSource(source.id, sourceStreamApi);
         return;
       }
       setCredentials({});

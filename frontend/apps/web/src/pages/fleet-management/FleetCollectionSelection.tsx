@@ -4,21 +4,18 @@ import { useTranslate } from '@/hooks';
 import { unsV2Api } from '@/apis/core-api/uns-v2';
 import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
 import type { FleetCollectionScope } from '@/apis/core-api/fleet-connection';
-import { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import styles from './FleetDataSettings.module.scss';
 
 type Selection = Pick<FleetCollectionScope, 'mode' | 'collectionIds'>;
 export default function FleetCollectionSelection({
   value,
   onChange,
-  nodeId,
   disabled = false,
   allLabel,
   'aria-labelledby': labelledBy,
 }: {
   value?: Selection;
   onChange?: (value: Selection) => void;
-  nodeId?: string;
   disabled?: boolean;
   allLabel?: string;
   'aria-labelledby'?: string;
@@ -30,23 +27,17 @@ export default function FleetCollectionSelection({
   const all = value?.mode === 'all';
   useEffect(() => {
     let active = true;
-    const remote = nodeId ? fleetMetadata(nodeId) : undefined;
     const controller = new AbortController();
     const load = async () => {
       setBusy(true);
       try {
         const items: UnsMetadata[] = [];
         for (let page = 1; ; page++) {
-          const result = remote
-            ? await remote.workspaceMetadata(page, 200, controller.signal).then(({ list, hasMore }) => ({
-                items: list,
-                pageInfo: { hasMore },
-              }))
-            : await unsV2Api.metadataAction<{ items: UnsMetadata[]; pageInfo: { hasMore: boolean } }>(
-                'find',
-                { kinds: ['collection'], state: 'active', page: { mode: 'offset', page, size: 200 } },
-                controller.signal
-              );
+          const result = await unsV2Api.metadataAction<{ items: UnsMetadata[]; pageInfo: { hasMore: boolean } }>(
+            'find',
+            { kinds: ['collection'], state: 'active', page: { mode: 'offset', page, size: 200 } },
+            controller.signal
+          );
           if (!active) return;
           items.push(...result.items);
           if (!result.pageInfo.hasMore) break;
@@ -68,7 +59,7 @@ export default function FleetCollectionSelection({
       active = false;
       controller.abort();
     };
-  }, [nodeId]);
+  }, []);
   return (
     <Space direction="vertical" style={{ width: '100%' }}>
       <Space>

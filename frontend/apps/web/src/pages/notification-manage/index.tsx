@@ -17,8 +17,6 @@ import ComContent from '@/components/com-layout/ComContent';
 import ProTable from '@/components/pro-table';
 import ProModal from '@/components/pro-modal';
 import ComButton from '@/components/com-button';
-import FleetAlarmNotifications from '@/pages/fleet-management/alarms/FleetAlarmNotifications';
-import { useFleetConnectionAccess } from '@/pages/fleet-management/fleet-permission';
 
 import { resolveRecipientUserIds } from '@/components/notification-recipients';
 import SendSettings from './components/SendSettings';
@@ -50,8 +48,6 @@ const STATUS_COLOR: Record<number, string> = {
 
 const NotificationManage = () => {
   const formatMessage = useTranslate();
-  const { isHost, allowed: fleetAllowed } = useFleetConnectionAccess();
-  const canManageAlarms = isHost && fleetAllowed;
   // 签名对齐 messageCenter 组件的 t：键名省略前缀，values 为插值，fallback 为键缺失时的兜底文案
   const t = useCallback(
     (key: string, values?: Record<string, unknown>, fallback?: string) =>
@@ -323,7 +319,7 @@ const NotificationManage = () => {
       >
         <Tabs
           className={styles['notification-tabs']}
-          activeKey={activeTab === 'acquisition-alarms' && !canManageAlarms ? 'notifications' : activeTab}
+          activeKey={activeTab}
           onChange={setActiveTab}
           items={[
             {
@@ -346,15 +342,6 @@ const NotificationManage = () => {
               ),
             },
             { key: 'history', label: t('tabHistory'), children: <MessageHistoryTable t={t} /> },
-            ...(canManageAlarms
-              ? [
-                  {
-                    key: 'acquisition-alarms',
-                    label: formatMessage('fleet.alarm.acquisitionAlarms'),
-                    children: <FleetAlarmNotifications />,
-                  },
-                ]
-              : []),
           ]}
         />
       </ComContent>

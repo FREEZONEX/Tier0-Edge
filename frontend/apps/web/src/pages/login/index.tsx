@@ -18,12 +18,8 @@ import type { SystemInfoProps } from '@/stores/types';
 import { updatePersonConfigApi } from '@/apis/core-api/uns';
 import { getToken, removeToken } from '@/utils/auth';
 import { LOGIN_URL } from '@/common-types/constans.ts';
-import {
-  getUserDefaultHomePath,
-  isLaunchpadStandaloneAllowedPath,
-  isLaunchpadStandaloneSite,
-  withLaunchpadStandaloneQuery,
-} from '@/utils/launchpad-site';
+import { getUserDefaultHomePath } from '@/utils/home-path';
+import { isRemovedFeaturePath } from '@/utils/removed-feature-pages';
 import { I18nEnum, initI18n, useI18nStore } from '@/stores/i18n-store.ts';
 import localEnUS from '@/locale/en-US.json';
 import localZhCN from '@/locale/zh-CN.json';
@@ -43,9 +39,6 @@ type RegistrationFormValues = {
 type UsernameAvailability = 'idle' | 'checking' | 'available' | 'taken' | 'invalid' | 'error';
 
 const defaultPostLoginPath = '/home';
-const launchpadPostLoginPath = '/launchpad';
-const getDefaultPostLoginPath = () =>
-  isLaunchpadStandaloneSite() ? withLaunchpadStandaloneQuery(launchpadPostLoginPath) : defaultPostLoginPath;
 const loginFallbackMessages: Record<string, Record<string, string>> = {
   [I18nEnum.EnUS]: localEnUS as Record<string, string>,
   [I18nEnum.ZhCN]: localZhCN as Record<string, string>,
@@ -72,17 +65,17 @@ const normalizeRedirectUri = (redirectUri?: string | null) => {
   }
   const targetUrl = new URL(next, window.location.origin);
   const pathname = targetUrl.pathname;
-  const isStandaloneContext = isLaunchpadStandaloneSite() || isLaunchpadStandaloneSite(pathname, targetUrl.search);
   if (
     next === '/' ||
     next === '/?isLogin=true' ||
     next === '/login' ||
     next === LOGIN_URL ||
-    (isStandaloneContext && pathname !== '/' && !isLaunchpadStandaloneAllowedPath(pathname))
+    targetUrl.origin !== window.location.origin ||
+    isRemovedFeaturePath(pathname)
   ) {
     return '';
   }
-  return isStandaloneContext ? withLaunchpadStandaloneQuery(next) : next;
+  return next;
 };
 
 const LoginPage = () => {
@@ -181,7 +174,7 @@ const LoginPage = () => {
         const userInfo = await getUserInfo();
         if (active) {
           window.location.replace(
-            redirectUri || normalizeRedirectUri(getUserDefaultHomePath(userInfo, '')) || getDefaultPostLoginPath()
+            redirectUri || normalizeRedirectUri(getUserDefaultHomePath(userInfo, '')) || defaultPostLoginPath
           );
         }
         return true;
@@ -304,7 +297,7 @@ const LoginPage = () => {
         }
       }
       window.location.replace(
-        redirectUri || normalizeRedirectUri(getUserDefaultHomePath(userInfo, '')) || getDefaultPostLoginPath()
+        redirectUri || normalizeRedirectUri(getUserDefaultHomePath(userInfo, '')) || defaultPostLoginPath
       );
     } catch (error) {
       message.error(getLoginErrorMessage(error));
@@ -327,7 +320,7 @@ const LoginPage = () => {
       window.location.replace(
         normalizeRedirectUri(pending?.redirectUri) ||
           normalizeRedirectUri(getUserDefaultHomePath(userInfo, '')) ||
-          getDefaultPostLoginPath()
+          defaultPostLoginPath
       );
     } catch (error) {
       message.error(getLoginErrorMessage(error));
@@ -344,7 +337,7 @@ const LoginPage = () => {
       window.location.replace(
         normalizeRedirectUri(pending?.redirectUri) ||
           normalizeRedirectUri(getUserDefaultHomePath(userInfo, '')) ||
-          getDefaultPostLoginPath()
+          defaultPostLoginPath
       );
     } catch (error) {
       message.error(getLoginErrorMessage(error));
@@ -540,14 +533,7 @@ const LoginPage = () => {
                   >
                     <Input.Password size="large" autoComplete="current-password" disabled={!loginReady} />
                   </Form.Item>
-                  <Button
-                    type="primary"
-                    htmlType="submit"
-                    size="large"
-                    block
-                    loading={loading}
-                    disabled={!loginReady}
-                  >
+                  <Button type="primary" htmlType="submit" size="large" block loading={loading} disabled={!loginReady}>
                     {loginMessage('login.signIn')}
                   </Button>
                 </Form>

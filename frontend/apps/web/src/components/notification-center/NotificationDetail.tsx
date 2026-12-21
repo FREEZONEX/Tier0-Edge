@@ -1,6 +1,5 @@
 import {
   isNotificationExternalLink,
-  isNativeNotificationTarget,
   isNotificationTargetPath,
   type NotificationItem,
 } from '@/apis/core-api/notifications';
@@ -79,11 +78,9 @@ const NotificationDetail = ({
   }
 
   const isExternalLink = isNotificationExternalLink(item.targetPath);
-  const isNativeLink = isNativeNotificationTarget(item);
-  const opensWindow = isExternalLink || isNativeLink;
+  const opensWindow = isExternalLink;
   const canOpenSource =
-    item.targetAvailable !== false &&
-    (item.targetKind === 'nativeApp' ? isNativeLink : isExternalLink || isNotificationTargetPath(item.targetPath));
+    item.targetAvailable !== false && !item.targetKind && (isExternalLink || isNotificationTargetPath(item.targetPath));
   const hasSourceAction = Boolean(item.targetPath?.trim());
   const isSystem = item.sourceType === 'platform';
   const isPopover = variant === 'popover';

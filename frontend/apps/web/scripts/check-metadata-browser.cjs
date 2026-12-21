@@ -24,7 +24,7 @@ test('metadata kinds require the exact backend resource permissions', () => {
     [['uns.read'], ['collection', 'topic', 'directory']],
     [['uns.source'], ['source']],
     [['uns.stream'], ['stream']],
-    [['uns.app.read'], ['app']],
+    [['uns.app.read'], []],
     [['uns.source.manage', 'uns.stream.manage'], []],
     [
       ['uns.read', 'uns.source'],
@@ -65,7 +65,7 @@ for (const kind of ['source', 'stream', 'source_state', 'source_plan', 'source_v
     assert.equal(JSON.stringify(result).includes('SECRET'), false);
     assert.equal(result.id, 'test');
     assert.equal(result.revision, 2);
-    if (kind === 'unknown') assert.deepEqual(result.data, {});
+    if (kind === 'unknown' || kind === 'app') assert.deepEqual(result.data, {});
     else assert.equal(result.data.name, 'Visible name');
     assert.equal(row.data.document.script, 'SECRET', 'projection must not mutate the API row');
   });

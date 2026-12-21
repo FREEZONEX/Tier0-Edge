@@ -22,7 +22,6 @@ const useAddUser = ({ onSaveBack }: any) => {
   const [isLocalEditableUser, setLocalEditableUser] = useState(false);
   const ldapEnable = useBaseStore((state) => state?.systemInfo?.ldapEnable);
   const menuGroupNoSub = useBaseStore((state) => state.menuGroup?.filter((item) => !item.subMenu));
-  const editingUserId = Form.useWatch('userId', form);
 
   useEffect(() => {
     if (open) {
@@ -230,9 +229,7 @@ const useAddUser = ({ onSaveBack }: any) => {
             <Col span={12}>
               <Form.Item label={formatMessage('account.homePage')} name="homePage">
                 <HomePageSelect
-                  enabled={open && Boolean(editingUserId)}
                   resources={menuGroupNoSub}
-                  targetUserId={editingUserId}
                   placeholder={formatMessage('common.searchPage')}
                   allowClear
                   showSearch

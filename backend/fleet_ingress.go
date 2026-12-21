@@ -20,7 +20,6 @@ import (
 	"backend/internal/bootstrap"
 	"backend/internal/config"
 	"backend/internal/domain/cluster"
-	"backend/internal/fleetlink"
 	"backend/internal/handler"
 	"backend/internal/httpx"
 	"backend/internal/infra/privatefs"
@@ -209,30 +208,6 @@ func prepareFleetIngressTLS(c *config.Config) error {
 	}
 	c.Cluster.IngressTLSCertFile = path
 	return nil
-}
-
-// Register under the existing trusted-proxy and TLS entrance filters. The
-// upgraded connection must not inherit a REST handler timeout.
-func fleetSessionOption(app *bootstrap.App) func(*http.Server) {
-	return func(srv *http.Server) {
-		next := srv.Handler
-		srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == fleetlink.Path || r.URL.Path == fleetlink.DataPath {
-				proto := r.Header.Values("X-Forwarded-Proto")
-				if r.TLS == nil && (len(proto) != 1 || proto[0] != "https") {
-					http.Error(w, "Fleet requires HTTPS", http.StatusForbidden)
-					return
-				}
-				if r.URL.Path == fleetlink.DataPath {
-					app.Cluster.FleetDataSession(w, r)
-				} else {
-					app.Cluster.FleetSession(w, r)
-				}
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
 }
 
 // Use the generated operation handlers including FleetAuth and route

@@ -461,7 +461,6 @@ const StreamDetail: FC<{
                     children: activeTab === 'alarms' && (
                       <FleetAlarmPanel
                         stream={stream}
-                        nodeId={nodeId}
                         canWrite={canManage && !busy}
                         canWriteSources={!remoteReadOnly && !busy}
                         initialRuleId={alarmRuleId}

@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"net"
 	"net/url"
 	"os"
@@ -16,10 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"backend/internal/domain/license"
-	"backend/internal/repo"
 	"backend/internal/runtimeenv"
-	"gorm.io/gorm"
 )
 
 type fleetTLSTargetKey struct{}
@@ -28,12 +24,8 @@ type fleetBootstrapTLSKey struct{}
 
 func (s *Service) connectionEndpoint(ctx context.Context) (string, string, error) {
 	mode := fleetprotocol.NetworkModeDirect
-	if license.Default().IsHost() && s.cfg.HeadscaleOrigin != "" {
-		mode = fleetprotocol.NetworkModeTailscale
-	} else if !license.Default().IsHost() {
-		if current, err := s.storageConnection(); err == nil && current.NetworkMode != "" {
-			mode = current.NetworkMode
-		}
+	if current, err := s.storageConnection(); err == nil && current.NetworkMode != "" {
+		mode = current.NetworkMode
 	}
 	return s.connectionEndpointForMode(ctx, mode)
 }
@@ -66,19 +58,11 @@ func (s *Service) connectionEndpointForMode(ctx context.Context, mode string) (s
 
 	if runtimeenv.IsK3s() {
 		endpoint := ""
-		if s.cfg.HeadscaleOrigin != "" {
-			var err error
-			endpoint, err = s.centerFleetOverlay(ctx)
-			if err != nil {
-				return "", "", err
-			}
-		} else {
-			s.overlay.mu.Lock()
-			if s.overlay.server != nil {
-				endpoint = "https://" + net.JoinHostPort(s.overlay.ip.String(), fleetOverlayPort)
-			}
-			s.overlay.mu.Unlock()
+		s.overlay.mu.Lock()
+		if s.overlay.server != nil {
+			endpoint = "https://" + net.JoinHostPort(s.overlay.ip.String(), fleetOverlayPort)
 		}
+		s.overlay.mu.Unlock()
 		if endpoint == "" {
 			return "", "", ErrFleetPeerUnavailable
 		}
@@ -171,34 +155,20 @@ func (s *Service) pinFleetEndpointTLS(ctx context.Context, endpoint string, conf
 		setPin(target.pin)
 		return nil
 	}
-	if !license.Default().IsHost() {
-		raw, e := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "connection.json"))
-		if os.IsNotExist(e) {
-			return nil
-		}
-		if e != nil {
-			return e
-		}
-		var c fleetCenterRegistration
-		if json.Unmarshal(raw, &c) != nil {
-			return ErrInvalid
-		}
-		if c.BusinessEndpoint == u.Scheme+"://"+u.Host && c.CenterTLSFingerprint != "" {
-			setPin(c.CenterTLSFingerprint)
-		}
+	raw, e := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "connection.json"))
+	if os.IsNotExist(e) {
 		return nil
 	}
-	var node repo.FleetCollaborationNode
-	// Pins are eligible only for the exact authenticated, registered origin. They
-	// never relax TLS verification for token bootstrap or arbitrary URLs.
-	err = repo.GetCommonConn(ctx).Where("endpoint=? AND registration_status='registered' AND tls_fingerprint<>''", u.Scheme+"://"+u.Host).Take(&node).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		return err
+	if e != nil {
+		return e
 	}
-	setPin(node.TLSFingerprint)
+	var c fleetCenterRegistration
+	if json.Unmarshal(raw, &c) != nil {
+		return ErrInvalid
+	}
+	if c.BusinessEndpoint == u.Scheme+"://"+u.Host && c.CenterTLSFingerprint != "" {
+		setPin(c.CenterTLSFingerprint)
+	}
 	return nil
 }
 func setFleetTLSPin(conf *tls.Config, pin string, requirePKI bool) {

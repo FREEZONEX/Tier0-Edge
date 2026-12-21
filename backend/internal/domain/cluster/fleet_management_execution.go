@@ -59,40 +59,6 @@ func managementPath(req fleetlink.Request) (string, error) {
 	return "", ErrUnauthorized
 }
 
-func (s *Service) callManagement(ctx context.Context, b fleetlink.Binding, claims FleetServiceClaims, req fleetlink.Request) (json.RawMessage, error) {
-	path, err := managementPath(req)
-	if err != nil {
-		return nil, err
-	}
-	if !s.validManagement(ctx, b) {
-		return nil, ErrUnauthorized
-	}
-	claims.SessionID = s.management.hub.SessionID(b)
-	if claims.SessionID == "" {
-		return nil, ErrFleetPeerUnavailable
-	}
-	claims.RequestHash = operationDigest(req, claims)
-	s.mu.Lock()
-	req.Token, err = s.signFleetToken(claims)
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	timeout := 20 * time.Second
-	if req.ReceiptOnly {
-		timeout = 3 * time.Second
-	} else if req.Scope == "infrastructure.restart" {
-		timeout = 130 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	result, err := s.management.hub.Call(ctx, b, claims.TokenID, req)
-	if err != nil {
-		return nil, errors.Join(ErrFleetPeerUnavailable, err)
-	}
-	return decodeFleetReply(path, result.Status, result.Body, result.Status == http.StatusOK)
-}
-
 type fleetExecutionWriter struct {
 	header   http.Header
 	status   int

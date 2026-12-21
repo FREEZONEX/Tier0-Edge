@@ -99,11 +99,6 @@ Video:
   ZLMRTSPPort: ${ZLM_RTSP_PORT}
   ZLMStreamPort: ${ZLM_STREAM_PORT}
   ZLMRTCPort: ${ZLM_RTC_PORT}
-AIGateway:
-  CredentialKey: ${AI_GATEWAY_CREDENTIAL_KEY}
-  NotebookToken: ${AI_GATEWAY_NOTEBOOK_TOKEN}
-  AllowedHosts: ${AI_GATEWAY_ALLOWED_HOSTS}
-  AllowedPrivateHosts: ${AI_GATEWAY_ALLOWED_PRIVATE_HOSTS}
 FleetAgent:
   LocalURL: ${FLEET_AGENT_LOCAL_URL}
   LocalSocket: ${FLEET_AGENT_LOCAL_SOCKET}

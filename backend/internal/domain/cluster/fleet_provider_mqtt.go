@@ -9,7 +9,6 @@ import (
 	"os"
 
 	"backend/internal/config"
-	"backend/internal/domain/license"
 	"backend/internal/fleetlink"
 )
 
@@ -37,17 +36,6 @@ func validateFleetMQTT(c config.ClusterConf) error {
 	return nil
 }
 
-func (s *Service) AuthenticateFleetMQTT(user, password, client string) bool {
-	return s.CollaborationEnabled() && license.Default().IsHost() && s.cfg.ManagementMQTTFile == "" && s.management.hub.Authenticate(user, password, client)
-}
-func (s *Service) AuthorizeFleetMQTT(user, client, target, action string) bool {
-	if !s.CollaborationEnabled() || !license.Default().IsHost() || s.cfg.ManagementMQTTFile != "" {
-		return false
-	}
-	center, err := s.installationID()
-	return err == nil && s.management.hub.Authorize(center, user, client, target, action)
-}
-
 // External brokers supply separate local service credentials. Never send
 // those credentials to the endpoint advertised by a connection token.
 func (s *Service) dialManagementMQTT(ctx context.Context, channel fleetlink.Channel, target sessionTarget) (fleetlink.Transport, error) {
@@ -63,12 +51,6 @@ func (s *Service) dialManagementMQTT(ctx context.Context, channel fleetlink.Chan
 		}
 		local.URL = s.cfg.ManagementMQTTURL
 		b = &local
-	} else if node == "" {
-		login, err := fleetlink.Providers().SubscriberLogin(&s.management.hub, fleetlink.BrokerConfig{Provider: fleetlink.MQTT, URL: s.cfg.ManagementMQTTURL}, channel)
-		if err != nil {
-			return nil, err
-		}
-		b = &login
 	}
 	if b == nil || !b.Valid() {
 		return nil, ErrInvalid

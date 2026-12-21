@@ -7,17 +7,9 @@ import (
 
 	"backend/internal/fleetlink"
 	"backend/internal/fleetprotocol"
-	"backend/internal/repo"
 	"backend/internal/runtimeenv"
 )
 
-type managementSnapshot struct {
-	binding    fleetlink.Binding
-	payload    fleetlink.Status
-	receivedAt time.Time
-}
-
-// 原生安装由 Agent 统计服务。只有完整的容器清单才能用零值清除中心上次收到的数量。
 func heartbeatRuntime(snapshot fleetprotocol.ContainerSnapshot) *fleetlink.RuntimeSummary {
 	if runtimeenv.IsNative() || snapshot.Partial {
 		return nil
@@ -58,48 +50,4 @@ func (s *Service) reportManagementHeartbeat(ctx context.Context, c storageConnec
 		return err
 	}
 	return edge.Report(ctx, raw)
-}
-func (s *Service) receiveManagementHeartbeat(ctx context.Context, b fleetlink.Binding, session string, raw []byte) {
-	now := time.Now()
-	event, err := fleetlink.DecodeStatus(raw, now)
-	if err != nil || !s.validManagement(ctx, b) || s.management.hub.SessionID(b) != session {
-		return
-	}
-	err = s.fleetRepo.RecordFleetHTTPHeartbeat(ctx, repo.ActivateFleetNodeSessionInput{
-		FleetNodeID: b.Node, AgentVersion: event.AgentVersion, ProtocolVersion: event.ProtocolVersion, OS: event.OS, Arch: event.Arch, ConnectedAt: now.UnixMilli(),
-	}, b.Installation)
-	if err == nil {
-		s.management.snapshots.Store(b.Node, managementSnapshot{b, event, now})
-	}
-}
-
-func (s *Service) managementStatus(n *repo.FleetCollaborationNodeView) {
-	if n.ManagementTransport == "" {
-		return
-	}
-	n.ManagementStatus = "offline"
-	n.ReportStatus = "pending"
-	if plan, err := s.channelPlan(n.ManagementTransport, ""); err == nil {
-		n.ReportTransport = plan.Report
-		n.ReportCarrier = s.reportCarrier(plan)
-	}
-	b, err := s.currentManagementBinding(n.FleetCollaborationNode)
-	if err != nil {
-		return
-	}
-	if s.management.hub.Online(b) {
-		n.ManagementStatus = "online"
-	}
-	if raw, ok := s.management.snapshots.Load(n.NodeID); ok {
-		status := raw.(managementSnapshot)
-		if status.binding == b {
-			stale := time.Since(status.receivedAt) > fleetlink.ReportFreshness
-			n.ReportStatus = "received"
-			if stale {
-				n.ReportStatus = "stale"
-			}
-			n.DataTransport = status.payload.Data
-			n.ManagementSummary = map[string]any{"snapshot": status.payload, "receivedAt": status.receivedAt.UnixMilli(), "stale": stale}
-		}
-	}
 }

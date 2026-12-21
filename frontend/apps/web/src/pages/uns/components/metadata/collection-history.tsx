@@ -7,7 +7,6 @@ import {
   Input,
   Modal,
   Pagination,
-  Segmented,
   Select,
   Space,
   Spin,
@@ -23,9 +22,7 @@ import {
   type MetadataRevisionItem,
   type SchemaFieldChange,
 } from '@/apis/core-api/uns-v2';
-import { getAuditLogPage, type AuditLogItem } from '@/apis/core-api/audit-log';
 import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
-import { AuditChanges } from '@/pages/audit-log/AuditChanges';
 import { useTranslate } from '@/hooks';
 import { MAX_LENGTHS } from '@/utils/limits';
 import { displayTime, displayValue } from './data-values';
@@ -49,16 +46,6 @@ const ACTION_LABEL_KEY: Record<string, string> = {
   archive: 'NamespaceView.actionArchive',
   restore: 'NamespaceView.actionRestore',
   backfill: 'NamespaceView.actionBackfill',
-};
-
-const AUDIT_BIZ_COLOR: Record<string, string> = {
-  Create: 'success',
-  Update: 'processing',
-  Replace: 'blue',
-  Rollback: 'warning',
-  MoveToRecycleBin: 'error',
-  Delete: 'error',
-  Restore: 'cyan',
 };
 
 function SchemaDiffTable({ title, changes }: { title: string; changes: SchemaFieldChange[] }) {
@@ -171,7 +158,6 @@ export default function CollectionHistory({
 }) {
   const t = useTranslate();
   const { message } = App.useApp();
-  const [section, setSection] = useState<'revisions' | 'audit'>('revisions');
 
   // Revision history state
   const [revPage, setRevPage] = useState(1);
@@ -184,7 +170,7 @@ export default function CollectionHistory({
     error: boolean;
   }>();
   const revKey = `${collection.id}:${revPage}:${revSize}:${revRefresh}`;
-  const revLoading = section === 'revisions' && revState?.key !== revKey;
+  const revLoading = revState?.key !== revKey;
   const revisions = revState?.key === revKey ? revState.items : [];
   const revTotal = revState?.key === revKey ? revState.total : 0;
   const revError = revState?.key === revKey ? revState.error : false;
@@ -206,33 +192,12 @@ export default function CollectionHistory({
   const [rollbackReason, setRollbackReason] = useState('');
   const [rollingBack, setRollingBack] = useState(false);
 
-  // Audit logs state
-  const [auditPage, setAuditPage] = useState(1);
-  const [auditSize, setAuditSize] = useState(20);
-  const [auditRefresh, setAuditRefresh] = useState(0);
-  const [auditState, setAuditState] = useState<{
-    key: string;
-    items: AuditLogItem[];
-    total: number;
-    denied: boolean;
-  }>();
-  const auditKey = `${collection.id}:${auditPage}:${auditSize}:${auditRefresh}`;
-  const auditLoading = section === 'audit' && auditState?.key !== auditKey;
-  const auditItems = auditState?.key === auditKey ? auditState.items : [];
-  const auditTotal = auditState?.key === auditKey ? auditState.total : 0;
-  const auditDenied = auditState?.key === auditKey ? auditState.denied : false;
-
   const reloadRevisions = useCallback((resetPage = false) => {
     if (resetPage) setRevPage(1);
     setRevRefresh((v) => v + 1);
   }, []);
 
-  const reloadAuditLogs = useCallback(() => {
-    setAuditRefresh((v) => v + 1);
-  }, []);
-
   useEffect(() => {
-    if (section !== 'revisions') return;
     const controller = new AbortController();
     unsV2Api
       .metadataRevisionsList({ kind: 'collection', id: collection.id, page: revPage, size: revSize }, controller.signal)
@@ -247,31 +212,7 @@ export default function CollectionHistory({
         }
       });
     return () => controller.abort();
-  }, [section, collection.id, revPage, revSize, revKey]);
-
-  useEffect(() => {
-    if (section !== 'audit') return;
-    let active = true;
-    getAuditLogPage({
-      pageNo: auditPage,
-      pageSize: auditSize,
-      resType: 'UNS',
-      resId: collection.id,
-    })
-      .then((res) => {
-        if (active) {
-          setAuditState({ key: auditKey, items: res?.data || [], total: res?.total || 0, denied: false });
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setAuditState({ key: auditKey, items: [], total: 0, denied: true });
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [section, collection.id, auditPage, auditSize, auditKey]);
+  }, [collection.id, revPage, revSize, revKey]);
 
   useEffect(() => {
     if (!diffTarget) return;
@@ -395,134 +336,46 @@ export default function CollectionHistory({
     },
   ];
 
-  const auditColumns: TableColumnsType<AuditLogItem> = [
-    {
-      key: 'createdAt',
-      title: t('UnsUi.createdAt'),
-      width: 190,
-      render: (_, row) => displayTime(row.createdAt),
-    },
-    {
-      key: 'operator',
-      title: t('NamespaceView.operator'),
-      width: 140,
-      render: (_, row) => row.operatorName || row.operatorId || '—',
-    },
-    {
-      key: 'businessType',
-      title: t('NamespaceView.action'),
-      width: 130,
-      render: (_, row) => <Tag color={AUDIT_BIZ_COLOR[row.businessType] || 'default'}>{row.businessType}</Tag>,
-    },
-    {
-      key: 'result',
-      title: t('auditLog.result'),
-      width: 100,
-      render: (_, row) => (
-        <Tag color={row.result === 'success' ? 'success' : row.result === 'failed' ? 'error' : 'processing'}>
-          {row.result || row.code}
-        </Tag>
-      ),
-    },
-    {
-      key: 'ip',
-      title: 'IP',
-      dataIndex: 'ip',
-      width: 130,
-      render: (ip?: string) => ip || '—',
-    },
-  ];
-
   return (
     <div className={styles.records}>
       <div className={styles.query}>
-        <Segmented
-          value={section}
-          onChange={(val) => setSection(val as 'revisions' | 'audit')}
-          options={[
-            { label: t('NamespaceView.revisions'), value: 'revisions' },
-            { label: t('NamespaceView.auditLogs'), value: 'audit' },
-          ]}
-        />
         <Button
           type="text"
           aria-label={t('common.refresh')}
           icon={<Renew size={16} />}
-          onClick={() => (section === 'revisions' ? reloadRevisions() : reloadAuditLogs())}
+          onClick={() => reloadRevisions()}
         />
       </div>
 
-      {section === 'revisions' ? (
-        revError ? (
-          <Alert
-            type="error"
-            message={t('UnsMeta.loadFailed')}
-            action={<Button onClick={() => reloadRevisions()}>{t('UnsMeta.retry')}</Button>}
-          />
-        ) : (
-          <>
-            <div className={styles.table}>
-              <Table<MetadataRevisionItem>
-                size="small"
-                rowKey="revision"
-                loading={revLoading}
-                dataSource={revisions}
-                columns={revisionColumns}
-                pagination={false}
-                scroll={{ x: 860 }}
-              />
-            </div>
-            {revTotal > revSize && (
-              <Pagination
-                size="small"
-                align="end"
-                current={revPage}
-                pageSize={revSize}
-                total={revTotal}
-                onChange={(page, size) => {
-                  setRevPage(page);
-                  setRevSize(size);
-                }}
-              />
-            )}
-          </>
-        )
-      ) : auditDenied ? (
-        <Alert type="info" showIcon message={t('NamespaceView.auditNoPermission')} />
+      {revError ? (
+        <Alert
+          type="error"
+          message={t('UnsMeta.loadFailed')}
+          action={<Button onClick={() => reloadRevisions()}>{t('UnsMeta.retry')}</Button>}
+        />
       ) : (
         <>
           <div className={styles.table}>
-            <Table<AuditLogItem>
+            <Table<MetadataRevisionItem>
               size="small"
-              rowKey="id"
-              loading={auditLoading}
-              dataSource={auditItems}
-              columns={auditColumns}
+              rowKey="revision"
+              loading={revLoading}
+              dataSource={revisions}
+              columns={revisionColumns}
               pagination={false}
-              scroll={{ x: 720 }}
-              expandable={{
-                expandedRowRender: (row) => (
-                  <div>
-                    <AuditChanges detail={row} />
-                    <details style={{ marginTop: 8 }}>
-                      <summary>{t('UnsMeta.rawData')}</summary>
-                      <pre className={styles.json}>{row.detailJson || '{}'}</pre>
-                    </details>
-                  </div>
-                ),
-              }}
+              scroll={{ x: 860 }}
             />
           </div>
-          {auditTotal > auditSize && (
+          {revTotal > revSize && (
             <Pagination
               size="small"
               align="end"
-              current={auditPage}
-              pageSize={auditSize}
-              total={auditTotal}
+              current={revPage}
+              pageSize={revSize}
+              total={revTotal}
               onChange={(page, size) => {
-                setAuditPage(page);
-                setAuditSize(size);
+                setRevPage(page);
+                setRevSize(size);
               }}
             />
           )}

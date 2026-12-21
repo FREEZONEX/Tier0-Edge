@@ -98,28 +98,15 @@ func programV2Raw(t *testing.T, definition StreamDefinition) string {
 	return string(raw)
 }
 
-func TestCenterSourceReferenceJSONBRoundTrip(t *testing.T) {
-	store, _ := testkit.NewTestDB(t)
-	ctx := context.Background()
-	target := json.RawMessage(`{"fleetNodeId":"fn_test","sourceId":"99","configRevision":1}`)
-	definition := SourceDefinition{Name: "Edge 99", Protocol: CenterEdgeSource,
-		RuntimeLocation: "local", Endpoint: "edge://fn_test/99",
-		Extensions: map[string]json.RawMessage{"edgeTarget": target}}
-	document, err := json.Marshal(definition)
-	require.NoError(t, err)
-	r := repo.NewSourceStreamRepo(store)
-	row, err := r.CreateSource(ctx, repo.Source{ID: 4503599627370555, Name: definition.Name, Protocol: string(CenterEdgeSource), Document: string(document)})
-	require.NoError(t, err)
-	require.NotEqual(t, string(document), row.Document, "PostgreSQL JSONB normalizes object serialization")
-	require.True(t, durableJSONEqual([]byte(row.Document), document))
-	resources := `[{"id":"mqtt:test","name":"test","models":["request-reply","publish"],"metadata":{"edgeProtocol":"mqtt"}}]`
-	require.NoError(t, r.ObserveSource(ctx, row.ID, row.Revision, "healthy", "", &resources))
-	row, err = r.Source(ctx, row.ID)
-	require.NoError(t, err)
-	require.NotEqual(t, resources, row.Resources)
-	require.True(t, durableJSONEqual([]byte(row.Resources), []byte(resources)))
-	require.False(t, durableJSONEqual([]byte(row.Document), []byte(strings.Replace(string(document), `"configRevision":1`, `"configRevision":2`, 1))))
-	require.False(t, durableJSONEqual([]byte(row.Resources), []byte(strings.Replace(resources, "mqtt:test", "mqtt:other", 1))))
+func TestEdgeRejectsCenterSourceReferences(t *testing.T) {
+	source := SourceDefinition{Name: "remote", Protocol: CenterEdgeSource, Endpoint: "edge://fn_test/99", RuntimeLocation: "local",
+		Extensions: map[string]json.RawMessage{"edgeTarget": json.RawMessage(`{"fleetNodeId":"fn_test","sourceId":"99","configRevision":1}`)}}
+	require.Error(t, source.Validate())
+	stream := StreamDefinition{ProgramSources: []ProgramSourceBinding{{
+		Alias: "remote", Resources: []string{"mqtt:test"},
+		Target: &ProgramSourceTarget{FleetNodeID: "fn_test", SourceID: "99", ConfigRevision: 1},
+	}}}
+	require.Error(t, stream.validateProgramBindings())
 }
 
 func TestProgramV2ServiceZeroSourceMultipleEntriesAndVersionActivation(t *testing.T) {

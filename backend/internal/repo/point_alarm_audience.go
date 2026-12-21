@@ -46,16 +46,10 @@ func DeliverLocalPointAlarm(ctx context.Context, row CollectionAlarmRecord, stre
 	})
 }
 
-func ResolveLocalPointAlarm(ctx context.Context, streamID int64, instanceID string, at int64, reason string, deliver func(*gorm.DB) error) error {
-	return GetCommonConn(ctx).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Table("point_alarm_local_receipt").
-			Where("stream_id = ? AND event_id = ? AND resolved_at = 0", streamID, instanceID).
-			Updates(map[string]any{"resolved_at": at, "resolved_reason": reason})
-		if res.Error != nil || res.RowsAffected == 0 {
-			return res.Error
-		}
-		return deliver(tx)
-	})
+func ResolveLocalPointAlarm(ctx context.Context, streamID int64, instanceID string, at int64, reason string) error {
+	return GetCommonConn(ctx).WithContext(ctx).Table("point_alarm_local_receipt").
+		Where("stream_id = ? AND event_id = ? AND resolved_at = 0", streamID, instanceID).
+		Updates(map[string]any{"resolved_at": at, "resolved_reason": reason}).Error
 }
 
 func (r *CollectionAlarmRepo) AcknowledgeLocalPoint(ctx context.Context, streamID int64, instanceID string, userID, now int64) error {

@@ -884,10 +884,7 @@ func TestServiceImportBatch_LargeJobAndReplay(t *testing.T) {
 	require.Equal(t, "success", audits[0].Result)
 	require.Contains(t, audits[0].DetailJSON, `"imported":2571`)
 	require.Contains(t, audits[0].DetailJSON, `"sourceFileId":123`)
-	currentAudit, err := svcCtx.App.Audit.Detail(ctx, audits[0].ID)
-	require.NoError(t, err)
-	require.Contains(t, currentAudit.DetailJSON, `"status":"succeeded"`)
-	require.Contains(t, currentAudit.DetailJSON, `"job":{`)
+	require.Equal(t, stored.JobKey, audits[0].ResID)
 	// A genuinely new job for the same file skips all 2,571 unchanged nodes.
 	accepted, err = svc.CreateImportJob(ctx, false, 124, 1)
 	require.NoError(t, err)

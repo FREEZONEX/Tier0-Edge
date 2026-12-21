@@ -120,19 +120,7 @@ func programV2RequestSourceTargets(manifest streamexec.ProgramManifest, def Sour
 
 func programV2RequestSourceTargetsWithAcquired(manifest streamexec.ProgramManifest, def SourceDefinition, resources, acquired []NativeResource, contract repo.ProgramSourceContract, effect string) ([]repo.ProgramRequestTarget, string) {
 	if def.Protocol == CenterEdgeSource {
-		targets := []repo.ProgramRequestTarget{}
-		for _, frozen := range contract.Resources {
-			for _, resource := range resources {
-				if resource.ID == frozen.Ref {
-					for _, model := range resource.Models {
-						if model == RequestReply {
-							targets = append(targets, repo.ProgramRequestTarget{Kind: "source", Action: "read", Effect: "read", SourceID: contract.SourceID, SourceAlias: contract.SourceAlias, ConfigRevision: contract.ConfigRevision, ResourceRef: frozen.Ref, ConfigDigest: contract.ConfigDigest, ResourceDigest: frozen.Digest})
-						}
-					}
-				}
-			}
-		}
-		return targets, ""
+		return nil, "unsupported-resource"
 	}
 	targets := []repo.ProgramRequestTarget{}
 	if (def.Protocol == HTTP || def.Protocol == OAuth) && (def.SourceType == "" || len(contract.Resources) == 0) {

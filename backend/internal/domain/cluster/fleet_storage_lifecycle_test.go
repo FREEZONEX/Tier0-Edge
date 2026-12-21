@@ -54,11 +54,9 @@ func TestStartCollectionStorage_CloseStopsWorkersBeforeStoreNil(t *testing.T) {
 		s := &Service{
 			cfg:       config.ClusterConf{IdentityDir: t.TempDir()},
 			ingestCfg: config.DataIngestConf{},
-			repo:      repo.NewClusterRepo(ctx),
 			fleetRepo: repo.NewFleetRepo(ctx),
 			closed:    make(chan struct{}),
 		}
-		s.fleet = newFleetSessionRegistry(s)
 
 		s.StartCollectionStorage()
 		if round%2 == 1 {
@@ -92,11 +90,9 @@ func TestStartCollectionStorage_IdempotentStartAndConcurrentClose(t *testing.T) 
 		s := &Service{
 			cfg:       config.ClusterConf{IdentityDir: t.TempDir()},
 			ingestCfg: config.DataIngestConf{},
-			repo:      repo.NewClusterRepo(ctx),
 			fleetRepo: repo.NewFleetRepo(ctx),
 			closed:    make(chan struct{}),
 		}
-		s.fleet = newFleetSessionRegistry(s)
 
 		var startWG sync.WaitGroup
 		for range 4 {

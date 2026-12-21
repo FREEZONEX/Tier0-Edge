@@ -13,14 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"backend/internal/appgateway"
 	"backend/internal/config"
 	domainauth "backend/internal/domain/auth"
 	"backend/internal/domain/license"
 	"backend/internal/domain/notify"
 	"backend/internal/handler"
 	"backend/internal/repo"
-	"backend/internal/svc"
 	"backend/internal/svc/svctest"
 	"backend/internal/testkit"
 	"backend/internal/testkit/oidctest"
@@ -29,7 +27,6 @@ import (
 	"github.com/zeromicro/go-zero/rest/router"
 	"golang.org/x/crypto/bcrypt"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -111,7 +108,7 @@ func TestOIDCIntegration(t *testing.T) {
 	require.Equal(t, http.StatusOK, code, menus)
 	menuJSON, err := json.Marshal(menus["data"])
 	require.NoError(t, err)
-	require.Equal(t, license.Default().Capabilities()["launchpad"].InstallationSupported, strings.Contains(string(menuJSON), `"resourceKey":"launchpad.view"`))
+	require.Equal(t, license.Default().CapabilityAllowed("launchpad"), strings.Contains(string(menuJSON), `"resourceKey":"launchpad.view"`))
 	path := "/api/core/iam/identity-providers"
 	_, apiKey, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "OIDC manager key", 1, 1, "full_access", "external", "personal", []string{"identity.provider.manage"})
 	require.NoError(t, err)
@@ -135,9 +132,8 @@ func TestOIDCIntegration(t *testing.T) {
 	require.NotContains(t, string(raw), p.Secret)
 	code, out = call("POST", path+"/"+id+"/test", admin.Token, nil)
 	require.Equal(t, 200, code, out)
-	oidcToken := ""
 	if os.Getenv("OIDC_BROWSER_READY") == "" {
-		oidcToken = checkOIDCLoginHTTP(t, web.URL, id)
+		checkOIDCLoginHTTP(t, web.URL, id)
 		// 默认 HTTP 回归也通过严格 AD FS 夹具，覆盖完整回调、绑定和再次登录。
 		adfs := oidctest.NewADFS(t)
 		code, adfsResult := call("POST", path, admin.Token, map[string]any{
@@ -157,7 +153,7 @@ func TestOIDCIntegration(t *testing.T) {
 		code, _ = call("GET", path, adfsToken, nil)
 		require.Equal(t, http.StatusForbidden, code)
 	}
-	checkLegacyOAuthAndApp(t, c, web, operator.Token, oidcToken)
+	checkLegacyOAuth(t, web, operator.Token)
 	if ready := os.Getenv("OIDC_BROWSER_READY"); ready != "" {
 		adfs := oidctest.NewADFS(t)
 		// 仅浏览器测试使用的独立控制端口，模拟管理员登记客户端回调；不是 AD FS 或产品 API。
@@ -223,7 +219,7 @@ func TestOIDCIntegration(t *testing.T) {
 // OIDC inherits the platform capability matrix, including unsupported local test hosts.
 func requireOIDCLaunchpadAccess(t *testing.T, resourceKeys any, status int) {
 	t.Helper()
-	if license.Default().Capabilities()["launchpad"].InstallationSupported {
+	if license.Default().CapabilityAllowed("launchpad") {
 		require.Contains(t, resourceKeys, "launchpad.view")
 		require.Equal(t, http.StatusOK, status)
 	} else {
@@ -342,8 +338,7 @@ func requireOIDCBrowserSession(t *testing.T, cookies []*http.Cookie) {
 	require.False(t, hint.HttpOnly)
 }
 
-// 原有 OAuth 授权、换码与真实 userinfo，以及 AppGateway + PG 项目权限均不替换成 mock。
-func checkLegacyOAuthAndApp(t *testing.T, c *svc.ServiceContext, web *httptest.Server, platformToken, oidcToken string) {
+func checkLegacyOAuth(t *testing.T, web *httptest.Server, platformToken string) {
 	t.Helper()
 	ctx := context.Background()
 	legacy, err := repo.NewOAuthRepo(ctx).CreateOAuthClient(ctx, repo.OAuthClient{ClientName: "Existing client", RedirectURIs: json.RawMessage(`["https://client.example/callback"]`)})
@@ -369,52 +364,4 @@ func checkLegacyOAuthAndApp(t *testing.T, c *svc.ServiceContext, web *httptest.S
 	require.Equal(t, 200, res.StatusCode, exchanged)
 	oauthToken := exchanged["access_token"].(string)
 	require.True(t, strings.HasPrefix(oauthToken, "oat_"))
-	user, err := repo.NewIAMRepo(ctx).GetUserByUsername(ctx, "sso-operator")
-	require.NoError(t, err)
-	projects := repo.NewProjectRepo(ctx)
-	project, err := projects.CreateProject(ctx, repo.Project{Name: "OIDC compatibility", OwnerUserID: 1})
-	require.NoError(t, err)
-	app, err := projects.CreateProjectApp(ctx, repo.ProjectApp{ProjectID: project.ID, AppKey: "sso-regression", Name: "App regression", SiteType: "sameOriginStatic", ManifestJSON: json.RawMessage(`{"app_id":"sso-regression"}`)})
-	require.NoError(t, err)
-	role, err := projects.UpsertProjectRole(ctx, repo.ProjectRole{ProjectID: project.ID, RoleKey: "viewer", Name: "Viewer"})
-	require.NoError(t, err)
-	require.NoError(t, projects.InsertProjectRoleApps(ctx, project.ID, role.ID, []int64{app.ID}))
-	_, err = projects.UpsertProjectMember(ctx, repo.ProjectMemberSave{ProjectID: project.ID, UserID: user.ID, RoleIDs: []int64{role.ID}})
-	require.NoError(t, err)
-	u, err := url.Parse(web.URL)
-	require.NoError(t, err)
-	cfg := c.Config
-	cfg.Port, err = strconv.Atoi(u.Port())
-	require.NoError(t, err)
-	gate := appgateway.NewAuth(cfg)
-	route := &repo.AppGatewayRoute{ProjectID: project.ID, AppID: "sso-regression"}
-	tokens := []string{platformToken, oauthToken}
-	if oidcToken != "" {
-		tokens = append(tokens, oidcToken)
-	}
-	for _, token := range tokens {
-		for _, transport := range []string{"query", "edge_session", "app_auth_token"} {
-			r := httptest.NewRequest("GET", "http://app.example/assets/main.js", nil)
-			if transport == "query" {
-				r.URL.RawQuery = url.Values{"_token": {token}}.Encode()
-			} else {
-				r.AddCookie(&http.Cookie{Name: transport, Value: token})
-			}
-			r.Header.Set("X-Tier0-Business-Roles", "forged-admin")
-			w := httptest.NewRecorder()
-			require.True(t, gate.Authenticate(w, r, route), w.Body.String())
-			require.Equal(t, "viewer", r.Header.Get("X-Tier0-Business-Roles"))
-			require.Contains(t, r.Header.Get("user"), "sso-operator")
-		}
-	}
-	admin, err := c.App.Auth.Login(ctx, "tier0", func() string {
-		if os.Getenv("OIDC_BROWSER_READY") != "" {
-			return "Test-admin-123!"
-		}
-		return "tier0"
-	}())
-	require.NoError(t, err)
-	r := httptest.NewRequest("GET", "http://app.example/dashboard?_token="+url.QueryEscape(admin.Token), nil)
-	w := httptest.NewRecorder()
-	require.False(t, gate.Authenticate(w, r, route), "Platform admin cannot bypass project membership")
 }

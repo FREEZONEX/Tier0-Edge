@@ -1,16 +1,14 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
 
 	"backend/internal/domain/unsmeta"
 	"backend/internal/repo"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -30,110 +28,6 @@ func (s *Service) InitialCollectionStorageTarget(centerID, collectionID string) 
 
 func storageMetadataID(node, source string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("fleet-storage-definition/"+node+"/"+source)).String()
-}
-
-// Registered installations may synchronize only their own namespaced metadata.
-// The receiver derives target identity; no arbitrary center ID is accepted.
-func (s *Service) AcceptStorageDefinition(ctx context.Context, claims FleetServiceClaims, req FleetStorageDefinition) (any, error) {
-	if claims.Scope != "storage.definition" || claims.ResourceID != "node" || !unsmeta.ValidID(req.CollectionID) || req.Revision < 1 {
-		return nil, ErrUnauthorized
-	}
-	node, err := s.fleetRepo.CollaborationNode(ctx, claims.Subject)
-	if err != nil || node.RegistrationStatus != "registered" {
-		return nil, ErrUnauthorized
-	}
-	doc := req.Document
-	if err := doc.Validate("collection"); err != nil {
-		return nil, err
-	}
-	if doc.CollectionID != "" || len(doc.Fields) > 0 {
-		return nil, ErrInvalid
-	}
-	sum := sha256.Sum256(storageJSON(doc))
-	hash := hex.EncodeToString(sum[:])
-	// ParentID belongs to the Edge namespace. A storage replica is addressed
-	// by its source identity on the Center, where that folder may not exist.
-	// Keep the full source document in the revision hash above.
-	doc.ParentID = ""
-	target := storageMetadataID(claims.Subject, req.CollectionID)
-	var result repo.StorageInboundCollection
-	err = repo.MetadataEventTransaction(ctx, repo.GetUnsConn(ctx), func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(814206108)").Error; err != nil {
-			return err
-		}
-		tctx := repo.WithUnsTransaction(ctx, tx)
-		service := unsmeta.New()
-
-		var old repo.StorageInboundCollection
-		e := tx.Where("node_id=? AND collection_id=?", claims.Subject, req.CollectionID).Take(&old).Error
-		if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
-			return e
-		}
-		current, currentErr := repo.NewUnsMetaRepo(tx).Get(tctx, target, true, "collection")
-		if currentErr != nil && !errors.Is(currentErr, repo.ErrNotFound) {
-			return currentErr
-		}
-		if old.TargetCollectionID != "" {
-			if req.Revision < old.SourceRevision || (req.Revision == old.SourceRevision && old.SourceHash != hash) {
-				return repo.ErrConflict
-			}
-			// Independent center edits require explicit reconciliation. If an
-			// operator restored the exact source definition, accepting its newer
-			// revision is safe and avoids an unresolvable version-only conflict.
-			if currentErr != nil || current.DeletedAt != 0 || current.MountID != nil || current.OriginNodeID != claims.Subject {
-				return repo.ErrConflict
-			}
-			var currentDoc unsmeta.Document
-			if err := json.Unmarshal(current.Data, &currentDoc); err != nil {
-				return err
-			}
-			// Preserve placement for legacy mappings that already resolved the
-			// original parent on this Center.
-			if currentDoc.ParentID == req.Document.ParentID && current.Revision == old.TargetRevision {
-				doc.ParentID = currentDoc.ParentID
-			}
-			equal := bytes.Equal(storageJSON(currentDoc), storageJSON(doc))
-			if current.Revision != old.TargetRevision && !equal {
-				return repo.ErrConflict
-			}
-			if req.Revision == old.SourceRevision && !equal {
-				return repo.ErrConflict
-			}
-			if equal {
-				result = old
-				result.SourceRevision = req.Revision
-				result.SourceHash = hash
-				result.TargetRevision = current.Revision
-				return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&result).Error
-			}
-			// Preserve both retained rows and already queued old-schema writes.
-			if currentDoc.SampleSchemaMode != doc.SampleSchemaMode || !unsmeta.StorageSchemaCompatible(currentDoc.RecordSchema, doc.RecordSchema) || !unsmeta.StorageSchemaCompatible(currentDoc.SampleSchema, doc.SampleSchema) {
-				return unsmeta.ErrSchemaInUse
-			}
-
-		} else if currentErr == nil {
-			return repo.ErrConflict
-		}
-		saved, err := service.SyncCollectionDefinition(tctx, target, current.Revision, doc, claims.Subject)
-		if err != nil {
-			return err
-		}
-		result = repo.StorageInboundCollection{NodeID: claims.Subject, CollectionID: req.CollectionID, TargetCollectionID: target, SourceRevision: req.Revision, TargetRevision: saved.Revision, SourceHash: hash}
-		return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&result).Error
-	})
-	if err != nil {
-		return nil, err
-	}
-	// This common-DB grant is retried after metadata commit; an incomplete grant
-	// never yields a ready mapping to the sender. Explicit revocation is preserved.
-	grant := fleetServiceGrant{GrantID: storageGrant(claims.Subject, target), NodeID: claims.Subject, Scope: "storage.target", ResourceID: target, Revision: 1, Enabled: true, CreatedAt: time.Now().UnixMilli()}
-	if err := repo.GetCommonConn(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&grant).Error; err != nil {
-		return nil, err
-	}
-	if err := repo.GetCommonConn(ctx).Where("grant_id=? AND enabled=true", grant.GrantID).Take(&grant).Error; err != nil {
-		return nil, ErrUnauthorized
-	}
-	return map[string]any{"collectionId": req.CollectionID, "targetCollectionId": target, "sourceRevision": result.SourceRevision, "targetRevision": result.TargetRevision}, nil
 }
 
 func (s *Service) confirmStorageDefinition(ctx context.Context, conn storageConnection, def FleetStorageDefinition) (repo.StorageCollectionMapping, error) {

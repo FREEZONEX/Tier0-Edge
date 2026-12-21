@@ -10,7 +10,6 @@ import {
   Table as TableIcon,
   TrashCan,
 } from '@carbon/icons-react';
-import type { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import { metadataApi, type UnsMetadata } from '@/apis/core-api/uns-metadata';
 import { copyToClipboard } from '@/utils/common';
 import { useTranslate } from '@/hooks';
@@ -29,7 +28,6 @@ export default function CollectionDetail({
   breadcrumb,
   items,
   connections,
-  remote,
   canEdit,
   canDelete,
   onEdit,
@@ -43,7 +41,6 @@ export default function CollectionDetail({
   breadcrumb: UnsMetadata[];
   items: UnsMetadata[];
   connections?: ReturnType<typeof useConnections>;
-  remote?: { nodeId: string; api: Pick<ReturnType<typeof fleetMetadata>, 'records' | 'samples' | 'save'> };
   canEdit: boolean;
   canDelete: boolean;
   onEdit: () => void;
@@ -56,18 +53,13 @@ export default function CollectionDetail({
   const t = useTranslate();
   const { message } = App.useApp();
   const route = useIntegrationRoute();
-  const writers = usePointAlarmWriters(
-    collection,
-    items,
-    remote?.nodeId,
-    !remote && connections?.readable ? connections.streams : undefined
-  );
+  const writers = usePointAlarmWriters(collection, items, connections?.readable ? connections.streams : undefined);
   const [move, setMove] = useState(false);
   const [saving, setSaving] = useState(false);
   const [parent, setParent] = useState<string>();
   const go = (detail: string) => route.go({ view: 'namespace', metaId: collection.id, detail });
-  const related = !remote && !!connections && (route.detail === 'relations' || route.detail === 'topology');
-  const showingHistory = !remote && route.detail === 'history';
+  const related = !!connections && (route.detail === 'relations' || route.detail === 'topology');
+  const showingHistory = route.detail === 'history';
   const menu = [
     { key: 'details', label: t('common.detail'), onClick: () => go('details') },
     ...(canEdit && onReference
@@ -146,10 +138,9 @@ export default function CollectionDetail({
         items={[
           { key: 'data', label: t('NamespaceView.records') },
           { key: 'schema', label: t('NamespaceView.schema') },
-          ...(!remote ? [{ key: 'history', label: t('NamespaceView.versionAudit') }] : []),
+          { key: 'history', label: t('NamespaceView.versionAudit') },
         ]}
         tabBarExtraContent={
-          !remote &&
           connections && (
             <div className={styles.actions}>
               <Button
@@ -193,12 +184,7 @@ export default function CollectionDetail({
         <CollectionRecords
           key={collection.id + ':' + collection.revision}
           collection={collection}
-          canAdd={
-            canEdit && !remote && !collection.mountId && !collection.originNodeId && !!collection.data.recordSchema
-          }
-          loadRecords={remote?.api.records}
-          loadSamples={remote?.api.samples}
-          nodeId={remote?.nodeId}
+          canAdd={canEdit && !collection.mountId && !collection.originNodeId && !!collection.data.recordSchema}
           alarmAction={
             writers.length
               ? (recordId) => (
@@ -236,8 +222,7 @@ export default function CollectionDetail({
           if (!canEdit || saving) return;
           setSaving(true);
           try {
-            const save = remote?.api.save ?? metadataApi.save;
-            await save({
+            await metadataApi.save({
               id: collection.id,
               kind: 'collection',
               expectedRevision: collection.revision,

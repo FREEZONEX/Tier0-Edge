@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"backend/internal/domain/collectionalarm"
 	"backend/internal/domain/notify"
 	"backend/internal/repo"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -132,39 +134,21 @@ func (s *Service) DeliverLocal(ctx context.Context, event collectionalarm.Event)
 		return repo.ErrInvalidArgument
 	}
 	streamID := event.Rule.Binding.StreamID
-	recipients, err := loadAudience(ctx, s.repo, "", event.Rule)
-	if err != nil {
-		return err
-	}
-	queue := func(tx *gorm.DB, name string) error {
-		if s.connectors == nil {
-			return nil
-		}
-		// Only a Center has a platform policy. Standalone local point
-		// notifications use their explicit audience on openings.
-		config := Notification{OnOpen: true}
-		if s.centerHost {
-			current, err := readNotification(ctx, repo.NewCollectionAlarmRepo(tx), repo.NewNotifyMessageRepo(tx))
-			if err != nil {
-				return err
-			}
-			config = current
-		}
-		if event.Rule.LocalAudience != "" {
-			config.ConnectorIDs = recipients.ConnectorIDs
-		}
-		return s.queueAlarm(ctx, tx, "", event, name, config)
-	}
 	if event.State == collectionalarm.StateResolved {
-		return repo.ResolveLocalPointAlarm(ctx, streamID, event.InstanceID, event.OccurredAt, event.Reason, func(tx *gorm.DB) error {
-			return queue(tx, "")
-		})
+		return repo.ResolveLocalPointAlarm(ctx, streamID, event.InstanceID, event.OccurredAt, event.Reason)
 	}
 	if event.State != collectionalarm.StateOpen || event.ID != event.InstanceID {
 		return repo.ErrInvalidArgument
 	}
+	recipients, err := loadAudience(ctx, s.repo, "", event.Rule)
+	if err != nil {
+		return err
+	}
 	var ids []int64
 	if len(recipients.UserIDs)+len(recipients.GroupIDs) > 0 {
+		if s.access == nil {
+			return ErrUnavailable
+		}
 		ids, err = notify.ResolveRecipients(ctx, s.messages, recipients.UserIDs, recipients.GroupIDs, 0, func(id int64) (bool, error) {
 			return s.access(ctx, "", event.Rule.Binding, id)
 		})
@@ -184,13 +168,20 @@ func (s *Service) DeliverLocal(ctx context.Context, event collectionalarm.Event)
 		row.NotifyState = notifySent
 	}
 	return repo.DeliverLocalPointAlarm(ctx, row, streamID, func(tx *gorm.DB) error {
-		if err := queue(tx, name); err != nil {
-			return err
+		if s.connectors != nil && len(recipients.ConnectorIDs) > 0 {
+			if err := s.queueAlarm(ctx, tx, event, name, recipients.ConnectorIDs); err != nil {
+				return err
+			}
 		}
 		if len(ids) == 0 {
 			return nil
 		}
-		_, err := s.sendAlarmMessages(ctx, tx, "", event, ids, name)
-		return err
+		return s.sendAlarmMessages(ctx, tx, event, ids, name)
 	})
+}
+
+func uniqueSorted(values []string) []string {
+	result := append([]string{}, values...)
+	slices.Sort(result)
+	return slices.Compact(result)
 }

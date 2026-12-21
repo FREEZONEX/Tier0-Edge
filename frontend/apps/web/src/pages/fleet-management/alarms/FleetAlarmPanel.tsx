@@ -4,19 +4,15 @@ import { isEqual } from 'lodash-es';
 import {
   alarmRequiresInterval,
   dataAlarmKinds,
-  getAlarmRules,
   getLocalAlarmRules,
-  putAlarmRule,
   putLocalAlarmRule,
   runtimeAlarmKinds,
   type AlarmRule,
 } from '@/apis/core-api/fleet-alarms';
-import { fleetNativeSources } from '@/apis/core-api/fleet-native-sources';
 import { isProgramDocument, sourceStreamApi, type Stream } from '@/apis/core-api/source-stream';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { hasPermission } from '@/utils/auth';
 import { useTranslate } from '@/hooks';
-import { useBaseStore } from '@/stores/base';
 import FleetAlarmDataRule, { type PointDrafts } from './FleetAlarmDataRule';
 import FleetAlarmDataRules, { type RenderAlarmRule } from './FleetAlarmDataRules';
 import FleetAlarmRule from './FleetAlarmRule';
@@ -28,7 +24,6 @@ import styles from './FleetAlarms.module.scss';
 
 interface StreamAlarmProps {
   stream: Stream;
-  nodeId?: string;
   canWrite: boolean;
   canWriteSources?: boolean;
   initialRuleId?: string;
@@ -38,14 +33,13 @@ interface StreamAlarmProps {
   initialRecordId?: string;
 }
 
-export default function FleetAlarmPanel({ stream, nodeId, ...props }: StreamAlarmProps) {
+export default function FleetAlarmPanel({ stream, ...props }: StreamAlarmProps) {
   const t = useTranslate('fleet.alarm');
   const common = useTranslate('common');
   const streamId = stream.id;
-  const api = useMemo(() => (nodeId ? fleetNativeSources(nodeId).api : sourceStreamApi), [nodeId]);
   const loadStream = useCallback(
-    (signal: AbortSignal) => api.stream(streamId, { signal, _noMessage: true }),
-    [api, streamId]
+    (signal: AbortSignal) => sourceStreamApi.stream(streamId, { signal, _noMessage: true }),
+    [streamId]
   );
   const active = useAlarmRead(hasRuntimeID(stream.activeVersion) && !stream.manifest ? loadStream : undefined);
   const published = stream.manifest ? stream : active.data;
@@ -71,7 +65,6 @@ export default function FleetAlarmPanel({ stream, nodeId, ...props }: StreamAlar
   return (
     <StreamAlarmRules
       key={JSON.stringify([
-        nodeId,
         streamId,
         published.activeVersion,
         props.initialRuleId,
@@ -81,14 +74,12 @@ export default function FleetAlarmPanel({ stream, nodeId, ...props }: StreamAlar
       ])}
       {...props}
       stream={published}
-      nodeId={nodeId}
     />
   );
 }
 
 function StreamAlarmRules({
   stream,
-  nodeId,
   canWrite,
   canWriteSources = canWrite,
   initialRuleId,
@@ -100,7 +91,6 @@ function StreamAlarmRules({
   const t = useTranslate('fleet.alarm');
   const common = useTranslate('common');
   const streamId = String(stream.id);
-  const isHost = useBaseStore((state) => state.systemInfo?.cluster?.isHost === true);
   const [drafts] = useState<PointDrafts>(() => new Map());
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -112,11 +102,7 @@ function StreamAlarmRules({
   const [entryId, setEntryId] = useState<string>();
   const [openRule, setOpenRule] = useState<string>();
   const [confirmedRules, setConfirmedRules] = useState<AlarmRule[]>([]);
-  const loadRules = useCallback(
-    (signal: AbortSignal) =>
-      nodeId ? getAlarmRules(nodeId, signal, { streamId }) : getLocalAlarmRules({ streamId }, signal),
-    [nodeId, streamId]
-  );
+  const loadRules = useCallback((signal: AbortSignal) => getLocalAlarmRules({ streamId }, signal), [streamId]);
   const configuration = useAlarmRead(loadRules);
   const rules = useMemo(() => {
     const latest = new Map((configuration.data?.items ?? []).map((rule) => [rule.id, rule]));
@@ -188,9 +174,7 @@ function StreamAlarmRules({
       // 未变更通知目标时省略该字段，由后端保留原绑定，避免重新校验已停用的连接器。
       const value = isEqual(next.recipients, rule.recipients) ? { ...next, recipients: undefined } : next;
       const request = dataKind ? { _noMessage: true } : undefined;
-      const result = nodeId
-        ? await putAlarmRule(nodeId, value, { streamId }, request)
-        : await putLocalAlarmRule({ streamId }, value, request);
+      const result = await putLocalAlarmRule({ streamId }, value, request);
       drafts.delete(draftId);
       setOpenRule('');
       setConfirmedRules((items) => [...items.filter((item) => item.id !== result.id), result]);
@@ -232,11 +216,9 @@ function StreamAlarmRules({
           draftId={draftId}
           kind={dataKind}
           intervalMs={options?.intervalMs}
-          fleet={Boolean(nodeId) || isHost}
           stateField={options?.stateField}
           sourceOptions={sourceOptions}
           onRefresh={configuration.refresh}
-          nodeId={nodeId}
           title={options?.title}
           displayUnit={options?.displayUnit}
           samplingMs={options?.samplingMs}
@@ -289,7 +271,6 @@ function StreamAlarmRules({
         <div className={styles.runtime}>
           <FleetAlarmDataRules
             key={JSON.stringify([target?.id, entry?.id])}
-            nodeId={nodeId}
             stream={stream}
             entry={entry}
             rules={rules}
@@ -300,11 +281,10 @@ function StreamAlarmRules({
             initialRecordId={initialRecordId}
             showPoints={showPoints}
             onBatchSaved={configuration.refresh}
-            initialView={!nodeId && initialInstanceId ? 'history' : initialView}
+            initialView={initialInstanceId ? 'history' : initialView}
             history={
-              !nodeId && onGotoRule && (showPoints || initialInstanceId) ? (
+              onGotoRule && (showPoints || initialInstanceId) ? (
                 <FleetAlarmHistory
-                  nodeId=""
                   localStreamId={streamId}
                   localStreamName={stream.name}
                   instanceId={initialInstanceId}
@@ -338,7 +318,7 @@ function StreamAlarmRules({
                 )}
                 {[...sourceIds].map((sourceId) => (
                   <div key={sourceId} hidden={active !== sourceId}>
-                    <SourceWatchAlarm sourceId={sourceId} nodeId={nodeId} canWrite={canWriteSources} />
+                    <SourceWatchAlarm sourceId={sourceId} canWrite={canWriteSources} />
                   </div>
                 ))}
               </>

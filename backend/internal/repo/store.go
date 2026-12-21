@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-//go:embed migrations/schema.sql migrations/app_gateway_routes.sql migrations/app_api_keys.sql migrations/sink_schema.sql migrations/versions/common/*.sql migrations/versions/sink/*.sql migrations/versions/collection_alarm_center/*.sql
+//go:embed migrations/schema.sql migrations/app_gateway_routes.sql migrations/app_api_keys.sql migrations/sink_schema.sql migrations/versions/common/*.sql migrations/versions/sink/*.sql
 var migrationFS embed.FS
 
 // ErrNotFound is returned when a single-row lookup or a conditional

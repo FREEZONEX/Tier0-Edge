@@ -1,6 +1,5 @@
 import { type FC, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import { Tabs } from 'antd';
-import { Box, LayoutGrid, Play } from 'lucide-react';
 import { getKeepAliveTabKey, useTabs } from '@/layout/useTabs';
 import styles from './index.module.scss';
 import { createPortal } from 'react-dom';
@@ -34,25 +33,8 @@ const TabsLayout: FC<{
       ) : (
         tab.title
       );
-      const ContextIcon =
-        tab.routePath === '/project/:projectId'
-          ? LayoutGrid
-          : tab.routePath === '/launchpad/:projectName'
-            ? Play
-            : tab.routePath === '/launchpad/:projectName/:appName'
-              ? Box
-              : undefined;
-      let label = textLabel;
-      if (ContextIcon) {
-        label = (
-          <span className={styles['tab-label-with-icon']}>
-            <ContextIcon size={14} strokeWidth={1.75} aria-hidden="true" />
-            {textLabel}
-          </span>
-        );
-      }
       return {
-        label,
+        label: textLabel,
         fullTitle: tab.fullTitle,
         key: tabKey,
         children: (

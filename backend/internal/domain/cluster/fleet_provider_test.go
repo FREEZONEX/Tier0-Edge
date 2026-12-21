@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"backend/internal/config"
 	"backend/internal/fleetlink"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,8 +56,10 @@ func TestFleetProviderExtension(t *testing.T) {
 	plan, err := r.plan(s.cfg, name, "auto")
 	require.NoError(t, err)
 	c := storageConnection{CenterType: "enterprise", CenterID: "center", NodeID: "edge", ManagementTransport: name, Channels: plan}
-	ticket, err := reg.NewPlanTicket(fleetlink.Binding{Center: c.CenterID, Node: c.NodeID, Mode: name, Installation: "site", Registered: 1}, plan)
-	require.NoError(t, err)
+	ticket := fleetlink.Ticket{
+		Binding: fleetlink.Binding{Center: c.CenterID, Node: c.NodeID, Mode: name, Installation: "site", Registered: 1},
+		ID:      uuid.NewString(), Key: make([]byte, 32), OpenBefore: time.Now().Add(time.Minute).UnixMilli(), Report: plan.Report,
+	}
 	_, err = r.openEdge(t.Context(), s, c, ticket)
 	require.ErrorIs(t, err, stopped, "a failed dial must not trigger a fallback")
 	require.Equal(t, 1, dials)
@@ -155,6 +159,5 @@ func TestFleetConflictingBrokers(t *testing.T) {
 	cfg := config.ClusterConf{ManagementMQTTURL: "wss://first.example/mqtt"}
 	_, err = r.plan(cfg, fleetlink.WSS, "auto")
 	require.ErrorIs(t, err, ErrInvalid)
-	_, err = r.subscribe(t.Context(), &Service{cfg: cfg}, "center")
-	require.ErrorIs(t, err, ErrInvalid)
+
 }

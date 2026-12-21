@@ -36,7 +36,7 @@ function load(relativePath) {
 
 const { isRemovedFeaturePath } = load('utils/removed-feature-pages.ts');
 const { toLegacyResources, coreResourcesForResourceKeys } = load('apis/core-api/core-adapter.ts');
-const { getUserDefaultHomePath } = load('utils/launchpad-site.ts');
+const { getUserDefaultHomePath } = load('utils/home-path.ts');
 
 test('retired editor URLs are recognized including nested routes, queries and case', () => {
   for (const url of [
@@ -47,6 +47,16 @@ test('retired editor URLs are recognized including nested routes, queries and ca
     '/notebook/editor/1',
     '/mqtt-auth?tab=mqttAccess',
     '/marimo',
+    '/project/notebook',
+    '/launchpad',
+    '/vision',
+    '/app',
+    '/cluster',
+    '/mini-app/1/2',
+    '/uns/apps/example',
+    '/audit-log',
+    '/settings/audit-log?tab=logs',
+    '/api/core/app-runtime/test',
   ]) {
     assert.equal(isRemovedFeaturePath(url), true, url);
   }
@@ -54,9 +64,6 @@ test('retired editor URLs are recognized including nested routes, queries and ca
     '/uns?view=stream',
     '/edge-connection',
     '/edge-connection/nodes/1',
-    '/project/notebook',
-    '/launchpad',
-    '/vision',
     '/flow-report',
     'https://example.test/notebook',
   ]) {
@@ -71,11 +78,16 @@ test('old MQTT menu registration still opens Edge; Flow and Notebook menus are r
     { id: 3, resourceKey: 'flow.event.page', routePath: '/EventFlow', type: 2 },
     { id: 4, resourceKey: 'notebook.view', routePath: '/notebook', type: 2 },
     { id: 5, resourceKey: 'vision.camera.page', routePath: '/vision', type: 2 },
+    { id: 6, resourceKey: 'cluster.edge.manage', routePath: '/edge-connection', type: 2 },
+    { id: 7, resourceKey: 'uns.app.read', routePath: '/app', type: 2 },
+    { id: 8, resourceKey: 'launchpad.view', routePath: '/launchpad', type: 2 },
   ];
   for (const includeHiddenMenus of [false, true]) {
     const menu = toLegacyResources(resources, { includeActionButtons: false, includeHiddenMenus });
     assert.equal(menu.find((item) => item.resourceKey === 'mqtt.auth.manage').url, '/edge-connection');
-    assert.ok(menu.some((item) => item.resourceKey === 'vision.camera.page'));
+    for (const key of ['vision.camera.page', 'cluster.edge.manage', 'uns.app.read', 'launchpad.view']) {
+      assert.ok(!menu.some((item) => item.resourceKey === key), key);
+    }
     assert.equal(
       menu.some((item) => ['flow.collection.page', 'flow.event.page', 'notebook.view'].includes(item.resourceKey)),
       false
@@ -83,11 +95,11 @@ test('old MQTT menu registration still opens Edge; Flow and Notebook menus are r
   }
 });
 
-test('resource-key-only users retain UNS, Edge and Launchpad without retired pages', () => {
+test('resource-key-only users retain UNS and Edge without retired pages', () => {
   const menu = toLegacyResources(
     coreResourcesForResourceKeys([
       'uns.page',
-      'mqtt.auth.manage',
+      'fleet.connection.manage',
       'launchpad.view',
       'flow.collection.page',
       'notebook.view',
@@ -96,21 +108,15 @@ test('resource-key-only users retain UNS, Edge and Launchpad without retired pag
   const urls = menu.map((item) => item.url).filter(Boolean);
   assert.ok(urls.includes('/uns'));
   assert.ok(urls.includes('/edge-connection'));
-  assert.ok(urls.includes('/launchpad'));
+  assert.ok(!urls.includes('/launchpad'));
   assert.equal(urls.some(isRemovedFeaturePath), false);
 });
 
-test('retired default home falls back while Operator Launchpad keeps standalone context', () => {
+test('retired default home falls back for admins and operators', () => {
   assert.equal(getUserDefaultHomePath({ homePage: '/notebook' }), '/uns');
   assert.equal(getUserDefaultHomePath({ homePage: '/flow' }, ''), '');
   assert.equal(getUserDefaultHomePath({ homePage: '/mqtt-auth' }), '/uns');
   assert.equal(getUserDefaultHomePath({ homePage: '/edge-connection' }), '/edge-connection');
-  assert.equal(
-    getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator' }),
-    '/launchpad?launchpadStandalone=true'
-  );
-  assert.equal(
-    getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator', superAdmin: true }),
-    '/launchpad'
-  );
+  assert.equal(getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator' }), '/uns');
+  assert.equal(getUserDefaultHomePath({ homePage: '/launchpad', roleCode: 'operator', superAdmin: true }), '/uns');
 });

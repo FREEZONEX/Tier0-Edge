@@ -3,9 +3,7 @@ import { Alert, App, Button, Checkbox, Drawer, Form, InputNumber, Select, Space,
 import type { ConnectStream, ConnectWorkspaceData } from '@/apis/core-api/connect-workspace';
 import {
   alarmSeverities,
-  getAlarmRules,
   getLocalAlarmRules,
-  putAlarmRule,
   putLocalAlarmRule,
   type AlarmPoint,
   type AlarmSeverity,
@@ -34,7 +32,7 @@ import {
 
 type RuleIndex = Map<string, { index: Map<string, PointRules>; output?: AlarmPoint } | null>;
 
-async function readRules(nodeId: string | undefined, streams: ConnectStream[], signal: AbortSignal) {
+async function readRules(streams: ConnectStream[], signal: AbortSignal) {
   const result: RuleIndex = new Map();
   for (let i = 0; i < streams.length; i += 4) {
     signal.throwIfAborted();
@@ -47,9 +45,7 @@ async function readRules(nodeId: string | undefined, streams: ConnectStream[], s
           points: singleInput(stream) ? { page: 1, size: 1, search: '', activeVersion: version } : undefined,
         };
         try {
-          const snapshot = nodeId
-            ? await getAlarmRules(nodeId, signal, query)
-            : await getLocalAlarmRules(query, signal);
+          const snapshot = await getLocalAlarmRules(query, signal);
           result.set(streamId, {
             index: indexRules(snapshot.items ?? [], snapshot.staleRuleIds ?? [], version),
             output: singleOutput(snapshot.pointPage, version),
@@ -64,7 +60,6 @@ async function readRules(nodeId: string | undefined, streams: ConnectStream[], s
 }
 
 export function useTagRules(data: ConnectWorkspaceData, rows: FlowTagRow[], visible: boolean) {
-  const { nodeId } = useSourceStreamScope();
   const streamIds = JSON.stringify(
     [...new Set(visible ? rows.filter(sampledTag).map((row) => String(row.streamId)) : [])].sort()
   );
@@ -72,12 +67,11 @@ export function useTagRules(data: ConnectWorkspaceData, rows: FlowTagRow[], visi
     (signal: AbortSignal) => {
       const ids = new Set<string>(JSON.parse(streamIds));
       return readRules(
-        nodeId,
         data.streams.filter((s) => ids.has(String(s.id))),
         signal
       );
     },
-    [data.streams, nodeId, streamIds]
+    [data.streams, streamIds]
   );
   return useAlarmRead(streamIds === '[]' ? undefined : request);
 }
@@ -256,7 +250,6 @@ function LimitForm({
 }) {
   const t = useTranslate();
   const { message } = App.useApp();
-  const { nodeId } = useSourceStreamScope();
   const single = count === 1 ? targets[0] : undefined;
   const [group, setGroup] = useState(() => targetGroup(targets[0]));
   const [update, setUpdate] = useState(!!single);
@@ -279,8 +272,7 @@ function LimitForm({
       const next = { ...limitChange(target, low, high, severity)!, recipients: undefined };
       const scope = { streamId: target.binding.streamId! };
       try {
-        if (nodeId) await putAlarmRule(nodeId, next, scope, { _noMessage: true });
-        else await putLocalAlarmRule(scope, next, { _noMessage: true });
+        await putLocalAlarmRule(scope, next, { _noMessage: true });
       } catch {
         failed.push(target);
       }

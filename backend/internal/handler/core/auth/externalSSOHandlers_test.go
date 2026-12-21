@@ -48,24 +48,23 @@ func TestExternalSSOGatesAllEndpoints(t *testing.T) {
 	}
 }
 
-func TestMiniEntryOriginAndCacheHeaders(t *testing.T) {
-	for _, origin := range []string{"", "http://customer.example", "https://other.example", "https://customer.example/path", "https://customer.example#fragment"} {
-		request := httptest.NewRequest(http.MethodPost, "https://customer.example/api/core/auth/mini-entry-exchange", strings.NewReader(`{"ticket":"test"}`))
-		request.Header.Set("Origin", origin)
+func TestMiniEntryUnavailableOnEdge(t *testing.T) {
+	for _, entry := range []struct {
+		method, path string
+		handler      http.HandlerFunc
+	}{
+		{http.MethodGet, "mini-entry", MiniEntryHandler(nil)},
+		{http.MethodPost, "mini-entry-ticket", MiniEntryTicketHandler(nil)},
+		{http.MethodPost, "mini-entry-exchange", MiniEntryExchangeHandler(nil)},
+	} {
+		request := httptest.NewRequest(entry.method, "https://customer.example/api/core/auth/"+entry.path, strings.NewReader(`{"ticket":"test"}`))
+		request.Header.Set("Origin", "https://customer.example")
 		request.Header.Set("Content-Type", "application/json")
 		recorder := httptest.NewRecorder()
-		MiniEntryExchangeHandler(nil)(recorder, request)
-		if recorder.Code != 403 || len(recorder.Result().Cookies()) != 0 {
-			t.Fatalf("origin %q: status %d", origin, recorder.Code)
-		}
-	}
-	request := httptest.NewRequest(http.MethodGet, "https://customer.example/api/core/auth/mini-entry", nil)
-	recorder := httptest.NewRecorder()
-	MiniEntryHandler(nil)(recorder, request)
-	if recorder.Code != 200 || recorder.Header().Get("Cache-Control") != "no-store" || recorder.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(recorder.Header().Get("Content-Security-Policy"), "script-src 'nonce-") {
-		t.Fatal("bridge response must not be cached or allow arbitrary script")
-	}
-	if !strings.Contains(recorder.Body.String(), "history.replaceState") {
-		t.Fatal("bridge must clear fragment before exchange")
+		entry.handler(recorder, request)
+		require.Equal(t, http.StatusForbidden, recorder.Code)
+		require.Empty(t, recorder.Result().Cookies())
+		require.Empty(t, recorder.Header().Get("Location"))
+		require.Contains(t, recorder.Body.String(), "PRODUCT_CAPABILITY_DISABLED")
 	}
 }

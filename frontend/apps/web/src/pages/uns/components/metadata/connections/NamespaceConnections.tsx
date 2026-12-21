@@ -1,11 +1,7 @@
 import { type RuntimeInt64, hasRuntimeID } from '../../../../../apis/core-api/runtime-int64.ts';
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Input, Select, Spin } from 'antd';
+import { Alert, Input, Spin } from 'antd';
 import { ChevronDown, ChevronRight, Focus, GitBranch, ListTree, Plug, Search, Server } from 'lucide-react';
-import { useNavigate } from 'react-router';
-import { useFleetConnectionAccess } from '@/pages/fleet-management/fleet-permission';
-import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
-import { useSiteFlows, useSiteFlowTags } from './use-site-flows';
 import { useTranslate } from '@/hooks';
 import ComButton from '@/components/com-button';
 import { useIntegrationRoute } from '../../source-stream/IntegrationTabs';
@@ -45,7 +41,6 @@ const arrowColors = {
 
 export default function NamespaceConnections({
   sourceAllowed,
-  items,
   collectionId,
   metadataAllowed,
   refreshKey,
@@ -55,7 +50,6 @@ export default function NamespaceConnections({
   onPartialChange,
   onRetry,
 }: {
-  items: UnsMetadata[];
   sourceAllowed: boolean;
   collectionId?: string;
   metadataAllowed: boolean;
@@ -72,16 +66,7 @@ export default function NamespaceConnections({
   }) => ReactNode;
 }) {
   const t = useTranslate();
-  const navigate = useNavigate();
-  const fleet = useFleetConnectionAccess();
-  const { sites, partial: sitePartial } = useSiteFlows(
-    items,
-    fleet.isHost && fleet.allowed && metadataAllowed,
-    sourceAllowed,
-    refreshKey
-  );
   const { go } = useIntegrationRoute();
-  const [location, setLocation] = useState<'all' | 'local'>('all');
   const [onlyRelated, setOnlyRelated] = useState(!!collectionId);
   const [collapsedLocations, setCollapsedLocations] = useState(new Set<string>());
   const [search, setSearch] = useState('');
@@ -110,11 +95,8 @@ export default function NamespaceConnections({
     [data, sourceAllowed, metadataAllowed]
   );
   const allStreams = useMemo(
-    () => [
-      ...model.streams.map((stream) => ({ ...stream, key: streamKey(stream.id), nodeId: '' })),
-      ...sites.flatMap((site) => site.streams),
-    ],
-    [model.streams, sites]
+    () => model.streams.map((stream) => ({ ...stream, key: streamKey(stream.id) })),
+    [model.streams]
   );
   const failed = !loading && data.unavailable.length === 3;
   const sourceById = useMemo(() => new Map(data.sources.map((source) => [source.id, source])), [data.sources]);
@@ -159,11 +141,8 @@ export default function NamespaceConnections({
     }));
     if (sourceAllowed)
       local.push(...model.missingSources.map((id) => ({ key: sourceKey(id), name: id, protocol: '' })));
-    return [
-      { key: 'local', name: t('NamespaceView.localNode'), groups: group('local', local), site: undefined },
-      ...sites.map((site) => ({ key: site.nodeId, name: site.name, groups: group(site.nodeId, site.sources), site })),
-    ];
-  }, [model, sites, sourceAllowed, t]);
+    return [{ key: 'local', name: t('NamespaceView.localNode'), groups: group('local', local) }];
+  }, [model, sourceAllowed, t]);
   const groups = useMemo(() => locations.flatMap((place) => place.groups), [locations]);
   const members = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -180,14 +159,14 @@ export default function NamespaceConnections({
   }, [locations]);
   const lines = useMemo(() => {
     const byStream = new Map<string, typeof model.relations>();
-    for (const relation of [...model.relations, ...sites.flatMap((site) => site.relations)]) {
+    for (const relation of model.relations) {
       const id = relation.kind === 'write' ? relation.from : relation.to;
       const group = byStream.get(id) ?? [];
       group.push(relation);
       byStream.set(id, group);
     }
     return byStream;
-  }, [model, sites]);
+  }, [model]);
   const streamsFor = useCallback(
     (item?: string) => {
       const ids = new Set<string>();
@@ -209,7 +188,6 @@ export default function NamespaceConnections({
     },
     [lines, members, namespace.parentByKey]
   );
-  const localSourceKeys = useMemo(() => new Set(model.sources.map((source) => sourceKey(source.id))), [model]);
   const inputsFor = useCallback(
     (ids: Set<string>) => {
       const inputs = new Set<string>();
@@ -235,25 +213,10 @@ export default function NamespaceConnections({
     ]);
   const deferredSearch = useDeferredValue(search);
   const query = deferredSearch.trim().toLocaleLowerCase();
-  const requestedSites =
-    location === 'local'
-      ? ''
-      : locations
-          .filter(
-            (place) =>
-              place.site &&
-              (query ||
-                (!collapsedLocations.has(place.key) && place.groups.some((group) => openProtocols.has(group.key))))
-          )
-          .map((place) => place.key)
-          .join(',');
-  const siteTagPages = useSiteFlowTags(sites, requestedSites);
   const partial =
     !loading &&
     !failed &&
-    (sitePartial ||
-      (!!siteTagPages && [...siteTagPages.values()].some((page) => page.partial)) ||
-      data.unavailable.includes('streams') ||
+    (data.unavailable.includes('streams') ||
       (sourceAllowed && data.unavailable.includes('sources')) ||
       (metadataAllowed && data.unavailable.includes('resources')) ||
       model.missingSources.length > 0 ||
@@ -279,9 +242,8 @@ export default function NamespaceConnections({
       }
     };
     add(localTags, '');
-    siteTagPages?.forEach((page, nodeId) => add(page.tags, nodeId + '/'));
     return map;
-  }, [data, siteTagPages, sourceAllowed, metadataAllowed]);
+  }, [data, sourceAllowed, metadataAllowed]);
   const containsQuery = useCallback(
     (value: string | number) => String(value).toLocaleLowerCase().includes(query),
     [query]
@@ -339,13 +301,9 @@ export default function NamespaceConnections({
     const key = stream.key;
     if (onlyRelated && selection && !selectedStreams.has(key)) return false;
     const relations = lines.get(key) ?? [];
-    if (location === 'local' && stream.nodeId) {
-      return false;
-    }
     return (
       !query ||
       containsQuery(stream.name) ||
-      (stream.nodeId && sites.some((site) => site.nodeId === stream.nodeId && containsQuery(site.name))) ||
       containsQuery(stream.id) ||
       relations.some((r) =>
         r.kind === 'dependency' ? matchingSources.has(r.from) : matchingTargets.has(r.kind === 'write' ? r.to : r.from)
@@ -358,7 +316,6 @@ export default function NamespaceConnections({
     )
   );
   const visibleLocations = locations
-    .filter((place) => location === 'all' || !place.site)
     .map((place) => ({
       ...place,
       groups: place.groups
@@ -366,9 +323,8 @@ export default function NamespaceConnections({
           ...group,
           rows: group.rows.filter(
             (row) =>
-              (location === 'all' || localSourceKeys.has(row.key)) &&
-              (visibleSourceKeys.has(row.key) ||
-                (!place.site && (!onlyRelated || !selection) && (!query || matchingSources.has(row.key))))
+              visibleSourceKeys.has(row.key) ||
+              ((!onlyRelated || !selection) && (!query || matchingSources.has(row.key)))
           ),
         }))
         .filter((group) => group.rows.length),
@@ -434,15 +390,6 @@ export default function NamespaceConnections({
     }
   };
   const openStream = useCallback((id: RuntimeInt64) => go({ view: 'stream', streamId: id }), [go]);
-  const openSiteResource = (nodeId: string, view: 'source' | 'stream' | 'tags', id?: RuntimeInt64) =>
-    navigate(
-      '/edge-connection/nodes/' +
-        encodeURIComponent(nodeId) +
-        '?' +
-        new URLSearchParams(id === undefined ? { view } : { view, [view + 'Id']: String(id) })
-    );
-  const openFlowStream = (stream: (typeof allStreams)[number]) =>
-    stream.nodeId ? openSiteResource(stream.nodeId, 'stream', stream.id) : openStream(stream.id);
   const openAllTags = useCallback(() => go({ view: 'tags' }), [go]);
   const handleHoverTagStream = useCallback(
     (streamId?: RuntimeInt64) => {
@@ -514,18 +461,6 @@ export default function NamespaceConnections({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
-            <Select
-              aria-label={t('NamespaceView.flowLocation')}
-              value={location}
-              onChange={(value) => {
-                setLocation(value);
-                setHover(undefined);
-              }}
-              options={[
-                { value: 'all', label: t('NamespaceView.allLocations') },
-                { value: 'local', label: t('NamespaceView.localNode') },
-              ]}
-            />
             <ComButton
               type="text"
               aria-label={t('UnsGraph.onlyRelated')}
@@ -540,7 +475,6 @@ export default function NamespaceConnections({
             <div className={styles.scrollArea} data-source-viewport>
               <header>{t('NamespaceView.sources')}</header>
               {visibleLocations.map((place) => {
-                const { site } = place;
                 const rows = place.groups.flatMap((group) => group.rows);
                 const locationExpanded = !!query || !collapsedLocations.has(place.key);
                 const locationActive = rows.some((row) => sourceActive(row.key));
@@ -571,7 +505,7 @@ export default function NamespaceConnections({
                       {locationExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                       <Server size={15} />
                       <span>{place.name}</span>
-                      {(place.site || (!loading && !data.unavailable.includes('sources'))) && (
+                      {!loading && !data.unavailable.includes('sources') && (
                         <small className={styles.locationCount}>{rows.length}</small>
                       )}
                     </button>
@@ -603,14 +537,10 @@ export default function NamespaceConnections({
                             </button>
                             {open &&
                               rows.map((row) => {
-                                const sourceObj = !site && row.id !== undefined ? sourceById.get(row.id) : undefined;
+                                const sourceObj = row.id !== undefined ? sourceById.get(row.id) : undefined;
                                 const isMqttBroker = sourceObj?.protocol === 'mqtt' && sourceObj?.role === 'server';
                                 const sourceTags = row.builtin ? [] : (tagsBySource.get(row.key) ?? []);
-                                const openSource = () =>
-                                  row.id &&
-                                  (site
-                                    ? openSiteResource(site.nodeId, 'source', row.id)
-                                    : go({ view: 'source', sourceId: row.id }));
+                                const openSource = () => row.id && go({ view: 'source', sourceId: row.id });
                                 const localBroker = !!sourceObj?.builtin;
                                 const hasPoints = localBroker || isMqttBroker || sourceTags.length > 0;
                                 const pointsOpen =
@@ -676,25 +606,12 @@ export default function NamespaceConnections({
                                         {sourceTags.length > 0 && (
                                           <SourceTagList
                                             tags={sourceTags}
-                                            nodeId={site?.nodeId}
-                                            streams={site?.streams ?? data.streams}
-                                            allowReadback={!site}
+                                            streams={data.streams}
                                             externalQuery={sourceMatchedByTag.has(row.key) ? search : undefined}
-                                            onHoverStream={
-                                              site
-                                                ? (id) =>
-                                                    setHover(
-                                                      id === undefined ? undefined : 'stream:' + site.nodeId + '/' + id
-                                                    )
-                                                : handleHoverTagStream
-                                            }
-                                            onOpenStream={
-                                              site ? (id) => openSiteResource(site.nodeId, 'stream', id) : openStream
-                                            }
+                                            onHoverStream={handleHoverTagStream}
+                                            onOpenStream={openStream}
                                             onRevealCollection={metadataAllowed ? handleRevealCollection : undefined}
-                                            onOpenAllTags={
-                                              site ? () => openSiteResource(site.nodeId, 'tags') : openAllTags
-                                            }
+                                            onOpenAllTags={openAllTags}
                                           />
                                         )}
                                       </div>
@@ -762,7 +679,7 @@ export default function NamespaceConnections({
                   onMouseEnter={() => setHover(key)}
                   onMouseLeave={() => setHover(undefined)}
                   onClick={() => select(key)}
-                  onDoubleClick={() => openFlowStream(stream)}
+                  onDoubleClick={() => openStream(stream.id)}
                 >
                   {segments.map(({ key: segment, path, input, read, write }) => {
                     const unrelated = input && focus?.startsWith('source:') && input !== layout.sources[focus]?.id;
@@ -822,19 +739,16 @@ export default function NamespaceConnections({
                     onMouseEnter={() => setHover(key)}
                     onMouseLeave={() => setHover(undefined)}
                     onClick={() => select(key)}
-                    onDoubleClick={() => openFlowStream(stream)}
+                    onDoubleClick={() => openStream(stream.id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        if (!e.repeat) openFlowStream(stream);
+                        if (!e.repeat) openStream(stream.id);
                       }
                     }}
                   >
                     <GitBranch size={12} />
-                    <span>
-                      {stream.nodeId ? sites.find((site) => site.nodeId === stream.nodeId)?.name + ' · ' : ''}
-                      {stream.name}
-                    </span>
+                    <span>{stream.name}</span>
                     {statusLabel && (
                       <i className={styles.statusDot} data-state={state} title={statusLabel} aria-hidden="true" />
                     )}

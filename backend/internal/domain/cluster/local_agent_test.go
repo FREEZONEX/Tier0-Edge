@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"backend/internal/fleetprotocol"
-	"backend/internal/runtimeenv"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -133,17 +132,6 @@ func TestDisconnectCurrentConnection_HidesRetainedBindingFromStatus(t *testing.T
 	require.NoError(t, s.checkOnboardBinding(scope))
 }
 
-func TestStopChildConnectionsForHostDisconnectsLocalAgent(t *testing.T) {
-	agent := &countingFleetAgent{fakeFleetAgent: &fakeFleetAgent{
-		disconnect: &fleetprotocol.AgentStatus{ConnectionState: fleetprotocol.ConnectionDisconnected},
-	}}
-	s := &Service{localAgent: agent}
-
-	err := s.stopChildConnectionsForHost(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, 1, agent.disconnects)
-}
-
 type countingFleetAgent struct {
 	*fakeFleetAgent
 	disconnects int
@@ -185,21 +173,6 @@ func TestCurrentNode_AgentErrors(t *testing.T) {
 	resp, err = s.CurrentNode(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "error", resp["agent"].(map[string]any)["availability"])
-}
-
-func TestCurrentNodeContainerHost(t *testing.T) {
-	oldDeployment := runtimeenv.BuildDeployment
-	runtimeenv.BuildDeployment = runtimeenv.K3s
-	t.Cleanup(func() { runtimeenv.BuildDeployment = oldDeployment })
-	t.Setenv("TIER0_K3S_CONTAINERIZED", "true")
-	t.Setenv("TIER0_K3S_NODE_NAME", "runtime-worker")
-	t.Setenv("FLEET_HOST_METRICS_URL", "")
-	t.Setenv("TIER0_K3S_KUBELET_METRICS", "")
-	s := &Service{localAgent: &fakeFleetAgent{status: &fleetprotocol.AgentStatus{}}}
-	resp, err := s.CurrentNode(context.Background())
-	require.NoError(t, err)
-	agent := resp["agent"].(map[string]any)
-	assert.Equal(t, "runtime-worker", agent["host"].(map[string]any)["hostname"])
 }
 
 func TestCurrentNode_SuccessWithHA(t *testing.T) {
@@ -291,4 +264,41 @@ func TestRestartCurrentContainer(t *testing.T) {
 	result, err = s.RestartCurrentContainer(context.Background(), CurrentContainerRestartCommand{ContainerID: "c1", RequestID: "req-9"})
 	require.NoError(t, err)
 	assert.Equal(t, "req-9", agent.lastRestart.OperationID)
+}
+
+func TestNormalizeFleetContainerSummary(t *testing.T) {
+	var nilSnapshot *fleetprotocol.ContainerSnapshot
+	normalizeFleetContainerSummary(nilSnapshot) // 不应 panic
+
+	snapshot := fleetprotocol.ContainerSnapshot{Containers: []fleetprotocol.Summary{
+		{ContainerID: "c1", State: "running"},
+		{ContainerID: "c2", State: "exited"},
+		{ContainerID: "c3", State: "running", HealthStatus: "unhealthy"},
+		{ContainerID: "c4", State: "RUNNING"},
+	}}
+	normalizeFleetContainerSummary(&snapshot)
+	assert.Equal(t, 4, snapshot.Summary.Total)
+	assert.Equal(t, 3, snapshot.Summary.Running)
+	assert.Equal(t, 2, snapshot.Summary.Unhealthy)
+}
+
+func TestContainerDeploymentBackupsRemainInspectable(t *testing.T) {
+	containers := []fleetprotocol.Summary{
+		{ContainerID: "old", ContainerName: "edge-backend-before-20261027093319", ServiceName: "backend", State: "exited"},
+		{ContainerID: "current", ContainerName: "edge-backend", ServiceName: "backend", State: "stopped"},
+		{ContainerID: "other", ContainerName: "edge-backend-replica", ServiceName: "backend", State: "running"},
+		{ContainerID: "unmatched", ContainerName: "db-before-20261027093319", ServiceName: "db", State: "exited"},
+		{ContainerID: "liveBackup", ContainerName: "edge-backend-before-20261027093320", ServiceName: "backend", State: "running"},
+	}
+	counts := fleetprotocol.SummarizeContainers(containers)
+	assert.Equal(t, 4, counts.Total)
+	assert.Equal(t, 1, counts.Historical)
+	assert.Equal(t, 2, counts.Running)
+	assert.Equal(t, 2, counts.Unhealthy)
+	assert.Equal(t, "current", containers[0].SupersededBy)
+	assert.Empty(t, containers[1].SupersededBy)
+	assert.Empty(t, containers[3].SupersededBy)
+	assert.Empty(t, containers[4].SupersededBy)
+	containers[1].ServiceName = "other-service"
+	assert.Equal(t, 0, fleetprotocol.SummarizeContainers(containers).Historical)
 }

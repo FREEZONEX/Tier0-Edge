@@ -11,7 +11,6 @@ import (
 
 	"backend/internal/config"
 	respx "backend/internal/httpx"
-	"backend/internal/repo"
 	"backend/internal/runtimeenv"
 	"backend/internal/svc/svctest"
 	"backend/internal/types"
@@ -44,7 +43,7 @@ func TestConfigLogic_Config_Full(t *testing.T) {
 	assert.Equal(t, "auto", data["unsTreeLoadMode"])
 	assert.Equal(t, int64(2000), data["unsTreeAutoThreshold"])
 	assert.Equal(t, true, data["enableAutoCategorization"])
-	assert.Equal(t, false, data["aiChatConfigured"])
+	assert.Nil(t, data["aiChatConfigured"])
 	assert.Equal(t, true, data["dataQualityEnabled"])
 	assert.Equal(t, true, data["managedMqttEnabled"])
 	assert.Equal(t, "_quality", data["qualityName"])
@@ -66,43 +65,6 @@ func TestConfigLogic_Config_Full(t *testing.T) {
 		entry, ok := containerMap[key].(map[string]any)
 		assert.True(t, ok, "containerMap[%s] should exist", key)
 		assert.Equal(t, true, entry["envMap"].(map[string]any)["service_is_show"])
-	}
-}
-
-func TestConfigLogic_AIChatConfigured(t *testing.T) {
-	t.Setenv("AI_GATEWAY_WORKSPACE_ID", "")
-	svcCtx := svctest.NewRetiredComponentTestServiceContext(t)
-	ctx := context.Background()
-	_, err := repo.NewAIProviderConfigRepo(ctx).Create(ctx, repo.AIProviderConfig{
-		WorkspaceID: 1, Name: "Chat only", Provider: "openai-compatible",
-		BaseURL: "https://api.openai.com/v1", Model: "gpt-test", APIKeyCiphertext: "test-ciphertext",
-		IsDefault: true, Enabled: true,
-	})
-	require.NoError(t, err)
-	resp, err := NewConfigLogic(ctx, svcCtx).Config()
-	require.NoError(t, err)
-	assert.Equal(t, true, resp.Data.(map[string]any)["aiChatConfigured"])
-
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	assert.Nil(t, NewConfigLogic(cancelled, svcCtx).aiChatConfigured())
-
-	// 工作空间 1 已配置也不能让其他空间误判为就绪。
-	t.Setenv("AI_GATEWAY_WORKSPACE_ID", "2")
-	assert.Equal(t, false, NewConfigLogic(ctx, svcCtx).aiChatConfigured())
-	_, err = repo.NewAIProviderConfigRepo(ctx).Create(ctx, repo.AIProviderConfig{
-		WorkspaceID: 2, Name: "Agent workspace", Provider: "openai-compatible",
-		BaseURL: "https://api.openai.com/v1", Model: "gpt-test", APIKeyCiphertext: "test-ciphertext",
-		IsDefault: true, Enabled: true,
-	})
-	require.NoError(t, err)
-	for _, value := range []string{"2", " 2 "} {
-		t.Setenv("AI_GATEWAY_WORKSPACE_ID", value)
-		assert.Equal(t, true, NewConfigLogic(ctx, svcCtx).aiChatConfigured())
-	}
-	for _, value := range []string{"0", "-1", "invalid", "9223372036854775808"} {
-		t.Setenv("AI_GATEWAY_WORKSPACE_ID", value)
-		assert.Nil(t, NewConfigLogic(ctx, svcCtx).aiChatConfigured(), "workspace ID %q", value)
 	}
 }
 

@@ -13,7 +13,6 @@ import {
   YAxis,
   Tooltip,
 } from 'recharts';
-import { fleetMetadata } from '@/apis/core-api/fleet-metadata';
 import { metadataApi } from '@/apis/core-api/uns-metadata';
 import type { AlarmRule } from '@/apis/core-api/fleet-alarms';
 import { useTranslate } from '@/hooks';
@@ -24,13 +23,11 @@ import styles from './FleetAlarms.module.scss';
 
 export default function AlarmTrend({
   rule,
-  nodeId,
   at,
   unit = rule.binding.unit,
 }: {
   unit?: string;
   rule: AlarmRule;
-  nodeId?: string;
   at?: number;
 }) {
   const t = useTranslate('fleet.alarm');
@@ -39,15 +36,14 @@ export default function AlarmTrend({
   const load = useCallback(
     async (signal: AbortSignal) => {
       if (!recordId || !collectionId) return [];
-      const api = nodeId ? fleetMetadata(nodeId, { quietDataReads: true }) : metadataApi;
-      const page = await api.samples(
+      const page = await metadataApi.samples(
         collectionId,
         { recordId, size: 100, endTime: at === undefined ? Date.now() + 1 : at + 1 },
         signal
       );
       return at === undefined ? page.list : page.list.filter((s) => (s.receivedAt || s.time) <= at);
     },
-    [nodeId, recordId, collectionId, at]
+    [recordId, collectionId, at]
   );
   const history = useAlarmRead(load);
   if (!recordId || !collectionId || !field) return null;

@@ -12,7 +12,6 @@ import (
 	"context"
 
 	"errors"
-	"strings"
 )
 
 var ErrInvalid = errors.New("invalid Fleet request")
@@ -37,14 +36,11 @@ func (s *Service) execute(ctx context.Context, op string, raw []byte) (any, erro
 		return nil, ErrInvalid
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || !operationIdentityAllowed(op, subject) {
-		return nil, cluster.ErrUnauthorized
-	}
-	if !OperationAllowed(op, subject) {
+	if !ok || !OperationAllowed(op, subject) {
 		return nil, cluster.ErrUnauthorized
 	}
 
-	if op != "currentGet" && !strings.HasPrefix(op, "localStorage") && !s.Cluster.CollaborationEnabled() {
+	if op != "currentGet" && op != "localStorageGet" && !s.Cluster.CollaborationEnabled() {
 		return nil, ErrUnavailable
 	}
 
@@ -61,16 +57,6 @@ func (s *Service) execute(ctx context.Context, op string, raw []byte) (any, erro
 			return nil, ErrInvalid
 		}
 		return s.Cluster.FleetStorage(ctx, action, req)
-	}
-	if op == "collectionSyncCatalog" {
-		var req cluster.FleetCollectionSyncRequest
-		if unsv2.Decode(raw, &req) != nil {
-			return nil, ErrInvalid
-		}
-		if !contextx.HasResource(subject, "uns.read") {
-			return nil, cluster.ErrUnauthorized
-		}
-		return s.Cluster.FleetCollectionSync(ctx, strings.ToLower(strings.TrimPrefix(op, "collectionSync")), req)
 	}
 	switch op {
 	case "controlGrantsCatalog":

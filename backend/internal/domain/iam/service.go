@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	auditdomain "backend/internal/domain/audit"
-	domainlaunchpad "backend/internal/domain/launchpad"
 	domainlicense "backend/internal/domain/license"
 	"backend/internal/infra/outbox"
 	"backend/internal/repo"
@@ -18,12 +17,11 @@ import (
 )
 
 type Service struct {
-	repo      *repo.IAMRepo
-	groups    *repo.UserGroupRepo
-	jobs      *repo.AsyncJobRepo
-	outbox    *outbox.Service
-	launchpad *domainlaunchpad.Service
-	audit     *auditdomain.Service
+	repo   *repo.IAMRepo
+	groups *repo.UserGroupRepo
+	jobs   *repo.AsyncJobRepo
+	outbox *outbox.Service
+	audit  *auditdomain.Service
 }
 
 // BindAudit 注入审计服务,用于用户启停用等状态翻转的审计记录。
@@ -100,11 +98,10 @@ type ResourceSaveCommand struct {
 
 func New(ctx context.Context) *Service {
 	return &Service{
-		repo:      repo.NewIAMRepo(ctx),
-		groups:    repo.NewUserGroupRepo(ctx),
-		jobs:      repo.NewAsyncJobRepo(ctx),
-		outbox:    outbox.New(),
-		launchpad: domainlaunchpad.New(ctx, nil),
+		repo:   repo.NewIAMRepo(ctx),
+		groups: repo.NewUserGroupRepo(ctx),
+		jobs:   repo.NewAsyncJobRepo(ctx),
+		outbox: outbox.New(),
 	}
 }
 
@@ -142,14 +139,6 @@ func (s *Service) Users(ctx context.Context) ([]map[string]any, error) {
 	for _, user := range users {
 		userID, _ := user["userId"].(int64)
 		user["groupList"] = groupsByUser[userID]
-		preferred, _ := user["homePage"].(string)
-		resolved, matched, err := s.resolveLaunchpadAppHomePage(ctx, userID, preferred)
-		if err != nil {
-			return nil, err
-		}
-		if matched {
-			user["homePage"] = resolved
-		}
 	}
 	return users, nil
 }
@@ -433,9 +422,6 @@ func (s *Service) ResourceActions(ctx context.Context, resourceID int64) ([]repo
 }
 
 func (s *Service) ResolveUserHomePage(ctx context.Context, userID int64, preferred string) (string, error) {
-	if resolved, matched, err := s.resolveLaunchpadAppHomePage(ctx, userID, preferred); matched || err != nil {
-		return resolved, err
-	}
 	keys, err := s.repo.ResourceKeysForUser(ctx, userID)
 	if err != nil {
 		return "", err
@@ -574,9 +560,6 @@ func (s *Service) BatchUpdateUsers(ctx context.Context, cmd UserBatchUpdateComma
 }
 
 func (s *Service) resolveUserHomePageForRole(ctx context.Context, userID int64, preferred string, role repo.Role) (string, error) {
-	if resolved, matched, err := s.resolveLaunchpadAppHomePage(ctx, userID, preferred); matched || err != nil {
-		return resolved, err
-	}
 	allowed, ordered := allowedRoleHomePages(role.ResourceList)
 	if page, ok := allowed[strings.ToLower(strings.TrimSpace(preferred))]; ok {
 		return page, nil
@@ -593,32 +576,6 @@ func userIDsFromBatchResults(results []UserBatchUpdateResult) []int64 {
 		userIDs = append(userIDs, result.UserID)
 	}
 	return userIDs
-}
-
-func (s *Service) resolveLaunchpadAppHomePage(ctx context.Context, userID int64, preferred string) (string, bool, error) {
-	value := strings.TrimSpace(preferred)
-	if !strings.HasPrefix(strings.ToLower(value), repo.DefaultOperatorHomePage+"/") {
-		return "", false, nil
-	}
-
-	path := strings.TrimSuffix(strings.SplitN(value, "?", 2)[0], "/")
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(parts) != 3 || !strings.EqualFold(parts[0], "launchpad") {
-		return repo.DefaultOperatorHomePage, true, nil
-	}
-	projectID, projectErr := strconv.ParseInt(parts[1], 10, 64)
-	appID, appErr := strconv.ParseInt(parts[2], 10, 64)
-	if projectErr != nil || appErr != nil || projectID <= 0 || appID <= 0 {
-		return repo.DefaultOperatorHomePage, true, nil
-	}
-
-	if _, err := s.launchpad.App(ctx, userID, projectID, appID); err != nil {
-		if errors.Is(err, domainlaunchpad.ErrNotFound) {
-			return repo.DefaultOperatorHomePage, true, nil
-		}
-		return "", true, err
-	}
-	return fmt.Sprintf("%s/%d/%d", repo.DefaultOperatorHomePage, projectID, appID), true, nil
 }
 
 func (s *Service) filterRolesByLicense(roles []repo.Role) []repo.Role {

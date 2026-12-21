@@ -1,41 +1,12 @@
 package auth
 
 import (
-	respx "backend/internal/httpx"
-	"backend/internal/logic/core/auth"
-	"backend/internal/svc"
-	"backend/internal/types"
-	"fmt"
-	gozerohttpx "github.com/zeromicro/go-zero/rest/httpx"
-	"mime"
 	"net/http"
-	"net/url"
+
+	"backend/internal/handler/handlerx"
+	"backend/internal/svc"
 )
 
-func MiniEntryExchangeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		// Only the same-origin HTTPS bridge may redeem. Do not accept cross-origin
-		// form submissions even when a deployment has permissive CORS settings.
-		origin, err := url.Parse(r.Header.Get("Origin"))
-		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || origin.Scheme != "https" || origin.Host != r.Host || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" || media != "application/json" {
-			respx.WriteError(w, respx.NewHTTPError(403, "invalid origin"))
-			return
-		}
-		var req types.MiniEntryExchangeReq
-		if err := gozerohttpx.Parse(r, &req); err != nil {
-			respx.WriteError(w, respx.NewHTTPError(400, "invalid request"))
-			return
-		}
-		grant, expires, err := auth.NewMiniEntryLogic(r.Context(), svcCtx).Exchange(req.Ticket)
-		if err != nil {
-			respx.WriteError(w, err)
-			return
-		}
-		// The HTTPS bridge keeps the credential server-owned and out of the URL.
-		respx.SetBrowserSession(w, grant.Token, expires, true)
-		gozerohttpx.OkJson(w, respx.Envelope(map[string]any{"redirect": fmt.Sprintf("/mini-app/%d/%d", grant.ProjectID, grant.AppID)}))
-	}
+func MiniEntryExchangeHandler(*svc.ServiceContext) http.HandlerFunc {
+	return handlerx.CapabilityDisabled
 }

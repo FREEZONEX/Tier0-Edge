@@ -22,7 +22,6 @@ import (
 	"time"
 
 	domainasset "backend/internal/domain/asset"
-	domainproject "backend/internal/domain/project"
 	respx "backend/internal/httpx"
 	"backend/internal/infra/filestore"
 	"backend/internal/repo"
@@ -126,13 +125,11 @@ func mustBind(t *testing.T, svcCtx *svc.ServiceContext, fileID int64, ownerType 
 	return b.ID
 }
 
-// mustCreateProject 经领域层创建 project（tier0 admin，创建者即 owner），返回 project ID。
-func mustCreateProject(t *testing.T, svcCtx *svc.ServiceContext, ctx context.Context, name string) int64 {
+// Use a persisted owner for the multipart authorization checks.
+func mustCreateProject(t *testing.T, _ *svc.ServiceContext, ctx context.Context, name string) int64 {
 	t.Helper()
-	view, err := svcCtx.App.Project.Create(ctx, domainproject.SaveCommand{Name: name, UserID: 1})
+	p, err := repo.NewProjectRepo(ctx).CreateProject(ctx, repo.Project{Name: name, OwnerUserID: 1})
 	require.NoError(t, err)
-	p, ok := view["project"].(repo.Project)
-	require.True(t, ok, "create view project should be repo.Project")
 	require.Positive(t, p.ID)
 	return p.ID
 }

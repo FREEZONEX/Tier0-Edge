@@ -10,15 +10,15 @@ import (
 	"time"
 
 	"backend/internal/domain/collectionalarm"
-	"backend/internal/domain/collectionalarmcenter"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/repo"
+
 	"github.com/stretchr/testify/require"
 )
 
 func TestFixedOPCUARecordBadNoDataRaisesAndResolvesAlarm(t *testing.T) {
 	svc, store, ctx, input, collection, process := sourcestream.NewFixedRecordAlarmFixture(t)
-	const nodeID, target, point = "edge-a", "center:edge-a", "temperature"
+	const target, point = "center:edge-a", "temperature"
 	edge, err := collectionalarm.OpenWithEventDirectory(filepath.Join(t.TempDir(), "rules"), "")
 	require.NoError(t, err)
 	require.NoError(t, edge.SetTarget(target))
@@ -34,14 +34,6 @@ func TestFixedOPCUARecordBadNoDataRaisesAndResolvesAlarm(t *testing.T) {
 	workerCtx, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)
 	edge.Start(workerCtx)
-
-	t.Chdir("../../..")
-	require.NoError(t, store.MigrateCollectionAlarmCenter(ctx))
-	center := collectionalarmcenter.New(store, func(_ context.Context, node string, binding collectionalarm.Binding, userID int64) (bool, error) {
-		return node == nodeID && binding.RecordID == point && userID == 1, nil
-	})
-	_, err = center.PutNotification(ctx, collectionalarmcenter.Notification{UserIDs: []string{"1"}, OnOpen: true, OnResolved: true})
-	require.NoError(t, err)
 
 	lastObservedAt := time.Now().UnixMilli()
 	for index, change := range []struct {
@@ -77,15 +69,9 @@ func TestFixedOPCUARecordBadNoDataRaisesAndResolvesAlarm(t *testing.T) {
 		if change.state == collectionalarm.StateOpen {
 			require.Equal(t, "BadNoData", events[0].Reason)
 		}
-		ack, err := center.Ingest(ctx, nodeID, events)
-		require.NoError(t, err)
-		require.NoError(t, edge.AcknowledgeEvents(ack))
-		require.NoError(t, center.DeliverPending(ctx))
-		history, err := center.List(ctx, nodeID, collectionalarmcenter.ListFilter{InstanceID: events[0].InstanceID})
-		require.NoError(t, err)
-		require.Len(t, history.Items, 1)
-		require.Equal(t, change.state, history.Items[0].State)
-		require.Equal(t, "value", history.Items[0].Rule.Binding.Field)
-		require.Positive(t, history.Items[0].NotifyMessageID)
+		require.Equal(t, "value", events[0].Rule.Binding.Field)
+		require.Equal(t, point, events[0].Rule.Binding.RecordID)
+		require.NoError(t, edge.AcknowledgeEvents([]string{events[0].ID}))
+		require.Empty(t, edge.PendingFor(target, 2))
 	}
 }

@@ -1,11 +1,8 @@
 package cluster
 
 import (
-	"crypto/ed25519"
-
 	"backend/internal/config"
 	"backend/internal/fleetlink"
-	"backend/internal/repo"
 )
 
 // The empty database value denotes a pre-v2 HTTPS callback. It is never a
@@ -53,63 +50,4 @@ func (r fleetProviders) plan(cfg config.ClusterConf, mode, requestedData string)
 		requestedData = cfg.DataTransport
 	}
 	return r.registry.Select(mode, requestedData, broker)
-}
-
-func (s *Service) negotiateManagement(action string, p FleetEnrollmentProof, node repo.FleetCollaborationNode, r *fleetCenterRegistration, key ed25519.PrivateKey) error {
-	mode := s.managementPreference()
-	switch mode {
-	case "auto":
-		mode = fleetlink.WSS
-	case fleetlink.HTTPS:
-		mode = ""
-	default:
-		if !fleetlink.Outbound(mode) {
-			return ErrInvalid
-		}
-	}
-	if node.RegistrationStatus == "registered" {
-		// Only an explicit outbound policy plus authenticated re-registration
-		// may upgrade a legacy registration. Never change an outbound binding.
-		if node.ManagementTransport != "" || s.managementPreference() == "auto" {
-			mode = node.ManagementTransport
-		}
-	}
-	if !s.acceptsManagement(mode) {
-		return ErrUnauthorized
-	}
-	r.ManagementTransport = mode
-	r.Channels = fleetlink.Plan{}
-	if action == "network" {
-		return nil
-	}
-	if mode == "" && !fleetlink.LegacyDataPreference(p.DataTransport) {
-		return ErrInvalid
-	}
-	if mode != "" {
-		var err error
-		r.Channels, err = s.channelPlan(mode, p.DataTransport)
-		if err != nil {
-			return ErrInvalid
-		}
-	}
-	if action == "prepare" {
-		if p.ManagementTransport != "auto" && p.ManagementTransport != mode && !(mode == "" && p.ManagementTransport == fleetlink.HTTPS) {
-			return ErrUnauthorized
-		}
-		r.Challenge = ""
-		if mode != "" {
-			r.Challenge = fleetlink.SignChallenge(p, r.CenterID, r.Channels, key)
-		}
-		return nil
-	}
-	if p.ManagementTransport != mode || p.Channels != r.Channels || mode != "" && p.CenterID != r.CenterID {
-		return ErrUnauthorized
-	}
-	if action == "verify" && node.ManagementTransport != mode {
-		return ErrUnauthorized
-	}
-	if action == "register" && mode != "" && !fleetlink.CheckChallenge(p, r.CenterID, r.Channels, p.Challenge, key.Public().(ed25519.PublicKey)) {
-		return ErrUnauthorized
-	}
-	return nil
 }
