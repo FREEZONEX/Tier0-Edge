@@ -85,6 +85,7 @@ function ConsentForm({ requestId }: { requestId: string }) {
     : [];
   const writeScopes = request ? mcpPresetScopes('write', request.requestedScopes, request.availableScopes) : [];
   const readScopes = request ? mcpPresetScopes('read', request.requestedScopes, request.availableScopes) : [];
+  const changeScopes = selected.filter((scope) => !readScopes.includes(scope));
   const canWrite = writeScopes.length > readScopes.length;
   const requestedWrite = request
     ? mcpPresetScopes('write', request.requestedScopes, request.requestedScopes).length >
@@ -204,23 +205,39 @@ function ConsentForm({ requestId }: { requestId: string }) {
               <details className={styles.details}>
                 <summary>
                   <ChevronRight size={16} aria-hidden />
-                  {t('scopeDetails')}
+                  {t('scopeDetails', { clientName: request.clientName })}
                 </summary>
-                <ul>
-                  {selected.map((scope) => {
-                    const capability = capabilities.find((item) => item.scope === scope);
+                <div className={styles.breakdown}>
+                  {Object.entries({ viewGroup: readScopes, changeGroup: changeScopes }).map(([group, scopes]) => {
+                    if (!scopes.length) return null;
                     return (
-                      <li key={scope}>
-                        {t(`scope.${scope}`)} <code>{scope}</code>
-                        {capability && <p>{t(`${capability.name}Warning`)}</p>}
-                      </li>
+                      <div key={group}>
+                        <strong>{t(group)}</strong>
+                        <ul>
+                          {scopes.map((scope) => {
+                            const capability = capabilities.find((item) => item.scope === scope);
+                            return (
+                              <li key={scope}>{t(capability ? `${capability.name}Warning` : `scope.${scope}`)}</li>
+                            );
+                          })}
+                        </ul>
+                      </div>
                     );
                   })}
-                </ul>
-                <p>
-                  {t('callback')} · <code>{request.redirectUri}</code>
-                </p>
-                {request.requestedScopes.includes('offline_access') && <p>{t('refreshBrief')}</p>}
+                  {request.requestedScopes.includes('offline_access') && (
+                    <p>{t('refreshBrief', { clientName: request.clientName })}</p>
+                  )}
+                  <details>
+                    <summary>
+                      <ChevronRight size={16} aria-hidden />
+                      {t('technicalDetails')}
+                    </summary>
+                    <p>{t('callback')}</p>
+                    <code>{request.redirectUri}</code>
+                    <p>{t('scopeCodes')}</p>
+                    <code>{selected.join(' ')}</code>
+                  </details>
+                </div>
               </details>
               {expired && <Alert type="warning" showIcon message={t('invalidRequest')} />}
               {!request.availableScopes.includes('uns.read') && <Alert type="warning" showIcon message={t('noRead')} />}
