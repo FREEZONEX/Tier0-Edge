@@ -7,24 +7,28 @@
 ## 首次授权
 
 1. 在本机 Edge 上启用 App 和 MCP。让 Agent 通过 Streamable HTTP 直连 `http://127.0.0.1:18080/mcp`，端口按实际安装调整。请使用浏览器 OAuth 登录。原生环境使用本机回环地址，Docker Desktop 使用仓库提供的 Compose 回环映射。反向代理和局域网入口不提供部署工具。
-2. 客户端需申请 `uns.read`、`uns.app.manage`、`uns.app.deploy` 和 `uns.app.roles`。登录账号需有 `uns.read`、`uns.app.read`、`uns.app.manage`、`uns.app.credentials` 和 `asset.file.upload` 权限。
+2. 客户端需申请 `uns.read`、`uns.app.manage` 和 `uns.app.deploy`。如需导入或分配业务角色，还需申请 `uns.app.roles`。登录账号需有 `uns.read`、`uns.app.read`、`uns.app.manage`、`uns.app.credentials` 和 `asset.file.upload` 权限。
 3. 要部署应用并分配角色，选择「全部 / Full Access」，展开权限详情，确认包含 `uns.app.deploy` 和 `uns.app.roles`。只有客户端已申请、当前账号可授予的权限才会生效。旧客户端缺少所需范围时请重新注册并授权。API Key、应用运行凭据和旧授权不会自动获得新权限。
-4. 用 `tools/list` 检查 `app_upload`、`app_import`、`list_business_roles`、`sync_business_roles`、`list_app_role_members` 和 `assign_app_roles`。这些工具直接出现在 MCP 工具列表，`search` 查看的是数据接口目录。
+4. 用 `tools/list` 检查 `app_upload`、`app_preview`、`app_import` 和 `app_status`。获得角色管理授权后，还应看到 `list_business_roles`、`sync_business_roles`、`list_app_role_members` 和 `assign_app_roles`。这些工具直接出现在 MCP 工具列表，`search` 查看的是数据接口目录。
 
-只部署无角色声明的包时，可以选择「读」并勾选「允许管理和部署本地应用」。这会授予应用管理和部署权限，无需数据写权限。使用此选项无法导入或分配业务角色。
+只部署无角色声明的包时，选择「只读」并勾选「管理和部署本地应用」即可。此选项不授予数据写权限，也不能导入或分配业务角色。
 
 ## 试跑本地示例
 
-在仓库根目录打包 [Hello](../runtime/native-app-examples/hello/)。ZIP 根目录应有 `meta.json`、`package.json` 和入口文件。使用 Node.js 22 或以上版本执行上传助手。下面的命令生成工作区成员都能访问的示例。
+在仓库根目录打包 [Native Hello](../runtime/native-app-examples/hello/)。这是一个无依赖的预构建应用，所有有效工作区成员均可访问。将以下四个文件放在 ZIP 根目录，用 Node.js 22 或以上版本执行上传助手。
 
 ```sh
-(cd runtime/native-app-examples/hello && zip -q ../../../hello.zip meta.json package.json server.mjs)
+(cd runtime/native-app-examples/hello && zip -q ../../../hello.zip meta.json package.json server.mjs index.html)
 node scripts/mcp-app-upload.mjs ./hello.zip
 ```
 
 可以把下面的指令交给已授权的本地 Agent。
 
 > 把当前目录的 hello.zip 部署到本机 Edge。用上传助手计算大小和摘要，通过 app_upload 上传并调用 app_preview。告诉我应用名、版本、可见范围、包摘要、是否覆盖已有应用，等我确认再调用 app_import。轮询 app_status 直到任务完成，再按 appId 检查版本、摘要和健康状态，返回应用链接。不要展示凭据或上传票据。
+
+打开应用后，电路板依次堆叠，每秒收到的 SSE 事件会触发信号动效。可暂停或重播动效，也可展开运行详情。页面遵循系统的减弱动效设置。
+
+欢迎页支持中、英、日、韩、泰、俄六种语言，依次读取同源 Edge 的 `APP_LANG_PREFERENCE`、`APP_LANG`（含账号语言偏好）和浏览器语言列表，均不匹配时使用英文。
 
 ## 工具调用顺序
 

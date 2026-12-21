@@ -10,7 +10,7 @@ To build all three ZIPs from the repository root, run this command in PowerShell
 ./scripts/deploy/package-native-app-examples.ps1 -OutputDirectory <new-output-directory>
 ```
 
-- `hello.zip`: no grants required. Prefixed HTML, runtime API and SSE clock.
+- `hello.zip` is a prebuilt welcome page with no dependencies or data grants. To package it separately, put `meta.json`, `package.json`, `server.mjs` and `index.html` from [hello](hello/) at the ZIP root.
 - `metadata.zip`: grant `record:read` on selected Collections. Reads App context and active authorized Collection metadata using OpenAPI v2.
 - `records.zip`: grant `record:read`, `record:write`, `record:delete`. Creates, reads, updates and soft-deletes records through OpenAPI v2. Update/delete require the current record revision. Use a test Collection with string `title`/`status` fields, or edit the example form JSON to match its schema.
 
@@ -18,7 +18,9 @@ On the **App** page (`/app`), choose **More → Import App** and select a ZIP. R
 
 The App-scoped API key stays in the server environment and is never sent to the browser. App code can read only explicitly granted Collections. The example bridge accepts a fixed set of operations. Install only trusted code, as the App runs with the permissions of the Edge service account.
 
-To check the simplest example, open `hello` from Launchpad after installation. Verify the App ID, public path, Node.js version and live clock, then stop and restart the App from the App page.
+Open **Native Hello** from Launchpad. The circuit boards stack on arrival, and each one-second SSE event triggers a signal animation. Try pausing and replaying the animation or enabling reduced motion in your system settings. Expand the runtime details to check the App ID, public path and Node.js version, then stop and restart the App from the App page.
+
+The welcome page supports Chinese, English, Japanese, Korean, Thai and Russian. It checks the same-origin Edge settings `APP_LANG_PREFERENCE` and `APP_LANG` (including the account language) in that order, then the browser's preferred languages, and falls back to English.
 
 ## Try role-based access
 

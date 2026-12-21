@@ -63,7 +63,7 @@ func localAppZIP(t *testing.T, version string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	z := zip.NewWriter(&buf)
-	for _, file := range []string{"server.mjs", "package.json", "meta.json"} {
+	for _, file := range []string{"server.mjs", "package.json", "meta.json", "index.html"} {
 		contents, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "runtime", "native-app-examples", "hello", file))
 		require.NoError(t, err)
 		if file == "server.mjs" {
@@ -244,6 +244,7 @@ func TestLocalAppDeployment(t *testing.T) {
 		status := call(token, "app_status", target, true)
 		require.Equal(t, true, status["running"])
 		require.Equal(t, true, status["healthy"])
+		require.Equal(t, preview["version"], status["version"])
 		require.Equal(t, in.SHA256, status["sha256"])
 		require.Equal(t, "/apps/"+appID+"/", status["url"])
 		check := func() {
@@ -285,8 +286,9 @@ func TestLocalAppDeployment(t *testing.T) {
 	call(other, "app_logs", job, false)
 	logs := call(token, "app_logs", job, true)
 	require.NotEmpty(t, logs["error"])
-	require.Contains(t, logs["logs"], "启动失败\n  detail=a&b <test>\n")
-	require.Contains(t, logs["logs"], "Error: startup test\n    at ")
+	logText := strings.ReplaceAll(logs["logs"].(string), "\r\n", "\n")
+	require.Contains(t, logText, "启动失败\n  detail=a&b <test>\n")
+	require.Contains(t, logText, "Error: startup test\n    at ")
 	rolesToken := appToken(t, oauth, config.PublicURL, mcpaccess.AppDeployScope, mcpaccess.AppRolesScope)
 	secondGrant := appToken(t, oauth, config.PublicURL, mcpaccess.AppDeployScope, mcpaccess.AppRolesScope)
 	roleTools := list(rolesToken, false)

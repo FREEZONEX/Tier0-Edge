@@ -1,0 +1,1129 @@
+<!doctype html>
+<html lang="en-US">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Native Hello</title>
+    <style>
+      /* Tier0 theme and button styles for the standalone, offline example. */
+      :root {
+        color-scheme: light dark;
+        --background: #fff;
+        --foreground: #050b14;
+        --border: #ebebeb;
+        --input: #e0e0e0;
+        --tier0-bg-accent: #f3f3f3;
+        --tier0-v-grey-300: #d9d9d9;
+        --tier0-v-black-600: #242424;
+        --tier0-highlight: #b2ed1d;
+        --tier0-highlight-deep: #73b200;
+        --tier0-text-secondary: #242424;
+        --muted-foreground: #878787;
+        --tier0-v-warning-500: #fbbc55;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body,
+      h1,
+      dl,
+      dd {
+        margin: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .logo {
+        display: block;
+        width: auto;
+        height: 20px;
+      }
+      .logo-dark {
+        display: none;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        background: transparent;
+        color: inherit;
+        border: 0;
+        border-radius: 4px;
+        cursor: pointer;
+        padding: 0 16px;
+        height: 32px;
+        font: inherit;
+        font-weight: 500;
+        font-size: 14px;
+        line-height: 20px;
+      }
+      button:hover {
+        background: var(--tier0-bg-accent);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--lime-deep);
+        outline-offset: 3px;
+      }
+      .details {
+        background: #cef368;
+        color: #050b14;
+      }
+      .details:hover {
+        background: var(--lime);
+      }
+      button.motion {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+      }
+      .paused .pause-icon,
+      main:not(.paused) .play-icon {
+        display: none;
+      }
+      .transmit {
+        stroke-dasharray: 10 120;
+        visibility: hidden;
+      }
+      .signal .transmit {
+        visibility: visible;
+        animation: signal 700ms ease-in-out forwards;
+      }
+      .signal h1 .lit {
+        animation: blink 300ms ease-in-out both;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --background: #050b14;
+          --foreground: #fafafa;
+          --border: #151a19;
+          --input: #30343b;
+          --tier0-bg-accent: #1c1f1e;
+          --tier0-text-secondary: #d9d9d9;
+        }
+        .logo-dark {
+          display: block;
+        }
+        .logo-light {
+          display: none;
+        }
+        html body {
+          --wire: var(--tier0-v-black-600);
+          --shade: var(--border);
+          --pulse: var(--lime);
+        }
+      }
+      :root {
+        --local-font: 'IBM Plex Sans SC';
+      }
+      :root:lang(ja) {
+        --local-font: 'IBM Plex Sans JP';
+      }
+      :root:lang(ko) {
+        --local-font: 'IBM Plex Sans KR';
+      }
+      :root:lang(th) {
+        --local-font: 'IBM Plex Sans Thai';
+      }
+      :root:lang(ru) {
+        --local-font: 'IBM Plex Sans';
+      }
+      body {
+        background: var(--background);
+        color: var(--foreground);
+        font:
+          400 16px/24px 'IBM Plex Sans',
+          var(--local-font),
+          'Microsoft YaHei',
+          sans-serif;
+        --paper: var(--background);
+        --ink: var(--foreground);
+        --shade: var(--tier0-bg-accent);
+        --wire: var(--tier0-v-grey-300);
+        --lime: var(--tier0-highlight);
+        --lime-deep: var(--tier0-highlight-deep);
+        --pulse: var(--lime-deep);
+      }
+
+      main {
+        margin: auto;
+        max-width: 1440px;
+        padding-inline: 64px;
+      }
+      header,
+      .name,
+      .status,
+      .actions {
+        display: flex;
+        align-items: center;
+      }
+      header {
+        justify-content: space-between;
+        height: 96px;
+        border-bottom: 1px solid var(--border);
+      }
+      .name {
+        gap: 16px;
+        font:
+          500 16px/20px Inter,
+          sans-serif;
+      }
+      .name .logo {
+        width: auto;
+        height: 20px;
+      }
+      .name span {
+        padding-left: 16px;
+        border-left: 1px solid var(--input);
+      }
+      .status {
+        gap: 16px;
+        font-size: 14px;
+      }
+      .status span {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .status span::before {
+        content: '';
+        border-radius: 50%;
+        width: 8px;
+        height: 8px;
+        background: var(--muted-foreground);
+      }
+      .status .live::before {
+        background: var(--pulse);
+      }
+      .status .lost::before {
+        background: var(--tier0-v-warning-500, var(--muted-foreground));
+      }
+      time {
+        font:
+          400 13px/20px 'IBM Plex Mono',
+          monospace;
+        color: var(--tier0-text-secondary);
+      }
+      section {
+        display: grid;
+        grid-template-columns: 5fr 7fr;
+        align-items: center;
+        min-height: calc(100svh - 96px);
+        padding-block: 16px 48px;
+      }
+      .intro {
+        padding-left: clamp(0px, calc(12vw - 96px), 64px);
+        position: relative;
+      }
+      h1 {
+        font:
+          600 48px/60px Inter,
+          var(--local-font),
+          sans-serif;
+        display: flex;
+        align-items: baseline;
+      }
+      h1:lang(zh),
+      h1:lang(ja),
+      h1:lang(th) {
+        font-family: var(--local-font), sans-serif;
+      }
+      h1 span {
+        display: inline-block;
+        white-space: pre;
+        animation: reveal 300ms ease-out both;
+      }
+      h1 i {
+        height: 16px;
+        width: 16px;
+        margin-left: 12px;
+        background: var(--muted-foreground);
+        animation: reveal 300ms 450ms ease-out both;
+      }
+      h1 .lit {
+        background: var(--lime);
+        animation: none;
+      }
+      p {
+        margin: 24px 0 32px;
+        font-size: 18px;
+        line-height: 28px;
+        color: var(--tier0-text-secondary);
+      }
+      .actions {
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .chevron {
+        transition: transform 150ms ease-in-out;
+      }
+      .details[aria-expanded='true'] .chevron {
+        transform: rotate(180deg);
+      }
+      .panel {
+        position: absolute;
+        margin-top: 24px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        width: min(100%, 440px);
+        font-size: 14px;
+        animation: reveal 200ms ease-out;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: 8px 16px;
+      }
+      dd {
+        font:
+          400 13px/20px 'IBM Plex Mono',
+          monospace;
+        overflow-wrap: anywhere;
+      }
+      .art {
+        position: relative;
+        justify-self: center;
+        width: 100%;
+        max-width: clamp(400px, calc((100svh - 160px) * 8 / 7), 680px);
+      }
+      .stack {
+        width: 100%;
+        display: block;
+      }
+      .motion {
+        position: absolute;
+        right: 16px;
+        bottom: 16px;
+        background: var(--paper);
+      }
+      .layer {
+        animation: lift 700ms cubic-bezier(0.2, 0, 0, 1) both;
+      }
+      .middle {
+        animation-delay: 150ms;
+      }
+      .top {
+        animation-delay: 300ms;
+      }
+      .chip {
+        animation-delay: 450ms;
+      }
+      .paused .layer,
+      .paused h1 * {
+        animation: none;
+      }
+      @keyframes reveal {
+        from {
+          opacity: 0;
+          transform: translateY(12px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      @keyframes lift {
+        from {
+          opacity: 0;
+          transform: translateY(48px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      @keyframes signal {
+        from {
+          stroke-dashoffset: 10;
+        }
+        to {
+          stroke-dashoffset: -101;
+        }
+      }
+      @keyframes blink {
+        50% {
+          opacity: 0.4;
+        }
+      }
+      @media (max-width: 1199px) {
+        h1:lang(ja) {
+          font-size: 38px;
+          line-height: 46px;
+        }
+      }
+      @media (max-width: 1050px) {
+        main {
+          padding-inline: 32px;
+        }
+        .intro {
+          padding-left: 0;
+        }
+        p {
+          font-size: 16px;
+          line-height: 24px;
+        }
+        h1 {
+          font-size: 38px;
+          line-height: 46px;
+        }
+        .actions {
+          gap: 8px;
+        }
+      }
+      @media (max-width: 880px), (max-height: 700px) {
+        .panel {
+          position: relative;
+        }
+      }
+      @media (max-width: 880px) {
+        h1:lang(ja),
+        h1:lang(ru),
+        h1:lang(en) {
+          font-size: 30px;
+          line-height: 36px;
+        }
+        .actions button {
+          padding-inline: 12px;
+        }
+      }
+      @media (max-width: 767px) {
+        main {
+          padding-inline: 16px;
+        }
+        header {
+          height: 64px;
+        }
+        .name,
+        .status {
+          gap: 8px;
+        }
+        .name span {
+          padding-left: 8px;
+          font-size: 14px;
+        }
+        .name .logo {
+          height: 16px;
+        }
+        time {
+          font-size: 12px;
+        }
+        .status {
+          font-size: 12px;
+        }
+        section {
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 24px;
+          padding-block: 48px;
+          min-height: calc(100svh - 64px);
+        }
+        .intro {
+          width: 100%;
+          max-width: 440px;
+          padding-inline: 16px;
+        }
+        .art {
+          max-width: 480px;
+        }
+        .motion {
+          right: 0;
+          bottom: 0;
+        }
+      }
+      @media (max-width: 420px) {
+        .lost + time,
+        .loading + time {
+          display: none;
+        }
+      }
+      @media (max-width: 374px) {
+        time {
+          display: none;
+        }
+        .intro {
+          padding-inline: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+        .transmit,
+        .motion,
+        .replay {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="name">
+          <svg
+            class="logo logo-light"
+            role="img"
+            aria-label="Tier0"
+            width="505"
+            height="125"
+            viewBox="0 0 505 125"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M411.795 109.369V14.7228L425.816 0.701172H490.666L504.688 14.7228V109.369L490.666 123.39H425.816L411.795 109.369ZM427.569 14.7228V109.369H488.914V14.7228H427.569Z"
+              fill="#73B200"
+            ></path>
+            <path
+              d="M282.069 67.3038H343.414V14.7228H282.069V67.3038ZM359.188 14.7228V67.3038L347.445 79.0468L368.828 123.39H351.827L332.021 81.3254H282.069V123.39H266.295V0.701172H345.166L359.188 14.7228Z"
+              fill="#050B14"
+            ></path>
+            <path
+              d="M169.881 123.39V0.701172H254.01V14.7228H185.655V53.2822H245.247V67.3038H185.655V109.369H255.763V123.39H169.881Z"
+              fill="#050B14"
+            ></path>
+            <path
+              d="M97.1992 124.091V110.07L119.108 109.193V14.8979L97.1992 14.0216V0L126.995 1.40216L156.791 0V14.0216L134.882 14.8979V109.193L156.791 110.07V124.091L126.995 122.689L97.1992 124.091Z"
+              fill="#050B14"
+            ></path>
+            <path d="M37.683 123.39V14.7228H0V0.701172H91.1404V14.7228H53.4573V123.39H37.683Z" fill="#050B14"></path>
+          </svg>
+          <svg
+            class="logo logo-dark"
+            role="img"
+            aria-label="Tier0"
+            width="505"
+            height="125"
+            viewBox="0 0 505 125"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M411.795 109.369V14.7228L425.816 0.701172H490.666L504.688 14.7228V109.369L490.666 123.39H425.816L411.795 109.369ZM427.569 14.7228V109.369H488.914V14.7228H427.569Z"
+              fill="#73B200"
+            ></path>
+            <path
+              d="M282.069 67.3038H343.414V14.7228H282.069V67.3038ZM359.188 14.7228V67.3038L347.445 79.0468L368.828 123.39H351.827L332.021 81.3254H282.069V123.39H266.295V0.701172H345.166L359.188 14.7228Z"
+              fill="#FFFFFF"
+            ></path>
+            <path
+              d="M169.881 123.39V0.701172H254.01V14.7228H185.655V53.2822H245.247V67.3038H185.655V109.369H255.763V123.39H169.881Z"
+              fill="#FFFFFF"
+            ></path>
+            <path
+              d="M97.1992 124.091V110.07L119.108 109.193V14.8979L97.1992 14.0216V0L126.995 1.40216L156.791 0V14.0216L134.882 14.8979V109.193L156.791 110.07V124.091L126.995 122.689L97.1992 124.091Z"
+              fill="#FFFFFF"
+            ></path>
+            <path d="M37.683 123.39V14.7228H0V0.701172H91.1404V14.7228H53.4573V123.39H37.683Z" fill="#FFFFFF"></path>
+          </svg>
+          <span>Native Hello</span>
+        </div>
+        <div class="status">
+          <span class="loading" role="status"></span>
+          <time>--:--:--</time>
+        </div>
+      </header>
+      <section>
+        <div class="intro">
+          <h1></h1>
+          <p>
+            <span data-label="welcome"></span>
+            <br />
+            <span data-label="body"></span>
+          </p>
+          <div class="actions">
+            <button class="details" aria-expanded="false" aria-controls="runtime">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="lucide lucide-terminal"
+                aria-hidden="true"
+              >
+                <path d="M12 19h8"></path>
+                <path d="m4 17 6-6-6-6"></path>
+              </svg>
+              <span data-label="details"></span>
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="lucide lucide-chevron-down chevron"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6"></path>
+              </svg>
+            </button>
+            <button class="replay">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="lucide lucide-rotate-ccw"
+                aria-hidden="true"
+              >
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+                <path d="M3 3v5h5"></path>
+              </svg>
+              <span data-label="replay"></span>
+            </button>
+          </div>
+          <div class="panel" id="runtime" hidden>
+            <span role="status" data-label="fetching"></span>
+            <div role="alert" hidden>
+              <span data-label="error"></span>
+              <button data-label="retry"></button>
+            </div>
+            <dl hidden>
+              <dt data-label="node"></dt>
+              <dd id="node"></dd>
+              <dt data-label="app"></dt>
+              <dd id="appId"></dd>
+              <dt data-label="path"></dt>
+              <dd id="basePath"></dd>
+            </dl>
+          </div>
+        </div>
+        <div class="art">
+          <!-- Each board enters independently. The pulse follows the live event stream. -->
+          <svg viewBox="0 0 640 560" class="stack" aria-hidden="true">
+            <defs>
+              <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+                <circle cx="10" cy="10" r=".9" fill="var(--wire)" />
+              </pattern>
+              <marker id="pin" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="6" markerHeight="6">
+                <rect x=".5" y=".5" width="7" height="7" fill="var(--paper)" stroke="var(--ink)" />
+              </marker>
+            </defs>
+            <rect x="20" y="20" width="600" height="520" fill="url(#dots)" />
+            <g transform="translate(320 0)">
+              <g id="tracks" stroke="var(--wire)" stroke-width="1.2" fill="none" marker-end="url(#pin)">
+                <path d="M0 396l-124 62 -66 -33 -82 41" />
+                <path d="M0 396l-124 62 28 14 -66 33" />
+                <path d="M0 360l-182 -91 -42 21 -58 -29" />
+                <path d="M0 342l-182 -91 -42 21 -30 -15" />
+                <path d="M0 330l-128 -64 -94 47 -70 -35" />
+                <path d="M0 410l-62 31 24 12 -52 26" />
+              </g>
+              <use href="#tracks" transform="scale(-1 1)" />
+              <g class="transmit" stroke="var(--pulse)" stroke-width="3" fill="none">
+                <path pathLength="100" d="M0 396l-124 62 -66 -33 -82 41" />
+                <path pathLength="100" transform="scale(-1 1)" d="M0 360l-182 -91 -42 21 -58 -29" />
+              </g>
+              <g class="layer base">
+                <g transform="translate(0 346)">
+                  <g stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                    <path d="M-190 0L0 95v34l-190 -95Z" fill="var(--ink)" />
+                    <path d="M0 95L190 0v34L0 129Z" fill="var(--paper)" />
+                    <path d="M0 -95L190 0 0 95 -190 0Z" fill="var(--paper)" />
+                  </g>
+                  <path d="M0 -89L178 0 0 89 -178 0Z" fill="none" stroke="var(--ink)" stroke-opacity=".4" />
+                  <g id="bottom-traces">
+                    <path
+                      id="board-traces"
+                      stroke="var(--wire)"
+                      fill="none"
+                      d="M12 37v14l14 7 M20 33v14l14 7 M28 29v14l14 7 M36 25v14l14 7 M44 21v14l14 7 M52 17v14l14 7 M60 13v14l14 7 M68 9v14l14 7 M76 5v14l14 7 M84 1v14l14 7 M92 -3v14l14 7 M100 -7v14l14 7"
+                    />
+                    <circle cx="162" cy="0" r="2.25" fill="var(--ink)" />
+                    <circle cx="152" cy="0" r="2.25" fill="var(--ink)" />
+                    <circle cx="142" cy="0" r="2.25" fill="var(--ink)" />
+                  </g>
+                  <use href="#bottom-traces" transform="scale(-1 1)" />
+                  <g transform="matrix(1 .5 0 1 -190 0)" fill="var(--paper)">
+                    <rect x="18" y="10" width="2" height="14" />
+                    <rect x="24" y="10" width="2" height="14" />
+                    <rect x="30" y="10" width="2" height="14" />
+                    <rect x="36" y="10" width="2" height="14" />
+                    <rect x="42" y="10" width="2" height="14" />
+                    <rect x="48" y="10" width="2" height="14" />
+                    <rect x="54" y="10" width="2" height="14" />
+                    <rect x="60" y="10" width="2" height="14" />
+                    <rect x="66" y="10" width="2" height="14" />
+                    <rect x="72" y="10" width="2" height="14" />
+                    <rect x="78" y="10" width="2" height="14" />
+                    <rect x="84" y="10" width="2" height="14" />
+                    <rect x="90" y="10" width="2" height="14" />
+                    <rect x="96" y="10" width="2" height="14" />
+                    <rect x="168" y="14" width="5" height="5" fill="var(--lime)" />
+                    <rect x="158" y="14" width="5" height="5" />
+                    <rect x="148" y="14" width="5" height="5" />
+                  </g>
+                  <g transform="matrix(1 -.5 0 1 0 95)">
+                    <g transform="translate(16 9)">
+                      <rect width="18" height="15" fill="var(--ink)" />
+                      <path d="M4 4H14V10H4Z" fill="var(--paper)" />
+                    </g>
+                    <g transform="translate(41 9)">
+                      <rect width="18" height="15" fill="var(--ink)" />
+                      <path d="M4 4H14V10H4Z" fill="var(--paper)" />
+                    </g>
+                    <g transform="translate(66 9)">
+                      <rect width="18" height="15" fill="var(--ink)" />
+                      <path d="M4 4H14V10H4Z" fill="var(--paper)" />
+                    </g>
+                    <g transform="translate(91 9)">
+                      <rect width="18" height="15" fill="var(--ink)" />
+                      <path d="M4 4H14V10H4Z" fill="var(--paper)" />
+                    </g>
+                    <rect x="136" y="12" width="30" height="8" fill="var(--ink)" />
+                  </g>
+                </g>
+              </g>
+              <g stroke="var(--wire)" stroke-dasharray="4 5" fill="none">
+                <path d="M-154 132v214 M154 132v214 M0 30v98 M0 238v213" />
+                <path d="M-202 345v-175L0 69l202 101v175" />
+              </g>
+              <g class="layer middle">
+                <g transform="translate(0 265)">
+                  <g stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                    <path d="M-174 0L0 87v10l-174 -87Z" fill="var(--lime-deep)" />
+                    <path d="M0 87L174 0v10L0 97Z" fill="var(--lime)" />
+                    <path d="M0 -87L174 0 0 87 -174 0Z" fill="var(--lime)" />
+                  </g>
+                  <path d="M0 -76L152 0 0 76 -152 0Z" fill="none" stroke="var(--lime-deep)" />
+                  <path d="M0 -62L124 0 0 62 -124 0Z" fill="var(--lime-deep)" />
+                  <g id="contacts" fill="var(--ink)">
+                    <circle cx="14" cy="74" r="1.2" />
+                    <circle cx="22" cy="70" r="1.2" />
+                    <circle cx="30" cy="66" r="1.2" />
+                    <circle cx="38" cy="62" r="1.2" />
+                    <circle cx="46" cy="58" r="1.2" />
+                    <circle cx="54" cy="54" r="1.2" />
+                    <circle cx="62" cy="50" r="1.2" />
+                    <circle cx="70" cy="46" r="1.2" />
+                    <circle cx="78" cy="42" r="1.2" />
+                    <circle cx="86" cy="38" r="1.2" />
+                    <circle cx="94" cy="34" r="1.2" />
+                    <circle cx="102" cy="30" r="1.2" />
+                    <circle cx="110" cy="26" r="1.2" />
+                    <circle cx="118" cy="22" r="1.2" />
+                    <circle cx="126" cy="18" r="1.2" />
+                  </g>
+                  <use href="#contacts" transform="scale(-1 1)" />
+                </g>
+              </g>
+              <g class="layer top">
+                <g transform="translate(0 177)">
+                  <g stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                    <path d="M-158 0L0 79v18l-158 -79Z" fill="var(--shade)" />
+                    <path d="M0 79L158 0v18L0 97Z" fill="var(--paper)" />
+                    <path d="M0 -79L158 0 0 79 -158 0Z" fill="var(--paper)" />
+                  </g>
+                  <path d="M0 -73L146 0 0 73 -146 0Z" fill="none" stroke="var(--ink)" stroke-opacity=".4" />
+                  <g id="top-traces">
+                    <use href="#board-traces" />
+                    <circle cx="130" cy="0" r="2.25" fill="var(--ink)" />
+                    <circle cx="120" cy="0" r="2.25" fill="var(--ink)" />
+                    <circle cx="110" cy="0" r="2.25" fill="var(--ink)" />
+                  </g>
+                  <use href="#top-traces" transform="scale(-1 1)" />
+                  <g transform="matrix(1 .5 0 1 -158 0)" fill="var(--ink)">
+                    <rect x="18" y="6" width="3" height="6" />
+                    <rect x="24" y="6" width="3" height="6" />
+                    <rect x="30" y="6" width="3" height="6" />
+                    <rect x="36" y="6" width="3" height="6" />
+                    <rect x="42" y="6" width="3" height="6" />
+                    <rect x="48" y="6" width="3" height="6" />
+                    <rect x="136" y="7" width="5" height="5" fill="var(--lime)" />
+                    <rect x="126" y="7" width="5" height="5" />
+                    <rect x="116" y="7" width="5" height="5" />
+                  </g>
+                  <g transform="matrix(1 -.5 0 1 0 79)">
+                    <rect x="142" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="137" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="132" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="127" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="122" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="117" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="112" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="107" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="102" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="97" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="92" y="5" width="2" height="8" fill="var(--ink)" />
+                    <rect x="87" y="5" width="2" height="8" fill="var(--ink)" />
+                  </g>
+                </g>
+              </g>
+              <g class="layer chip">
+                <g transform="translate(0 158)">
+                  <g stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                    <path d="M-86 0L0 43v18l-86 -43Z" fill="var(--ink)" />
+                    <path d="M0 43L86 0v18L0 61Z" fill="var(--ink)" />
+                    <path d="M0 -43L86 0 0 43 -86 0Z" fill="var(--ink)" />
+                  </g>
+                  <g id="pins" transform="matrix(1 -.5 0 1 0 43)">
+                    <path d="M8 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M16 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M24 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M32 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M40 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M48 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M56 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M64 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M72 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                    <path d="M80 9v10l-6 6" fill="none" stroke="var(--wire)" stroke-width="3" />
+                  </g>
+                  <use href="#pins" transform="scale(-1 1)" />
+                  <g transform="translate(0 -9)">
+                    <g stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                      <path d="M-68 0L0 34v9l-68 -34Z" fill="var(--shade)" />
+                      <path d="M0 34L68 0v9L0 43Z" fill="var(--shade)" />
+                      <path d="M0 -34L68 0 0 34 -68 0Z" fill="var(--paper)" />
+                    </g>
+                    <g transform="translate(0 -30)">
+                      <g id="corner-block" stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                        <path d="M-17 0L0 8.5v10l-17 -8.5Z" fill="var(--shade)" />
+                        <path d="M0 8.5L17 0v10L0 18.5Z" fill="var(--paper)" />
+                        <path d="M0 -8.5L17 0 0 8.5 -17 0Z" fill="var(--paper)" />
+                      </g>
+                    </g>
+                    <g transform="translate(-20 -31)">
+                      <g id="side-block" stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                        <path d="M-17 0L0 8.5v21l-17 -8.5Z" fill="var(--shade)" />
+                        <path d="M0 8.5L17 0v21L0 29.5Z" fill="var(--paper)" />
+                        <path d="M0 -8.5L17 0 0 8.5 -17 0Z" fill="var(--paper)" />
+                      </g>
+                    </g>
+                    <g transform="translate(-40 -10)">
+                      <use href="#corner-block" />
+                    </g>
+                    <g transform="translate(20 -31)">
+                      <use href="#side-block" />
+                    </g>
+                    <g transform="translate(0 -40)">
+                      <g stroke="var(--ink)" stroke-width="1.35" stroke-linejoin="round">
+                        <path d="M-17 0L0 8.5v40l-17 -8.5Z" fill="var(--lime-deep)" />
+                        <path d="M0 8.5L17 0v40L0 48.5Z" fill="var(--lime)" />
+                        <path d="M0 -8.5L17 0 0 8.5 -17 0Z" fill="var(--lime)" />
+                      </g>
+                    </g>
+                    <g transform="translate(-20 -11)">
+                      <use href="#side-block" />
+                    </g>
+                    <g transform="translate(40 -10)">
+                      <use href="#corner-block" />
+                    </g>
+                    <g transform="translate(20 -11)">
+                      <use href="#side-block" />
+                    </g>
+                    <g transform="translate(0 10)">
+                      <use href="#corner-block" />
+                    </g>
+                  </g>
+                </g>
+              </g>
+            </g>
+          </svg>
+          <button class="motion">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="pause-icon"
+              aria-hidden="true"
+            >
+              <rect x="14" y="3" width="5" height="18" rx="1"></rect>
+              <rect x="5" y="3" width="5" height="18" rx="1"></rect></svg
+            ><svg
+              class="play-icon"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+            </svg>
+          </button>
+        </div>
+      </section>
+    </main>
+    <script type="module">
+      const messages = {
+        en: {
+          lang: 'en-US',
+          title: 'Hello, world',
+          welcome: 'Welcome to Tier0 Edge.',
+          body: 'Your first native app is running on this device.',
+          details: 'Runtime details',
+          replay: 'Replay',
+          pause: 'Pause animation',
+          play: 'Resume animation',
+          loading: 'Connecting',
+          live: 'Connected',
+          lost: 'Reconnecting',
+          fetching: 'Loading…',
+          error: 'Unable to load runtime details.',
+          retry: 'Retry',
+          node: 'Node.js version',
+          app: 'App ID',
+          path: 'Base path',
+        },
+        zh: {
+          lang: 'zh-CN',
+          title: '你好，世界',
+          welcome: '欢迎使用 Tier0 Edge。',
+          body: '你的第一个原生应用已在本机运行。',
+          details: '运行详情',
+          replay: '重播动效',
+          pause: '暂停动效',
+          play: '继续播放',
+          loading: '连接中',
+          live: '已连接',
+          lost: '正在重连',
+          fetching: '加载中…',
+          error: '无法读取运行信息',
+          retry: '重试',
+          node: 'Node.js 版本',
+          app: '应用 ID',
+          path: '访问路径',
+        },
+        ja: {
+          lang: 'ja-JP',
+          title: 'こんにちは、世界',
+          welcome: 'Tier0 Edge へようこそ。',
+          body: '最初のネイティブアプリがこの端末で動作しています。',
+          details: '実行情報',
+          replay: '再生',
+          pause: '一時停止',
+          play: '再開',
+          loading: '接続中',
+          live: '接続済み',
+          lost: '再接続中',
+          fetching: '読み込み中…',
+          error: '実行情報を取得できません',
+          retry: '再試行',
+          node: 'Node.js バージョン',
+          app: 'アプリ ID',
+          path: 'パス',
+        },
+        ko: {
+          lang: 'ko-KR',
+          title: '안녕, 세상',
+          welcome: 'Tier0 Edge에 오신 것을 환영합니다.',
+          body: '첫 네이티브 앱이 이 기기에서 실행 중입니다.',
+          details: '실행 정보',
+          replay: '다시 재생',
+          pause: '일시 정지',
+          play: '계속 재생',
+          loading: '연결 중',
+          live: '연결됨',
+          lost: '다시 연결 중',
+          fetching: '불러오는 중…',
+          error: '실행 정보를 불러올 수 없습니다.',
+          retry: '다시 시도',
+          node: 'Node.js 버전',
+          app: '앱 ID',
+          path: '경로',
+        },
+        th: {
+          lang: 'th-TH',
+          title: 'สวัสดีชาวโลก',
+          welcome: 'ยินดีต้อนรับสู่ Tier0 Edge',
+          body: 'แอปเนทีฟแรกของคุณกำลังทำงานบนอุปกรณ์นี้',
+          details: 'ข้อมูลรันไทม์',
+          replay: 'เล่นอีกครั้ง',
+          pause: 'หยุดชั่วคราว',
+          play: 'เล่นต่อ',
+          loading: 'กำลังเชื่อมต่อ',
+          live: 'เชื่อมต่อแล้ว',
+          lost: 'กำลังเชื่อมต่อใหม่',
+          fetching: 'กำลังโหลด…',
+          error: 'โหลดข้อมูลรันไทม์ไม่สำเร็จ',
+          retry: 'ลองใหม่',
+          node: 'เวอร์ชัน Node.js',
+          app: 'รหัสแอป',
+          path: 'เส้นทาง',
+        },
+        ru: {
+          lang: 'ru-RU',
+          title: 'Привет, мир',
+          welcome: 'Добро пожаловать в Tier0 Edge.',
+          body: 'Ваше первое нативное приложение запущено на этом устройстве.',
+          details: 'О приложении',
+          replay: 'Повторить',
+          pause: 'Пауза',
+          play: 'Продолжить',
+          loading: 'Подключение',
+          live: 'На связи',
+          lost: 'Переподключение',
+          fetching: 'Загрузка…',
+          error: 'Не удалось получить данные.',
+          retry: 'Повторить',
+          node: 'Версия Node.js',
+          app: 'ID приложения',
+          path: 'Путь',
+        },
+      };
+
+      const select = (selector) => document.querySelector(selector);
+      const main = select('main');
+      const status = select('.status span');
+      const clock = select('time');
+      const title = select('h1');
+      const motion = select('.motion');
+      const details = select('.details');
+      const panel = select('#runtime');
+      const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+      let labels;
+
+      function setPaused(paused) {
+        main.classList.toggle('paused', paused);
+        motion.title = paused ? labels.play : labels.pause;
+        motion.setAttribute('aria-label', motion.title);
+        if (paused) main.classList.remove('signal');
+      }
+
+      function renderLanguage() {
+        // Edge saves device overrides separately from the active UI language.
+        let preferences = [];
+        try {
+          preferences = ['APP_LANG_PREFERENCE', 'APP_LANG'].map((key) => localStorage.getItem(key));
+        } catch {
+          /* Storage may be disabled. */
+        }
+        const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
+        const next = [...preferences, ...languages]
+          .map((tag) => tag?.trim().toLowerCase().split(/[-_]/)[0])
+          .find((key) => Object.hasOwn(messages, key));
+        labels = messages[next] || messages.en;
+        document.documentElement.lang = labels.lang;
+        for (const element of document.querySelectorAll('[data-label]')) {
+          element.textContent = labels[element.dataset.label];
+        }
+        status.textContent = labels[status.className];
+        setPaused(main.classList.contains('paused'));
+        title.setAttribute('aria-label', labels.title);
+        title.replaceChildren();
+        const letters = Intl.Segmenter
+          ? Array.from(new Intl.Segmenter(labels.lang).segment(labels.title), (item) => item.segment)
+          : [labels.title];
+        letters.forEach((letter, i) => {
+          const span = document.createElement('span');
+          span.textContent = letter;
+          span.style.animationDelay = Math.round((300 * i) / letters.length) + 'ms';
+          title.append(span);
+        });
+        const dot = document.createElement('i');
+        dot.setAttribute('aria-hidden', 'true');
+        dot.classList.toggle('lit', status.className === 'live');
+        title.append(dot);
+      }
+
+      window.addEventListener('storage', (event) => {
+        if (!event.key || event.key === 'APP_LANG_PREFERENCE' || event.key === 'APP_LANG') renderLanguage();
+      });
+      window.addEventListener('languagechange', renderLanguage);
+      renderLanguage();
+
+      function restart(selector) {
+        for (const element of document.querySelectorAll(selector)) {
+          for (const animation of element.getAnimations()) {
+            animation.currentTime = 0;
+            animation.play();
+          }
+        }
+      }
+      motion.onclick = () => setPaused(!main.classList.contains('paused'));
+      select('.replay').onclick = () => {
+        setPaused(false);
+        restart('.layer,h1 span');
+      };
+
+      async function loadInfo() {
+        const loading = select('#runtime [role=status]');
+        const error = select('#runtime [role=alert]');
+        const list = select('#runtime dl');
+        loading.hidden = false;
+        list.hidden = error.hidden = true;
+        try {
+          const response = await fetch('./api/info');
+          if (!response.ok) throw Error();
+          const info = await response.json();
+          if (!info.node) throw Error();
+          for (const key of ['node', 'appId', 'basePath']) select('#' + key).textContent = info[key] || '—';
+          list.hidden = false;
+        } catch {
+          error.hidden = false;
+        } finally {
+          loading.hidden = true;
+        }
+      }
+      details.onclick = () => {
+        panel.hidden = !panel.hidden;
+        details.setAttribute('aria-expanded', String(!panel.hidden));
+        if (!panel.hidden) loadInfo();
+      };
+      select('#runtime button').onclick = loadInfo;
+
+      function setConnection(state, now) {
+        const live = state === 'live';
+        if (state !== status.className) {
+          status.className = state;
+          status.textContent = labels[state];
+          select('h1 i').classList.toggle('lit', live);
+        }
+        clock.textContent = live ? new Date(now).toTimeString().slice(0, 8) : '--:--:--';
+        clock.dateTime = clock.title = now || '';
+        const pulse = live && !reduceMotion.matches && !main.classList.contains('paused');
+        main.classList.toggle('signal', pulse);
+        if (pulse) restart('.transmit,h1 i');
+      }
+
+      let stream;
+      function connect() {
+        setConnection('loading');
+        stream = new EventSource('./events');
+        stream.onmessage = (event) => {
+          try {
+            const { now } = JSON.parse(event.data);
+            if (!Number.isFinite(Date.parse(now))) throw Error();
+            setConnection('live', now);
+          } catch {
+            setConnection('lost');
+          }
+        };
+        stream.onerror = () => setConnection('lost');
+      }
+      window.addEventListener('pagehide', () => stream.close());
+      window.addEventListener('pageshow', (event) => {
+        if (event.persisted) {
+          renderLanguage();
+          connect();
+        }
+      });
+      connect();
+    </script>
+  </body>
+</html>
