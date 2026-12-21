@@ -118,7 +118,7 @@ const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelPro
           ?.map((item: any) => ({ name: `/${item?.plugInfoYml?.route?.name}`, backendName: item?.name })) || [],
         value
       );
-      await initI18n(value, pluginLang);
+      await initI18n(value, pluginLang, { explicit: true });
       await fetchSystemInfo(true);
       message.success(formatMessage('common.settingSuccess'));
     });

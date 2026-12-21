@@ -28,6 +28,7 @@ import {
   withLaunchpadStandaloneQuery,
 } from '@/utils/launchpad-site';
 import { I18nEnum, initI18n, useI18nStore } from '@/stores/i18n-store.ts';
+import { languageOptions } from '@/utils/languages';
 import localEnUS from '@/locale/en-US.json';
 import localZhCN from '@/locale/zh-CN.json';
 import './index.scss';
@@ -113,6 +114,7 @@ const LoginPage = () => {
   const formatMessage = useTranslate();
   const lang = useI18nStore((state) => state.lang);
   const [selectedLanguage, setSelectedLanguage] = useState(lang);
+  const languageChanged = useRef(false);
   const loginMessage = useCallback(
     (id: string, values?: Record<string, string>) => {
       const translated = formatMessage(id, values);
@@ -126,11 +128,6 @@ const LoginPage = () => {
     },
     [formatMessage, selectedLanguage]
   );
-
-  const languageOptions = [
-    { label: loginMessage('login.zhCN'), value: I18nEnum.ZhCN },
-    { label: loginMessage('login.enUS'), value: I18nEnum.EnUS },
-  ];
 
   const getLoginErrorMessage = useCallback(
     (error: unknown) => {
@@ -151,7 +148,7 @@ const LoginPage = () => {
 
   const updateLoginLanguage = useCallback(
     async (userInfo: { sub?: string }) => {
-      if (!userInfo?.sub) {
+      if (!userInfo?.sub || !languageChanged.current) {
         return;
       }
       try {
@@ -302,13 +299,7 @@ const LoginPage = () => {
     setLoading(true);
     try {
       const userInfo = await loginApi(values);
-      if (userInfo?.sub) {
-        try {
-          await updatePersonConfigApi({ userId: userInfo.sub, mainLanguage: selectedLanguage });
-        } catch (error) {
-          console.error('登录后更新用户语言失败:', error);
-        }
-      }
+      await updateLoginLanguage(userInfo);
       window.location.replace(
         redirectUri || normalizeRedirectUri(getUserDefaultHomePath(userInfo, '')) || getDefaultPostLoginPath()
       );
@@ -499,8 +490,9 @@ const LoginPage = () => {
         value={selectedLanguage}
         options={languageOptions}
         onChange={(value) => {
+          languageChanged.current = true;
           setSelectedLanguage(value);
-          void initI18n(value, {}, { skipRemoteMessages: true });
+          void initI18n(value, {}, { skipRemoteMessages: true, explicit: true });
         }}
       />
       <div className="tier0-login__layout">

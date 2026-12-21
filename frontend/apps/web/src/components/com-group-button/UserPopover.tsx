@@ -212,7 +212,7 @@ const UserPopover: FC<PopoverProps> = ({ children, ...restProps }) => {
                         v
                       );
                       // 先切换前端国际化，再刷新依赖后端国际化的菜单/路由名称
-                      await initI18n(v, pluginLang);
+                      await initI18n(v, pluginLang, { explicit: true });
                       return fetchSystemInfo(true);
                     });
                   }
