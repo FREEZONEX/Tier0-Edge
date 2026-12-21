@@ -30,10 +30,16 @@ export default function Records({ collection, readOnly = false }: { collection: 
   const [detailRevision, setDetailRevision] = useState(0);
   const [editor, setEditor] = useState<{ record?: UnsRecord }>();
   const [failed, setFailed] = useState(false);
-  const { data, loading, pagination, setSearchParams, refreshRequest } = usePagination<UnsRecord>({
+  const [order, setOrder] = useState<1 | -1>();
+  const { data, loading, pagination, setSearchParams, refreshRequest, reload } = usePagination<UnsRecord>({
     fetchApi: async ({ pageNo, pageSize, search }: PageQuery, { signal }: { signal: AbortSignal }) => {
       try {
-        const records = await metadataApi.records(collection.id, { page: pageNo, size: pageSize, search }, signal);
+        const sort = order ? { field: '_meta.updatedAt', direction: order } : undefined;
+        const records = await metadataApi.records(
+          collection.id,
+          { page: pageNo, size: pageSize, search, sort },
+          signal
+        );
         const latest = collection.data.sampleSchema
           ? await latestSamples(
               collection.id,
@@ -123,7 +129,8 @@ export default function Records({ collection, readOnly = false }: { collection: 
       : []),
     {
       title: t('UnsMeta.updatedAt'),
-      key: 'updated',
+      key: '_meta.updatedAt',
+      sorter: true,
       width: 210,
       render: (_: unknown, row: UnsRecord) => displayTime(row.updatedAt),
     },
@@ -191,6 +198,13 @@ export default function Records({ collection, readOnly = false }: { collection: 
         scroll={{ x: columns.reduce((total, column) => total + column.width, 0), y: selected ? 290 : 480 }}
         rowClassName={(row) => (row.id === selectedId ? styles['selected-row'] : '')}
         loading={loading}
+        onChange={(_, __, sorter, extra) => {
+          if (extra.action !== 'sort') return;
+          const sort = Array.isArray(sorter) ? sorter[0] : sorter;
+          setOrder(sort?.order ? (sort.order === 'ascend' ? 1 : -1) : undefined);
+          setSelectedId(undefined);
+          reload();
+        }}
         pagination={{
           current: pagination.page,
           pageSize: pagination.pageSize,

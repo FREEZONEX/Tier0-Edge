@@ -376,7 +376,7 @@ export async function recordPage(
 export async function sampleHistory(
   collectionId: string,
   recordId: string,
-  options: { startTime?: number; endTime?: number; page?: number; size?: number } = {},
+  options: { startTime?: number; endTime?: number; page?: number; size?: number; timeOrder?: 1 | -1 } = {},
   signal?: AbortSignal,
   dataAction = unsV2Api.dataAction
 ): Promise<Page<UnsSample>> {
@@ -391,7 +391,7 @@ export async function sampleHistory(
       'find',
       {
         ...scope,
-        sort: [['_meta.time', -1]],
+        sort: [['_meta.time', options.timeOrder ?? -1]],
         page: { mode: 'offset', page, size },
       },
       signal

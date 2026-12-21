@@ -6,6 +6,7 @@ import { usePagination, useTranslate } from '@/hooks';
 import { storageOpt } from '@/utils/storage';
 import SampleColumnOrder from './sample-column-order';
 import { DataValue, displayTime, isNonGoodQuality, QualityTag, recordName, sampleSchemaForRecord } from './data-values';
+import useSampleTimeSort from './use-sample-time-sort';
 import styles from './collection-detail.module.scss';
 
 function lastDay(): [Dayjs, Dayjs] {
@@ -36,7 +37,7 @@ export default function RecordSamplesDrawer({
   });
   const [range, setRange] = useState(lastDay);
   const [failed, setFailed] = useState(false);
-  const { data, loading, pagination, setSearchParams, refreshRequest } = usePagination<UnsSample>({
+  const { data, loading, pagination, setSearchParams, refreshRequest, reload } = usePagination<UnsSample>({
     defaultParams: { startTime: range[0].valueOf(), endTime: range[1].valueOf() },
     fetchApi: async (
       {
@@ -50,7 +51,7 @@ export default function RecordSamplesDrawer({
       try {
         const result = await loadSamples(
           collection.id,
-          { recordId: record.id, page: pageNo, size: pageSize, startTime, endTime },
+          { recordId: record.id, page: pageNo, size: pageSize, startTime, endTime, timeOrder },
           signal
         );
         if (!signal.aborted) setFailed(false);
@@ -61,6 +62,7 @@ export default function RecordSamplesDrawer({
       }
     },
   });
+  const { timeOrder, timeSorter, onTimeSort } = useSampleTimeSort(reload);
   const schema = sampleSchemaForRecord(collection.data, record);
   const properties = schema?.properties ?? {};
   const fields = [...new Set([...Object.keys(properties), ...data.flatMap((row) => Object.keys(row.data))])];
@@ -68,7 +70,7 @@ export default function RecordSamplesDrawer({
   const orderedFields = [...readingFields, ...fields.filter((name) => !readingFields.includes(name))];
   const showQuality = recordMode || data.some((row) => !!row.quality);
   const columns = [
-    { key: 'sample.time', title: t('UnsMeta.eventTime'), dataIndex: 'time', render: displayTime },
+    { ...timeSorter, key: 'sample.time', title: t('UnsMeta.eventTime'), dataIndex: 'time', render: displayTime },
     ...(showQuality
       ? [
           {
@@ -149,6 +151,7 @@ export default function RecordSamplesDrawer({
               scroll={{ x: 'max-content' }}
               locale={{ emptyText: t('UnsOverview.emptyRange') }}
               columns={orderedColumns}
+              onChange={onTimeSort}
             />
             {pagination.total > 0 && (
               <Pagination

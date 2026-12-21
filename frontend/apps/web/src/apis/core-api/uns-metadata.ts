@@ -290,7 +290,7 @@ export const metadataApi = {
       ...view,
       meta: legacyMeta(view.meta),
     })),
-  records: (id: string, params: { search?: string; page?: number; size?: number }, signal?: AbortSignal) =>
+  records: (id: string, params: Parameters<typeof recordPage>[1], signal?: AbortSignal) =>
     recordPage(id, params, signal),
   saveRecord: (collectionId: string, value: { id: string; expectedRevision: number; data: Record<string, unknown> }) =>
     (async () => {
@@ -316,11 +316,7 @@ export const metadataApi = {
       filter: { _id: record.id },
       expectedRevision: record.revision,
     }),
-  samples: (
-    id: string,
-    params: { recordId: string; startTime?: number; endTime?: number; page?: number; size?: number },
-    signal?: AbortSignal
-  ) => {
+  samples: (id: string, params: { recordId: string } & Parameters<typeof sampleHistory>[2], signal?: AbortSignal) => {
     if (params.size === 1 && params.startTime === undefined && params.endTime === undefined)
       return latestSamples(id, [params.recordId], signal).then((res) => {
         const sample = res[0]?.sample;

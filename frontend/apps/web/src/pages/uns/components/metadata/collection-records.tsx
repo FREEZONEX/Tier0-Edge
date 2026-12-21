@@ -86,7 +86,7 @@ export default function CollectionRecords({
   );
   const hasHistory = !!collection.data.sampleSchema || collection.data.sampleSchemaMode === 'record';
   const sortable = (key: string) => ({
-    sorter: fields.includes(key),
+    sorter: key === '_meta.createdAt' || fields.includes(key),
     sortOrder:
       query.sort?.field === key ? (query.sort.direction === 1 ? ('ascend' as const) : ('descend' as const)) : null,
   });
@@ -120,6 +120,7 @@ export default function CollectionRecords({
     {
       key: '_meta.createdAt',
       title: t('UnsUi.createdAt'),
+      ...sortable('_meta.createdAt'),
       fixed: 'left',
       width: 200,
       render: (_, row) => (

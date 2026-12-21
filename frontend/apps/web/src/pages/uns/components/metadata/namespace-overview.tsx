@@ -97,7 +97,13 @@ export default function NamespaceOverview({
             width: 80,
             render: (_, item: UnsMetadata) => Object.keys(item.data.recordSchema?.properties || {}).length,
           },
-          { title: t('UnsMeta.updatedAt'), width: 170, dataIndex: 'updatedAt', render: displayTime },
+          {
+            title: t('UnsMeta.updatedAt'),
+            width: 170,
+            dataIndex: 'updatedAt',
+            sorter: (a: UnsMetadata, b: UnsMetadata) => a.updatedAt - b.updatedAt,
+            render: displayTime,
+          },
         ]}
       />
     </section>

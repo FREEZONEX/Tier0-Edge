@@ -8,6 +8,7 @@ import { usePagination, useTranslate } from '@/hooks';
 import { type UnsMetadata, type UnsSample } from '@/apis/core-api/uns-metadata';
 import { sampleHistory } from '@/apis/core-api/uns-v2';
 import { DataValue, displayTime } from '@/pages/uns/components/metadata/data-values';
+import useSampleTimeSort from '@/pages/uns/components/metadata/use-sample-time-sort';
 import styles from '../index.module.scss';
 type PageQuery = { pageNo: number; pageSize: number; search?: string; timeRange: { from: number; to: number } };
 export default function Samples({ collection, inspect = false }: { collection: UnsMetadata; inspect?: boolean }) {
@@ -15,7 +16,7 @@ export default function Samples({ collection, inspect = false }: { collection: U
   const [recordId, setRecordId] = useState('');
   const [failed, setFailed] = useState(false);
   const [range, setRange] = useState<[dayjs.Dayjs, dayjs.Dayjs]>(() => [dayjs().subtract(1, 'day'), dayjs()]);
-  const { data, loading, pagination, setSearchParams, refreshRequest } = usePagination<UnsSample>({
+  const { data, loading, pagination, setSearchParams, refreshRequest, reload } = usePagination<UnsSample>({
     defaultParams: { timeRange: { from: range[0].valueOf(), to: range[1].valueOf() } },
     fetchApi: async ({ pageNo, pageSize, search, timeRange }: PageQuery, { signal }: { signal: AbortSignal }) => {
       try {
@@ -23,6 +24,7 @@ export default function Samples({ collection, inspect = false }: { collection: U
           collection.id,
           search?.trim() || '',
           {
+            timeOrder,
             startTime: timeRange.from,
             endTime: timeRange.to,
             page: pageNo,
@@ -38,6 +40,7 @@ export default function Samples({ collection, inspect = false }: { collection: U
       }
     },
   });
+  const { timeOrder, timeSorter, onTimeSort } = useSampleTimeSort(reload);
   const properties = collection.data.sampleSchema?.properties || {};
   const fields =
     collection.data.sampleSchemaMode === 'record'
@@ -88,6 +91,7 @@ export default function Samples({ collection, inspect = false }: { collection: U
         columnFit={false}
         scroll={{ x: 700 + fields.length * 160 }}
         loading={loading}
+        onChange={onTimeSort}
         pagination={{
           current: pagination.page,
           pageSize: pagination.pageSize,
@@ -97,7 +101,12 @@ export default function Samples({ collection, inspect = false }: { collection: U
         }}
         columns={[
           { title: t('UnsMeta.recordId'), dataIndex: 'recordId' },
-          { title: t('UnsMeta.dataTime'), render: (_, row) => displayTime(row.time) },
+          {
+            ...timeSorter,
+            key: 'sample.time',
+            title: t('UnsMeta.dataTime'),
+            render: (_, row) => displayTime(row.time),
+          },
           ...fields.map((name) => ({
             title: properties[name]?.title || name,
             render: (_: unknown, row: UnsSample) => <DataValue value={row.data[name]} unit={properties[name]?.unit} />,
