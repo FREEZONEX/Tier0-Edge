@@ -38,6 +38,8 @@ type Options struct {
 type appRoute struct {
 	process        *appruntime.Process
 	port           int
+	releaseID      string
+	healthPath     string
 	staticPrefixes []string
 	publicFiles    []string
 	artifactMode   string
@@ -181,6 +183,9 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
 	release := uuid.NewString()
+	if run := mcpRunFrom(ctx); run != nil {
+		release = run.releaseID
+	}
 	candidate, err := s.releasePath(id, release)
 	if err != nil {
 		return result, err
@@ -210,6 +215,9 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 		return result, err
 	}
 	candidateCreated = true
+	if run := mcpRunFrom(ctx); run != nil {
+		bundle.MCPOwner = run.Owner
+	}
 	if len(configurations) > 0 && configurations[0] != nil {
 		bundle.Configuration = configurations[0]
 		bundle.ConfigurationRef, err = s.saveConfiguration(id, configurations[0])
@@ -342,6 +350,8 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	state.route.Store(&appRoute{
 		process:        state.process,
 		port:           state.port,
+		releaseID:      release,
+		healthPath:     bundle.Runtime.HealthPath,
 		staticPrefixes: state.staticPrefixes,
 		publicFiles:    state.publicFiles,
 		artifactMode:   bundle.Runtime.ArtifactMode,
@@ -569,6 +579,8 @@ func (s *Service) startLocked(ctx context.Context, state *appState, row repo.App
 	state.route.Store(&appRoute{
 		process:        state.process,
 		port:           state.port,
+		releaseID:      row.ReleaseID,
+		healthPath:     bundle.Runtime.HealthPath,
 		staticPrefixes: state.staticPrefixes,
 		publicFiles:    state.publicFiles,
 		artifactMode:   bundle.Runtime.ArtifactMode,
@@ -639,28 +651,35 @@ func (s *Service) Uninstall(ctx context.Context, id string) error {
 // Resolve returns only live, process-owned loopback endpoints. Stored status or
 // arbitrary manifest URLs are never accepted as proxy destinations.
 func (s *Service) Resolve(id string) (int, error) {
+	route, err := s.resolveRoute(id)
+	if err != nil {
+		return 0, err
+	}
+	return route.port, nil
+}
+
+func (s *Service) resolveRoute(id string) (*appRoute, error) {
 	checkCtx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
 	defer cancel()
 	if err := s.options.Validate(checkCtx, id); err != nil {
-		return 0, err
+		return nil, err
 	}
 	s.mu.Lock()
 	state := s.states[id]
 	s.mu.Unlock()
 	if state == nil {
-		return 0, errors.New("App is not running")
+		return nil, errors.New("App is not running")
 	}
 	route := state.route.Load()
 	if route == nil {
-		return 0, errors.New("App is not running")
+		return nil, errors.New("App is not running")
 	}
 	select {
 	case <-route.process.Done():
-		return 0, errors.New("App is not running")
+		return nil, errors.New("App is not running")
 	default:
-		return route.port, nil
+		return route, nil
 	}
-
 }
 
 // StaticPrefixes describes URL paths the installed service serves at its root.
@@ -765,7 +784,26 @@ func (s *Service) Logs(ctx context.Context, id string) (string, error) {
 	if release == "" {
 		release = row.ReleaseID
 	}
-	if _, err = s.releasePath(id, release); err != nil {
+	text, err := s.readLogTail(id, release)
+	if err != nil {
+		return "", err
+	}
+	environment, err := s.environment(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	for key, value := range environment {
+		key = strings.ToUpper(key)
+		if len(value) >= 8 && (strings.Contains(key, "KEY") || strings.Contains(key, "TOKEN") || strings.Contains(key, "SECRET") || strings.Contains(key, "PASSWORD")) {
+			text = strings.ReplaceAll(text, value, "[redacted]")
+		}
+	}
+	return s.redactConfigurationLogs(id, release, text), nil
+}
+
+// Both IDs must come from the authorized installation or job, never a file path.
+func (s *Service) readLogTail(id, release string) (string, error) {
+	if _, err := s.releasePath(id, release); err != nil {
 		return "", err
 	}
 	file, err := os.Open(filepath.Join(s.options.Root, id, "logs", release+".log"))
@@ -785,19 +823,9 @@ func (s *Service) Logs(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	environment, err := s.environment(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	text := string(data)
-	for key, value := range environment {
-		key = strings.ToUpper(key)
-		if len(value) >= 8 && (strings.Contains(key, "KEY") || strings.Contains(key, "TOKEN") || strings.Contains(key, "SECRET") || strings.Contains(key, "PASSWORD")) {
-			text = strings.ReplaceAll(text, value, "[redacted]")
-		}
-	}
-	return s.redactConfigurationLogs(id, release, text), nil
+	return string(data), nil
 }
+
 func (s *Service) Close() {
 	s.mu.Lock()
 	if s.closed {

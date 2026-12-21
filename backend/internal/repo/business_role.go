@@ -73,7 +73,21 @@ func UserBusinessRoles(ctx context.Context, userID int64) (map[string]string, er
 	return result, err
 }
 
+type AppRoleBinding struct {
+	Key     string `json:"key"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Trashed bool   `json:"trashed"`
+}
+
+func NativeAppRoleBindings(ctx context.Context) ([]AppRoleBinding, error) {
+	bindings := []AppRoleBinding{}
+	err := GetUnsConn(ctx).Raw(`SELECT r->>'id' AS key,id,data->>'name' AS name,(deleted_at<>0) AS trashed FROM uns_meta CROSS JOIN LATERAL jsonb_array_elements(COALESCE(NULLIF(data->'roles','null'),'[]')) r WHERE ` + NativeAppDefinitions + ` ORDER BY name,id,key`).Scan(&bindings).Error
+	return bindings, err
+}
+
 type BusinessRoleOption struct {
+	Account   string   `json:"-"`
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
 	MemberIDs []string `gorm:"column:member_ids;serializer:json" json:"memberIds,omitempty"`
@@ -82,7 +96,7 @@ type BusinessRoleOption struct {
 func BusinessRoleDirectory(ctx context.Context) (users, groups []BusinessRoleOption, err error) {
 	users, groups = []BusinessRoleOption{}, []BusinessRoleOption{}
 	db := GetCommonConn(ctx)
-	err = db.Raw("SELECT user_id::text AS id, COALESCE(NULLIF(nick_name,''),user_name) AS name FROM sys_user_info WHERE deleted_time=0 AND status=1 AND EXISTS(SELECT 1 FROM sys_workspace_user w WHERE w.workspace_id=1 AND w.user_id=sys_user_info.user_id AND w.deleted_time=0) ORDER BY name,user_id").Scan(&users).Error
+	err = db.Raw("SELECT user_id::text AS id, user_name AS account, COALESCE(NULLIF(nick_name,''),user_name) AS name FROM sys_user_info WHERE deleted_time=0 AND status=1 AND EXISTS(SELECT 1 FROM sys_workspace_user w WHERE w.workspace_id=1 AND w.user_id=sys_user_info.user_id AND w.deleted_time=0) ORDER BY name,user_id").Scan(&users).Error
 	if err == nil {
 		err = db.Raw(`SELECT g.id::text AS id,g.group_name AS name,COALESCE((SELECT jsonb_agg(gm.user_id::text ORDER BY gm.user_id) FROM sys_user_group_member gm JOIN sys_user_info u ON u.user_id=gm.user_id WHERE gm.group_id=g.id AND u.status=1 AND u.deleted_time=0 AND EXISTS(SELECT 1 FROM sys_workspace_user wu WHERE wu.workspace_id=1 AND wu.user_id=u.user_id AND wu.deleted_time=0)), '[]') AS member_ids FROM sys_user_group g WHERE g.deleted_time=0 ORDER BY g.group_name,g.id`).Scan(&groups).Error
 	}

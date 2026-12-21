@@ -57,7 +57,8 @@ func has(values []string, v string) bool {
 	return false
 }
 func scopeList(text string) ([]string, error) {
-	if len(text) > 256 {
+	// Default dynamic registration includes the complete discovery list.
+	if len(text) > 1024 {
 		return nil, invalid("invalid_scope")
 	}
 	out := []string{}
@@ -70,6 +71,12 @@ func scopeList(text string) ([]string, error) {
 			seen[v] = true
 			out = append(out, v)
 		}
+	}
+	if seen[mcpaccess.AppRolesScope] && !seen[mcpaccess.AppDeployScope] {
+		return nil, invalid("invalid_scope")
+	}
+	if seen[mcpaccess.AppDeployScope] && !seen["uns.app.manage"] {
+		return nil, invalid("invalid_scope")
 	}
 	sort.Strings(out)
 	return out, nil

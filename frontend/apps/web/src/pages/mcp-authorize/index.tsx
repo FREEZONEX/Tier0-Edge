@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { Alert, Button, Radio, Spin } from 'antd';
+import { Alert, Button, Checkbox, Radio, Spin } from 'antd';
 import { Connect } from '@carbon/icons-react';
 import HelpTooltip from '@/components/help-tooltip';
 import { getMcpOAuthRequest, decideMcpOAuth, type McpOAuthRequest } from '@/apis/core-api/mcp';
 import { LOGIN_URL } from '@/common-types/constans';
 import { hasSession } from '@/utils/auth';
 import { useTranslate } from '@/hooks';
-import { mcpPresetScopes, type McpAccessPreset } from '@/utils/mcp-scopes';
+import {
+  MCP_APP_DEPLOY_SCOPE,
+  MCP_APP_ROLES_SCOPE,
+  mcpCanRequestAppDeploy,
+  mcpPresetScopes,
+  type McpAccessPreset,
+} from '@/utils/mcp-scopes';
 import styles from './index.module.scss';
 
 export default function McpAuthorizePage() {
@@ -16,12 +22,17 @@ export default function McpAuthorizePage() {
   const requestId = params.get('requestId') || '';
   const [request, setRequest] = useState<McpOAuthRequest>();
   const [preset, setPreset] = useState<McpAccessPreset>('read');
+  const [deploy, setDeploy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [expired, setExpired] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
+    setRequest(undefined);
+    setLoading(true);
+    setError('');
+    setDeploy(false);
     if (!hasSession()) {
       window.location.replace(
         `${LOGIN_URL}?redirectUri=${encodeURIComponent(window.location.pathname + window.location.search)}`
@@ -59,7 +70,7 @@ export default function McpAuthorizePage() {
     return () => window.clearTimeout(timer);
   }, [request]);
 
-  const selected = request ? mcpPresetScopes(preset, request.requestedScopes, request.availableScopes) : [];
+  const selected = request ? mcpPresetScopes(preset, request.requestedScopes, request.availableScopes, deploy) : [];
   const writeScopes = request ? mcpPresetScopes('write', request.requestedScopes, request.availableScopes) : [];
   const readScopes = request ? mcpPresetScopes('read', request.requestedScopes, request.availableScopes) : [];
   const canWrite = writeScopes.length > readScopes.length;
@@ -67,10 +78,11 @@ export default function McpAuthorizePage() {
     ? mcpPresetScopes('write', request.requestedScopes, request.requestedScopes).length >
       mcpPresetScopes('read', request.requestedScopes, request.requestedScopes).length
     : false;
+  const canDeploy = !!request && mcpCanRequestAppDeploy(request.requestedScopes, request.availableScopes);
   const canDelete = !!request?.requestedScopes.includes('uns.delete') && request.availableScopes.includes('uns.delete');
 
   const decide = async (allow: boolean) => {
-    if (!request || submitting) return;
+    if (!request || request.requestId !== requestId || submitting) return;
     setSubmitting(true);
     setError('');
     try {
@@ -118,18 +130,39 @@ export default function McpAuthorizePage() {
               className={styles.scopes}
               value={preset}
               disabled={submitting}
-              onChange={(event) => setPreset(event.target.value)}
+              onChange={(event) => {
+                setPreset(event.target.value);
+                setDeploy(false);
+              }}
               optionType="button"
               buttonStyle="solid"
               options={[
                 { value: 'read', label: t('preset.read') },
                 { value: 'write', label: t('preset.write'), disabled: !canWrite },
-                { value: 'all', label: t('preset.all'), disabled: !canDelete },
+                { value: 'all', label: t('preset.all'), disabled: !canDelete && !canDeploy },
               ]}
             />
             <p>{t(`presetDesc.${preset}`)}</p>
             {preset === 'all' && canDelete && <Alert type="warning" showIcon message={t('deleteIncluded')} />}
             {!canWrite && <p className={styles.hint}>{t(requestedWrite ? 'accountReadOnly' : 'requestReadOnly')}</p>}
+            {preset !== 'all' && request.requestedScopes.includes(MCP_APP_DEPLOY_SCOPE) && (
+              <Alert
+                type="warning"
+                showIcon
+                message={
+                  <Checkbox
+                    checked={deploy && canDeploy}
+                    disabled={submitting || !canDeploy}
+                    onChange={(event) => setDeploy(event.target.checked)}
+                  >
+                    {t('scope.uns.app.deploy')}
+                  </Checkbox>
+                }
+                description={t(canDeploy ? 'deployWarning' : 'notGranted')}
+              />
+            )}
+            {preset === 'all' && selected.includes(MCP_APP_DEPLOY_SCOPE) && <p>{t('deployWarning')}</p>}
+            {selected.includes(MCP_APP_ROLES_SCOPE) && <p>{t('rolesWarning')}</p>}
             <details className={styles.details}>
               <summary>{t('scopeDetails')}</summary>
               <ul>

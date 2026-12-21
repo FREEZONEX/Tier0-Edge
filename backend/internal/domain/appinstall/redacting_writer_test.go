@@ -9,6 +9,35 @@ import (
 	"testing"
 )
 
+func TestRedactingWriterImmediateOutput(t *testing.T) {
+	var output bytes.Buffer
+	writer := newRedactingWriter(&output, []string{"secret", "secret-key", "another-longer-secret"})
+	for _, step := range []struct{ chunk, want string }{
+		{"hello\n", "hello\n"},
+		{"ready", "ready"},
+		{" now sec", " now "},
+		{"ond\n", "second\n"},
+		{"token=secret", "token="},
+		{"-key\n", "[redacted]\n"},
+		{"secret!", "[redacted]!"},
+		{"done se", "done "},
+	} {
+		output.Reset()
+		if _, err := writer.Write([]byte(step.chunk)); err != nil {
+			t.Fatal(err)
+		}
+		if got := output.String(); got != step.want {
+			t.Fatalf("writing %q emitted %q, want %q", step.chunk, got, step.want)
+		}
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != "done se" {
+		t.Fatalf("flush left %q", got)
+	}
+}
+
 func TestRedactingWriterEveryBoundary(t *testing.T) {
 	const secret = "secret-跨写入-value"
 	input := "before " + secret + " and " + secret + " after"

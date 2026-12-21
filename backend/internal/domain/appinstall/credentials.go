@@ -244,8 +244,18 @@ func (c *Credentials) issue(ctx context.Context, id string, replace, requireWrit
 		return err
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.AuthType != "session" || subject.UserID == 0 {
+	if !ok || subject.UserID == 0 {
 		return errors.New("App credential issuance requires an authenticated platform user")
+	}
+	if subject.AuthType != "session" {
+		run := mcpRunFrom(ctx)
+		if run == nil || run.appID != id || replace || run.refresh(ctx) != nil {
+			return forbiddenRequest("App credential issuance is not authorized")
+		}
+		// A deployment is not consent to lend the caller's other data grants.
+		// appKeyCreate also intersects this ceiling with the live grant.
+		subject.ResourceKeys = map[string]struct{}{"uns.read": {}, "uns.app.manage": {}, "uns.app.credentials": {}}
+		ctx = contextx.WithSubject(ctx, subject)
 	}
 	var hasPrevious bool
 	var previousKeyID int64
@@ -350,6 +360,12 @@ func (c *Credentials) validate(ctx context.Context, id string) (appCredential, r
 	key, err := repo.NewAPIKeyRepo(ctx).ValidateAPIKeyDetail(ctx, value.Key)
 	if err != nil || key.AppID != id || key.OwnerID != value.OwnerID || key.UsageType != repo.APIKeyUsageAppData {
 		return appCredential{}, repo.APIKeyValidation{}, errors.New("native App credential is unavailable or revoked")
+	}
+	if mcpRunFrom(ctx) != nil {
+		subject, _ := contextx.SubjectFrom(ctx)
+		if key.OwnerID != subject.UserID || !slices.Equal(key.ResourceKeys, []string{"uns.read"}) {
+			return appCredential{}, repo.APIKeyValidation{}, forbiddenRequest("Use the App page to review existing credentials")
+		}
 	}
 	return value, key, nil
 }

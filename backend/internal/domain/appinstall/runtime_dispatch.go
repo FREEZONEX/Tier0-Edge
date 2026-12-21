@@ -14,12 +14,28 @@ import (
 )
 
 func (s *Service) prepareCandidate(ctx context.Context, release string, b Bundle, appID string, log io.Writer) error {
+	if run := mcpRunFrom(ctx); run != nil {
+		if err := run.refresh(ctx); err != nil {
+			return err
+		}
+		if err := validateMCPConfiguration(b.Configuration); err != nil {
+			return err
+		}
+	}
 	writer := newRedactingWriter(log, configurationSecrets(b.Configuration, nil))
 	defer writer.Flush()
 	return Prepare(ctx, s.options.Tools, release, b, appID, writer)
 }
 
 func (s *Service) startCandidate(ctx context.Context, release string, b Bundle, appID string, environment map[string]string, log io.Writer) (*appruntime.Process, int, error) {
+	if run := mcpRunFrom(ctx); run != nil {
+		if err := run.refresh(ctx); err != nil {
+			return nil, 0, err
+		}
+		if err := validateMCPConfiguration(b.Configuration); err != nil {
+			return nil, 0, err
+		}
+	}
 	writer := newRedactingWriter(log, configurationSecrets(b.Configuration, environment))
 	return StartCandidate(ctx, s.options.Tools, release, b, appID, environment, writer)
 }

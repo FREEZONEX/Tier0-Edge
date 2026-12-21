@@ -330,6 +330,7 @@ func runManagedAt(parent context.Context, root, programRoot string, noBrowser bo
 		"APP_GATEWAY_ACCESS_MODE": "path", "APP_GATEWAY_SCHEME": "http", "APP_GATEWAY_LISTENER_SCHEME": "http", "APP_GATEWAY_EXTERNAL_HOST": "127.0.0.1", "APP_GATEWAY_EXTERNAL_PORT": port, "PRODUCT_VERSION": productVersion(programRoot),
 	}
 	if product.ProfileFor(runtimeenv.Edition()).AllowsCapability("app") {
+		defaults["MCP_DOCKER_LOOPBACK"] = os.Getenv("MCP_DOCKER_LOOPBACK")
 		defaults["APP_RUNTIME_ROOT"] = filepath.Join(root, "state", "apps")
 		defaults["APP_NODE_BINARY"] = filepath.Join(programRoot, "node", binaryName("node"))
 		defaults["APP_NPM_CLI"] = filepath.Join(programRoot, "node", "node_modules", "npm", "bin", "npm-cli.js")

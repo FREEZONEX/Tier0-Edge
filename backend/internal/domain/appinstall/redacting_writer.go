@@ -7,13 +7,12 @@ import (
 	"sync"
 )
 
-// redactingWriter retains a suffix so secrets split across writes never reach
-// the underlying log. Flush releases the final suffix at a process boundary.
+// redactingWriter retains only a suffix that could complete a configured
+// secret on the next write. Flush releases it at a process boundary.
 type redactingWriter struct {
 	mu      sync.Mutex
 	output  io.Writer
 	secrets []string
-	longest int
 	pending string
 	err     error
 }
@@ -30,9 +29,6 @@ func newRedactingWriter(output io.Writer, secrets []string) *redactingWriter {
 		}
 		seen[secret] = true
 		writer.secrets = append(writer.secrets, secret)
-		if len(secret) > writer.longest {
-			writer.longest = len(secret)
-		}
 	}
 	// At the same position the longest match covers every configured secret.
 	sort.Slice(writer.secrets, func(i, j int) bool {
@@ -73,28 +69,33 @@ func (w *redactingWriter) emit(flush bool) error {
 	var output strings.Builder
 	remaining := w.pending
 	for remaining != "" {
-		safe := len(remaining)
-		if !flush && w.longest > 0 {
-			safe -= w.longest - 1
-		}
-		if safe <= 0 {
-			break
-		}
-		position, length := -1, 0
+		position, length := len(remaining), 0
 		for _, secret := range w.secrets {
-			at := strings.Index(remaining, secret)
-			if at >= 0 && (position < 0 || at < position) {
-				position, length = at, len(secret)
+			if at := strings.Index(remaining, secret); at >= 0 {
+				if at < position {
+					position, length = at, len(secret)
+				}
+				continue
+			}
+			if flush {
+				continue
+			}
+			// A longer incomplete match takes precedence over a shorter
+			// complete one starting at the same byte.
+			for start := max(0, len(remaining)-len(secret)+1); start < position; start++ {
+				if strings.HasPrefix(secret, remaining[start:]) {
+					position, length = start, 0
+					break
+				}
 			}
 		}
-		if position < 0 || position >= safe {
-			output.WriteString(remaining[:safe])
-			remaining = remaining[safe:]
+		output.WriteString(remaining[:position])
+		remaining = remaining[position:]
+		if length == 0 {
 			break
 		}
-		output.WriteString(remaining[:position])
 		output.WriteString("[redacted]")
-		remaining = remaining[position+length:]
+		remaining = remaining[length:]
 	}
 	w.pending = remaining
 	data := output.String()

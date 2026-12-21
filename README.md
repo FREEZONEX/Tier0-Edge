@@ -19,6 +19,8 @@
 
 **只安装可信应用。** Edge 使用随包提供的 Node.js 直接启动子进程。构建脚本和应用拥有 Edge 服务账号的系统权限，没有独立的系统沙箱。应用的数据凭据和用户的访问角色分别管理。源码包安装依赖时可能访问 npm 仓库，离线环境请使用含运行依赖的预构建包。
 
+本地开发 Agent 可通过 [MCP 部署、测试 Node.js App 并分配角色](doc/local-app-mcp.md)。在 Edge 的 OAuth 页面选择「全部 / Full Access」，核对权限详情中包含本地应用部署和工作区业务角色。只部署应用时，可选「读」并勾选「允许管理和部署本地应用」。请只授权可信客户端，应用代码会以 Edge 服务账号运行。
+
 ## Docker 部署
 
 [Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。

@@ -156,6 +156,7 @@ func main() {
 	}
 	defer app.Close()
 
+	app.MCP.ConfigureDockerHost(c.Port)
 	serviceCtx := svc.NewServiceContext(c, app)
 	onboardServer, err := onboard.Start(c.Cluster.OnboardSocket, c.Cluster.OnboardCloudOrigin, app.Cluster)
 	if err != nil {
