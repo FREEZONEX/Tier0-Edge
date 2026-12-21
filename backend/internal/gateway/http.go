@@ -562,7 +562,7 @@ func (g *HTTPGateway) proxyDevUpstream(w http.ResponseWriter, r *http.Request, u
 }
 
 func isInternalPath(path string) bool {
-	if path == nativedesktop.OpenPath || path == nativedesktop.CallbackPath || path == nativedesktop.ActionPath {
+	if path == nativedesktop.OpenPath || path == nativedesktop.CallbackPath || path == nativedesktop.ActionPath || path == nativedesktop.AccessPasswordPath {
 		return true
 	}
 	// 原生 MCP/OAuth 交给 Backend 的协议鉴权，不能被 GET SPA fallback 当作 HTML。

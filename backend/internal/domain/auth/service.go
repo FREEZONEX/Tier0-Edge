@@ -82,7 +82,7 @@ func (s *Service) Login(ctx context.Context, username, password string) (LoginRe
 	return s.loginUser(ctx, user, UsesDefaultPassword(user))
 }
 
-// LoginNativeAdmin is used only after redeeming a local desktop launch ticket.
+// LoginNativeAdmin is used after a desktop launch ticket or a verified desktop browser navigation.
 func (s *Service) LoginNativeAdmin(ctx context.Context) (LoginResult, error) {
 	user, err := s.iam.GetUserByUsername(ctx, "tier0")
 	if err != nil {
@@ -94,6 +94,13 @@ func (s *Service) LoginNativeAdmin(ctx context.Context) (LoginResult, error) {
 func (s *Service) loginUser(ctx context.Context, user repo.User, forceChangePassword bool) (LoginResult, error) {
 	if user.Status != 1 {
 		return LoginResult{}, errUnauthorized
+	}
+	passwordVersion, err := s.iam.LoginPasswordVersion(ctx, user)
+	if errors.Is(err, repo.ErrNotFound) {
+		return LoginResult{}, errUnauthorized
+	}
+	if err != nil {
+		return LoginResult{}, err
 	}
 	if err := s.iam.MarkLogin(ctx, user.ID); err != nil {
 		return LoginResult{}, err
@@ -107,7 +114,7 @@ func (s *Service) loginUser(ctx context.Context, user repo.User, forceChangePass
 	if err != nil {
 		return LoginResult{}, err
 	}
-	token, expireAt, err := s.issueToken(ctx, user)
+	token, expireAt, err := s.issueToken(ctx, user, passwordVersion)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -156,11 +163,8 @@ func (s *Service) AuthenticateRequest(r *http.Request) (contextx.Subject, error)
 	if token == "" {
 		return contextx.Subject{}, errUnauthorized
 	}
-	claims := jwt.MapClaims{}
-	parsed, err := jwt.ParseWithClaims(token, claims, func(token *jwt.Token) (interface{}, error) {
-		return s.jwtSecret, nil
-	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
-	if err != nil || !parsed.Valid {
+	claims, ok := s.parseBrowserClaims(token)
+	if !ok {
 		if userID, oauthErr := s.oauth.ValidateOAuthAccessToken(r.Context(), token); oauthErr == nil {
 			user, keys, uiActions, currentErr := s.loadUserAccess(r.Context(), userID)
 			if currentErr != nil {
@@ -177,17 +181,12 @@ func (s *Service) AuthenticateRequest(r *http.Request) (contextx.Subject, error)
 		}
 		return contextx.Subject{}, errUnauthorized
 	}
-	idFloat, ok := claims["uid"].(float64)
-	if !ok {
-		return contextx.Subject{}, errUnauthorized
-	}
-	userID := int64(idFloat)
-	if revoked, err := s.sessionRevoked(r.Context(), token); err != nil {
+	if revoked, err := s.sessionRevoked(r.Context(), sessionDigest(token), claims); err != nil {
 		return contextx.Subject{}, err
 	} else if revoked {
 		return contextx.Subject{}, errUnauthorized
 	}
-	user, keys, uiActions, err := s.loadUserAccess(r.Context(), userID)
+	user, keys, uiActions, err := s.loadUserAccess(r.Context(), claims.UserID)
 	if err != nil {
 		return contextx.Subject{}, errUnauthorized
 	}
@@ -215,18 +214,11 @@ func requestSessionToken(r *http.Request) string {
 // first authenticate the current user; OAuth/API keys must not become cookies.
 func (s *Service) BrowserSession(r *http.Request) (string, time.Time, bool) {
 	raw := requestSessionToken(r)
-	claims := jwt.MapClaims{}
-	token, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (interface{}, error) {
-		return s.jwtSecret, nil
-	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
-	if err != nil || !token.Valid {
+	claims, ok := s.parseBrowserClaims(raw)
+	if !ok {
 		return "", time.Time{}, false
 	}
-	expires, err := claims.GetExpirationTime()
-	if err != nil || expires == nil {
-		return "", time.Time{}, false
-	}
-	return raw, expires.Time, true
+	return raw, claims.ExpiresAt.Time, true
 }
 
 func (s *Service) AuthenticateAPIKey(ctx context.Context, raw string) (contextx.Subject, error) {
@@ -498,14 +490,17 @@ func UsesDefaultPassword(user repo.User) bool {
 
 // issueToken signs a login session JWT whose lifetime comes from the stored
 // login-session-duration setting ("仅对新会话生效" — existing tokens keep their exp).
-func (s *Service) issueToken(ctx context.Context, user repo.User) (string, time.Time, error) {
-	expireAt := time.Now().Add(s.loginSessionTTL(ctx))
-	claims := jwt.MapClaims{
-		"uid": user.ID,
-		"sub": strconv.FormatInt(user.ID, 10),
-		"exp": expireAt.Unix(),
-		"iat": time.Now().Unix(),
-		"jti": uuid.NewString(),
+func (s *Service) issueToken(ctx context.Context, user repo.User, passwordVersion int64) (string, time.Time, error) {
+	now := time.Now()
+	expireAt := now.Add(s.loginSessionTTL(ctx))
+	claims := browserClaims{
+		UserID: user.ID, PasswordVersion: passwordVersion,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   strconv.FormatInt(user.ID, 10),
+			ExpiresAt: jwt.NewNumericDate(expireAt),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ID:        uuid.NewString(),
+		},
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.jwtSecret)
 	return token, expireAt, err

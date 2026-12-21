@@ -69,6 +69,19 @@ func parse(r *http.Request, value any) error {
 	}
 	return nil
 }
+
+// PendingBrowser checks the short-lived OAuth browser binding before desktop
+// sign-in. Only a real pending request for this local issuer can start it.
+func (s *Service) PendingBrowser(r *http.Request) bool {
+	ids := r.URL.Query()["requestId"]
+	if len(ids) != 1 {
+		return false
+	}
+	ctx := httpx.WithAuthority(r.Context(), "http", r.Host)
+	pending, err := s.pending(ctx, ids[0], browserSecret(r, ids[0]), false, s.repo)
+	return err == nil && pending.Issuer == "http://"+r.Host
+}
+
 func (s *Service) sameOrigin(r *http.Request) bool {
 	// 管理页可经实例的内部入口访问，显式 MCP 公网地址仍绑定同一授权资源。
 	if scheme, host, ok := httpx.AuthorityFrom(r.Context()); ok && r.Header.Get("Origin") == scheme+"://"+host {

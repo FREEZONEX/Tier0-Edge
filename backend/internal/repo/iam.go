@@ -664,7 +664,6 @@ func (r *IAMRepo) ResetUserPassword(ctx context.Context, userID int64, passwordH
 	if userID <= 0 || strings.TrimSpace(passwordHash) == "" {
 		return ErrInvalidArgument
 	}
-	now := time.Now().UTC().UnixMilli()
 	return normalizeDBError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current sysUserInfo
 		if err := tx.Where("user_id = ? AND deleted_time = 0", userID).Take(&current).Error; err != nil {
@@ -673,11 +672,7 @@ func (r *IAMRepo) ResetUserPassword(ctx context.Context, userID int64, passwordH
 		if strings.EqualFold(strings.TrimSpace(current.UserName), "tier0") {
 			return ErrSystemReadonly
 		}
-		return tx.Model(&sysUserInfo{}).Where("user_id = ? AND deleted_time = 0", userID).
-			Updates(touchByValues(map[string]any{
-				"password":      passwordHash,
-				"is_random_pwd": false,
-			}, actorID, now)).Error
+		return updateUserPassword(tx, userID, passwordHash, actorID)
 	}))
 }
 
@@ -685,13 +680,24 @@ func (r *IAMRepo) ChangeUserPassword(ctx context.Context, userID int64, password
 	if userID <= 0 || strings.TrimSpace(passwordHash) == "" {
 		return ErrInvalidArgument
 	}
-	now := time.Now().UTC().UnixMilli()
-	return normalizeDBError(r.db.WithContext(ctx).Model(&sysUserInfo{}).
-		Where("user_id = ? AND deleted_time = 0", userID).
+	return normalizeDBError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return updateUserPassword(tx, userID, passwordHash, userID)
+	}))
+}
+
+func updateUserPassword(tx *gorm.DB, userID int64, passwordHash string, actorID int64) error {
+	result := tx.Model(&sysUserInfo{}).Where("user_id = ? AND deleted_time = 0", userID).
 		Updates(touchByValues(map[string]any{
 			"password":      passwordHash,
 			"is_random_pwd": false,
-		}, userID, now)).Error)
+		}, actorID, time.Now().UTC().UnixMilli()))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return revokePasswordSessions(tx, userID)
 }
 
 func (r *IAMRepo) GetUserInfoMap(ctx context.Context, userID int64) (map[string]any, error) {

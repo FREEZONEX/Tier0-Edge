@@ -17,17 +17,18 @@ import (
 )
 
 const (
-	SecretEnv         = "NATIVE_DESKTOP_SECRET"
-	ClientID          = "tier0-edge-native"
-	ActionPath        = "/native/desktop/action"
-	OpenPath          = "/native/desktop/open"
-	CallbackPath      = "/native/desktop/callback"
-	AuthorizePath     = "/edge-connect/authorize"
-	DevicePath        = "/edge-connect/device"
-	DeviceStart       = "device-start"
-	DeviceStatus      = "device-status"
-	DeviceReauthorize = "device-reauthorize"
-	FleetAgentPort    = 19732
+	SecretEnv          = "NATIVE_DESKTOP_SECRET"
+	ClientID           = "tier0-edge-native"
+	ActionPath         = "/native/desktop/action"
+	OpenPath           = "/native/desktop/open"
+	AccessPasswordPath = "/native/desktop/access-password"
+	CallbackPath       = "/native/desktop/callback"
+	AuthorizePath      = "/edge-connect/authorize"
+	DevicePath         = "/edge-connect/device"
+	DeviceStart        = "device-start"
+	DeviceStatus       = "device-status"
+	DeviceReauthorize  = "device-reauthorize"
+	FleetAgentPort     = 19732
 )
 
 type Result struct {

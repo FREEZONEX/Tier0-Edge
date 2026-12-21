@@ -25,6 +25,16 @@
 
 在「MQTT 连接」页面可以查看在线客户端和管理设备凭据。Agent 可通过 [MCP 管理设备账号](doc/mqtt-mcp.md)，包括创建、查询、重置密码、启停和删除。普通设备保持原有的业务 Topic 访问规则。
 
+## 登录与密码
+
+Edge 原生安装包和 Docker 镜像全新安装时，管理员账号和初始密码均为 `tier0`。保留数据升级或重装会沿用已有密码。默认凭据是公开的，任何能访问登录页的人都可以在改密前以管理员身份登录。请只在可信网络使用，建议尽快改密。
+
+- macOS 菜单栏或 Windows 托盘的「打开平台」会在本机自动登录。忘记密码时，从本机托盘的「设置 → 设置或重置访问密码」打开一次性页面，直接设置新密码。链接有效期为 5 分钟。
+- macOS 和 Windows 原生版支持在运行 Edge 的同一系统账号下，从浏览器直接打开本机首页、Launchpad 和业务 App。请使用 `127.0.0.1` 或 `localhost` 加实际端口。新会话使用 `tier0`，已有会话继续使用当前账号。App 仍校验角色。
+- 本机免密信任运行 Edge 的系统账号。请只在可信的个人系统账号下使用，避免多人共用该账号。无法确认浏览器进程、从代理或局域网访问、使用 Linux 或 Docker 版时，仍需登录。
+- 在账号安全设置中输入旧密码即可修改。新密码为 8 至 32 个字符，最多 72 个 UTF-8 字节。改密后旧会话失效。本机可从托盘重新「打开平台」，其他设备用新密码登录。
+- 登录页和账号设置不会显示当前密码。`state/LOGIN.txt` 只记录安装时的地址和初始凭据，不随改密更新。
+
 ## Docker 部署
 
 [Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。
@@ -35,7 +45,7 @@ export TIER0_EDGE_REPOSITORY=tier0-edge-local
 docker compose up -d --no-build --pull never --wait --wait-timeout 200
 ```
 
-默认访问 <http://127.0.0.1:18080>，新装管理员账号为 `tier0`。在可信终端运行 `docker compose exec edge cat /var/lib/postgresql/data/edge/state/LOGIN.txt` 查看本次安装生成的初始密码，首次登录后请修改。命名卷 `edge-data` 保存数据库及节点身份。通过 Fleet 新同步的账号如需本地密码登录，请由管理员设置密码。新构建默认连接 AWS 生产站点 <https://studio.tier0.app>，参见 [授权和切换站点](deploy/docker/README.md#授权和切换站点)。
+默认访问 <http://127.0.0.1:18080>，新装登录信息见[登录与密码](#登录与密码)。命名卷 `edge-data` 保存数据库及节点身份。通过 Fleet 新同步的账号如需本地密码登录，请由管理员设置密码。新构建默认连接 AWS 生产站点 <https://studio.tier0.app>，参见 [授权和切换站点](deploy/docker/README.md#授权和切换站点)。
 
 ## 从源码构建
 

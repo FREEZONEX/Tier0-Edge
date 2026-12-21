@@ -1,6 +1,6 @@
 package auth
 
-// 注销撤销真实 JWT（含旧版无 jti），验证重启持久化、独立会话及存储故障拒绝。
+// 验证注销与改密对真实 JWT（含旧版无 jti）和长连接的影响、重启持久化及存储故障拒绝。
 import (
 	"context"
 	"errors"
@@ -12,6 +12,7 @@ import (
 	"backend/internal/repo"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestSessionRevocationPersistsAndIsolatesCredentials(t *testing.T) {
@@ -77,7 +78,9 @@ func TestSessionRevocationPersistsAndIsolatesCredentials(t *testing.T) {
 
 type failedSessionStore struct{ err error }
 
-func (s failedSessionStore) IsRevoked(context.Context, string) (bool, error) { return false, s.err }
+func (s failedSessionStore) IsRevoked(context.Context, string, int64, int64) (bool, error) {
+	return false, s.err
+}
 func (s failedSessionStore) Revoke(context.Context, string, time.Time) error { return s.err }
 
 func TestSessionRevocationStorageFailuresFailClosed(t *testing.T) {
@@ -131,4 +134,110 @@ func TestSessionWatchObservesLocalAndPersistentRevocation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("persistent revocation was not observed")
 	}
+}
+
+func TestPasswordChangeRevokesOnlyPriorBrowserSessions(t *testing.T) {
+	s, ctx := newTestAuth(t)
+	admin, err := s.LoginNativeAdmin(ctx)
+	require.NoError(t, err)
+	legacy, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"uid": admin.User.ID, "exp": time.Now().Add(time.Hour).Unix(),
+	}).SignedString(s.jwtSecret)
+	require.NoError(t, err)
+	request := func(raw string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/apps/test/", nil)
+		r.AddCookie(&http.Cookie{Name: "edge_session", Value: raw})
+		return r
+	}
+	hash := func(value string) string {
+		raw, err := bcrypt.GenerateFromPassword([]byte(value), bcrypt.MinCost)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	_, err = s.iam.CreateUser(ctx, repo.UserCreate{
+		UserName: "other", Password: hash("other-password"), UserID: admin.User.ID, RoleID: 2, Status: 1,
+	})
+	require.NoError(t, err)
+	other, err := s.Login(ctx, "other", "other-password")
+	require.NoError(t, err)
+	_, key, err := s.apiKeys.CreateAPIKey(ctx, "independent-key", 1, 1, "read_only", "external", "personal", []string{"uns.read"})
+	require.NoError(t, err)
+	oauth, _, err := s.oauth.CreateOAuthAccessToken(ctx, "oc_test", admin.User.ID, "openid", 3600)
+	require.NoError(t, err)
+
+	peer := New(ctx, "test-jwt-secret")
+	_, err = peer.AuthenticateRequest(request(legacy))
+	require.NoError(t, err, "a restart alone must not revoke a legacy login")
+	stream, closeStream, err := peer.WatchBrowserSession(request(admin.Token))
+	require.NoError(t, err)
+	defer closeStream()
+	otherStream, closeOther, err := peer.WatchBrowserSession(request(other.Token))
+	require.NoError(t, err)
+	defer closeOther()
+
+	require.NoError(t, s.iam.ChangeUserPassword(ctx, admin.User.ID, hash("new-password")))
+	_, err = s.loginUser(ctx, admin.User, false)
+	require.True(t, IsUnauthorized(err), "an in-flight login with a stale user must not obtain the new version")
+	fresh, err := s.Login(ctx, admin.User.UserName, "new-password")
+	require.NoError(t, err)
+	restarted := New(ctx, "test-jwt-secret")
+	for _, raw := range []string{legacy, admin.Token} {
+		_, err := restarted.AuthenticateRequest(request(raw))
+		require.True(t, IsUnauthorized(err))
+		_, _, err = restarted.ValidateMiniEntrySession(ctx, raw)
+		require.Error(t, err)
+		_, _, err = restarted.WatchBrowserSession(request(raw))
+		require.True(t, IsUnauthorized(err))
+	}
+	_, err = restarted.AuthenticateRequest(request(fresh.Token))
+	require.NoError(t, err, "immediate login after reset must survive restart")
+	_, err = restarted.AuthenticateRequest(request(other.Token))
+	require.NoError(t, err)
+	_, err = restarted.AuthenticateAPIKey(ctx, key)
+	require.NoError(t, err)
+	access := httptest.NewRequest(http.MethodGet, "/", nil)
+	access.Header.Set("Authorization", "Bearer "+oauth)
+	subject, err := restarted.AuthenticateRequest(access)
+	require.NoError(t, err)
+	require.Equal(t, "oauth", subject.AuthType)
+	select {
+	case <-stream.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the existing App connection survived the password change")
+	}
+	require.NoError(t, otherStream.Err())
+
+	require.NoError(t, s.iam.ChangeUserPassword(ctx, admin.User.ID, hash("next-password")))
+	_, err = restarted.AuthenticateRequest(request(fresh.Token))
+	require.True(t, IsUnauthorized(err), "a second reset must replace the password version")
+	fresh, err = restarted.LoginNativeAdmin(ctx)
+	require.NoError(t, err)
+	_, err = s.AuthenticateRequest(request(fresh.Token))
+	require.NoError(t, err)
+
+	// A reset through user management invalidates only the target account.
+	require.NoError(t, s.iam.ResetUserPassword(ctx, other.User.ID, hash("other-reset"), admin.User.ID))
+	_, err = restarted.AuthenticateRequest(request(other.Token))
+	require.True(t, IsUnauthorized(err))
+	_, err = restarted.Login(ctx, "other", "other-reset")
+	require.NoError(t, err)
+	_, err = restarted.AuthenticateRequest(request(fresh.Token))
+	require.NoError(t, err)
+	require.ErrorIs(t, s.iam.ResetUserPassword(ctx, admin.User.ID, hash("blocked-reset"), admin.User.ID), repo.ErrSystemReadonly)
+}
+
+func TestPasswordChangeRollsBackWhenRevocationFails(t *testing.T) {
+	s, ctx := newTestAuth(t)
+	login, err := s.LoginNativeAdmin(ctx)
+	require.NoError(t, err)
+	db := repo.GetCommonConn(ctx)
+	require.NoError(t, db.Exec("ALTER TABLE sys_browser_session_revocation ADD CONSTRAINT reject_writes CHECK (FALSE) NOT VALID").Error)
+	hash, err := bcrypt.GenerateFromPassword([]byte("uncommitted-password"), bcrypt.MinCost)
+	require.NoError(t, err)
+	require.Error(t, s.iam.ChangeUserPassword(ctx, login.User.ID, string(hash)))
+	current, err := s.iam.GetUserByID(ctx, login.User.ID)
+	require.NoError(t, err)
+	require.True(t, current.Password == login.User.Password, "the password must roll back with the failed revocation")
+	_, _, err = s.ValidateMiniEntrySession(ctx, login.Token)
+	require.NoError(t, err)
 }

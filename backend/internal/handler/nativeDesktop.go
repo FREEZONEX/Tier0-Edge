@@ -39,6 +39,7 @@ type nativeDesktop struct {
 	site                 nativedesktop.SiteProfile
 	mu                   sync.Mutex
 	open                 nativeTicket
+	password             nativeTicket
 	fleetMu              sync.Mutex
 	device               *nativeDevice
 }
@@ -62,7 +63,11 @@ func RegisterNativeDesktopHandlers(server *rest.Server, ctx *svc.ServiceContext,
 		{Method: http.MethodPost, Path: nativedesktop.ActionPath, Handler: d.local(d.action)},
 	}
 	if runtime.GOOS != "linux" {
-		routes = append(routes, rest.Route{Method: http.MethodGet, Path: nativedesktop.OpenPath, Handler: d.local(d.openPlatform)})
+		routes = append(routes,
+			rest.Route{Method: http.MethodGet, Path: nativedesktop.OpenPath, Handler: d.local(d.openPlatform)},
+			rest.Route{Method: http.MethodGet, Path: nativedesktop.AccessPasswordPath, Handler: d.local(d.passwordPage)},
+			rest.Route{Method: http.MethodPost, Path: nativedesktop.AccessPasswordPath, Handler: d.local(d.setPassword)},
+		)
 	}
 	server.AddRoutes(routes, rest.WithTimeout(40*time.Second))
 }
@@ -114,6 +119,13 @@ func (d *nativeDesktop) action(w http.ResponseWriter, r *http.Request) {
 		d.open = nativeTicket{ticket, time.Now().Add(nativeOpenTTL)}
 		d.mu.Unlock()
 		result.URL = d.origin + nativedesktop.OpenPath + "?ticket=" + ticket
+	case "access-password":
+		// Separate from the platform sign-in ticket. The fragment never enters an HTTP URL.
+		ticket := nativeRandom()
+		d.mu.Lock()
+		d.password = nativeTicket{ticket, time.Now().Add(5 * time.Minute)}
+		d.mu.Unlock()
+		result.URL = d.origin + nativedesktop.AccessPasswordPath + "#" + ticket
 	case "disconnect":
 		d.fleetMu.Lock()
 		defer d.fleetMu.Unlock()

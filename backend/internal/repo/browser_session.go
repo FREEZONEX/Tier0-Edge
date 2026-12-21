@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"gorm.io/gorm"
@@ -22,9 +23,48 @@ func NewBrowserSessionRepo(in any) *BrowserSessionRepo {
 	return &BrowserSessionRepo{db: GetCommonConn(in)}
 }
 
-func (r *BrowserSessionRepo) IsRevoked(ctx context.Context, hash string) (bool, error) {
+// Password markers cannot collide with hex token digests. Keep one per user,
+// including when expired individual logout records are collected.
+func passwordMarker(userID int64) string {
+	return "password:" + strconv.FormatInt(userID, 10)
+}
+
+func revokePasswordSessions(tx *gorm.DB, userID int64) error {
+	return tx.Exec(`INSERT INTO sys_browser_session_revocation (token_hash, expires_at, revoked_at)
+		VALUES (?, '9999-12-31 00:00:00+00', clock_timestamp())
+		ON CONFLICT (token_hash) DO UPDATE SET revoked_at =
+			GREATEST(EXCLUDED.revoked_at, sys_browser_session_revocation.revoked_at + INTERVAL '1 microsecond')`,
+		passwordMarker(userID)).Error
+}
+
+// LoginPasswordVersion checks the authenticated credential and its version in
+// one snapshot. A concurrent reset cannot grant the old password a new version.
+func (r *IAMRepo) LoginPasswordVersion(ctx context.Context, user User) (int64, error) {
+	var row struct {
+		Password  string
+		RevokedAt *time.Time
+	}
+	err := r.db.WithContext(ctx).Table("sys_user_info u").Select("u.password, m.revoked_at").
+		Joins("LEFT JOIN sys_browser_session_revocation m ON m.token_hash = ?", passwordMarker(user.ID)).
+		Where("u.user_id = ? AND u.deleted_time = 0 AND u.status = 1", user.ID).Take(&row).Error
+	if err != nil {
+		return 0, err
+	}
+	if row.Password != user.Password {
+		return 0, ErrNotFound
+	}
+	if row.RevokedAt == nil {
+		return 0, nil
+	}
+	return row.RevokedAt.UnixMicro(), nil
+}
+
+func (r *BrowserSessionRepo) IsRevoked(ctx context.Context, hash string, userID, passwordVersion int64) (bool, error) {
 	var exists bool
-	err := r.db.WithContext(ctx).Raw("SELECT EXISTS (SELECT 1 FROM sys_browser_session_revocation WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP)", hash).Scan(&exists).Error
+	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
+			SELECT 1 FROM sys_browser_session_revocation WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP
+		) OR COALESCE((SELECT revoked_at FROM sys_browser_session_revocation WHERE token_hash = ?), TIMESTAMPTZ 'epoch') <> ?`,
+		hash, passwordMarker(userID), time.UnixMicro(passwordVersion).UTC()).Scan(&exists).Error
 	return exists, err
 }
 

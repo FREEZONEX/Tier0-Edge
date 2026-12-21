@@ -43,8 +43,8 @@ invalid = {'accessToken': 'invalid-test-token'}
 request(fleet, invalid, 'PUT', 401)
 with open(3) as login_file:
     password = next(line.removeprefix('Initial password: ').strip() for line in login_file if line.startswith('Initial password: '))
-if len(password) < 24:
-    raise SystemExit('Expected a per-installation admin password')
+if password != 'tier0':
+    raise SystemExit('Unexpected initial Edge administrator password')
 login = request('/api/core/auth/login', {'username': 'tier0', 'password': password})
 headers['Authorization'] = 'Bearer ' + login['token']
 request(fleet, invalid, 'PUT', 400)

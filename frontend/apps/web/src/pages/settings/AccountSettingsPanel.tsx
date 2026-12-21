@@ -4,36 +4,21 @@ import { Edit, Password, UserAvatar } from '@carbon/icons-react';
 import ComSelect from '@/components/com-select';
 import HomePageSelect from '@/components/home-page-select';
 import { setHomePageApi, updateCurrentUserProfile, userResetPwd } from '@/apis/core-api/user-manage';
-import { logoutApi } from '@/apis/core-api/auth';
-import { LOGIN_URL, OMC_MODEL, APP_USER_GUIDE_ROUTES, APP_USER_TIPS_ENABLE } from '@/common-types/constans';
+import { logout } from '@/utils/logout';
 import { useTranslate } from '@/hooks';
 import { fetchBaseStore, fetchSystemInfo, updateForUserInfo, useBaseStore } from '@/stores/base';
 import { initI18n, useI18nStore } from '@/stores/i18n-store.ts';
-import { removeToken } from '@/utils/auth';
-import { passwordRegex, validNameRegex } from '@/utils/pattern';
+import { validNameRegex } from '@/utils/pattern';
+import ChangePasswordFields from '@/components/change-password-fields';
 import { preloadPluginLang } from '@/utils/plugin.ts';
-import { storageOpt } from '@/utils/storage';
 import { updatePersonConfigApi } from '@/apis/core-api/uns';
-import { beginLaunchpadExplicitLogout, isLaunchpadStandaloneSite } from '@/utils/launchpad-site';
-import Cookies from 'js-cookie';
+import { isLaunchpadStandaloneSite } from '@/utils/launchpad-site';
 import styles from './account-settings-panel.module.scss';
 
 type SettingsTab = 'profile' | 'preferences' | 'security';
 
 type AccountSettingsPanelProps = {
   activeTab?: SettingsTab;
-};
-
-const logout = (path?: string) => {
-  beginLaunchpadExplicitLogout();
-  logoutApi().then(() => {
-    removeToken();
-    Cookies.remove(OMC_MODEL, { path: '/' });
-    storageOpt.remove(APP_USER_GUIDE_ROUTES);
-    storageOpt.remove(APP_USER_TIPS_ENABLE);
-    storageOpt.remove('personInfo');
-    window.location.replace(path || LOGIN_URL);
-  });
 };
 
 const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelProps) => {
@@ -93,7 +78,7 @@ const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelPro
     setLoading(true);
     userResetPwd({
       newPassword: info.password,
-      password: info.oldPassword,
+      oldPassword: info.oldPassword,
       userId: currentUserInfo?.sub,
       username: currentUserInfo?.preferredUsername,
     })
@@ -101,7 +86,7 @@ const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelPro
         message.success(formatMessage('common.settingSuccess'));
         setIsEditingPassword(false);
         passwordForm.resetFields();
-        logout(systemInfo.loginPath);
+        return logout(systemInfo.loginPath);
       })
       .finally(() => {
         setLoading(false);
@@ -249,75 +234,7 @@ const AccountSettingsPanel = ({ activeTab = 'profile' }: AccountSettingsPanelPro
           destroyOnHidden
         >
           <Form form={passwordForm} layout="vertical">
-            <Form.Item
-              label={formatMessage('account.oldPassWord')}
-              name="oldPassword"
-              rules={[
-                { required: true, message: '' },
-                {
-                  max: 10,
-                  message: formatMessage('uns.labelMaxLength', {
-                    label: formatMessage('appGui.password'),
-                    length: 10,
-                  }),
-                },
-                { pattern: passwordRegex, message: formatMessage('rule.password') },
-              ]}
-            >
-              <Input.Password placeholder={formatMessage('appGui.password')} disabled={!canEditAccount} />
-            </Form.Item>
-            <Form.Item
-              label={formatMessage('account.newpassWord')}
-              name="password"
-              dependencies={['oldPassword']}
-              rules={[
-                { required: true, message: '' },
-                {
-                  max: 10,
-                  message: formatMessage('uns.labelMaxLength', {
-                    label: formatMessage('appGui.password'),
-                    length: 10,
-                  }),
-                },
-                { pattern: passwordRegex, message: formatMessage('rule.password') },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    if (!value || getFieldValue('oldPassword') !== value) {
-                      return Promise.resolve();
-                    }
-                    return Promise.reject(new Error(formatMessage('account.passwordSame')));
-                  },
-                }),
-              ]}
-            >
-              <Input.Password placeholder={formatMessage('appGui.password')} disabled={!canEditAccount} />
-            </Form.Item>
-            <Form.Item
-              label={formatMessage('account.confirmpassWord')}
-              name="confirm_password"
-              dependencies={['password']}
-              rules={[
-                { required: true, message: '' },
-                {
-                  max: 10,
-                  message: formatMessage('uns.labelMaxLength', {
-                    label: formatMessage('appGui.password'),
-                    length: 10,
-                  }),
-                },
-                { pattern: passwordRegex, message: formatMessage('rule.password') },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    if (!value || getFieldValue('password') === value) {
-                      return Promise.resolve();
-                    }
-                    return Promise.reject(new Error(formatMessage('account.passwordMatch')));
-                  },
-                }),
-              ]}
-            >
-              <Input.Password placeholder={formatMessage('appGui.password')} disabled={!canEditAccount} />
-            </Form.Item>
+            <ChangePasswordFields disabled={!canEditAccount} />
           </Form>
         </Modal>
       </div>

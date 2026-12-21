@@ -6,9 +6,9 @@
 
 ## 首次授权
 
-1. 在本机 Edge 上启用 App 和 MCP。让 Agent 通过 Streamable HTTP 直连 `http://127.0.0.1:18080/mcp`，端口按实际安装调整。请使用浏览器 OAuth 登录。原生环境使用本机回环地址，Docker Desktop 使用仓库提供的 Compose 回环映射。反向代理和局域网入口不提供部署工具。
+1. 在本机 Edge 上启用 App 和 MCP。让 Agent 通过 Streamable HTTP 直连 `http://127.0.0.1:18080/mcp`，端口按实际安装调整。macOS 和 Windows 原生版会识别同一系统账号下的本机浏览器，直接进入 OAuth 确认页。无需提前打开平台或把密码交给 Agent。无法确认浏览器身份时使用常规登录。原生环境使用本机回环地址，Docker Desktop 使用仓库提供的 Compose 回环映射。反向代理和局域网入口不提供部署工具。
 2. 客户端需申请 `uns.read`、`uns.app.manage`、`uns.app.deploy` 和 `uns.app.roles`。登录账号需有 `uns.read`、`uns.app.read`、`uns.app.manage`、`uns.app.credentials` 和 `asset.file.upload` 权限。
-3. 要部署应用并分配角色，选择「全部 / Full Access」，展开权限详情，确认包含 `uns.app.deploy` 和 `uns.app.roles`。只有客户端已申请、当前账号可授予的权限才会生效。旧客户端缺少所需范围时请重新注册并授权。API Key、应用运行凭据和旧授权不会自动获得新权限。
+3. 要部署应用并分配角色，确认客户端名称和权限详情中包含的 `uns.app.deploy` 和 `uns.app.roles`。本机桌面版在这两项都可授权时默认选中「全部 / Full Access」，点击「允许全部权限」即可。也可以选择较小的范围或拒绝。只有客户端已申请、当前账号可授予的权限才会生效。旧客户端缺少所需范围时请重新注册并授权。API Key、应用运行凭据和旧授权不会自动获得新权限。
 4. 用 `tools/list` 检查 `app_upload`、`app_import`、`list_business_roles`、`sync_business_roles`、`list_app_role_members` 和 `assign_app_roles`。这些工具直接出现在 MCP 工具列表，`search` 查看的是数据接口目录。
 
 只部署无角色声明的包时，可以选择「读」并勾选「允许管理和部署本地应用」。这会授予应用管理和部署权限，无需数据写权限。使用此选项无法导入或分配业务角色。

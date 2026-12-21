@@ -312,6 +312,19 @@ func (s *Service) ResetUserPassword(ctx context.Context, cmd UserPasswordResetCo
 	return s.repo.ResetUserPassword(ctx, cmd.UserID, string(hash), cmd.ActorID)
 }
 
+// SetNativeAdminPassword is only called after the desktop launcher authorizes a
+// reset on this installation. It never accepts a target user from the caller.
+func (s *Service) SetNativeAdminPassword(ctx context.Context, password string) error {
+	user, err := s.repo.GetUserByUsername(ctx, "tier0")
+	if err != nil {
+		return err
+	}
+	if user.Status != 1 {
+		return ErrForbidden
+	}
+	return s.changePassword(ctx, user.ID, strings.TrimSpace(password))
+}
+
 func (s *Service) ChangeCurrentUserPassword(ctx context.Context, cmd CurrentUserPasswordCommand) error {
 	oldPassword := strings.TrimSpace(cmd.OldPassword)
 	newPassword := strings.TrimSpace(cmd.NewPassword)
@@ -328,6 +341,10 @@ func (s *Service) ChangeCurrentUserPassword(ctx context.Context, cmd CurrentUser
 	if newPassword == oldPassword {
 		return ErrInvalidPassword
 	}
+	return s.changePassword(ctx, cmd.UserID, newPassword)
+}
+
+func (s *Service) changePassword(ctx context.Context, userID int64, newPassword string) error {
 	if err := validateNewPassword(newPassword); err != nil {
 		return err
 	}
@@ -335,7 +352,7 @@ func (s *Service) ChangeCurrentUserPassword(ctx context.Context, cmd CurrentUser
 	if err != nil {
 		return err
 	}
-	return s.repo.ChangeUserPassword(ctx, cmd.UserID, string(hash))
+	return s.repo.ChangeUserPassword(ctx, userID, string(hash))
 }
 
 func (s *Service) CountEnabledUsers(ctx context.Context) (int64, error) {

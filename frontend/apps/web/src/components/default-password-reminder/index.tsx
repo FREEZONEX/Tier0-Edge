@@ -1,11 +1,13 @@
 import { type ReactNode, useMemo, useState } from 'react';
-import { App, Form, Input, Modal, Typography, theme } from 'antd';
+import { App, Form, Modal, Typography, theme } from 'antd';
+import { isLocalEdgeDesktop } from '@/utils/product-edition';
 import { useTranslate } from '@/hooks';
 import { userResetPwd } from '@/apis/core-api/user-manage';
 import { updateForUserInfo, useBaseStore } from '@/stores/base';
 import { useLocation } from 'react-router';
 import { getSessionHint } from '@/utils/auth';
-import { passwordLength, passwordRegex } from '@/utils/pattern';
+import ChangePasswordFields from '@/components/change-password-fields';
+import { logout } from '@/utils/logout';
 import { LOGIN_URL } from '@/common-types/constans';
 import { ForegroundDialogContext } from '@/contexts/foreground-dialog-context';
 
@@ -41,6 +43,7 @@ const suppressForCurrentSession = (key: string) => {
 
 const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
   const { pathname, search } = useLocation();
+  const localDesktop = useBaseStore((state) => isLocalEdgeDesktop(state.systemInfo));
   const isMcpAuthorization =
     pathname === '/mcp-authorize' ||
     (pathname === LOGIN_URL && new URLSearchParams(search).get('redirectUri')?.split(/[?#]/)[0] === '/mcp-authorize');
@@ -56,6 +59,7 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
 
   // Derive this before child dialogs mount, rather than opening in a later effect.
   const open = Boolean(
+    !localDesktop &&
     !isMcpAuthorization &&
     currentUserInfo?.forceChangePassword &&
     storageKey &&
@@ -81,6 +85,7 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
       updateForUserInfo({ forceChangePassword: false });
       setDismissedKey(storageKey);
       form.resetFields();
+      await logout(useBaseStore.getState().systemInfo?.loginPath);
     } finally {
       setSubmitting(false);
     }
@@ -102,68 +107,7 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
       >
         <Typography.Paragraph>{formatMessage('account.passwordResetDesc')}</Typography.Paragraph>
         <Form name="passwordResetReminder" form={form} layout="vertical">
-          <Form.Item
-            label={formatMessage('account.oldPassWord')}
-            name="oldPassword"
-            rules={[{ required: true, message: formatMessage('rule.required') }]}
-          >
-            <Input.Password
-              placeholder={formatMessage(
-                'account.oldPasswordPlaceholder',
-                undefined,
-                formatMessage('account.oldPassWord')
-              )}
-              autoComplete="current-password"
-            />
-          </Form.Item>
-          <Form.Item
-            label={formatMessage('account.newpassWord')}
-            name="password"
-            dependencies={['oldPassword']}
-            rules={[
-              { required: true, message: formatMessage('rule.required') },
-              { ...passwordLength, message: formatMessage('rule.passwordLength', passwordLength) },
-              { pattern: passwordRegex, message: formatMessage('rule.password') },
-              ({ getFieldValue }) => ({
-                validator(_, value) {
-                  if (!value || value !== getFieldValue('oldPassword')) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(new Error(formatMessage('account.passwordSame')));
-                },
-              }),
-            ]}
-          >
-            <Input.Password
-              placeholder={formatMessage('account.newPasswordPlaceholder', undefined, formatMessage('appGui.password'))}
-              autoComplete="new-password"
-            />
-          </Form.Item>
-          <Form.Item
-            label={formatMessage('account.confirmpassWord')}
-            name="confirm_password"
-            dependencies={['password']}
-            rules={[
-              { required: true, message: formatMessage('rule.required') },
-              ({ getFieldValue }) => ({
-                validator(_, value) {
-                  if (!value || getFieldValue('password') === value) {
-                    return Promise.resolve();
-                  }
-                  return Promise.reject(new Error(formatMessage('account.passwordMatch')));
-                },
-              }),
-            ]}
-          >
-            <Input.Password
-              placeholder={formatMessage(
-                'account.confirmPasswordPlaceholder',
-                undefined,
-                formatMessage('appGui.password')
-              )}
-              autoComplete="new-password"
-            />
-          </Form.Item>
+          <ChangePasswordFields />
         </Form>
       </Modal>
     </ForegroundDialogContext.Provider>

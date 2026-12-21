@@ -227,7 +227,8 @@ func runManagedAt(parent context.Context, root, programRoot string, noBrowser bo
 			settings[key] = base64.StdEncoding.EncodeToString(b)
 		}
 		settings["NATIVE_HTTP_PORT"] = strconv.Itoa(network.Port)
-		settings["ADMIN_INITIAL_PASSWORD"] = token()
+		// Only used when seeding a new administrator. Restarts preserve the stored password.
+		settings["ADMIN_INITIAL_PASSWORD"] = "tier0"
 		raw, _ = json.MarshalIndent(settings, "", "  ")
 		if err := os.WriteFile(configPath, raw, 0600); err != nil {
 			return err

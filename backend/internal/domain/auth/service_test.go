@@ -148,7 +148,7 @@ func TestIssueToken(t *testing.T) {
 	svc := New(nil, "test-secret")
 	// 设置源读取失败时走默认回退路径,exp 仍有效
 	svc.systemSettings = settingSourceStub{err: errors.New("settings unavailable")}
-	token, expireAt, err := svc.issueToken(context.Background(), repo.User{ID: 42, UserName: "u"})
+	token, expireAt, err := svc.issueToken(context.Background(), repo.User{ID: 42, UserName: "u"}, 0)
 	if err != nil {
 		t.Fatalf("issueToken: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestIssueTokenUsesStoredDuration(t *testing.T) {
 	for _, tc := range cases {
 		svc := New(nil, "test-secret")
 		svc.systemSettings = settingSourceStub{value: tc.value}
-		_, expireAt, err := svc.issueToken(context.Background(), repo.User{ID: 42})
+		_, expireAt, err := svc.issueToken(context.Background(), repo.User{ID: 42}, 0)
 		if err != nil {
 			t.Fatalf("issueToken(%q): %v", tc.value, err)
 		}
@@ -206,7 +206,7 @@ func TestIssueTokenUsesStoredDuration(t *testing.T) {
 	// permanent:远超默认 12h(取 100 年量级)
 	svc := New(nil, "test-secret")
 	svc.systemSettings = settingSourceStub{value: SessionDurationPermanent}
-	_, expireAt, err := svc.issueToken(context.Background(), repo.User{ID: 42})
+	_, expireAt, err := svc.issueToken(context.Background(), repo.User{ID: 42}, 0)
 	if err != nil {
 		t.Fatalf("issueToken(permanent): %v", err)
 	}
@@ -217,7 +217,7 @@ func TestIssueTokenUsesStoredDuration(t *testing.T) {
 	// 存储非法值回退默认 12h
 	broken := New(nil, "test-secret")
 	broken.systemSettings = settingSourceStub{value: "1w"}
-	brokenToken, brokenExp, brokenErr := broken.issueToken(context.Background(), repo.User{ID: 42})
+	brokenToken, brokenExp, brokenErr := broken.issueToken(context.Background(), repo.User{ID: 42}, 0)
 	if brokenErr != nil {
 		t.Fatalf("issueToken(invalid): %v", brokenErr)
 	}
