@@ -61,7 +61,12 @@ COPY third_party/go-msrpc/LICENSE licenses/go-msrpc-LICENSE.txt
 COPY third_party/gopcua/opcua/LICENSE licenses/opcua-LICENSE.txt
 COPY third_party/modbus/LICENSE.txt licenses/modbus-LICENSE.txt
 COPY --chmod=755 deploy/docker/entrypoint.sh ./
-RUN --mount=type=bind,target=/src ln -s /usr/local postgres && TIER0_NATIVE_SITE_PROFILE="$SITE_PROFILE" node/node /src/deploy/docker/manifest.mjs "$REVISION"
+# Git archive extraction and local checkouts may use a restrictive umask.
+# Only the immutable application files need to be readable by postgres.
+RUN --mount=type=bind,target=/src \
+    chmod -R a+rX,go-w web mqtt backend/etc backend/http backend/backend.template.yaml licenses && \
+    ln -s /usr/local postgres && \
+    TIER0_NATIVE_SITE_PROFILE="$SITE_PROFILE" node/node /src/deploy/docker/manifest.mjs "$REVISION"
 USER postgres
 EXPOSE 18080
 STOPSIGNAL SIGTERM

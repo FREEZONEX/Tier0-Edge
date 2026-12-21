@@ -23,7 +23,7 @@ if [[ ${1:-} == --release ]]; then
     { echo 'Fetch origin and check out the intended main commit first' >&2; exit 1; }
   context=$(mktemp -d)
   trap 'rm -rf -- "$context"' EXIT
-  git archive "$revision" | tar -x -C "$context"
+  (umask 022; git archive "$revision" | tar -x -C "$context")
 else
   [[ $# == 0 ]] || { echo 'Usage: bash deploy/docker/build.sh [--release]' >&2; exit 2; }
   revision=local
