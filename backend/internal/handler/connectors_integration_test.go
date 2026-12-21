@@ -133,7 +133,11 @@ func TestConnectorHTTPPermissionsAndDelivery(t *testing.T) {
 	call("POST", open+"/send", readOnly, send, 403)
 	_, appData, err := keys.CreateAppDataKey(ctx, "connector-app", "test-app", admin.User.ID, 1, []string{scope})
 	require.NoError(t, err)
-	call("POST", open+"/send", appData, send, 403)
+	// Edge does not authenticate App credentials. Scoped personal keys
+	// are authenticated and must still pass the separate permission checks.
+	_, err = service.App.Auth.AuthenticateAPIKey(ctx, appData)
+	require.Error(t, err)
+	call("POST", open+"/send", appData, send, http.StatusUnauthorized)
 	_, key, err := keys.CreateAPIKey(ctx, "connector-send", operator.User.ID, 1, repo.APIKeyPermissionFull, "external", "personal", []string{scope})
 	require.NoError(t, err)
 	call("POST", open+"/options", key, "{}", 403)
