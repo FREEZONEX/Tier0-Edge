@@ -1,6 +1,7 @@
 package sourcestream
 
 import (
+	"backend/internal/readprofiles"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -142,7 +143,7 @@ func (s *Service) vendorRaw(ctx context.Context, row repo.Source, d SourceDefini
 	u.RawQuery = query.Encode()
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return nil, ErrHTTPRequest
+		return nil, safeHTTPFailure(ctx, err)
 	}
 	if headers != nil {
 		req.Header = headers.Clone()
@@ -169,11 +170,11 @@ func (s *Service) vendorRaw(ctx context.Context, row repo.Source, d SourceDefini
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxHTTPBytes+1))
 	if err != nil || len(raw) > maxHTTPBytes {
-		return nil, ErrHTTPRequest
+		return nil, safeHTTPFailure(ctx, err)
 	}
 	value, err := vendorJSON(raw)
 	if err != nil {
-		return nil, ErrVendorResponse
+		return nil, WithNativeError(errors.Join(ErrVendorResponse, err), NativeErrorInfo(err))
 	}
 	return &HTTPResponse{Status: res.StatusCode, Headers: res.Header, Data: value}, nil
 }
@@ -387,6 +388,28 @@ func jdySignature(headers http.Header, method, path string, query url.Values, c 
 }
 
 func (s *Service) vendorAuthorize(ctx context.Context, row repo.Source, d SourceDefinition, c Credential, req *http.Request, body []byte) error {
+	if p, ok := readprofiles.Lookup(d.SourceType); ok && p.Auth == "custom" {
+		settings := map[string]string{}
+		for _, key := range p.Parameters {
+			settings[key] = vendorParameter(d, key)
+		}
+		if handled, err := readprofiles.BusinessAuth(d.SourceType, req, body, settings, c.Values); handled {
+			return err
+		}
+	}
+	switch d.SourceType {
+	case "amazon-redshift":
+		return readprofiles.SignRedshift(req, body, vendorParameter(d, "region"), c.Values["accessKeyId"], c.Values["secretAccessKey"])
+	case "amazon-s3":
+		return readprofiles.SignS3(req, vendorParameter(d, "region"), c.Values["accessKeyId"], c.Values["secretAccessKey"], body)
+	case "azure-blob":
+		req.Header.Set("x-ms-version", "2023-11-03")
+	case "influxdb-v2":
+		if d.Protocol != OAuth && c.Secret != "" {
+			req.Header.Set("Authorization", "Token "+c.Secret)
+		}
+	}
+
 	switch d.SourceType {
 	case "plex-mes":
 		if key := vendorSecret(c, "apiKey"); key != "" {

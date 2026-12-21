@@ -19,7 +19,7 @@ const data: { [x: string]: ConfigTypes | ((arg0: any) => ConfigTypes) } = {
             {
               key: 'restApiUrl',
               label: getIntl('restApiUrl'),
-              value: `${window.location.origin}/openapi/v1`,
+              value: `${window.location.origin}/openapi/v2`,
             },
             {
               key: 'appSceretKey',

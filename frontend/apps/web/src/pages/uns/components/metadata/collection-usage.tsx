@@ -33,7 +33,7 @@ export default function CollectionUsage({
         item.data.fields?.some((field) => field.collectionId === collection.id))
   );
   const streams = connections.streams.filter((stream) =>
-    [stream.document.metadataTarget, stream.activeDocument?.metadataTarget].some(
+    [stream.document?.metadataTarget, stream.activeDocument?.metadataTarget].some(
       (target) => target?.collectionId === collection.id
     )
   );

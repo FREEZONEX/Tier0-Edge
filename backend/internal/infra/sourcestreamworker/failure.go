@@ -53,6 +53,8 @@ func failureDisposition(err error) (terminal bool, class, reason string) {
 	switch {
 	case errors.Is(err, errIngressJSON):
 		return true, "permanent", "invalidJSON"
+	case errors.Is(err, unsmeta.ErrCollectionStorageReplayUnverifiable):
+		return true, "unknown", "collectionStorageReplayUnverifiable"
 	case errors.Is(err, repo.ErrInvalidArgument):
 		return true, "permanent", "invalidContract"
 	case errors.Is(err, unsmeta.ErrInvalid), errors.Is(err, unsmeta.ErrSchema), errors.Is(err, unsmeta.ErrData):

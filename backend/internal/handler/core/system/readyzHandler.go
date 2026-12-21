@@ -15,6 +15,15 @@ import (
 func ReadyzHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		l := system.NewReadyzLogic(r.Context(), svcCtx)
+		if r.Header.Get("X-Tier0-Readiness") == "pod" {
+			resp, err := l.PodReadyz()
+			if err != nil {
+				respx.WriteError(w, err)
+				return
+			}
+			gozerohttpx.OkJson(w, resp)
+			return
+		}
 		resp, err := l.Readyz()
 		if err != nil {
 			respx.WriteError(w, err)

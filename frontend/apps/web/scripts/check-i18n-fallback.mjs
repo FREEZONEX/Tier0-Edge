@@ -1,15 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fallbackKeyGroups, fallbackKeys } from './i18n-fallback-keys.mjs';
+import { fallbackKeyGroups, fallbackKeys, languageFiles } from './i18n-fallback-keys.mjs';
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fallbackKeyLimit = 160;
-const files = {
-  zh: 'src/locale/zh-CN.json',
-  en: 'src/locale/en-US.json',
-};
-
 const readJson = (relativePath) => JSON.parse(fs.readFileSync(path.join(webRoot, relativePath), 'utf8'));
 const sortedKeys = (value) => Object.keys(value).sort();
 const missingKeys = (expected, actual) => expected.filter((key) => !actual.includes(key));
@@ -35,8 +30,10 @@ const checkKeySet = (label, actual) => {
   if (extra.length > 0) errors.push(`${label} unexpected keys: ${extra.join(', ')}`);
 };
 
-checkKeySet(files.zh, sortedKeys(readJson(files.zh)));
-checkKeySet(files.en, sortedKeys(readJson(files.en)));
+for (const { frontend } of languageFiles) {
+  const file = 'src/locale/' + frontend;
+  checkKeySet(file, sortedKeys(readJson(file)));
+}
 
 if (errors.length > 0) {
   console.error('frontend i18n fallback check failed:');

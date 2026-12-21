@@ -14,6 +14,7 @@ import (
 	"backend/internal/domain/appstatus"
 	"backend/internal/infra/outbox"
 	"backend/internal/repo"
+	"github.com/google/uuid"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
@@ -28,8 +29,16 @@ type Service struct {
 	outbox   *outbox.Service
 	limiter  RateLimiter
 	// projects 用于把 API Key 携带的 docker app UUID 解析成 Launchpad 应用身份
-	projects *repo.ProjectRepo
+	projects   *repo.ProjectRepo
+	nativeApps NativeNotificationApps
 }
+
+// NativeNotificationApps 复用 Native 安装的资产绑定和运行状态，不引入第二套 App 授权。
+type NativeNotificationApps interface {
+	NotificationApp(context.Context, string, int64) (string, int64, bool, error)
+}
+
+func (s *Service) BindNativeApps(apps NativeNotificationApps) { s.nativeApps = apps }
 
 // New 构造通知领域服务（in 可为 ctx 或 *repo.Store，对齐 repo 构造惯例）。
 func New(in any) *Service {
@@ -129,9 +138,29 @@ func (s *Service) SendNotification(ctx context.Context, subject contextx.Subject
 	//   - sender.name 调用方没填时用应用名补上，避免端上只能显示通用文案。
 	// 解析不到（非应用来源、应用已删）保持 0 与原值，按原有兜底展示。
 	senderName := n.Sender.Name
+	senderType, senderID := n.Sender.Type, n.Sender.ID
 	senderAppID := int64(0)
 	senderProjectID := int64(0)
-	if n.Sender.Type == SenderTypeApp {
+	senderNativeAppID := ""
+	if parsed, parseErr := uuid.Parse(subject.APIKeyAppID); parseErr == nil && parsed != uuid.Nil {
+		if native, nativeErr := repo.NewAppInstallationRepo(ctx).Get(ctx, parsed.String()); nativeErr == nil {
+			senderNativeAppID, senderName = native.AppID, native.Name
+			if s.nativeApps != nil {
+				if name, _, _, e := s.nativeApps.NotificationApp(ctx, native.AppID, 0); e == nil {
+					senderName = name
+				}
+			}
+		} else if !errors.Is(nativeErr, gorm.ErrRecordNotFound) {
+			return nil, nativeErr
+		}
+	}
+	if senderNativeAppID != "" {
+		senderType, senderID = SenderTypeApp, senderNativeAppID
+		// 仅修改副本；请求摘要仍使用原始归一化载荷，应用改名不破坏幂等重试。
+		if n.Link != "" && !safeNativeNotificationPath(senderNativeAppID, n.Link) {
+			return nil, ErrInvalidRequest
+		}
+	} else if n.Sender.Type == SenderTypeApp {
 		if app, aerr := s.resolveSenderApp(ctx, subject.APIKeyAppID); aerr == nil {
 			senderAppID = app.ID
 			senderProjectID = app.ProjectID
@@ -192,26 +221,27 @@ func (s *Service) SendNotification(ctx context.Context, subject contextx.Subject
 			return ferr
 		}
 		newRow := &repo.NotifyMessageRequest{
-			KeyID:           subject.APIKeyID,
-			RecipientUID:    n.RecipientUserID,
-			Type:            n.Type,
-			Mode:            n.Mode,
-			Title:           n.Title,
-			Content:         n.Content,
-			Channels:        n.Channels,
-			SenderType:      n.Sender.Type,
-			SenderID:        n.Sender.ID,
-			SenderName:      senderName,
-			SenderDetail:    n.Sender.Detail,
-			SenderAppID:     senderAppID,
-			SenderProjectID: senderProjectID,
-			ActionType:      n.ActionType,
-			ActionPath:      n.Link,
-			Status:          StatusAccepted,
-			RequestDigest:   digest,
-			IdempotencyKey:  n.IdempotencyKey,
-			CreatedTime:     now,
-			UpdatedTime:     now,
+			KeyID:             subject.APIKeyID,
+			RecipientUID:      n.RecipientUserID,
+			Type:              n.Type,
+			Mode:              n.Mode,
+			Title:             n.Title,
+			Content:           n.Content,
+			Channels:          n.Channels,
+			SenderType:        senderType,
+			SenderID:          senderID,
+			SenderName:        senderName,
+			SenderDetail:      n.Sender.Detail,
+			SenderAppID:       senderAppID,
+			SenderProjectID:   senderProjectID,
+			SenderNativeAppID: senderNativeAppID,
+			ActionType:        n.ActionType,
+			ActionPath:        n.Link,
+			Status:            StatusAccepted,
+			RequestDigest:     digest,
+			IdempotencyKey:    n.IdempotencyKey,
+			CreatedTime:       now,
+			UpdatedTime:       now,
 		}
 		if ierr := s.reqs.InsertTx(tx, newRow); ierr != nil {
 			if isDuplicateKeyErr(ierr) {
@@ -331,20 +361,21 @@ func (s *Service) HandleCreateInbox(ctx context.Context, payload CreateInboxPayl
 		return nil // failed 终态不重投
 	}
 	msg := &repo.NotifyMessage{
-		Type:            row.Type,
-		GroupCode:       DefaultGroupCode,
-		Title:           row.Title,
-		Content:         row.Content,
-		Link:            row.ActionPath,
-		Source:          MessageSourceOpenAPI,
-		Mode:            row.Mode,
-		SenderType:      row.SenderType,
-		SenderID:        row.SenderID,
-		SenderName:      row.SenderName,
-		SenderDetail:    row.SenderDetail,
-		SenderAppID:     row.SenderAppID,
-		SenderProjectID: row.SenderProjectID,
-		NotifyRequestID: row.ID,
+		Type:              row.Type,
+		GroupCode:         DefaultGroupCode,
+		Title:             row.Title,
+		Content:           row.Content,
+		Link:              row.ActionPath,
+		Source:            MessageSourceOpenAPI,
+		Mode:              row.Mode,
+		SenderType:        row.SenderType,
+		SenderID:          row.SenderID,
+		SenderName:        row.SenderName,
+		SenderDetail:      row.SenderDetail,
+		SenderAppID:       row.SenderAppID,
+		SenderProjectID:   row.SenderProjectID,
+		SenderNativeAppID: row.SenderNativeAppID,
+		NotifyRequestID:   row.ID,
 	}
 	if ierr := s.messages.InsertTxWithUserMessages(nil, msg, []int64{row.RecipientUID}); ierr != nil {
 		if isDuplicateKeyErr(ierr) {
@@ -612,6 +643,7 @@ func (s *Service) EstimateUsers(ctx context.Context, audienceType int64, userIDs
 type UserMessageQuery struct {
 	Group      string
 	UnreadOnly bool
+	ReadOnly   bool
 	Keyword    string
 	// StartTime/EndTime 创建时间范围（毫秒，0=不限）
 	StartTime int64
@@ -625,7 +657,7 @@ type UserMessageQuery struct {
 
 func (q UserMessageQuery) toFilter(userID int64, pageNo, pageSize int) repo.NotifyMessageFilter {
 	return repo.NotifyMessageFilter{
-		UserID: userID, Group: q.Group, UnreadOnly: q.UnreadOnly,
+		UserID: userID, Group: q.Group, UnreadOnly: q.UnreadOnly, ReadOnly: q.ReadOnly,
 		Keyword: q.Keyword, StartTime: q.StartTime, EndTime: q.EndTime,
 		SenderType: q.SourceType, SenderID: q.SourceID, SenderIDs: q.SourceIds,
 		PageNo: pageNo, PageSize: pageSize,
@@ -645,6 +677,8 @@ type NotificationEntry struct {
 	ReadAt          string `json:"readAt,omitempty"`
 	TargetAvailable bool   `json:"targetAvailable"`
 	TargetPath      string `json:"targetPath,omitempty"`
+	TargetKind      string `json:"targetKind,omitempty"`
+	TargetAppID     string `json:"targetAppId,omitempty"`
 	// SourceIconURL 发信应用的图标；sourceId 是 SDK 自报的 docker app UUID，
 	// 前端拿它反查不到应用，只能退回通用图形，所以这里直接给地址。
 	SourceIconURL string `json:"sourceIconUrl,omitempty"`
@@ -703,7 +737,7 @@ func ToNotificationEntry(item repo.UserMessageItem) NotificationEntry {
 			readAt = item.Message.CreatedTime
 		}
 	}
-	return NotificationEntry{
+	entry := NotificationEntry{
 		ID:              strconv.FormatInt(item.Link.ID, 10),
 		MessageID:       strconv.FormatInt(item.Message.ID, 10),
 		SourceID:        sourceID,
@@ -720,6 +754,23 @@ func ToNotificationEntry(item repo.UserMessageItem) NotificationEntry {
 		// 而 sender_app_id 是建信时固化的快照，压根不在这条查询的投影里。
 		SourceIconURL: SenderIconURL(item.Link.ID, item.Source.AppID),
 	}
+	if id := item.Source.NativeAppID; id != "" {
+		entry.SourceType, entry.SourceID = "app", id
+		entry.TargetKind, entry.TargetAppID = "nativeApp", id
+		entry.TargetAvailable = item.Source.NativeAvailable && (item.Message.Link == "" || safeNativeNotificationPath(id, item.Message.Link))
+		entry.TargetPath = ""
+		if entry.TargetAvailable {
+			entry.TargetPath = "/api/core/app-runtime/apps/" + id + "/open"
+			if item.Message.Link != "" {
+				entry.TargetPath += "?path=" + url.QueryEscape(item.Message.Link)
+			}
+		}
+		entry.SourceIconURL = ""
+		if item.Source.NativeIconAssetID > 0 {
+			entry.SourceIconURL = fmt.Sprintf("/api/core/notify/user-message/%d/sender-icon", item.Link.ID)
+		}
+	}
+	return entry
 }
 
 // NotificationSources 聚合来源（REST 面）。
@@ -729,35 +780,62 @@ func (s *Service) NotificationSources(ctx context.Context, userID int64) ([]repo
 
 // ReadNotificationsRead 按用户消息关联 id 批量已读（REST 面，ids 为 string 承载）。
 func (s *Service) MarkNotificationsRead(ctx context.Context, userID int64, ids []string) (int64, error) {
+	converted, err := notificationIDs(ids)
+	if err != nil || userID <= 0 {
+		return 0, ErrInvalidRequest
+	}
+	return s.messages.SetReadState(ctx, userID, converted, true)
+}
+
+func (s *Service) MarkNotificationsUnread(ctx context.Context, userID int64, ids []string) (int64, error) {
+	converted, err := notificationIDs(ids)
+	if err != nil || userID <= 0 {
+		return 0, ErrInvalidRequest
+	}
+	return s.messages.SetReadState(ctx, userID, converted, false)
+}
+
+const MaxNotificationBatchIDs = 1000
+
+// REST 批量操作不允许空数组隐式变成全部；先完整验证，再更新本人记录。
+func notificationIDs(ids []string) ([]int64, error) {
+	if len(ids) == 0 || len(ids) > MaxNotificationBatchIDs {
+		return nil, ErrInvalidRequest
+	}
 	converted := make([]int64, 0, len(ids))
-	for _, v := range ids {
-		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
+	seen := make(map[int64]bool, len(ids))
+	for _, value := range ids {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n <= 0 || strconv.FormatInt(n, 10) != value {
+			return nil, ErrInvalidRequest
+		}
+		if !seen[n] {
+			seen[n] = true
 			converted = append(converted, n)
 		}
 	}
-	if len(converted) == 0 {
-		return 0, nil
-	}
-	if err := s.messages.MarkRead(ctx, userID, converted); err != nil {
-		return 0, err
-	}
-	return int64(len(converted)), nil
+	return converted, nil
 }
 
 // DeleteNotifications 软删本人消息关联（REST 面）。
 func (s *Service) DeleteNotifications(ctx context.Context, userID int64, ids []string) error {
-	converted := make([]int64, 0, len(ids))
-	for _, v := range ids {
-		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
-			converted = append(converted, n)
-		}
+	converted, err := notificationIDs(ids)
+	if err != nil || userID <= 0 {
+		return ErrInvalidRequest
 	}
 	return s.messages.SoftDeleteByIDs(ctx, userID, converted)
 }
 
 // ListUserMessages 用户消息列表（两步查询：关联行 + 消息本体，支持筛选）。
 func (s *Service) ListUserMessages(ctx context.Context, userID int64, q UserMessageQuery, pageNo, pageSize int) ([]repo.UserMessageItem, int64, error) {
-	return s.messages.ListByUser(ctx, q.toFilter(userID, pageNo, pageSize))
+	items, total, err := s.messages.ListByUser(ctx, q.toFilter(userID, pageNo, pageSize))
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range items {
+		s.enrichNativeMessage(ctx, userID, &items[i])
+	}
+	return items, total, nil
 }
 
 // ListMessageHistory 返回管理端统一投递历史及完整来源列表。
@@ -787,6 +865,7 @@ func (s *Service) GetUserMessageDetail(ctx context.Context, userID, linkID int64
 		}
 		return nil, err
 	}
+	s.enrichNativeMessage(ctx, userID, item)
 	return item, nil
 }
 
@@ -818,6 +897,12 @@ func (s *Service) SenderIconAssetID(ctx context.Context, userID, linkID int64) (
 	item, err := s.GetUserMessageDetail(ctx, userID, linkID)
 	if err != nil {
 		return 0, err
+	}
+	if item.Source.NativeAppID != "" {
+		if item.Source.NativeIconAssetID <= 0 {
+			return 0, ErrMessageNotFound
+		}
+		return item.Source.NativeIconAssetID, nil
 	}
 	appID := item.Message.SenderAppID
 	if appID <= 0 {

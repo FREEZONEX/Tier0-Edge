@@ -8,7 +8,15 @@ import { ButtonPermission } from '@/common-types/button-permission';
 import { usePagination, useTranslate } from '@/hooks';
 import { metadataApi, type UnsMetadata, type UnsRecord, type UnsSample } from '@/apis/core-api/uns-metadata';
 import { latestSamples } from '@/apis/core-api/uns-v2';
-import { DataValue, displayTime, recordName } from '@/pages/uns/components/metadata/data-values';
+import {
+  DataValue,
+  QualityTag,
+  isNonGoodQuality,
+  displayTime,
+  recordName,
+  sampleSchemaForRecord,
+  visibleRecordData,
+} from '@/pages/uns/components/metadata/data-values';
 import RecordEditor from './record-editor';
 import RecordDetail from './record-detail';
 import styles from '../index.module.scss';
@@ -72,12 +80,14 @@ export default function Records({ collection, readOnly = false }: { collection: 
         </button>
       ),
     },
-    ...Object.entries(collection.data.recordSchema?.properties || {}).map(([name, schema]) => ({
-      title: schema.title || name,
-      key: name,
-      width: 160,
-      render: (_: unknown, row: UnsRecord) => <DataValue value={row.data[name]} unit={schema.unit} />,
-    })),
+    ...Object.entries(collection.data.recordSchema?.properties || {})
+      .filter(([name]) => collection.data.sampleSchemaMode !== 'record' || name !== 'sampleSchema')
+      .map(([name, schema]) => ({
+        title: schema.title || name,
+        key: name,
+        width: 160,
+        render: (_: unknown, row: UnsRecord) => <DataValue value={row.data[name]} unit={schema.unit} />,
+      })),
     ...(collection.data.sampleSchema
       ? [
           {
@@ -86,20 +96,23 @@ export default function Records({ collection, readOnly = false }: { collection: 
             width: 220,
             render: (_: unknown, row: UnsRecord) => {
               const sample = latest[row.id];
+              const schema = sampleSchemaForRecord(collection.data, row);
               return sample ? (
                 <div>
+                  {!Object.keys(sample.data).length && isNonGoodQuality(sample.quality) && (
+                    <DataValue value={undefined} badQuality />
+                  )}
                   {Object.entries(sample.data)
                     .slice(0, 3)
                     .map(([name, value]) => (
                       <div key={name} className={styles['sample-preview']}>
-                        <span className={styles.muted}>
-                          {collection.data.sampleSchema?.properties?.[name]?.title || name}
-                        </span>
-                        <DataValue value={value} unit={collection.data.sampleSchema?.properties?.[name]?.unit} />
+                        <span className={styles.muted}>{schema?.properties?.[name]?.title || name}</span>
+                        <DataValue value={value} unit={schema?.properties?.[name]?.unit} />
                       </div>
                     ))}
                   {Object.keys(sample.data).length > 3 && <span className={styles.muted}>…</span>}
                   <small className={styles.muted}>{displayTime(sample.time)}</small>
+                  {sample.quality && <QualityTag quality={sample.quality} />}
                 </div>
               ) : (
                 <span className={styles.muted}>{t('Collections.noSamples')}</span>
@@ -164,7 +177,11 @@ export default function Records({ collection, readOnly = false }: { collection: 
         expandable={
           readOnly
             ? {
-                expandedRowRender: (row) => <pre className={styles.code}>{JSON.stringify(row, null, 2)}</pre>,
+                expandedRowRender: (row) => (
+                  <pre className={styles.code}>
+                    {JSON.stringify({ ...row, data: visibleRecordData(collection.data, row) }, null, 2)}
+                  </pre>
+                ),
               }
             : undefined
         }

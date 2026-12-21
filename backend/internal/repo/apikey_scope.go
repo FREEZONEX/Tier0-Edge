@@ -24,7 +24,7 @@ func NormalizeAPIKeyPermission(permission string) string {
 	}
 }
 
-// Platform user/project directories and Agent Source/Stream management,
+// External delivery (system.connector.send), user/project directories and Agent Source/Stream management,
 // credential and deployment scopes are opt-in
 // through explicit resourceKeys. Never add them to existing default key profiles.
 func APIKeyResourceKeysForPermission(permission string) []string {

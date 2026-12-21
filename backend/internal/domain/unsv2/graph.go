@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"backend/internal/contextx"
 	"backend/internal/domain/unsmeta"
@@ -16,10 +15,12 @@ import (
 const graphPrefix = `WITH visible AS (
  SELECT kind,id,data,revision,created_at,updated_at,deleted_at,kind||':'||id AS key
  FROM public.uns_meta WHERE kind IN ? AND (? OR deleted_at=0)
- AND id NOT LIKE 'tier0.system.stream.%'
+ AND id NOT LIKE 'tier0.system.stream.%%'
  AND (kind<>'task' OR COALESCE(data->>'type','') NOT IN ('queryIndexTask','streamRequestGrant'))
- AND (kind<>'task' OR COALESCE(data->>'type','')<>'apiBatchJob' OR data->>'ownerId'=?)
+ AND (kind<>'task' OR COALESCE(data->>'type','')<>'apiBatchJob' OR (data->>'ownerId'=? AND (? OR data->'actor'->>'APIKeyID'=?)))
  AND %s
+), source_bindings AS (
+ SELECT v.key AS source,b.value FROM visible v CROSS JOIN LATERAL %s WHERE v.kind='source'
 ), refs AS (
  SELECT concat('directory:',data->>'parentId') AS source,key AS target,'contains' AS relation
  FROM visible WHERE kind IN ('directory','topic','collection') AND COALESCE(data->>'parentId','')<>''
@@ -39,17 +40,14 @@ const graphPrefix = `WITH visible AS (
  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(data->'navigation'->'topicIds')='array' THEN data->'navigation'->'topicIds' ELSE '[]'::jsonb END) t
  WHERE kind='app' AND jsonb_typeof(t)='string'
  UNION ALL
- SELECT v.key,concat('stream:',b.value->>'streamId'),'references' FROM visible v
- CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(data->'config'->'streams')='object' THEN data->'config'->'streams' ELSE '{}'::jsonb END) b
- WHERE kind='source' AND COALESCE(b.value->>'streamId','')<>''
+ SELECT source,concat('stream:',value->>'streamId'),'references' FROM source_bindings
+ WHERE COALESCE(value->>'streamId','')<>''
  UNION ALL
- SELECT v.key,concat('collection:',COALESCE(b.value->'target'->>'collectionId',b.value->>'collectionId')),'outputs' FROM visible v
- CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(data->'config'->'streams')='object' THEN data->'config'->'streams' ELSE '{}'::jsonb END) b
- WHERE kind='source' AND COALESCE(b.value->'target'->>'collectionId',b.value->>'collectionId','')<>''
+ SELECT source,concat('collection:',COALESCE(value->'target'->>'collectionId',value->>'collectionId')),'outputs' FROM source_bindings
+ WHERE COALESCE(value->'target'->>'collectionId',value->>'collectionId','')<>''
  UNION ALL
- SELECT v.key,concat('topic:',b.value->>'topicId'),'outputs' FROM visible v
- CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(data->'config'->'streams')='object' THEN data->'config'->'streams' ELSE '{}'::jsonb END) b
- WHERE kind='source' AND COALESCE(b.value->>'topicId','')<>''
+ SELECT source,concat('topic:',value->>'topicId'),'outputs' FROM source_bindings
+ WHERE COALESCE(value->>'topicId','')<>''
  UNION ALL
  SELECT 'source:'||id,key,'state' FROM visible WHERE kind='source_state'
  UNION ALL
@@ -203,8 +201,15 @@ func graphQuery(ctx context.Context, q Query) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	graphCTE := strings.Replace(graphPrefix, "AND %s", "AND "+visibility, 1)
-	baseArgs := append([]any{allowed, q.IncludeArchived, ownerID}, visibilityArgs...)
+	streamFilter, streamArgs := streamMetadataVisibility(ctx)
+	if len(streamArgs) > 0 {
+		visibility = "(" + visibility + ") AND (" + streamFilter + ")"
+		visibilityArgs = append(visibilityArgs, streamArgs...)
+	}
+	sourceBindings, bindingArgs := visibleSourceBindingsSQL(ctx)
+	graphCTE := fmt.Sprintf(graphPrefix, visibility, sourceBindings)
+	baseArgs := append([]any{allowed, q.IncludeArchived, ownerID, subject.UserID > 0, fmt.Sprint(subject.APIKeyID)}, visibilityArgs...)
+	baseArgs = append(baseArgs, bindingArgs...)
 	predicate := "kind IN ? AND (data->>'name' ILIKE ? OR id ILIKE ?)"
 	args := append(append([]any{}, baseArgs...), visibleKinds, "%"+q.Search+"%", "%"+q.Search+"%")
 	focus := ""
@@ -221,9 +226,9 @@ func graphQuery(ctx context.Context, q Query) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if t.Kind == "app" {
+		if t.Kind == "app" || len(streamArgs) > 0 {
 			var matches int64
-			if err = repo.GetUnsConn(ctx).Model(&repo.UnsMeta{}).Where("kind='app' AND id=?", t.ID).Where(visibility, visibilityArgs...).Count(&matches).Error; err != nil {
+			if err = repo.GetUnsConn(ctx).Model(&repo.UnsMeta{}).Where("kind=? AND id=?", t.Kind, t.ID).Where(visibility, visibilityArgs...).Count(&matches).Error; err != nil {
 				return nil, err
 			}
 			if matches == 0 {
@@ -231,12 +236,9 @@ func graphQuery(ctx context.Context, q Query) (map[string]any, error) {
 			}
 		}
 		if t.Kind == "task" {
-			var job struct {
-				Type    string `json:"type"`
-				OwnerID int64  `json:"ownerId"`
-			}
+			var job jobData
 			_ = json.Unmarshal(focusRow.Data, &job)
-			if job.Type == "queryIndexTask" || job.Type == "streamRequestGrant" || job.Type == "apiBatchJob" && job.OwnerID != subject.UserID {
+			if job.Type == "queryIndexTask" || job.Type == "streamRequestGrant" || job.Type == "apiBatchJob" && !job.visibleTo(subject) {
 				return nil, problem("NOT_FOUND", "job not found")
 			}
 		}

@@ -13,52 +13,42 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 5 {
-		fmt.Fprintln(os.Stderr, "usage: macos-dmg IMAGE_DIR OUTPUT_DMG VOLUME_NAME ALIAS_ASSETS")
+	if len(os.Args) != 6 {
+		fmt.Fprintln(os.Stderr, "usage: macos-dmg IMAGE_DIR OUTPUT_DMG VOLUME_NAME SETUP_APP READ_ME")
 		os.Exit(2)
 	}
-	if err := buildImage(os.Args[1], os.Args[2], os.Args[3], os.Args[4]); err != nil {
+	if err := buildImage(os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func buildImage(source, output, volumeName, assets string) error {
-	app, err := imageEntry("Tier0 Edge.app", filepath.Join(source, "Tier0 Edge.app"))
+func buildImage(source, output, volumeName, setupName, readmeName string) error {
+	app, err := imageEntry(setupName, filepath.Join(source, setupName))
 	if err != nil {
 		return err
 	}
-	readme, err := imageEntry("Read Me.txt", filepath.Join(source, "安装说明.txt"))
+	readme, err := imageEntry(readmeName, filepath.Join(source, readmeName))
 	if err != nil {
 		return err
 	}
-	background, err := imageEntry(".background", filepath.Join(source, ".background"))
+	legacy, err := imageEntry("Tier0 Edge.app", filepath.Join(source, "Tier0 Edge.app"))
 	if err != nil {
 		return err
 	}
-	if len(background.Children) != 1 || background.Children[0].Name != "background.png" {
-		return fmt.Errorf("expected .background/background.png")
-	}
-	alias, err := readApplicationsAlias(assets)
-	if err != nil {
-		return err
+	if legacy.Kind != hfsplus.KindSymlink || legacy.Target != setupName+"/Contents/Helpers/Tier0 Edge.app" {
+		return fmt.Errorf("invalid compatibility link for older updaters")
 	}
 	volume := &hfsplus.Volume{
-		Name: volumeName, CreatedAt: time.Now(),
-		Children: []*hfsplus.Entry{app, alias.entry, background, readme},
+		Name: volumeName, CreatedAt: time.Now(), CaseSensitive: true,
+		Children: []*hfsplus.Entry{app, legacy, readme},
 	}
 	hfsplus.AssignCNIDs(volume)
 	store := dsstore.New()
-	store.SetWindowSettings(dsstore.WindowSettings{Top: 100, Left: 180, Bottom: 628, Right: 940})
-	const hfsEpochOffset = 2082844800
-	date := uint32(volume.CreatedAt.Unix() + hfsEpochOffset)
-	store.SetBackgroundImage(volumeName, ".background/background.png",
-		&dsstore.IconViewOptions{IconSize: 96, TextSize: 14, GridSpace: 100, LabelOnBottom: true},
-		&dsstore.AliasFileInfo{VolCreationDate: date, FileCreationDate: date,
-			FileCNID: background.Children[0].CNID, ParentCNID: background.CNID})
-	store.SetIconPosition(app.Name, 185, 205)
-	store.SetIconPosition(alias.entry.Name, 575, 205)
-	store.SetIconPosition(readme.Name, 650, 380)
+	store.SetWindowSettings(dsstore.WindowSettings{Top: 100, Left: 180, Bottom: 320, Right: 660})
+	store.SetIconViewOptions(dsstore.IconViewOptions{IconSize: 80, TextSize: 14, GridSpace: 80, LabelOnBottom: true, ShowIconPreview: true})
+	store.SetIconPosition(app.Name, 150, 100)
+	store.SetIconPosition(readme.Name, 330, 100)
 	var layout bytes.Buffer
 	if err := store.WriteTo(&layout); err != nil {
 		return err
@@ -68,7 +58,7 @@ func buildImage(source, output, volumeName, assets string) error {
 	if err != nil {
 		return err
 	}
-	if err := alias.attachFinderMetadata(image); err != nil {
+	if err := hideCatalogFile(image, legacy.CNID); err != nil {
 		return err
 	}
 	file, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)

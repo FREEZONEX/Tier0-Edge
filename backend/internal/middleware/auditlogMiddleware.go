@@ -51,6 +51,7 @@ func (m *AuditLogMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
 			StatusCode: statusCode,
 			Status:     recorder.ResultMessage(),
 			JobKey:     jobKey, JobStatus: jobStatus,
+			Body: recorder.responseBody,
 		})
 	}
 }
@@ -113,6 +114,12 @@ type auditResponseWriter struct {
 	http.ResponseWriter
 	statusCode   int
 	responseBody []byte
+}
+
+// ResponseController must reach connection deadlines through the audit and
+// safe-log wrappers. Writes still pass through this recorder for accounting.
+func (w *auditResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (w *auditResponseWriter) StatusCode() int {

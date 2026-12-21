@@ -47,7 +47,8 @@ func (s *Service) OperationInvocation(ctx context.Context, id, key string) (map[
 	if err != nil {
 		return nil, err
 	}
-	ctx, err = s.withRequestPublisher(ctx, version, invocation.EntryID)
+	ctx = requestCallerContext(ctx, operationRequestEntry(ctx, true))
+	ctx, err = s.withRequestAuthority(ctx, version, invocation.EntryID, false)
 	if err != nil {
 		return nil, err
 	}

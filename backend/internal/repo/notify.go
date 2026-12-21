@@ -29,19 +29,20 @@ type NotifyMessageRequest struct {
 	SenderDetail string `gorm:"column:sender_detail" json:"senderDetail"`
 	// SenderAppID 服务端按 API Key 解析出的 Launchpad 应用 id（0=非应用来源或解析不到）
 	SenderAppID int64 `gorm:"column:sender_app_id" json:"senderAppId"`
-	// SenderProjectID 该应用所属项目 id；按 App 取详情与预检的接口都要它
-	SenderProjectID int64  `gorm:"column:sender_project_id" json:"senderProjectId"`
-	ActionType      string `gorm:"column:action_type" json:"actionType"`
-	ActionPath      string `gorm:"column:action_path" json:"actionPath"`
-	Status          string `gorm:"column:status" json:"status"`
-	ErrorCode       string `gorm:"column:error_code" json:"errorCode"`
-	Message         string `gorm:"column:message" json:"message"`
-	RequestDigest   string `gorm:"column:request_digest" json:"requestDigest"`
-	IdempotencyKey  string `gorm:"column:idempotency_key" json:"idempotencyKey"`
-	CreatedTime     int64  `gorm:"column:created_time" json:"createdTime"`
-	UpdatedTime     int64  `gorm:"column:updated_time" json:"updatedTime"`
-	CompletedTime   int64  `gorm:"column:completed_time" json:"completedTime"`
-	DeletedTime     int64  `gorm:"column:deleted_time" json:"deletedTime"`
+	// SenderNativeAppID 来自发信 Key 绑定的 Native App。
+	SenderNativeAppID string `gorm:"column:sender_native_app_id" json:"senderNativeAppId"`
+	SenderProjectID   int64  `gorm:"column:sender_project_id" json:"senderProjectId"`
+	ActionType        string `gorm:"column:action_type" json:"actionType"`
+	ActionPath        string `gorm:"column:action_path" json:"actionPath"`
+	Status            string `gorm:"column:status" json:"status"`
+	ErrorCode         string `gorm:"column:error_code" json:"errorCode"`
+	Message           string `gorm:"column:message" json:"message"`
+	RequestDigest     string `gorm:"column:request_digest" json:"requestDigest"`
+	IdempotencyKey    string `gorm:"column:idempotency_key" json:"idempotencyKey"`
+	CreatedTime       int64  `gorm:"column:created_time" json:"createdTime"`
+	UpdatedTime       int64  `gorm:"column:updated_time" json:"updatedTime"`
+	CompletedTime     int64  `gorm:"column:completed_time" json:"completedTime"`
+	DeletedTime       int64  `gorm:"column:deleted_time" json:"deletedTime"`
 }
 
 func (NotifyMessageRequest) TableName() string { return "sys_notify_message_request" }
@@ -65,13 +66,14 @@ type NotifyMessage struct {
 	SenderDetail string `gorm:"column:sender_detail" json:"senderDetail"`
 	// SenderAppID 服务端按 API Key 解析出的 Launchpad 应用 id（0=非应用来源或解析不到）
 	SenderAppID int64 `gorm:"column:sender_app_id" json:"senderAppId"`
-	// SenderProjectID 该应用所属项目 id；按 App 取详情与预检的接口都要它
-	SenderProjectID int64 `gorm:"column:sender_project_id" json:"senderProjectId"`
-	NotifyRequestID int64 `gorm:"column:notify_request_id" json:"notifyRequestId"`
-	NotificationID  int64 `gorm:"column:notification_id" json:"notificationId"`
-	CreatedTime     int64 `gorm:"column:created_time" json:"createdTime"`
-	UpdatedTime     int64 `gorm:"column:updated_time" json:"updatedTime"`
-	DeletedTime     int64 `gorm:"column:deleted_time" json:"deletedTime"`
+	// SenderNativeAppID 来自发信 Key 绑定的 Native App。
+	SenderNativeAppID string `gorm:"column:sender_native_app_id" json:"senderNativeAppId"`
+	SenderProjectID   int64  `gorm:"column:sender_project_id" json:"senderProjectId"`
+	NotifyRequestID   int64  `gorm:"column:notify_request_id" json:"notifyRequestId"`
+	NotificationID    int64  `gorm:"column:notification_id" json:"notificationId"`
+	CreatedTime       int64  `gorm:"column:created_time" json:"createdTime"`
+	UpdatedTime       int64  `gorm:"column:updated_time" json:"updatedTime"`
+	DeletedTime       int64  `gorm:"column:deleted_time" json:"deletedTime"`
 }
 
 func (NotifyMessage) TableName() string { return "sys_notify_message" }
@@ -293,6 +295,7 @@ type NotifyMessageFilter struct {
 	UserID     int64
 	Group      string
 	UnreadOnly bool
+	ReadOnly   bool
 	// Keyword 标题/内容模糊匹配（ILIKE）
 	Keyword string
 	// StartTime/EndTime 创建时间范围（毫秒，0=不限）
@@ -316,6 +319,9 @@ type UserMessageItem struct {
 
 // NotificationMessageSource 只从鉴权 Key 和平台应用记录解析，不使用请求自报的 sender 元数据。
 type NotificationMessageSource struct {
+	NativeAppID        string          `gorm:"column:source_native_app_id"`
+	NativeIconAssetID  int64           `gorm:"-"`
+	NativeAvailable    bool            `gorm:"-"`
 	SourceType         string          `gorm:"column:source_type"`
 	SourceID           string          `gorm:"column:source_id"`
 	SourceName         string          `gorm:"column:source_name"`
@@ -384,6 +390,9 @@ func applyUserMessageFilters(q *gorm.DB, f NotifyMessageFilter) *gorm.DB {
 	}
 	if f.UnreadOnly {
 		q = q.Where("um.is_read = 0")
+	}
+	if f.ReadOnly {
+		q = q.Where("um.is_read <> 0")
 	}
 	if f.Keyword != "" {
 		kw := "%" + f.Keyword + "%"
@@ -457,20 +466,23 @@ type MessageHistoryItem struct {
 const historyLegacyAppKeyCondition = `(COALESCE(ak.owner_type, '') = 'service'
 	AND COALESCE(ak.usage_type, '') = 'internal' AND COALESCE(ak.name, '') LIKE 'app-%')`
 
-const historyAppSourceCondition = "(COALESCE(ak.app_id, '') <> '' OR COALESCE(ak.owner_type, '') = 'app' OR " + historyLegacyAppKeyCondition + ")"
+const historyNativeAppIDExpression = "COALESCE(NULLIF(m.sender_native_app_id, ''), native_meta.app_id, '')"
+
+const historyAppSourceCondition = "(COALESCE(m.sender_native_app_id, '') <> '' OR COALESCE(ak.app_id, '') <> '' OR COALESCE(ak.owner_type, '') = 'app' OR " + historyLegacyAppKeyCondition + ")"
 
 const historySourceIDExpression = `CASE WHEN ` + historyAppSourceCondition + `
-	THEN COALESCE(NULLIF(ak.app_id, ''), NULLIF(app_meta.runtime_app_id, ''), CASE WHEN mr.key_id > 0 THEN 'api-key:' || mr.key_id::text END, 'legacy-app')
+	THEN COALESCE(NULLIF(m.sender_native_app_id, ''), NULLIF(ak.app_id, ''), NULLIF(app_meta.runtime_app_id, ''), CASE WHEN mr.key_id > 0 THEN 'api-key:' || mr.key_id::text END, 'legacy-app')
 	ELSE 'platform' END`
 
 const historySourceNameExpression = `CASE WHEN ` + historyAppSourceCondition + `
-	THEN COALESCE(NULLIF(app_meta.app_name, ''), NULLIF(ak.name, ''), NULLIF(ak.app_id, ''), 'App')
+	THEN COALESCE(CASE WHEN m.sender_native_app_id <> '' THEN NULLIF(m.sender_name, '') END, NULLIF(native_meta.name, ''), NULLIF(app_meta.app_name, ''), NULLIF(ak.name, ''), NULLIF(ak.app_id, ''), 'App')
 	ELSE 'Platform' END`
 
 func (r *NotifyMessageRepo) messageHistoryBase(ctx context.Context) *gorm.DB {
 	return r.db.WithContext(ctx).Table("sys_notify_message m").
 		Joins("LEFT JOIN sys_notify_message_request mr ON mr.id = m.notify_request_id").
 		Joins("LEFT JOIN sys_api_key ak ON ak.id = mr.key_id").
+		Joins("LEFT JOIN native_app_installation native_meta ON native_meta.app_id = COALESCE(NULLIF(m.sender_native_app_id, ''), NULLIF(ak.app_id, ''))").
 		Joins(`LEFT JOIN LATERAL (
 			SELECT pa.name AS app_name, pa.id AS project_app_id, pa.project_id,
 				pa.manifest_json->>'app_id' AS runtime_app_id,
@@ -522,8 +534,14 @@ func (r *NotifyMessageRepo) ListHistory(ctx context.Context, f MessageHistoryFil
 
 func applyMessageHistoryFilters(q *gorm.DB, f MessageHistoryFilter) *gorm.DB {
 	if keyword := strings.TrimSpace(f.Keyword); keyword != "" {
-		value := "%" + keyword + "%"
-		q = q.Where("(m.title ILIKE ? OR m.content ILIKE ? OR m.sender_name ILIKE ? OR m.sender_id ILIKE ? OR ak.app_id ILIKE ? OR ak.name ILIKE ? OR app_meta.app_name ILIKE ?)", value, value, value, value, value, value, value)
+		value := "%" + escapeSQLLike(keyword) + "%"
+		matches := `m.title ILIKE ? OR m.content ILIKE ? OR m.sender_name ILIKE ? OR m.sender_id ILIKE ?
+			OR ak.app_id ILIKE ? OR ak.name ILIKE ? OR app_meta.app_name ILIKE ? OR (` + historySourceNameExpression + `) ILIKE ?`
+		// 平台来源在英文界面直接显示 SourceName，在中文界面显示“平台”。
+		if strings.Contains("平台", keyword) {
+			matches += " OR NOT " + historyAppSourceCondition
+		}
+		q = q.Where("("+matches+")", value, value, value, value, value, value, value, value)
 	}
 	if f.StartTime > 0 {
 		q = q.Where("m.created_time >= ?", f.StartTime)
@@ -667,7 +685,7 @@ func (r *NotifyMessageRepo) MarkAllReadByFilter(ctx context.Context, userID int6
 	}
 	now := time.Now().UnixMilli()
 	res := r.db.WithContext(ctx).Model(&UserMessage{}).
-		Where("id IN ? AND is_read = 0", ids).
+		Where("id IN ? AND user_id = ? AND deleted_time = 0 AND is_read = 0", ids, userID).
 		Updates(map[string]any{"is_read": 1, "read_time": now, "updated_time": now})
 	return res.RowsAffected, res.Error
 }
@@ -701,6 +719,7 @@ func (r *NotifyMessageRepo) ItemsByMessageIDs(ctx context.Context, ids []int64) 
 	if err := r.messageHistoryBase(ctx).
 		Select(`m.*, CASE WHEN `+historyAppSourceCondition+` THEN 'app' ELSE 'platform' END AS source_type,
 			`+historySourceIDExpression+` AS source_id, `+historySourceNameExpression+` AS source_name,
+			`+historyNativeAppIDExpression+` AS source_native_app_id,
 			app_meta.project_id AS source_project_id, app_meta.project_app_id AS source_app_id,
 			app_meta.app_status AS source_app_status, app_meta.app_manifest AS source_app_manifest,
 			app_meta.app_entry AS source_app_entry, app_meta.app_deleted_time AS source_app_deleted_time,
@@ -734,6 +753,22 @@ func (r *NotifyMessageRepo) MarkRead(ctx context.Context, userID int64, ids []in
 		q = q.Where("id IN ?", ids)
 	}
 	return q.Updates(updates).Error
+}
+
+// SetReadState 只变更本人仍可见消息，返回实际改变的条数。
+func (r *NotifyMessageRepo) SetReadState(ctx context.Context, userID int64, ids []int64, read bool) (int64, error) {
+	if userID <= 0 || len(ids) == 0 {
+		return 0, ErrInvalidArgument
+	}
+	state, readTime := int64(0), int64(0)
+	if read {
+		state, readTime = 1, time.Now().UnixMilli()
+	}
+	result := r.db.WithContext(ctx).Model(&UserMessage{}).
+		Where("user_id = ? AND id IN ? AND deleted_time = 0 AND is_read <> ?", userID, ids, state).
+		Where("message_id IN (SELECT id FROM sys_notify_message WHERE deleted_time = 0)").
+		Updates(map[string]any{"is_read": state, "read_time": readTime, "updated_time": time.Now().UnixMilli()})
+	return result.RowsAffected, result.Error
 }
 
 // MarkHandled 标记已处理（Modal/Banner 关闭，仅本人）。
@@ -914,4 +949,15 @@ func (r *NotificationRepo) CountActiveUsers(ctx context.Context) (int64, error) 
 	err := r.db.WithContext(ctx).Table("sys_user_info").
 		Where("status = 1 AND deleted_time = 0").Count(&count).Error
 	return count, err
+}
+
+func (r *NotifyMessageRepo) ActiveRecipientIDs(ctx context.Context, userIDs, groupIDs []int64, limit int) ([]int64, error) {
+	var ids []int64
+	err := r.db.WithContext(ctx).Table("sys_user_info AS u").
+		Where("u.status = 1 AND u.deleted_time = 0").
+		Where(`u.user_id IN ? OR EXISTS (SELECT 1 FROM sys_user_group_member m
+			JOIN sys_user_group g ON g.id = m.group_id AND g.deleted_time = 0
+			WHERE m.user_id = u.user_id AND m.group_id IN ?)`, userIDs, groupIDs).
+		Order("u.user_id").Limit(limit).Pluck("u.user_id", &ids).Error
+	return ids, err
 }

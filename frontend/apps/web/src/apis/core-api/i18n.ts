@@ -1,3 +1,4 @@
+import { languageOptions } from '@/utils/languages';
 import { ApiWrapper, CustomAxiosConfigEnum } from '@/utils/request';
 
 const api = new ApiWrapper('/api/core/i18n');
@@ -10,18 +11,16 @@ const api = new ApiWrapper('/api/core/i18n');
 
 export const getLangListApi = async (params?: { key?: string }) => {
   const keyword = params?.key?.trim().toLowerCase();
-  return [
-    { id: 1, languageCode: 'zh-CN', languageName: '中文（简体）', languageType: 1, hasUsed: true },
-    { id: 2, languageCode: 'en-US', languageName: 'English', languageType: 1, hasUsed: true },
-  ]
-    .filter((item) => {
-      if (!keyword) return true;
-      return item.languageCode.toLowerCase().includes(keyword) || item.languageName.toLowerCase().includes(keyword);
-    })
+  return languageOptions
+    .filter(
+      ({ value, label }) => !keyword || value.toLowerCase().includes(keyword) || label.toLowerCase().includes(keyword)
+    )
     .map((item) => ({
       ...item,
-      label: item.languageName,
-      value: item.languageCode,
+      languageCode: item.value,
+      languageName: item.label,
+      languageType: 1,
+      hasUsed: true,
     }));
 };
 

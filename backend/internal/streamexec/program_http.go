@@ -60,18 +60,19 @@ func allowsProgramHTTPCall(manifest ProgramManifest, call ProgramCall) bool {
 		return false
 	}
 	for _, source := range manifest.Sources {
-		if source.ID == call.SourceID {
+		if source.Key() == call.SourceKey() {
 			return true
 		}
 	}
 	return false
 }
 
-func (p *programVM) installHTTPSource(handle *goja.Object, sourceID string) {
+func (p *programVM) installHTTPSource(handle *goja.Object, source ProgramSource) {
 	for _, name := range []string{"parameters", "secrets", "request"} {
 		name := name
 		_ = handle.Set(name, func(call goja.FunctionCall) goja.Value {
 			if p.registering {
+				p.effectDenied = true
 				p.fail("Source I/O is not available during registration")
 			}
 			if len(call.Arguments) > 1 {
@@ -91,7 +92,7 @@ func (p *programVM) installHTTPSource(handle *goja.Object, sourceID string) {
 			} else if name == "request" {
 				p.fail("Source request requires options")
 			}
-			request := ProgramCall{Kind: "source." + name, SourceID: sourceID, Options: options}
+			request := ProgramCall{Kind: "source." + name, SourceID: source.ID, SourceAlias: source.Alias, Options: options}
 			if !allowsProgramHTTPCall(p.result.Manifest, request) {
 				p.fail("invalid Source options or declaration")
 			}

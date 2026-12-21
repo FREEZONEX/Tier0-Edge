@@ -12,6 +12,7 @@ import (
 
 	domainiam "backend/internal/domain/iam"
 	"backend/internal/httpx"
+	"backend/internal/logic/logicx"
 	"backend/internal/repo"
 	"backend/internal/svc"
 	"backend/internal/svc/svctest"
@@ -48,7 +49,9 @@ func requireHTTPError(t *testing.T, err error, status int) {
 // mustCreateUser 经领域层创建用户并挂到指定角色，返回新用户 ID。
 func mustCreateUser(t *testing.T, svcCtx *svc.ServiceContext, ctx context.Context, username string, roleID int64) int64 {
 	t.Helper()
-	view, err := svcCtx.App.IAM.CreateUser(ctx, userSaveCmd(username, roleID))
+	cmd := userSaveCmd(username, roleID)
+	cmd.UserID = logicx.UserID(ctx)
+	view, err := svcCtx.App.IAM.CreateUser(ctx, cmd)
 	require.NoError(t, err)
 	id, ok := view["userId"].(int64)
 	require.True(t, ok, "created user view userId should be int64")

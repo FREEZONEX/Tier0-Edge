@@ -7,6 +7,7 @@ import styles from './index.module.scss';
 export default function StreamTestResultView({ result, input }: { result: StreamTestResult; input: unknown }) {
   const t = useTranslate();
   const targets = result.targets ?? result.result.outputs ?? [];
+  const resources = (result.manifest ?? result.result.manifest)?.topics ?? [];
   const logs = result.result.logs ?? [];
   const json = (value: unknown) => <pre className={styles.code}>{JSON.stringify(value ?? null, null, 2)}</pre>;
   return (
@@ -62,12 +63,32 @@ export default function StreamTestResultView({ result, input }: { result: Stream
             label: `${t('SourceStream.outputTopics')} · ${targets.length}`,
             children: targets.length ? (
               <div className={styles.section}>
-                {targets.map((target, index) => (
-                  <div key={`${target.topicId || ('collectionId' in target && target.collectionId)}-${index}`}>
-                    <TopicLink id={target.topicId || ('collectionId' in target && target.collectionId) || ''} />
-                    {json(target.data)}
-                  </div>
-                ))}
+                {targets.map((target, index) => {
+                  const topicId = target.topicId || undefined;
+                  const collectionId =
+                    'collectionId' in target && typeof target.collectionId === 'string'
+                      ? target.collectionId
+                      : undefined;
+                  const id = topicId ?? collectionId ?? '';
+                  const candidates = resources.filter((resource) =>
+                    topicId
+                      ? resource.topicId === String(topicId)
+                      : collectionId && resource.collectionId === collectionId
+                  );
+                  const reference = candidates.length === 1 ? candidates[0] : undefined;
+                  const location = 'location' in target && target.location === 'cloud' ? 'cloud' : reference?.location;
+                  return (
+                    <div key={`${id}-${index}`}>
+                      <TopicLink
+                        id={id}
+                        space={reference?.space ?? (reference?.collectionId ? 'metadata' : undefined)}
+                        kind={reference && (reference.collectionId ? 'collection' : 'topic')}
+                        location={location}
+                      />
+                      {json(target.data)}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('SourceStream.noTestOutputs')} />

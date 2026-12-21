@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"time"
 
@@ -102,23 +103,25 @@ func collection(ctx context.Context, in any, id string) (repo.UnsMeta, Document,
 }
 
 // RecordDefinition returns the current Collection definition, reusing it only
-// within an explicitly prelocked pure-data transaction.
+// in an explicitly prelocked write transaction or a batch read snapshot.
 func RecordDefinition(ctx context.Context, id string) (Document, error) {
-	_, doc, err := collection(ctx, ctx, id)
-	return doc, err
+	return readDefinitionInSnapshot(ctx, id, false)
 }
 
 // ReadCollectionDefinition includes recycled Collections without granting write access.
 func ReadCollectionDefinition(ctx context.Context, id string) (Document, error) {
-	_, doc, err := readCollection(ctx, ctx, id)
-	return doc, err
+	return readDefinitionInSnapshot(ctx, id, true)
 }
 func readCollection(ctx context.Context, in any, id string) (repo.UnsMeta, Document, error) {
+	return loadReadCollection(ctx, in, id, decode)
+}
+
+func loadReadCollection(ctx context.Context, in any, id string, decodeDefinition func(repo.UnsMeta) (Document, error)) (repo.UnsMeta, Document, error) {
 	row, err := repo.NewUnsMetaRepo(in).Get(ctx, id, true, "collection")
 	if err != nil {
 		return row, Document{}, err
 	}
-	doc, err := decode(row)
+	doc, err := decodeDefinition(row)
 	if err == nil && doc.PurgeJobID != "" {
 		err = ErrPurgeChanged
 	}
@@ -127,10 +130,13 @@ func readCollection(ctx context.Context, in any, id string) (repo.UnsMeta, Docum
 
 func writableCollection(ctx context.Context, in any, id string) (repo.UnsMeta, Document, error) {
 	row, doc, err := collection(ctx, in, id)
-	if err == nil && row.MountID != nil {
-		err = repo.ErrMountedReadOnly
+	if err != nil {
+		return row, doc, err
 	}
-	return row, doc, err
+	if row.MountID != nil {
+		return row, doc, repo.ErrMountedReadOnly
+	}
+	return row, doc, repo.CheckCollectionDataWrite(ctx, row)
 }
 func (s *Service) List(ctx context.Context, kind string, deleted bool, page, size int) (map[string]any, error) {
 	if kind != "" && kind != "namespace" && kind != "folder" && kind != "topic" && kind != "collection" {
@@ -220,13 +226,34 @@ func (s *Service) save(ctx context.Context, id, kind string, revision int64, inp
 			if err != nil {
 				return err
 			}
-			if !reflect.DeepEqual(oldDoc.RecordSchema, doc.RecordSchema) || !reflect.DeepEqual(oldDoc.SampleSchema, doc.SampleSchema) {
-				var count int64
-				if err := tx.Model(&repo.UnsRecord{}).Where("collection_id = ?", id).Count(&count).Error; err != nil {
-					return err
+			verifiedReplacement := verifiedSchemaReplacement(ctx, tx, old, doc)
+			if !verifiedReplacement {
+				// Retirement is server-owned. Ordinary metadata updates cannot erase
+				// the fence that keeps old App declarations from resurrecting fields.
+				doc.Retired = oldDoc.Retired
+			}
+			modeChanged := oldDoc.SampleSchemaMode != doc.SampleSchemaMode
+			if modeChanged || !reflect.DeepEqual(oldDoc.RecordSchema, doc.RecordSchema) || !reflect.DeepEqual(oldDoc.SampleSchema, doc.SampleSchema) {
+				records := tx.Model(&repo.UnsRecord{}).Where("collection_id = ?", id)
+				if modeChanged {
+					// A recycled Record can be restored with its original business fields.
+					records = records.Unscoped()
 				}
-				if count > 0 && (!compatibleSchema(oldDoc.RecordSchema, doc.RecordSchema) || !compatibleSchema(oldDoc.SampleSchema, doc.SampleSchema)) {
-					return ErrSchemaInUse
+				// Widening changes and verified replacements only need an existence check.
+				var record repo.UnsRecord
+				recordErr := records.Select("id").Take(&record).Error
+				if recordErr != nil && !errors.Is(recordErr, gorm.ErrRecordNotFound) {
+					return recordErr
+				}
+				if recordErr == nil {
+					if modeChanged || !compatibleSchema(oldDoc.SampleSchema, doc.SampleSchema) {
+						return ErrSchemaInUse
+					}
+					if !verifiedReplacement && !compatibleSchema(oldDoc.RecordSchema, doc.RecordSchema) {
+						if err := checkOptionalColumns(tx, id, oldDoc.RecordSchema, doc.RecordSchema); err != nil {
+							return err
+						}
+					}
 				}
 				// A referenced field may not be removed even if there are no rows.
 				var topics []repo.UnsMeta
@@ -238,11 +265,17 @@ func (s *Service) save(ctx context.Context, id, kind string, revision int64, inp
 					if err != nil {
 						return err
 					}
+					if d.CollectionID == id && !d.columnsMatch(doc) {
+						return ErrReferenced
+					}
 					for _, field := range d.Fields {
 						if field.CollectionID == id {
 							schema := doc.RecordSchema
 							if field.Kind == "sample" {
-								schema = doc.SampleSchema
+								schema, err = boundSampleSchema(ctx, tx, doc, field)
+								if err != nil {
+									return err
+								}
 							}
 							if !schemaField(schema, field.FieldPath) {
 								return ErrReferenced
@@ -251,6 +284,9 @@ func (s *Service) save(ctx context.Context, id, kind string, revision int64, inp
 					}
 				}
 			}
+		}
+		if old.ID == "" && doc.Retired != nil || kind != "collection" && doc.Retired != nil {
+			return ErrInvalid
 		}
 		raw, err := json.Marshal(doc)
 		if err != nil {
@@ -265,11 +301,67 @@ func (s *Service) save(ctx context.Context, id, kind string, revision int64, inp
 		}
 		if old.ID == "" {
 			saved.CreatedAt = now
-			return tx.Create(&saved).Error
+			if err := tx.Create(&saved).Error; err != nil {
+				return err
+			}
+			return appendMetaRevision(ctx, tx, old, saved, "create", map[string]any{"created": true})
 		}
-		return tx.Model(&old).Updates(map[string]any{"data": raw, "revision": saved.Revision, "updated_at": now}).Error
+		before := old
+		if err := tx.Model(&old).Updates(map[string]any{"data": raw, "revision": saved.Revision, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		var diff any
+		if oldDoc, decErr := decode(before); decErr == nil {
+			diff = ComputeMetadataDiff(oldDoc, doc)
+		}
+		return appendMetaRevision(ctx, tx, before, saved, "update", diff)
 	})
 	return saved, err
+}
+
+// An open record may already contain values under a newly declared name.
+// Keep the widening rule for every other change, including required fields.
+// The metadata write lock excludes concurrent record writes during validation.
+func checkOptionalColumns(tx *gorm.DB, id string, before, after *Schema) error {
+	if before == nil || after == nil || before.Type != "object" || after.Type != "object" {
+		return ErrSchemaInUse
+	}
+	existing := *after
+	existing.Properties = maps.Clone(after.Properties)
+	var added []string
+	for name := range after.Properties {
+		if _, ok := before.Properties[name]; !ok {
+			added = append(added, name)
+			delete(existing.Properties, name)
+		}
+	}
+	if len(added) == 0 || !compatibleSchema(before, &existing) {
+		return ErrSchemaInUse
+	}
+	keys, err := json.Marshal(added)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Model(&repo.UnsRecord{}).Select("data").
+		Where("collection_id = ? AND jsonb_exists_any(data, ARRAY(SELECT jsonb_array_elements_text(?::jsonb)))", id, string(keys)).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var data any
+		if err := decodeNumbers(raw, &data); err != nil {
+			return err
+		}
+		if !after.Accepts(data) {
+			return ErrSchemaInUse
+		}
+	}
+	return rows.Err()
 }
 
 // compatibleSchema 判断 after 是否接受 before 接受的所有值（加宽关系 W）。注解不参与；before 为空视为可加宽。
@@ -365,10 +457,13 @@ func (s *Service) State(ctx context.Context, id string, revision int64, restore 
 		if doc.PurgeJobID != "" {
 			return ErrPurgeChanged
 		}
+		if err := checkAppTrash(ctx, row); err != nil {
+			return err
+		}
 		if restore && doc.DirectoryTrashID != "" && doc.DirectoryTrashID != id {
 			return ErrTrashDirectory
 		}
-		if row.Kind == "folder" {
+		if row.Kind == "folder" && !appLifecycle(ctx, row) {
 			saved, err = s.directoryState(ctx, tx, row, restore)
 			return err
 		}
@@ -378,17 +473,25 @@ func (s *Service) State(ctx context.Context, id string, revision int64, restore 
 			}
 		}
 
+		before := row
 		row.Revision++
 		row.UpdatedAt = time.Now().UnixMilli()
 		row.DeletedAt = row.UpdatedAt
+		action := "archive"
 		if restore {
 			row.DeletedAt = 0
+			action = "restore"
 		}
 		if err := tx.Model(&row).Updates(map[string]any{"revision": row.Revision, "updated_at": row.UpdatedAt, "deleted_at": row.DeletedAt}).Error; err != nil {
 			return err
 		}
+		if !restore && (row.Kind == "collection" || row.Kind == "topic") {
+			if err := repo.StopProgramStreamsForDependencies(tx, []repo.StreamDependency{{Kind: row.Kind, DependencyID: row.ID}}); err != nil {
+				return err
+			}
+		}
 		saved = row
-		return nil
+		return appendMetaRevision(ctx, tx, before, saved, action, map[string]any{"deletedAt": saved.DeletedAt})
 	})
 	return saved, err
 }

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Alert, App, Breadcrumb, Dropdown, Empty, Input, Space, Tabs } from 'antd';
-import { namespaceTree } from './namespace-tree';
-import ProTree from '@/components/pro-tree';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, App, Breadcrumb, Dropdown, Space, Spin, Tabs } from 'antd';
+import { ancestorIds, namespaceTree, nodeKey, visibleTreeAnchors } from './namespace-tree';
+import type { ProTreeRef } from '@/components/pro-tree/types';
 import type { MenuProps } from 'antd';
 import CopyDialog from './copy-dialog';
 import ComLeft from '@/components/com-layout/ComLeft';
@@ -12,16 +12,18 @@ import {
   Document,
   Edit,
   Folder,
-  Renew,
   TrashCan,
   Link,
   OverflowMenuHorizontal,
-  Search,
-  Table,
-  Flow,
+  ChevronDown,
+  ChevronUp,
 } from '@carbon/icons-react';
+import { GitBranch, Table2 } from 'lucide-react';
 import ComLayout from '@/components/com-layout';
 import ComButton from '@/components/com-button';
+import ProModal from '@/components/pro-modal';
+import TemplateExportDom from '@/pages/uns/components/export-modal/template-dom';
+import TemplateImportDom from '@/pages/uns/components/import-modal/TemplateImportDom';
 import { openConfirmModal } from '@/components/confirm-modal';
 import { useTranslate } from '@/hooks';
 import { hasPermission } from '@/utils/auth';
@@ -43,9 +45,13 @@ import CollectionDetail from './collection-detail';
 import Topology from './topology';
 import NamespaceConnections from './connections/NamespaceConnections';
 import NamespaceOverview from './namespace-overview';
+import NamespaceGuide from './namespace-guide';
+import NamespaceFolder from './namespace-folder';
+import NamespaceTreePanel, { NamespaceTreeEmpty } from './namespace-tree-panel';
 import useConnections from './use-connections';
 import styles from './index.module.scss';
-import registryStyles from '../source-stream/index.module.scss';
+
+const emptyItems: UnsMetadata[] = [];
 
 export default function MetadataWorkspace() {
   const t = useTranslate();
@@ -54,18 +60,30 @@ export default function MetadataWorkspace() {
   const user = useBaseStore((state) => state.currentUserInfo);
   const authEnable = useBaseStore((state) => state.systemInfo?.authEnable);
   useBaseStore((state) => state.buttonList);
-  const readable = canReadUnsMetadata(user, authEnable);
-  const [items, setItems] = useState<UnsMetadata[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const permissionsLoading = useBaseStore((state) => state.loading);
+  const readable = !permissionsLoading && canReadUnsMetadata(user, authEnable);
   const [refresh, setRefresh] = useState(0);
+  const scope = useMemo(() => (readable ? { userId: user?.sub } : undefined), [readable, user?.sub]);
+  const [result, setResult] = useState<{
+    scope: NonNullable<typeof scope>;
+    refresh: number;
+    items: UnsMetadata[];
+    failed: boolean;
+  }>();
+  const current = scope && result?.scope === scope ? result : undefined;
+  const items = current?.items ?? emptyItems;
+  const loading = readable && current?.refresh !== refresh;
+  const failed = !loading && current?.failed === true;
   const [search, setSearch] = useState('');
-  const [namespaceView, setNamespaceView] = useState('data');
-  const [flowCollection, setFlowCollection] = useState<string>();
-  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
+  const canFlow = hasPermission(ButtonPermission['uns.streams']);
+  const [partialFlow, setPartialFlow] = useState(false);
+  const namespaceView = canFlow && route.tab === 'flow' ? 'flow' : 'table';
+  const [expansion, setExpansion] = useState<{ keys: string[]; selection?: string }>();
   const [copiedId, setCopiedId] = useState<string>();
   const [pasting, setPasting] = useState(false);
   const [copyDialog, setCopyDialog] = useState<{ source: UnsMetadata; parentId?: string }>();
+  const [templateExportOpen, setTemplateExportOpen] = useState(false);
+  const [templateImportOpen, setTemplateImportOpen] = useState(false);
   const [editor, setEditor] = useState<{
     kind: MetaKind;
     current?: UnsMetadata;
@@ -75,46 +93,41 @@ export default function MetadataWorkspace() {
   const connections = useConnections(refresh, readable);
   const reload = () => setRefresh((value) => value + 1);
   useEffect(() => {
-    let alive = true;
-    if (!readable) {
-      setItems([]);
-      setLoading(false);
-      setFailed(false);
-      return;
-    }
-    setLoading(true);
-    loadMetadata()
-      .then((active) => {
-        if (alive) {
-          setItems(active);
-          setFailed(false);
-        }
+    if (!scope) return;
+    const controller = new AbortController();
+    loadMetadata(false, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setResult({ scope, refresh, items, failed: false });
       })
       .catch(() => {
-        if (alive) setFailed(true);
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
+        if (!controller.signal.aborted) setResult({ scope, refresh, items: emptyItems, failed: true });
       });
-    return () => {
-      alive = false;
-    };
-  }, [refresh, readable, user?.sub]);
+    return () => controller.abort();
+  }, [refresh, scope]);
   const trashOpen = route.detail === 'trash';
-  const selected = readable && !trashOpen ? items.find((item) => item.id === route.metaId) : undefined;
-  useEffect(() => {
-    const ancestors = new Set<string>();
-    let parent = items.find((item) => item.id === route.metaId)?.data.parentId;
-    while (parent && !ancestors.has(parent)) {
-      ancestors.add(parent);
-      parent = items.find((item) => item.id === parent)?.data.parentId;
-    }
-    if (ancestors.size) setExpandedKeys((keys) => [...new Set([...keys, ...ancestors])]);
-  }, [items, route.metaId]);
+  const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
+  const selected = readable ? byId.get(route.metaId) : undefined;
+  const directories = useMemo(() => items.filter((item) => item.kind === 'folder').map((item) => item.id), [items]);
+  const expandedKeys = useMemo(() => {
+    if (!expansion) return directories;
+    if (expansion.selection === route.metaId) return expansion.keys;
+    // 从其他页面或浏览器历史进入一个节点时，展示其祖先，并保留用户主动展开的目录。
+    return [...new Set([...expansion.keys, ...ancestorIds(byId.get(route.metaId), byId)])];
+  }, [byId, directories, expansion, route.metaId]);
+  const setExpandedKeys = (keys: string[]) => setExpansion({ selection: route.metaId, keys });
   const collection =
-    selected?.kind === 'collection' ? selected : items.find((item) => item.id === selected?.data.collectionId);
+    selected?.kind === 'collection'
+      ? selected
+      : selected?.data.collectionId
+        ? byId.get(selected.data.collectionId)
+        : undefined;
   const select = (id?: string) => {
-    route.go({ view: 'namespace', metaId: id, detail: trashOpen ? 'data' : route.detail });
+    route.go({
+      view: 'namespace',
+      tab: 'table',
+      metaId: id,
+      detail: id && !trashOpen && route.detail !== 'overview' ? route.detail : 'data',
+    });
   };
   const create = (parent?: UnsMetadata, kind: MetaKind = 'collection', useSelection = true) => {
     if (loading || failed) return;
@@ -122,7 +135,7 @@ export default function MetadataWorkspace() {
     if (target?.mountId) return;
     setEditor({ kind, parentId: target?.kind === 'folder' ? target.id : target?.data.parentId });
   };
-  const canWrite = hasPermission(ButtonPermission['uns.metadataWrite']);
+  const canWrite = readable && hasPermission(ButtonPermission['uns.metadataWrite']);
   const createMenu = (parent?: UnsMetadata) => ({
     items: [
       { key: 'collection', label: t('NamespaceGuide.newDataset'), icon: <Document />, disabled: !canWrite },
@@ -131,7 +144,32 @@ export default function MetadataWorkspace() {
     ],
     onClick: ({ key }: { key: string }) => create(parent, key as MetaKind),
   });
-  const tree = namespaceTree(items, search);
+  const tree = useMemo(() => namespaceTree(items, search), [items, search]);
+  const treeExpandedKeys = search.trim() ? directories : expandedKeys;
+  const treeRowKeys = useMemo(
+    () => (namespaceView === 'flow' && !trashOpen ? visibleTreeAnchors(tree, treeExpandedKeys) : []),
+    [namespaceView, trashOpen, tree, treeExpandedKeys]
+  );
+  const treeRef = useRef<ProTreeRef>(null);
+  const [pendingReveal, setPendingReveal] = useState<{ id: string }>();
+  const revealTarget = (key: string) => {
+    const item = items.find((candidate) => nodeKey(candidate) === key);
+    if (!item) return;
+    const keys = new Set(expandedKeys);
+    for (const id of ancestorIds(item, byId)) keys.add(id);
+    setExpansion({ selection: item.id, keys: [...keys] });
+    setSearch('');
+    route.go({ view: 'namespace', tab: 'flow', metaId: item.id, detail: 'data' }, true);
+    setPendingReveal({ id: item.id });
+  };
+  useEffect(() => {
+    if (!pendingReveal || namespaceView !== 'flow' || trashOpen || loading) return;
+    const frame = requestAnimationFrame(() => {
+      treeRef.current?.scrollTo?.({ key: pendingReveal.id, align: 'auto' });
+      setPendingReveal(undefined);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingReveal, namespaceView, trashOpen, loading, treeExpandedKeys]);
   const breadcrumb: UnsMetadata[] = [];
   let node = selected;
   const visited = new Set<string>();
@@ -151,7 +189,7 @@ export default function MetadataWorkspace() {
         await metadataApi.state(meta, false);
         message.success(t('common.deleteSuccessfully'));
         reload();
-        route.go({ view: 'namespace' });
+        route.go({ view: 'namespace', tab: namespaceView });
       },
     });
   const list = items.filter(
@@ -233,7 +271,7 @@ export default function MetadataWorkspace() {
               label: t('common.expandFolder'),
               onClick: () => {
                 setSearch('');
-                setExpandedKeys((keys) => [...new Set([...keys, ...subtreeFolders(meta.id)])]);
+                setExpandedKeys([...new Set([...expandedKeys, ...subtreeFolders(meta.id)])]);
               },
             },
             {
@@ -242,7 +280,7 @@ export default function MetadataWorkspace() {
               onClick: () => {
                 setSearch('');
                 const collapsed = subtreeFolders(meta.id);
-                setExpandedKeys((keys) => keys.filter((key) => !collapsed.has(key)));
+                setExpandedKeys(expandedKeys.filter((key) => !collapsed.has(key)));
               },
             },
           ]
@@ -261,110 +299,160 @@ export default function MetadataWorkspace() {
         : []),
     ];
   };
-  const sidebar = (
-    <div className={registryStyles.sidebar}>
-      <div className={styles['tree-toolbar']}>
-        <Input
-          allowClear
-          prefix={<Search size={16} />}
-          value={search}
-          aria-label={t('SourceStream.search')}
-          placeholder={t('SourceStream.search')}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-        <ComButton
-          type="text"
-          size="small"
-          icon={<Renew size={16} />}
-          aria-label={t('UnsMeta.refresh')}
-          onClick={reload}
-        />
-        <Dropdown trigger={['click']} menu={createMenu()}>
-          <ComButton
-            type="text"
-            size="small"
-            auth={ButtonPermission['uns.metadataWrite']}
-            icon={<Add size={16} />}
-            aria-label={t('UnsMeta.create')}
-            disabled={trashOpen || loading || failed || !!selected?.mountId}
-          />
-        </Dropdown>
-        <Dropdown
-          trigger={['click']}
-          menu={{
-            items: [
-              {
-                key: 'expand',
-                label: t('NamespaceView.expand'),
-                onClick: () => setExpandedKeys(items.filter((item) => item.kind === 'folder').map((item) => item.id)),
-              },
-              { key: 'collapse', label: t('NamespaceView.collapse'), onClick: () => setExpandedKeys([]) },
-            ],
-          }}
-        >
-          <ComButton
-            type="text"
-            size="small"
-            icon={<OverflowMenuHorizontal size={16} />}
-            aria-label={t('SourceStream.manage')}
-          />
-        </Dropdown>
-      </div>
-      <div className={styles['namespace-tree']}>
-        <ProTree
-          height={0}
-          wrapperStyle={{ padding: '0 14px' }}
-          loading={loading || pasting}
-          treeNodeIcon={(node) => <NamespaceNodeIcon node={node} items={items} />}
-          matchHighlightValue={search}
-          rightClickMenuItems={({ node }) => contextMenu(items.find((item) => item.id === node?.key))}
-          treeNodeExtra={(node) => {
-            const meta = items.find((item) => item.id === node.key);
-            if (!meta || meta.mountId) return null;
-            return (
-              <Dropdown trigger={['click']} menu={{ items: contextMenu(meta) }}>
+  const toggleTrash = (open: boolean) =>
+    route.go({ view: 'namespace', tab: namespaceView, metaId: route.metaId, detail: open ? 'trash' : 'data' });
+  const renderTree = (flow?: {
+    selected?: string;
+    highlighted: ReadonlySet<string>;
+    focused: boolean;
+    onSelect: (id: string, kind: 'directory' | 'collection' | 'topic') => void;
+  }) => {
+    const treeSelection = flow ? items.find((item) => nodeKey(item) === flow.selected) : selected;
+    return (
+      <NamespaceTreePanel
+        search={search}
+        onSearchChange={(value) => {
+          setSearch(value);
+          if (trashOpen) toggleTrash(false);
+        }}
+        loading={loading}
+        onRefresh={reload}
+        createMenu={createMenu()}
+        createAuth={ButtonPermission['uns.metadataWrite']}
+        createDisabled={trashOpen || loading || failed || !!selected?.mountId}
+        moreMenu={{
+          items: [
+            {
+              key: 'root',
+              label: t('NamespaceView.treeTitle'),
+              onClick: () => route.go({ view: 'namespace', tab: namespaceView }),
+            },
+            {
+              key: 'overview',
+              label: t('NamespaceView.allData'),
+              onClick: () => route.go({ view: 'namespace', tab: 'table', detail: 'overview' }),
+            },
+            { type: 'divider' },
+            {
+              key: 'expand',
+              label: t('NamespaceView.expand'),
+              onClick: () => setExpandedKeys(directories),
+            },
+            { key: 'collapse', label: t('NamespaceView.collapse'), onClick: () => setExpandedKeys([]) },
+            { type: 'divider' },
+            {
+              key: 'template-export',
+              label: t('unsTemplate.exportTitle'),
+              disabled: !readable,
+              onClick: () => setTemplateExportOpen(true),
+            },
+            {
+              key: 'template-import',
+              label: t('unsTemplate.importTitle'),
+              disabled: !hasPermission(ButtonPermission['uns.metadataWrite']),
+              onClick: () => setTemplateImportOpen(true),
+            },
+          ],
+        }}
+        flow={!!flow}
+        beforeTree={
+          flow &&
+          failed && (
+            <Alert
+              type="error"
+              message={t('UnsMeta.loadFailed')}
+              action={<ComButton onClick={reload}>{t('UnsMeta.retry')}</ComButton>}
+            />
+          )
+        }
+        tree={
+          !trashOpen
+            ? {
+                ref: treeRef,
+                loading: loading || pasting,
+                treeNodeIcon: (node) => (
+                  <NamespaceNodeIcon
+                    node={node}
+                    items={items}
+                    expanded={!!search.trim() || expandedKeys.includes(String(node.key))}
+                  />
+                ),
+                treeNodeClassName: (node) => {
+                  if (!flow?.focused) return;
+                  const key = node['data-connect-anchor'];
+                  if (key === flow.selected) return;
+                  if (!flow.highlighted.has(key)) return styles['dimmed-node'];
+                  if (node.isLeaf) return styles['related-node'];
+                },
+                rightClickMenuItems: ({ node }) => contextMenu(node && byId.get(String(node.key))),
+                treeNodeExtra: (node) => {
+                  const meta = byId.get(String(node.key));
+                  if (!meta || meta.mountId) return null;
+                  return (
+                    <Dropdown trigger={['click']} menu={{ items: contextMenu(meta) }}>
+                      <ComButton
+                        type="text"
+                        size="small"
+                        icon={<OverflowMenuHorizontal size={16} />}
+                        aria-label={t('common.more')}
+                        onClick={(event) => event.stopPropagation()}
+                      />
+                    </Dropdown>
+                  );
+                },
+                expandedKeys: treeExpandedKeys,
+                onExpand: (keys) => setExpandedKeys(keys.map(String)),
+                treeData: tree,
+                selectedKeys: treeSelection ? [treeSelection.id] : [],
+                onSelect: (_, { node }) => {
+                  const id = String(node.key);
+                  const item = byId.get(id);
+                  if (flow && item) {
+                    flow.onSelect(id, item.kind === 'folder' ? 'directory' : item.kind);
+                    route.go({ view: 'namespace', tab: 'flow', metaId: id });
+                  } else select(id);
+                },
+                onDoubleClick: flow ? (_, node) => select(String(node.key)) : undefined,
+                empty: <NamespaceTreeEmpty search={search} loading={loading} failed={failed} canWrite={canWrite} />,
+              }
+            : undefined
+        }
+        footer={
+          readable && (
+            <>
+              <div className={styles['recycle-toggle']}>
                 <ComButton
                   type="text"
-                  size="small"
-                  icon={<OverflowMenuHorizontal size={16} />}
-                  aria-label={t('SourceStream.manage')}
-                  onClick={(event) => event.stopPropagation()}
+                  aria-expanded={trashOpen}
+                  icon={<TrashCan />}
+                  onClick={() => toggleTrash(!trashOpen)}
+                >
+                  {t('UnsUi.recycleBin')}
+                  {trashOpen ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+                </ComButton>
+              </div>
+              {trashOpen && (
+                <MetadataRecycleBin
+                  key={String(user?.sub)}
+                  identity={String(user?.sub || 'local')}
+                  canRestore={canWrite}
+                  canDelete={hasPermission(ButtonPermission['uns.metadataDelete'])}
+                  onChanged={reload}
                 />
-              </Dropdown>
-            );
-          }}
-          expandedKeys={search ? items.filter((item) => item.kind === 'folder').map((item) => item.id) : expandedKeys}
-          onExpand={(keys) => setExpandedKeys(keys.map(String))}
-          treeData={tree}
-          selectedKeys={selected ? [selected.id] : []}
-          onSelect={(keys) => select(keys[0]?.toString())}
-          empty={<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('UnsUi.empty')} />}
-        />
-      </div>
-      <div className={styles['recycle-toggle']}>
-        <ComButton
-          type={trashOpen ? 'primary' : 'text'}
-          icon={<TrashCan />}
-          onClick={() => route.go({ view: 'namespace', detail: trashOpen ? 'data' : 'trash' })}
-        >
-          {t('UnsUi.recycleBin')}
-        </ComButton>
-      </div>
-    </div>
-  );
-  const content =
-    trashOpen && readable ? (
-      <MetadataRecycleBin
-        key={String(user?.sub)}
-        identity={String(user?.sub || 'local')}
-        canRestore={canWrite}
-        canDelete={hasPermission(ButtonPermission['uns.metadataDelete'])}
-        onChanged={reload}
+              )}
+            </>
+          )
+        }
       />
-    ) : readable && !failed && selected?.kind === 'collection' ? (
+    );
+  };
+  const canSource = hasPermission(ButtonPermission['uns.sources']);
+  const content =
+    readable && !failed && selected?.kind === 'collection' ? (
       <CollectionDetail
         key={selected.id}
         collection={selected}
+        breadcrumb={breadcrumb}
         items={items}
         connections={connections}
         canEdit={canWrite && !selected.mountId}
@@ -378,14 +466,7 @@ export default function MetadataWorkspace() {
             initialData: { collectionId: selected.id, name: selected.data.name },
           })
         }
-        onFlow={
-          hasPermission(ButtonPermission['uns.streams'])
-            ? () => {
-                setFlowCollection(selected.id);
-                setNamespaceView('flow');
-              }
-            : undefined
-        }
+        onFlow={canFlow ? () => route.go({ view: 'namespace', tab: 'flow', metaId: selected.id }) : undefined}
         onSelect={select}
         onRefresh={reload}
       />
@@ -395,7 +476,7 @@ export default function MetadataWorkspace() {
           <div>
             <Breadcrumb
               items={[
-                { title: <a onClick={() => select()}>{t('UnsMeta.namespace')}</a> },
+                { title: <a onClick={() => select()}>{t('NamespaceView.root')}</a> },
                 ...breadcrumb.map((item) => ({ title: <a onClick={() => select(item.id)}>{item.data.name}</a> })),
               ]}
             />
@@ -456,11 +537,7 @@ export default function MetadataWorkspace() {
                   ],
                 }}
               >
-                <ComButton
-                  type="text"
-                  icon={<OverflowMenuHorizontal size={18} />}
-                  aria-label={t('SourceStream.manage')}
-                />
+                <ComButton type="text" icon={<OverflowMenuHorizontal size={18} />} aria-label={t('common.more')} />
               </Dropdown>
             )}
           </Space>
@@ -475,8 +552,13 @@ export default function MetadataWorkspace() {
           />
         ) : (
           <>
-            {route.metaId && !selected && !loading && <Alert type="warning" message={t('UnsMeta.notFound')} />}
-            {!selected ? (
+            {route.metaId && !selected ? (
+              loading ? (
+                <Spin />
+              ) : (
+                <Alert type="warning" message={t('UnsMeta.notFound')} />
+              )
+            ) : !selected ? (
               <NamespaceOverview
                 items={items}
                 loading={loading}
@@ -484,31 +566,12 @@ export default function MetadataWorkspace() {
                 onCreate={canWrite ? () => create(undefined, 'collection', false) : undefined}
               />
             ) : selected.kind === 'folder' ? (
-              <div className={styles['folder-content']}>
-                <div className={styles['folder-grid']}>
-                  {list.map((item) => (
-                    <ComButton key={item.id} onClick={() => select(item.id)}>
-                      <NamespaceNodeIcon
-                        node={{ key: item.id, title: item.data.name, pathType: item.kind === 'folder' ? 0 : 2 }}
-                        items={items}
-                      />
-                      <span>{item.data.name}</span>
-                    </ComButton>
-                  ))}
-                </div>
-                {!list.length && (
-                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('NamespaceView.folderEmpty')}>
-                    {canWrite && (
-                      <Space>
-                        <ComButton onClick={() => create(selected, 'collection')}>
-                          {t('NamespaceGuide.newDataset')}
-                        </ComButton>
-                        <ComButton onClick={() => create(selected, 'folder')}>{t('UnsUi.createFolder')}</ComButton>
-                      </Space>
-                    )}
-                  </Empty>
-                )}
-              </div>
+              <NamespaceFolder
+                items={list}
+                onSelect={select}
+                onCreateCollection={canWrite ? () => create(selected, 'collection') : undefined}
+                onCreateFolder={canWrite ? () => create(selected, 'folder') : undefined}
+              />
             ) : (
               <TopicContent
                 meta={selected}
@@ -524,48 +587,96 @@ export default function MetadataWorkspace() {
         )}
       </div>
     );
+  if (permissionsLoading) {
+    return <Spin className={styles['namespace-loading']} />;
+  }
+  const tableLanding = namespaceView === 'table' && readable && !failed && !route.metaId && route.detail !== 'overview';
+  const treeOnly = tableLanding && trashOpen;
   return (
     <ComLayout className={`unsContainer ${styles.workspace}`}>
       <Tabs
         className={styles['view-tabs']}
         activeKey={namespaceView}
-        onChange={(view) => {
-          setFlowCollection(undefined);
-          setNamespaceView(view);
-        }}
+        tabBarExtraContent={
+          namespaceView === 'flow' && partialFlow ? (
+            <span className={styles['flow-notice']} role="status">
+              {t('NamespaceView.partialFlow')}
+            </span>
+          ) : undefined
+        }
+        onChange={(tab) => route.go({ view: 'namespace', tab, metaId: route.metaId, detail: route.detail })}
         items={[
-          { key: 'data', label: t('NamespaceView.data'), icon: <Table size={15} /> },
-          ...(hasPermission(ButtonPermission['uns.streams'])
-            ? [{ key: 'flow', label: t('NamespaceView.connections'), icon: <Flow size={15} /> }]
-            : []),
+          { key: 'table', label: t('NamespaceView.data'), icon: <Table2 size={15} /> },
+          ...(canFlow ? [{ key: 'flow', label: t('NamespaceView.connections'), icon: <GitBranch size={15} /> }] : []),
         ]}
       />
       <div className={styles['workspace-body']}>
-        {namespaceView === 'flow' && hasPermission(ButtonPermission['uns.streams']) ? (
+        {namespaceView === 'flow' ? (
           <NamespaceConnections
-            collectionId={flowCollection}
-            sourceAllowed={hasPermission(ButtonPermission['uns.sources'])}
+            collectionId={selected?.kind === 'collection' ? selected.id : undefined}
+            sourceAllowed={canSource}
             metadataAllowed={readable}
             refreshKey={refresh}
-            onOpenResource={(id) => {
-              setNamespaceView('data');
-              select(id);
-            }}
+            treeRowKeys={treeRowKeys}
+            renderTree={renderTree}
+            onRevealTarget={revealTarget}
+            onPartialChange={setPartialFlow}
+            onRetry={reload}
           />
         ) : (
           <>
-            <ComLeft defaultWidth={300} resize style={{ height: '100%', overflow: 'hidden' }}>
-              {sidebar}
-            </ComLeft>
-            <ComContent wrapperStyle={{ minWidth: 0 }} style={{ padding: 0, display: 'flex', minHeight: 0 }}>
-              {content}
-            </ComContent>
+            {readable && (
+              <ComLeft
+                className={styles['table-tree']}
+                resize={!treeOnly}
+                style={{ height: '100%', overflow: 'hidden' }}
+              >
+                {renderTree()}
+              </ComLeft>
+            )}
+            {!treeOnly && (
+              <ComContent wrapperStyle={{ minWidth: 0 }} style={{ padding: 0, display: 'flex', minHeight: 0 }}>
+                {tableLanding ? (
+                  <div className={styles.content}>
+                    <NamespaceGuide
+                      createDisabled={loading}
+                      onCreateData={canWrite ? () => create(undefined, 'collection', false) : undefined}
+                      onCreateFolder={canWrite ? () => create(undefined, 'folder', false) : undefined}
+                      onConnect={
+                        canSource || canFlow ? () => route.go({ view: canSource ? 'source' : 'stream' }) : undefined
+                      }
+                    />
+                  </div>
+                ) : (
+                  content
+                )}
+              </ComContent>
+            )}
           </>
         )}
       </div>
       {copyDialog && (
         <CopyDialog {...copyDialog} items={items} onClose={() => setCopyDialog(undefined)} onSaved={onCopied} />
       )}
+      <ProModal
+        open={templateExportOpen}
+        onCancel={() => setTemplateExportOpen(false)}
+        title={t('unsTemplate.exportTitle')}
+        className="exportModalWrap"
+        width={580}
+        destroyOnHidden
+      >
+        <TemplateExportDom onClose={() => setTemplateExportOpen(false)} />
+      </ProModal>
+      <ProModal
+        open={templateImportOpen}
+        onCancel={() => setTemplateImportOpen(false)}
+        title={t('unsTemplate.importTitle')}
+        width={580}
+        destroyOnHidden
+      >
+        <TemplateImportDom onClose={() => setTemplateImportOpen(false)} onImported={reload} />
+      </ProModal>
       {editor && (
         <MetadataEditor
           {...editor}
@@ -579,7 +690,7 @@ export default function MetadataWorkspace() {
             route.go(
               {
                 view: 'namespace',
-                metaId: saved.kind === 'collection' && selected?.kind === 'topic' ? selected.id : saved.id,
+                metaId: editor.current?.kind === 'collection' && selected?.kind === 'topic' ? selected.id : saved.id,
                 detail: 'data',
               },
               true

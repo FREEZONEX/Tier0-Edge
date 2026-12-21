@@ -1,71 +1,31 @@
-import { useLocalStorage, useMediaSize, useMenuNavigate, useTranslate } from '@/hooks';
+import { useLocalStorage, useMediaSize, useTranslate } from '@/hooks';
 import { Close, Menu as MenuIcon, TreeView as TreeViewIcon, User } from '@/components/lucide-icon/carbon';
-import { Divider, Drawer, Menu } from 'antd';
+import { Divider, Drawer } from 'antd';
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
 // import HelpNav from '../components/HelpNav';
 import ComGroupButton from '@/components/com-group-button';
-import { MenuLucideIcon } from '@/components/lucide-icon';
+import BusinessSidebar from '../BusinessSidebar';
 import NotificationCenter from '@/components/notification-center';
 import SearchSelect from '@/components/search-select';
-import { useBaseStore } from '@/stores/base';
 import { useUnsTreeMapContext } from '@/UnsTreeMapContext';
 import { isInIframe } from '@/utils/url-util.ts';
 import './index.scss';
 
 const CustomMenuHeader = () => {
   const location = useLocation();
-  const { currentMenuInfo, menuTree } = useBaseStore((state) => ({
-    currentMenuInfo: state.currentMenuInfo,
-    menuTree: state.menuTree,
-  }));
   const isUnsPath = location.pathname.includes('/uns');
   const { isTreeMapVisible, setTreeMapVisible } = useUnsTreeMapContext();
-  const handleNavigate = useMenuNavigate();
   const [drawerVisible, setDrawerVisible] = useState(false);
   const { width, isH5 } = useMediaSize();
   const formatMessage = useTranslate();
   const ignoreHeader = useLocalStorage('ignoreHeader');
-  const menuLabel = (showName?: string) => formatMessage(showName || '', undefined, showName || '');
-
   useEffect(() => {
-    // 66rem = 1056px (1rem = 16px)
     if (width && width >= 640) {
       setDrawerVisible(false);
     }
   }, [width]);
 
-  const items = menuTree?.map?.((parent) => {
-    if (parent.children?.length && parent.type !== 2) {
-      return {
-        icon: <MenuLucideIcon item={parent} size={24} style={{ paddingRight: 4, verticalAlign: 'middle' }} />,
-        popupClassName: 'custom-menu-popover',
-        key: parent.code!,
-        label: <span className="menu-label">{menuLabel(parent.showName)}</span>,
-        children: parent?.children?.map((child) => ({
-          key: child.code!,
-          icon: <MenuLucideIcon item={child} size={24} style={{ paddingRight: 4, verticalAlign: 'middle' }} />,
-          onClick: () => {
-            handleNavigate(child);
-          },
-          label: <span className="menu-label">{menuLabel(child.showName)}</span>,
-        })),
-      };
-    } else {
-      return {
-        icon: <MenuLucideIcon item={parent} size={24} style={{ paddingRight: 4, verticalAlign: 'middle' }} />,
-        popupClassName: 'custom-menu-popover',
-        key: parent.code!,
-        label: <span className="menu-label">{menuLabel(parent.showName)}</span>,
-        onClick: () => {
-          handleNavigate(parent);
-        },
-      };
-    }
-  });
-  // const handleTodoClick = (e: any) => {
-  //   navigate(e.key);
-  // };
   return (
     <div
       className="custom-menu-header"
@@ -77,13 +37,17 @@ const CustomMenuHeader = () => {
       {/* 新手导航使用id */}
       <div className="custom-menu-header-left" id="custom_menu_left">
         <div className="header" style={{ color: 'var(--ui-text-color)' }}>
-          <div className="menu-toggle" style={{ display: isH5 ? 'flex' : 'none' }}>
-            {drawerVisible ? (
-              <Close size={20} style={{ color: 'var(--ui-text-color)' }} onClick={() => setDrawerVisible(false)} />
-            ) : (
-              <MenuIcon size={20} style={{ color: 'var(--ui-text-color)' }} onClick={() => setDrawerVisible(true)} />
-            )}
-          </div>
+          {isH5 && (
+            <button
+              type="button"
+              className="menu-toggle"
+              aria-label={formatMessage('sidebar.navigation')}
+              aria-expanded={drawerVisible}
+              onClick={() => setDrawerVisible(!drawerVisible)}
+            >
+              <MenuIcon size={20} aria-hidden />
+            </button>
+          )}
           {/*<span className="title" title={currentMenuInfo?.showName}>*/}
           {/*  {currentMenuInfo?.showName}*/}
           {/*</span>*/}
@@ -205,13 +169,12 @@ const CustomMenuHeader = () => {
         className="custom-menu-header-drawer"
         rootClassName="custom-menu-header-drawer-root"
         placement="left"
-        mask={false}
-        // autoFocus={false}
+        title={formatMessage('sidebar.navigation')}
         onClose={() => setDrawerVisible(false)}
         open={drawerVisible}
-        width={256}
+        width="min(288px, 90vw)"
       >
-        <Menu mode="inline" items={items} selectedKeys={currentMenuInfo?.code ? [currentMenuInfo?.code] : []} />
+        <BusinessSidebar onSelect={() => setDrawerVisible(false)} />
       </Drawer>
     </div>
   );

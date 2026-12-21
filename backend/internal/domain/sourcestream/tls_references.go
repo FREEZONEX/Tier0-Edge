@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -84,19 +85,26 @@ func onlyTLSValues(c Credential) bool {
 // A reference selects immutable ciphertext on this Source, not a file path or
 // another Source's credentials. Keep the same encryption AAD and repository scope.
 func (s *Service) resolveSourceTLS(ctx context.Context, id int64, d SourceDefinition, credential Credential) (SourceDefinition, Credential, error) {
+	return resolveSourceTLSWith(d, credential, func(ref string) (Credential, error) {
+		return s.readTLSCredential(ctx, id, ref)
+	})
+}
+
+func (s *Service) readTLSCredential(ctx context.Context, id int64, ref string) (Credential, error) {
+	if ref == "" {
+		return Credential{}, nil
+	}
+	stored, err := repo.NewSourceStreamRepo(ctx).Credential(ctx, id, ref)
+	if err != nil {
+		return Credential{}, ErrCredential
+	}
+	return s.cipher.Open(id, stored.Ciphertext)
+}
+
+func resolveSourceTLSWith(d SourceDefinition, credential Credential, read func(string) (Credential, error)) (SourceDefinition, Credential, error) {
 	refs, err := d.tlsReferences()
 	if err != nil || refs == nil {
 		return d, credential, err
-	}
-	read := func(ref string) (Credential, error) {
-		if ref == "" {
-			return Credential{}, nil
-		}
-		stored, e := repo.NewSourceStreamRepo(ctx).Credential(ctx, id, ref)
-		if e != nil {
-			return Credential{}, ErrCredential
-		}
-		return s.cipher.Open(id, stored.Ciphertext)
 	}
 	ca, err := read(refs.CARef)
 	if err != nil {
@@ -116,7 +124,7 @@ func (s *Service) resolveSourceTLS(ctx context.Context, id int64, d SourceDefini
 		pem := ca.Values["caCertificatePem"]
 		certs, e := publicCertificates(pem, d.Protocol != OPCUA)
 		if e != nil || len(certs) == 0 {
-			return d, credential, ErrCredential
+			return d, credential, errors.Join(ErrCredential, invalid("credentials.values.caCertificatePem", "invalid"))
 		}
 		roots, e := x509.SystemCertPool()
 		if e != nil {
@@ -124,7 +132,7 @@ func (s *Service) resolveSourceTLS(ctx context.Context, id int64, d SourceDefini
 		}
 		for _, cert := range certs {
 			if time.Now().Before(cert.NotBefore) || !time.Now().Before(cert.NotAfter) {
-				return d, credential, ErrCredential
+				return d, credential, errors.Join(ErrCredential, invalid("credentials.values.caCertificatePem", "outsideValidity"))
 			}
 			roots.AddCert(cert)
 		}
@@ -140,11 +148,11 @@ func (s *Service) resolveSourceTLS(ctx context.Context, id int64, d SourceDefini
 		cert, key := identity.Values["clientCertificatePem"], identity.Values["clientPrivateKeyPem"]
 		pair, e := tls.X509KeyPair([]byte(cert), []byte(key))
 		if e != nil || len(pair.Certificate) == 0 {
-			return d, credential, ErrCredential
+			return d, credential, errors.Join(ErrCredential, invalid("credentials.values.clientCertificatePem", "invalidPair"))
 		}
 		leaf, e := x509.ParseCertificate(pair.Certificate[0])
 		if e != nil || time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) {
-			return d, credential, ErrCredential
+			return d, credential, errors.Join(ErrCredential, invalid("credentials.values.clientCertificatePem", "outsideValidity"))
 		}
 		config.Certificates = []tls.Certificate{pair}
 		values["clientCertificatePem"], values["clientPrivateKeyPem"] = cert, key
@@ -159,7 +167,7 @@ func (s *Service) resolveSourceTLS(ctx context.Context, id int64, d SourceDefini
 // slots are not silently changed.
 func provisionTLSReferences(d *SourceDefinition, oldRef, ref string, c Credential) error {
 	if (c.Values["clientCertificatePem"] != "") != (c.Values["clientPrivateKeyPem"] != "") {
-		return ErrCredential
+		return errors.Join(ErrCredential, invalid("credentials.values.clientCertificatePem", "pairRequired"))
 	}
 	refs, err := d.tlsReferences()
 	if err != nil {

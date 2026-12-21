@@ -3,9 +3,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-test('existing Agent panel participates in the full-height overview flex workspace', () => {
+test('Edge overview fills the workspace without an enterprise Agent panel', () => {
   const component = fs.readFileSync(path.join(__dirname, 'index.tsx'), 'utf8');
-  assert.match(component, /<div className=\{styles\.workspace\}>\s*<IntegrationAgentPanel/);
+  assert.match(component, /<div className=\{styles\.workspace\}>\s*<OverviewWorkspace/);
+  assert.doesNotMatch(component, /IntegrationAgentPanel/);
 });
 
 test('Record group controls stay outside the graph viewport rather than covering spheres', () => {

@@ -6,14 +6,15 @@ import (
 	"fmt"
 )
 
-func sourceProtocolCatalog() map[string]any {
-	out := sourcestream.Protocols()
+func sourceProtocolCatalog(runtime *sourcestream.Service) map[string]any {
+	out := runtime.Protocols()
 	var contract struct {
 		Schemas map[string]any `json:"schemas"`
 	}
 	if json.Unmarshal([]byte(ContractJSON), &contract) != nil {
 		return nil
 	}
+	augmentFieldbusSchemas(contract.Schemas)
 	schemas := map[string]any{}
 	var visit func(string)
 	visit = func(name string) {
@@ -68,7 +69,9 @@ func sourceProtocolCatalog() map[string]any {
 			item["operations"] = []string{"health", "read", "scan"}
 		case sourcestream.OpenProtocol:
 			item["operations"] = []string{"health", "read", "scan", "receive"}
-		case sourcestream.USBHID:
+		case sourcestream.ADS, sourcestream.EtherCAT, sourcestream.IOLink, sourcestream.KeyenceIV2, sourcestream.PROFINET, sourcestream.PROFIBUS:
+			item["operations"] = []string{"health", "receive"}
+		case sourcestream.USBHID, sourcestream.TCP:
 			item["operations"] = []string{"health", "receive"}
 		default:
 			item["operations"] = []string{"health", "read", "receive"}
@@ -76,20 +79,24 @@ func sourceProtocolCatalog() map[string]any {
 		item["sourceBindingsAcquisition"] = true
 		fields := []string{"resourceRefs"}
 		switch sourcestream.Protocol(protocol) {
+		case sourcestream.ADS, sourcestream.EtherCAT, sourcestream.IOLink, sourcestream.KeyenceIV2, sourcestream.PROFINET, sourcestream.PROFIBUS:
+			fields = append(fields, "points", "pollIntervalMs")
 		case sourcestream.ModbusTCP:
 			fields = append(fields, "ranges", "pollIntervalMs")
+		case sourcestream.SNMP:
+			fields = append(fields, "pollIntervalMs")
 		case sourcestream.MQTT:
 			fields = append(fields, "topicFilters", "qos")
 		case sourcestream.OPCUA:
-			fields = append(fields, "nodeIds", "samplingIntervalMs")
+			fields = append(fields, "nodeIds", "samplingIntervalMs", "discovery", "pointIdentity", "pointSchema", "namespaceUris", "method")
 		}
 		item["sourceBindingsAcquisitionFields"] = fields
 		item["remoteStreamTarget"] = false
 		if protocol == "edge-sql" {
 			item["queryKinds"] = []string{"fixed", "named"}
 			item["namedQuerySupported"] = true
-			item["namedQueryDialects"] = []string{"postgresql", "mysql", "sqlserver"}
-			item["namedQueryPreviewDialects"] = []string{"postgresql", "mysql"}
+			item["namedQueryDialects"] = []string{"postgresql", "mysql", "sqlserver", "oracle"}
+			item["namedQueryPreviewDialects"] = []string{"postgresql", "mysql", "oracle"}
 			item["fixedQueryDialects"] = []string{"postgresql", "sqlserver"}
 		}
 		item["tlsReferencesSupported"] = protocol == "http-api" || protocol == "oauth2" || protocol == "mqtt" || protocol == "opcua" || protocol == "edge-sql" || protocol == "file-read"

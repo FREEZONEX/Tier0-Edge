@@ -1,0 +1,29 @@
+.handle {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -3px;
+  z-index: 2;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  &::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 2px;
+    width: 2px;
+    pointer-events: none;
+  }
+
+  &:hover::after {
+    background: var(--ui-theme-color);
+  }
+}
+
+.guide {
+  position: fixed;
+  z-index: 10000;
+  width: 1px;
+  pointer-events: none;
+  background: var(--ui-theme-color);
+}

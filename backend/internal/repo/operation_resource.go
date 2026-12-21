@@ -225,7 +225,7 @@ func operationInvocationIdentity(resourceID, key string, userID, apiKeyID int64,
 		}
 		return programIdentity("control-task-invocation-v1", principal, resourceID, key), nil
 	}
-	if userID <= 0 {
+	if userID < 0 || userID == 0 && apiKeyID == 0 {
 		return "", ErrInvalidArgument
 	}
 	return programIdentity("control-invocation-v1", userID, apiKeyID, resourceID, key), nil

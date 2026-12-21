@@ -76,6 +76,18 @@ func opcuaSource() RuntimeSource {
 		OPCUA: &OPCUAOptions{SecurityMode: "SignAndEncrypt", SecurityPolicy: "Basic256Sha256", SamplingIntervalMs: 1000}}
 }
 
+func TestModbusRegistrationPacketValidation(t *testing.T) {
+	def := modbusSource()
+	for _, packet := range []string{"", "TASTEK", strings.Repeat(" ", 128)} {
+		def.Modbus.RegistrationPacket = packet
+		require.NoError(t, def.Validate())
+	}
+	for _, packet := range []string{"é", "ABC\r", strings.Repeat("X", 129)} {
+		def.Modbus.RegistrationPacket = packet
+		assertFieldError(t, def.Validate(), "modbus.registrationPacket")
+	}
+}
+
 func modbusSource() RuntimeSource {
 	return RuntimeSource{Name: "Modbus", Protocol: ModbusTCP, Endpoint: "tcp://plc:502", RuntimeLocation: "local",
 		Modbus: &ModbusOptions{UnitID: 1, PollIntervalMs: 1000, Ranges: []ModbusRange{{ID: "mqtt:temperature", Table: "holding-register", Address: 0, Quantity: 2}}}}

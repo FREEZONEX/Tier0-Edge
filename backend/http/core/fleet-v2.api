@@ -31,18 +31,39 @@ service backend {
  post /fleet/connection/access/save (FleetV2AccessSave) returns (FleetV2Envelope)
 
  @doc(
- summary: "Read or edit local global storage policy with revision checking: get"
- description: "Read or edit local global storage policy with revision checking: get"
+ summary: "Read locally applied alarm rules for one Source or Stream"
+ description: "Read locally applied alarm rules for one Source or Stream"
+ )
+ @handler fleetV2AlarmsLocalRulesGet
+ post /fleet/alarms/local/rules/get (FleetV2LocalAlarmRulesGetRequest) returns (FleetV2Envelope)
+
+ @doc(
+ summary: "Apply a validated alarm rule for one local Source or Stream"
+ description: "Apply a validated alarm rule for one local Source or Stream"
+ )
+ @handler fleetV2AlarmsLocalRulesPut
+ post /fleet/alarms/local/rules/put (FleetV2LocalAlarmRuleRequest) returns (FleetV2Envelope)
+
+ @doc(
+ summary: "List local point alarm instances for one Stream"
+ description: "List local point alarm instances for one Stream"
+ )
+ @handler fleetV2AlarmsLocalRecordsList
+ post /fleet/alarms/local/records/list (FleetV2LocalAlarmListRequest) returns (FleetV2Envelope)
+
+ @doc(
+ summary: "Acknowledge a local point alarm instance"
+ description: "Acknowledge a local point alarm instance"
+ )
+ @handler fleetV2AlarmsLocalRecordsAck
+ post /fleet/alarms/local/records/ack (FleetV2LocalAlarmAckRequest) returns (FleetV2Envelope)
+
+ @doc(
+ summary: "Read local Collection synchronization status"
+ description: "Read local Collection synchronization status"
  )
  @handler fleetV2LocalStorageGet
  post /fleet/connection/storage/get (FleetV2StorageRequest) returns (FleetV2Envelope)
-
- @doc(
- summary: "Read or edit local global storage policy with revision checking: save"
- description: "Read or edit local global storage policy with revision checking: save"
- )
- @handler fleetV2LocalStorageSave
- post /fleet/connection/storage/save (FleetV2StorageSaveRequest) returns (FleetV2Envelope)
 
  @doc(
  summary: "Read native Edge Collections and storage definition status: catalog"
@@ -92,5 +113,4 @@ service backend {
  )
  @handler fleetV2ConnectionConfigure
  post /fleet/connection/configure (FleetV2Configure) returns (FleetV2Envelope)
-
 }

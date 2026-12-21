@@ -38,6 +38,11 @@ export default function Samples({ collection, inspect = false }: { collection: U
       }
     },
   });
+  const properties = collection.data.sampleSchema?.properties || {};
+  const fields =
+    collection.data.sampleSchemaMode === 'record'
+      ? [...new Set(data.flatMap((sample) => Object.keys(sample.data)))]
+      : Object.keys(properties);
   return (
     <>
       <div className={styles.toolbar}>
@@ -70,7 +75,7 @@ export default function Samples({ collection, inspect = false }: { collection: U
       </div>
       {failed && <Alert type="error" message={t('UnsMeta.loadFailed')} />}
       <ProTable
-        rowKey={(row) => `${row.recordId}/${row.id}`}
+        rowKey={(row) => `${row.recordId}/${row.time}`}
         expandable={
           inspect
             ? {
@@ -81,7 +86,7 @@ export default function Samples({ collection, inspect = false }: { collection: U
         dataSource={failed ? [] : data}
         size="small"
         columnFit={false}
-        scroll={{ x: 700 + Object.keys(collection.data.sampleSchema?.properties || {}).length * 160 }}
+        scroll={{ x: 700 + fields.length * 160 }}
         loading={loading}
         pagination={{
           current: pagination.page,
@@ -93,9 +98,9 @@ export default function Samples({ collection, inspect = false }: { collection: U
         columns={[
           { title: t('UnsMeta.recordId'), dataIndex: 'recordId' },
           { title: t('UnsMeta.dataTime'), render: (_, row) => displayTime(row.time) },
-          ...Object.entries(collection.data.sampleSchema?.properties || {}).map(([name, field]) => ({
-            title: field.title || name,
-            render: (_: unknown, row: UnsSample) => <DataValue value={row.data[name]} unit={field.unit} />,
+          ...fields.map((name) => ({
+            title: properties[name]?.title || name,
+            render: (_: unknown, row: UnsSample) => <DataValue value={row.data[name]} unit={properties[name]?.unit} />,
           })),
           { title: t('UnsMeta.quality'), dataIndex: 'quality' },
           { title: t('Collections.receivedAt'), render: (_, row) => displayTime(row.receivedAt) },

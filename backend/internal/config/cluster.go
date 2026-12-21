@@ -7,18 +7,17 @@ import (
 	"strings"
 )
 
-const microsoftSSOCallbackPath = "/api/core/auth/sso/microsoft/callback"
-
-func defaultMicrosoftSSORedirectURL(appGateway AppGatewayConfig) string {
+// ExternalSSOBaseURL returns the public origin used for identity provider callbacks.
+func ExternalSSOBaseURL(appGateway AppGatewayConfig) string {
 	loginURL := strings.TrimSpace(appGateway.LoginURL)
 	if loginURL == "" {
 		loginURL = getenv("APP_GATEWAY_LOGIN_URL", "")
 	}
 	if baseURL := baseURLFromRawURL(loginURL); baseURL != "" {
-		return baseURL + microsoftSSOCallbackPath
+		return baseURL
 	}
 	if baseURL := baseURLFromRawURL(getenv("ENTRANCE_URL", "")); baseURL != "" {
-		return baseURL + microsoftSSOCallbackPath
+		return baseURL
 	}
 
 	host := strings.TrimSpace(appGateway.ExternalHost)
@@ -33,7 +32,7 @@ func defaultMicrosoftSSORedirectURL(appGateway AppGatewayConfig) string {
 	}
 	if strings.Contains(host, "://") {
 		if baseURL := baseURLFromRawURL(host); baseURL != "" {
-			return baseURL + microsoftSSOCallbackPath
+			return baseURL
 		}
 		return ""
 	}
@@ -43,7 +42,7 @@ func defaultMicrosoftSSORedirectURL(appGateway AppGatewayConfig) string {
 	if authority == bareHost && net.ParseIP(bareHost) != nil && strings.Contains(bareHost, ":") {
 		authority = "[" + bareHost + "]"
 	}
-	return NormalizeAppGatewayScheme(appGateway.Scheme) + "://" + authority + microsoftSSOCallbackPath
+	return NormalizeAppGatewayScheme(appGateway.Scheme) + "://" + authority
 }
 
 func defaultExternalHTTPBaseURL(appGatewayScheme string) string {

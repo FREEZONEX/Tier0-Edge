@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"time"
 
+	"backend/internal/infra/loglimit"
 	"backend/internal/repo"
 	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
+)
+
+var (
+	managedOPCUAReconcileLog = loglimit.New("source_stream.opcua_reconcile")
 )
 
 // ManagedServerSource is a private runtime message, never an API response or
@@ -93,7 +98,7 @@ func (s *Service) ManagedServersLoop(ctx context.Context) {
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			// Do not log runtime request bodies or credentials.
-			logx.WithContext(ctx).Error("SourceStream managed OPC UA reconciliation failed")
+			managedOPCUAReconcileLog.Errorf(ctx, "SourceStream managed OPC UA reconciliation failed")
 		}
 		select {
 		case <-ctx.Done():

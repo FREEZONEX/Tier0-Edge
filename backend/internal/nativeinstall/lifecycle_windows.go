@@ -53,15 +53,15 @@ func Lock(root string) (func(), error) {
 
 // Enumerate and revalidate process handles by executable path, never by name or
 // a stale PID from disk. Only a stopped supervisor is terminated to close its tray.
-func installationProcesses(root string, closeTray bool) (int, error) {
+func installationProcesses(root string, closeTray bool) ([]string, error) {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer windows.CloseHandle(snapshot)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	err = windows.Process32First(snapshot, &entry)
-	count := 0
+	var processes []string
 	for err == nil {
 		h, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, entry.ProcessID)
 		if e == nil {
@@ -71,11 +71,11 @@ func installationProcesses(root string, closeTray bool) (int, error) {
 				path := windows.UTF16ToString(buf[:n])
 				rel, e := filepath.Rel(root, path)
 				if e == nil && filepath.IsLocal(rel) {
-					count++
+					processes = append(processes, fmt.Sprintf("%s (PID %d)", rel, entry.ProcessID))
 					if closeTray && strings.EqualFold(rel, "Start.exe") {
 						if e := windows.TerminateProcess(h, 0); e != nil {
 							windows.CloseHandle(h)
-							return count, e
+							return processes, e
 						}
 						windows.WaitForSingleObject(h, 5000)
 					}
@@ -86,18 +86,22 @@ func installationProcesses(root string, closeTray bool) (int, error) {
 		err = windows.Process32Next(snapshot, &entry)
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-		return count, err
+		return processes, err
 	}
-	return count, nil
+	return processes, nil
 }
 func Stop(root string) error {
-	if err := os.WriteFile(filepath.Join(root, ".installing"), []byte("Update in progress; do not start."), 0600); err != nil {
+	if err := CheckRoot(root); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(root, "stop.request"), []byte("stop"), 0600); err != nil {
+	instance, program := InstanceDir(root), ProgramDir(root)
+	if err := os.WriteFile(filepath.Join(instance, ".installing"), []byte("Update in progress; do not start."), 0600); err != nil {
 		return err
 	}
-	sum := sha256.Sum256([]byte(strings.ToLower(root)))
+	if err := os.WriteFile(filepath.Join(instance, "stop.request"), []byte("stop"), 0600); err != nil {
+		return err
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(instance)))
 	name, _ := windows.UTF16PtrFromString(`Local\Tier0Native-` + hex.EncodeToString(sum[:6]))
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
@@ -106,15 +110,15 @@ func Stop(root string) error {
 			windows.CloseHandle(h)
 		}
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-			if _, err := installationProcesses(root, true); err != nil {
+			if _, err := installationProcesses(program, true); err != nil {
 				return err
 			}
-			n, err := installationProcesses(root, false)
+			processes, err := installationProcesses(program, false)
 			if err != nil {
 				return err
 			}
-			if n == 0 {
-				if _, err := os.Stat(filepath.Join(root, "data", "postgres", "postmaster.pid")); !os.IsNotExist(err) {
+			if len(processes) == 0 {
+				if _, err := os.Stat(filepath.Join(instance, "data", "postgres", "postmaster.pid")); !os.IsNotExist(err) {
 					return errors.New("数据库尚未正常关闭，保留原目录，不执行切换")
 				}
 				return nil
@@ -124,11 +128,14 @@ func Stop(root string) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	if processes, err := installationProcesses(program, false); err == nil && len(processes) > 0 {
+		return fmt.Errorf("等待停止超时，安装目录中的进程仍在运行：%s。已保留原安装", strings.Join(processes, "、"))
+	}
 	return errors.New("等待本套服务停止超时，未覆盖数据")
 }
 func RemoveMarker(root string) error {
 	for _, name := range []string{".installing", "stop.request"} {
-		if err := os.Remove(filepath.Join(root, name)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(filepath.Join(InstanceDir(root), name)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}

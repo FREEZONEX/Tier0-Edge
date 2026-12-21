@@ -61,7 +61,6 @@ const resourceOptionKeys = [
   ['gateway.route.update', 'resource.gateway.route.update'],
   ['gateway.route.delete', 'resource.gateway.route.delete'],
   ['gateway.route.test', 'resource.gateway.route.test'],
-  ['cluster.edge.manage', 'mqttAuth.edgeNode'],
 ];
 
 type RouteScope = 'all' | 'system' | 'custom';

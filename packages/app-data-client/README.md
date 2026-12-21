@@ -13,11 +13,11 @@ await orders.deleteOne({_id:'order-1'},{idempotencyKey:'order-1-delete'});
 
 查询条件使用裸业务字段和 `_id` / `_meta.*`。普通 Record 响应统一为 `{id,collectionId,data,revision,createdAt,updatedAt,sourceId,sourceTime,lock?}`，Sample find/latest 统一为 `{id,collectionId,recordId,time,receivedAt,quality,data,sourceId,streamId?,bindingId?}`。仅 aggregate 返回 pipeline 自定义文档；查询 `temperature` 对应资源结果的 `data.temperature`。
 
-接口统一为 `/uns/collections/{collectionId}/records:find` 等集合动作。新增单条使用 `/records`，findOneAndUpdate/Replace/Delete 返回 `{value:Record|null}`。upsert 通过单条 update/replace 的 `upsert:true` 选项设置。删除 Record 为软删除；调用 `records.restore(collectionId, ids)` 原子恢复多个 ID，新增同 ID 不隐式恢复。历史 Sample 保留。
+接口统一为 `/uns/collections/{collectionId}/records:find` 等集合动作。新增单条使用 `/records`，findOneAndUpdate/Replace/Delete 返回 `{value:Record|null}`。upsert 通过单条 update/replace 的 `upsert:true` 选项设置。删除 Record 为软删除，但同事务内会物理删除该 Record 的历史 Sample；调用 `records.restore(collectionId, ids)` 原子恢复多个 Record ID（不恢复已删除的 Sample），新增同 ID 不隐式恢复。
 
 批量写入的 insertedIds/upsertedIds 为原始输入索引到 ID 的对象，例如 `{"0":"r1","2":"r3"}`；writeErrors[].index 同样指原始索引。检查 status/replayed/writeErrors/hasMore。SDK 不自动重试写入；超时不证明回滚，重试须保持原请求和 idempotencyKey。
 
-`samples.find(collectionId,{recordIds?,from,to,filter?,sort?,projection?,page?})` 和 `samples.aggregate(collectionId,pipeline,{recordIds?,from,to,page?})` 支持最多 20 个 Record，省略 recordIds 表示当前授权集合。时间范围为 `[from,to)`。latest/delete 必须明确 recordIds；没有采样返回 null。append 通过 `/collections/{collectionId}/records/{recordId}/samples` 追加数组。find/aggregate 返回 items/pageInfo；游标和 page/limit 不能混用。
+`samples.find(collectionId,{recordIds?,from,to,filter?,sort?,projection?,page?})` 和 `samples.aggregate(collectionId,pipeline,{recordIds?,from,to,page?})` 支持最多 20 个 Record，省略 recordIds 表示当前授权集合。时间范围为 `[from,to)`。`samples.latest` 在持久化模式查询历史最新值，在 `none` 模式读取本实例的实时缓存；`samples.current(collectionId,recordIds,{freshnessMs?})` 读取实时流首帧，不回查历史，内存无值时返回 null。直接订阅使用 `sampleSubscriptions.subscribe({collectionId,recordIds},{freshnessMs?})`，subscriptionId 管理方式支持不断开连接调整点位。`freshnessMs` 按收到时间判断 `fresh/stale`，未指定时为 `unknown`；该值不会自动随时间变化，不代表设备在线。`reset` 的 reason 和 retryable 表示到期、订阅删除或授权状态；网络中断未必有 reset。append 通过 `/collections/{collectionId}/records/{recordId}/samples` 追加数组。find/aggregate 返回 items/pageInfo；游标和 page/limit 不能混用。
 
 使用 `records.lock/renew/unlock` 管理租约，lock 返回 locks 中每项的 token 和 canonical record；写入通过 lockToken（批量用 lockTokens）携带租约。restore 接收 ids 数组。`client.transact(items,{dryRun?,idempotencyKey?})` 使用 `/uns/records:transact`，只接受 Record 操作，支持依赖、条件和结果绑定；Sample 通过 append 单独追加，不保证与 Record 事务一起原子提交。事务结果的 document/query.records 也是 canonical Record，data 仍为绑定使用的业务值。旧混合查询、重复 CRUD 和批处理别名已移除。
 

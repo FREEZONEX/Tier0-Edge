@@ -4,11 +4,16 @@ import { createPortal } from 'react-dom';
 const HeaderContext = createContext<{
   target: HTMLDivElement | null;
   setTarget: (node: HTMLDivElement | null) => void;
+  tagCount?: number;
+  setTagCount: (count?: number) => void;
 } | null>(null);
 
 export function ConnectHeaderProvider({ children }: { children: ReactNode }) {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
-  return <HeaderContext.Provider value={{ target, setTarget }}>{children}</HeaderContext.Provider>;
+  const [tagCount, setTagCount] = useState<number>();
+  return (
+    <HeaderContext.Provider value={{ target, setTarget, tagCount, setTagCount }}>{children}</HeaderContext.Provider>
+  );
 }
 export function ConnectHeaderSlot({ className }: { className: string }) {
   const context = useContext(HeaderContext);
@@ -17,4 +22,8 @@ export function ConnectHeaderSlot({ className }: { className: string }) {
 export function ConnectHeaderActions({ children, embedded }: { children: ReactNode; embedded?: boolean }) {
   const context = useContext(HeaderContext);
   return context && !embedded ? (context.target ? createPortal(children, context.target) : null) : children;
+}
+export function useConnectTagCount() {
+  const context = useContext(HeaderContext);
+  return { tagCount: context?.tagCount, setTagCount: context?.setTagCount };
 }

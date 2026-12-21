@@ -19,6 +19,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPublicInfoContainsOnlyRegisteredRouteFamilies(t *testing.T) {
+	service := &svc.ServiceContext{PublicRoutes: map[string]bool{
+		"POST /openapi/v2/info":                 true,
+		"POST /openapi/v2/uns/collections/list": true,
+		"POST /openapi/v2/auth/whoami":          true,
+		"GET /openapi/v2/swagger.json":          true,
+		"POST /api/core/admin":                  true,
+		"POST /openapi/v2/retired/list":         false,
+	}}
+	for _, ctx := range []context.Context{context.Background(), contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, APIKeyID: 2, ResourceKeys: map[string]struct{}{"secret.permission": {}}})} {
+		value, err := executeOperation(ctx, service, "cloudInfo", []byte(`{}`))
+		require.NoError(t, err)
+		data := value.(map[string]any)
+		require.Equal(t, []string{"auth", "uns"}, data["capabilities"])
+		require.Equal(t, "v2", data["version"])
+		require.Len(t, data, 4)
+	}
+	_, err := executeOperation(context.Background(), service, "cloudInfo", []byte(`{"appId":"other"}`))
+	require.Error(t, err)
+	_, err = executeOperation(context.Background(), service, "infoGet", []byte(`{}`))
+	require.Error(t, err, "the authenticated platform information endpoint must remain protected")
+}
+
 func discoveryFixture() (*svc.ServiceContext, context.Context, map[string]bool, sourcestream.CapabilityReadiness) {
 	routes := map[string]bool{"POST /openapi/v2/uns/discovery/search": true}
 	for _, spec := range [][]discoveryOperation{sourceDiscoveryOperations, streamDiscoveryOperations} {
@@ -41,8 +64,8 @@ func TestDiscoveryStateAndExpiry(t *testing.T) {
 	now := time.Now()
 	for _, state := range []string{"disabled", "not_supported", "unavailable", "readiness_unknown", "ready"} {
 		a := assessment(state, "DEPENDENCIES_NOT_READY")
-		require.Equal(t, state == "ready", a.Enabled)
-		require.Equal(t, state != "disabled", a.ReleaseEnabled)
+		require.Equal(t, state, a.State)
+		require.Equal(t, "DEPENDENCIES_NOT_READY", a.ReasonCode)
 	}
 	_, _, _, r := discoveryFixture()
 	for _, test := range []struct {
@@ -59,17 +82,17 @@ func TestDiscoveryStateAndExpiry(t *testing.T) {
 			copy := r
 			test.change(&copy)
 			a := executorAssessment(copy, now)
-			require.False(t, a.Enabled)
+			require.NotEqual(t, "ready", a.State)
 			require.Empty(t, a.ValidUntil)
 			require.Equal(t, test.reason, a.ReasonCode)
 		})
 	}
 	a := executorAssessment(r, now)
-	require.True(t, a.Enabled)
+	require.Equal(t, "ready", a.State)
 	require.Equal(t, r.ValidUntil.UTC().Format(time.RFC3339Nano), a.ValidUntil)
 	r.ProgramExecution = false
-	require.False(t, operationAssessment("stream", streamDiscoveryOperations[3], r, now).Enabled)
-	require.True(t, operationAssessment("stream", streamDiscoveryOperations[1], r, now).Enabled, "registration does not require execution owner")
+	require.NotEqual(t, "ready", operationAssessment("stream", streamDiscoveryOperations[3], r, now).State)
+	require.Equal(t, "ready", operationAssessment("stream", streamDiscoveryOperations[1], r, now).State, "registration does not require execution owner")
 }
 func TestDiscoveryRuntimeIsNotMetadata(t *testing.T) {
 	service, ctx, schemas, r := discoveryFixture()
@@ -79,15 +102,15 @@ func TestDiscoveryRuntimeIsNotMetadata(t *testing.T) {
 		if cap.Code == "namespace.v2" {
 			continue
 		}
-		require.False(t, cap.Enabled)
+		require.NotEqual(t, "ready", cap.State)
 		require.Equal(t, "WORKER_NOT_REGISTERED", cap.ReasonCode)
 		for _, op := range cap.Operations {
 			if op.Operation == "read" || op.Operation == "disable" {
-				require.True(t, op.Enabled)
+				require.Equal(t, "ready", op.State)
 			}
 			if op.Operation == "test" || op.Operation == "discover" || op.Operation == "enable" || op.Operation == "execute" || op.Operation == "deploy" {
 				require.True(t, op.RequiresResourceCheck)
-				require.True(t, op.Enabled, "target synchronous checks must not require NATS")
+				require.Equal(t, "ready", op.State, "target synchronous checks must not require NATS")
 			}
 		}
 	}
@@ -95,7 +118,7 @@ func TestDiscoveryRuntimeIsNotMetadata(t *testing.T) {
 	r.Credentials = false
 	result = projectCapabilities(ctx, service, true, false, schemas, r, time.Now())
 	require.Equal(t, "CREDENTIAL_SERVICE_UNAVAILABLE", result.Capabilities[1].ReasonCode)
-	require.True(t, result.Capabilities[1].Operations[1].Enabled)
+	require.Equal(t, "ready", result.Capabilities[1].Operations[1].State)
 }
 func TestDiscoveryPermissionsSchemaRoutesAndNil(t *testing.T) {
 	service, ctx, schemas, r := discoveryFixture()
@@ -107,7 +130,7 @@ func TestDiscoveryPermissionsSchemaRoutesAndNil(t *testing.T) {
 	schemas["source"] = false
 	result = projectCapabilities(ctx, service, true, false, schemas, r, time.Now())
 	require.Equal(t, "SCHEMA_NOT_READY", result.Capabilities[1].ReasonCode)
-	require.False(t, result.Capabilities[1].Operations[0].Enabled)
+	require.NotEqual(t, "ready", result.Capabilities[1].Operations[0].State)
 	service.App.SourceStream = nil
 	schemas["source"] = true
 	result = projectCapabilities(ctx, service, true, false, schemas, r, time.Now())
@@ -172,7 +195,7 @@ func TestDiscoveryStreamDisableRequiresManageAndDeploy(t *testing.T) {
 					for _, operation := range capability.Operations {
 						if operation.Operation == "disable" {
 							found = true
-							require.True(t, operation.Enabled)
+							require.Equal(t, "ready", operation.State)
 							require.False(t, operation.RequiresResourceCheck)
 						}
 					}
@@ -194,8 +217,12 @@ func TestDiscoveryWireMatchesSharedSchema(t *testing.T) {
 	for _, change := range []func(){func() {}, func() { evidence.AsyncWorker = false }, func() { evidence.ValidUntil = time.Now().Add(-time.Second) }, func() { schemas["source"] = false }, func() { delete(service.PublicRoutes, "POST /openapi/v2/uns/streams/program/invoke") }} {
 		change()
 		result := projectCapabilities(ctx, service, true, false, schemas, evidence, time.Now())
+		require.Equal(t, "2.0", result.ContractVersion)
 		encoded, err := json.Marshal(result)
 		require.NoError(t, err)
+		for _, removed := range []string{`"releaseEnabled"`, `"enabled"`, `"allowed"`, `"availability"`} {
+			require.NotContains(t, string(encoded), removed)
+		}
 		var value any
 		require.NoError(t, json.Unmarshal(encoded, &value))
 		require.NoError(t, compiled.Validate(value), string(encoded))

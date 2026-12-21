@@ -1,3 +1,4 @@
+import { sourceHealthLabelKey } from './source-check-message';
 import type { FC } from 'react';
 import { Descriptions, Empty, Tag } from 'antd';
 import { javascript } from '@codemirror/lang-javascript';
@@ -9,6 +10,7 @@ import TopicLinks from './TopicLinks';
 import { useIntegrationRoute } from './IntegrationTabs';
 import styles from './index.module.scss';
 import { readStreamDocument } from './StreamConfigEditor';
+import { sourceIntegrationLabelKey } from './source-types';
 
 const StreamOverview: FC<{ source: Source; stream: Stream; targetsOnly?: boolean }> = ({
   source,
@@ -73,7 +75,7 @@ const StreamOverview: FC<{ source: Source; stream: Stream; targetsOnly?: boolean
               <ComButton className={styles['jump-card']} onClick={() => go({ view: 'source', sourceId: source.id })}>
                 <strong>{source.name}</strong>
                 <span>
-                  {source.protocol.toUpperCase()} · {t(`SourceStream.health.${source.health}`)}
+                  {t(sourceIntegrationLabelKey(source.document ?? source))} · {t(sourceHealthLabelKey(source))}
                 </span>
               </ComButton>
             )}

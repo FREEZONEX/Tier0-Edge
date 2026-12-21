@@ -1,6 +1,7 @@
 package sourcestream_test
 
 import (
+	"backend/internal/contextx"
 	"backend/internal/testkit"
 	"encoding/json"
 	"fmt"
@@ -74,19 +75,6 @@ func TestHTTPServerActualExecutorIndependentPortsRoutesAndUNS(t *testing.T) {
 		 });
 		};`, strconv.FormatInt(id, 10), strconv.FormatInt(topic, 10), strconv.Itoa(reply), reply)
 	}
-	sequence := 0
-	deploy := func(id, revision int64, script string) map[string]any {
-		sequence++
-		document := actualProgramDocument(script)
-		document["name"] = fmt.Sprintf("HTTP fixture Stream %d", sequence)
-		view, err := s.SaveStream(ctx, id, revision, document)
-		require.NoError(t, err)
-		view, err = s.Deploy(ctx, view["id"].(int64), view["revision"].(int64), 0, 0)
-		require.NoError(t, err)
-		return view
-	}
-	viewA := deploy(0, 0, code(a.ID, 1))
-	_ = deploy(0, 0, code(b.ID, 2))
 	var defA, defB domain.SourceDefinition
 	require.NoError(t, json.Unmarshal([]byte(a.Document), &defA))
 	require.NoError(t, json.Unmarshal([]byte(b.Document), &defB))
@@ -104,6 +92,50 @@ func TestHTTPServerActualExecutorIndependentPortsRoutesAndUNS(t *testing.T) {
 		require.NoError(t, response.Body.Close())
 		return response, body
 	}
+
+	viewer := contextx.WithSubject(ctx, contextx.Subject{UserID: 2, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.source": {}}})
+	editor := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.source": {}, "uns.stream": {}}})
+	routes := func(withStream bool) []map[string]any {
+		t.Helper()
+		subject := viewer
+		if withStream {
+			subject = editor
+		}
+		source, err := s.Source(subject, a.ID)
+		require.NoError(t, err)
+		raw, err := json.Marshal(source["httpServer"])
+		require.NoError(t, err)
+		var listener struct {
+			State  string
+			Routes []map[string]any
+		}
+		require.NoError(t, json.Unmarshal(raw, &listener))
+		require.Equal(t, "listening", listener.State)
+		require.NotNil(t, listener.Routes)
+		return listener.Routes
+	}
+	sequence := 0
+	deploy := func(id, revision int64, script string) map[string]any {
+		sequence++
+		document := actualProgramDocument(script)
+		document["name"] = fmt.Sprintf("HTTP fixture Stream %d", sequence)
+		view, err := s.SaveStream(ctx, id, revision, document)
+		require.NoError(t, err)
+		if sequence == 1 {
+			require.NoError(t, s.ReconcileHTTPServers(ctx))
+			require.Empty(t, routes(false))
+			before, _ := call(defA.HTTP.Port, "/orders/42")
+			require.Equal(t, http.StatusNotFound, before.StatusCode)
+		}
+		view, err = s.Deploy(ctx, view["id"].(int64), view["revision"].(int64), 0, 0)
+		require.NoError(t, err)
+		return view
+	}
+	viewA := deploy(0, 0, code(a.ID, 1))
+	require.Equal(t, []map[string]any{{"method": "POST", "path": "/orders/:id"}}, routes(false))
+	require.Len(t, routes(true), 1)
+	require.Equal(t, viewA["name"], routes(true)[0]["streamName"])
+	_ = deploy(0, 0, code(b.ID, 2))
 	for _, fixture := range []struct{ port, reply int }{{defA.HTTP.Port, 1}, {defB.HTTP.Port, 2}} {
 		response, raw := call(fixture.port, "/orders/42?q=a&q=b")
 		require.Equal(t, 201, response.StatusCode, string(raw))
@@ -151,6 +183,24 @@ func TestHTTPServerActualExecutorIndependentPortsRoutesAndUNS(t *testing.T) {
 	require.Equal(t, 201, response.StatusCode, string(raw))
 	require.NoError(t, json.Unmarshal(raw, &updated))
 	require.Equal(t, 1, updated.Reply)
+	next := actualProgramDocument(strings.Replace(code(a.ID, 4), "/orders/:id", "/dispatch/:id", 1))
+	next["name"] = viewA["name"]
+	edited, err := s.SaveStream(ctx, viewA["id"].(int64), viewA["revision"].(int64), next)
+	require.NoError(t, err)
+	require.NoError(t, s.ReconcileHTTPServers(ctx))
+	require.Equal(t, "/orders/:id", routes(false)[1]["path"])
+	response, _ = call(defA.HTTP.Port, "/dispatch/42")
+	require.Equal(t, http.StatusNotFound, response.StatusCode)
+	response, _ = call(defA.HTTP.Port, "/orders/42")
+	require.Equal(t, http.StatusCreated, response.StatusCode)
+	_, err = s.Deploy(ctx, edited["id"].(int64), edited["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	require.Equal(t, "/dispatch/:id", routes(false)[0]["path"])
+	response, _ = call(defA.HTTP.Port, "/dispatch/42")
+	require.Equal(t, http.StatusCreated, response.StatusCode)
+	response, _ = call(defA.HTTP.Port, "/orders/42")
+	require.Equal(t, http.StatusNotFound, response.StatusCode)
+	t.Log("POST draft 404, published 201, edited draft 404 and previous route 201, republished 201 and retired route 404; Source-only projection excludes Stream identity")
 	impact, err := s.Impact(ctx, a.ID)
 	require.NoError(t, err)
 	latest, err := r.Source(ctx, a.ID)

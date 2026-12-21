@@ -1,0 +1,26 @@
+.root {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+.root h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 20px 0 12px;
+}
+.fields,
+.name {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.link {
+  height: auto;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.highlight > td {
+  background: var(--ui-t-light-card-select-bg) !important;
+}

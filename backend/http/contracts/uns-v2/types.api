@@ -124,6 +124,8 @@ type (
         Path string `json:"path"`
         Ref string `json:"ref"`
         ResultPath string `json:"resultPath"`
+        Format string `json:"format,optional,omitempty"`
+        JSONPath string `json:"jsonPath,optional,omitempty"`
     }
     UnsV2ApplyReq {
         IdempotencyKey string `json:"idempotencyKey"`
@@ -296,7 +298,6 @@ type (
         Items []UnsV2Change `json:"items"`
     }
     UnsV2SampleBatchItem {
-        Id string `json:"id,optional"`
         Time int64 `json:"time"`
         Quality string `json:"quality,optional"`
         Data interface{} `json:"data"`

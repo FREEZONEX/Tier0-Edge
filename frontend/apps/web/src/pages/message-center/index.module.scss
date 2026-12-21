@@ -274,3 +274,11 @@
     overflow-x: auto;
   }
 }
+
+.workspace.list-only {
+  grid-template-columns: minmax(0, 1fr);
+
+  .list-pane {
+    border-right: 0;
+  }
+}

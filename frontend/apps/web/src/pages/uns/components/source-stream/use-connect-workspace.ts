@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { loadConnectWorkspace, type ConnectWorkspaceData } from '@/apis/core-api/connect-workspace';
 
 const emptyData: ConnectWorkspaceData = { sources: [], streams: [], resources: [], unavailable: [], truncated: [] };
@@ -9,6 +10,7 @@ export function useConnectWorkspace(
   metadataAllowed: boolean,
   refresh: number
 ) {
+  const { api, workspaceMetadata, nodeId } = useSourceStreamScope();
   const [data, setData] = useState(emptyData);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
@@ -16,7 +18,10 @@ export function useConnectWorkspace(
     setLoading(true);
     loadConnectWorkspace(
       { sources: sourceAllowed, streams: streamAllowed, resources: metadataAllowed },
-      controller.signal
+      controller.signal,
+      api,
+      workspaceMetadata,
+      { streamDocuments: !!nodeId }
     )
       .then((result) => {
         if (!controller.signal.aborted) setData(result);
@@ -28,6 +33,6 @@ export function useConnectWorkspace(
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [sourceAllowed, streamAllowed, metadataAllowed, refresh]);
+  }, [sourceAllowed, streamAllowed, metadataAllowed, refresh, api, workspaceMetadata, nodeId]);
   return { data, loading };
 }

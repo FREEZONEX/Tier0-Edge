@@ -74,6 +74,38 @@ func TestAuthority_InvalidForwardedProtoFallsBack(t *testing.T) {
 	}
 }
 
+func TestHSTSPolicyUsesRequestAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, scheme, forwardedProto string
+		trustProxy, disabled         bool
+		want                         string
+	}{
+		{"TLS overrides forwarded HTTP", "https", "http", true, false, "max-age=31536000"},
+		{"trusted TLS proxy", "http", "https", true, false, "max-age=31536000"},
+		{"untrusted proxy header", "http", "https", false, false, ""},
+		{"HTTPS revocation", "https", "", false, true, "max-age=0"},
+		{"HTTP omits revocation", "http", "", false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := WithHSTS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "max-age=60")
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Errorf("flush: %v", err)
+				}
+			}), tc.disabled, tc.trustProxy)
+			req := httptest.NewRequest(http.MethodGet, tc.scheme+"://example.com/", nil)
+			req.Header.Set("X-Forwarded-Proto", tc.forwardedProto)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			resp := rec.Result()
+			defer resp.Body.Close()
+			if got := resp.Header.Get("Strict-Transport-Security"); got != tc.want {
+				t.Errorf("streamed HSTS = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAuthority_IPv6Host(t *testing.T) {
 	scheme, host := Authority(requestFor("[::1]:8080", nil), false)
 	if scheme != "http" || host != "[::1]:8080" {

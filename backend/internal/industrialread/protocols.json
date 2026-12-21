@@ -1,0 +1,1264 @@
+[
+  {
+    "protocol": "s7",
+    "name": "Siemens S7",
+    "network": "tcp",
+    "defaultPort": 102,
+    "description": "DB1:0; M:0; I:0; Q:0. Count is bytes (max 200); result is hex. Mark individual points writable to enable configured writes.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rack",
+        "slot",
+        "points"
+      ],
+      "properties": {
+        "rack": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "DB1:0; M:0; I:0; Q:0. Count is bytes (max 200); result is hex."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "rack": 0,
+      "slot": 1,
+      "points": [
+        {
+          "id": "temperature",
+          "address": "DB1:0",
+          "count": 2
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "knxnet-ip",
+    "name": "KNXnet/IP",
+    "network": "udp",
+    "defaultPort": 3671,
+    "description": "Group address main/middle/sub (1/2/3), count 1. UDP tunnel group read; response is raw hex. No KNX Secure. Mark individual points writable to enable configured writes.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Group address main/middle/sub (1/2/3), count 1. UDP tunnel group read; response is raw hex. No KNX Secure."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              },
+              "writeType": {
+                "type": "string",
+                "enum": [
+                  "dpt1",
+                  "dpt-hex"
+                ]
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "points": [
+        {
+          "id": "temperature",
+          "address": "1/2/3"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "ethercat",
+    "name": "EtherCAT",
+    "network": "ethercat",
+    "description": "Read CoE SDOs on a dedicated Linux IgH master at ethercat://local/<master>. No cyclic PDO or output control.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {}
+  },
+  {
+    "protocol": "profinet-io",
+    "name": "PROFINET IO",
+    "network": "profinet-io",
+    "description": "Passive cyclic RT inputs on an operator-approved Linux mirror interface. Requires device and controller MACs, decimal FrameID and exact cyclic data length including padding.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deviceMac",
+        "controllerMac",
+        "frameIdentifier",
+        "inputBytes"
+      ],
+      "properties": {
+        "frameIdentifier": {
+          "type": "integer",
+          "minimum": 32768,
+          "maximum": 63487
+        },
+        "inputBytes": {
+          "type": "integer",
+          "minimum": 36,
+          "maximum": 1440
+        },
+        "deviceMac": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9][02468aAcCeE]:[a-fA-F0-9]{2}(:[a-fA-F0-9]{2}){4}$"
+        },
+        "controllerMac": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9][02468aAcCeE]:[a-fA-F0-9]{2}(:[a-fA-F0-9]{2}){4}$"
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "deviceMac": "02:00:00:00:00:01",
+      "controllerMac": "02:00:00:00:00:02",
+      "frameIdentifier": 32768,
+      "inputBytes": 40
+    }
+  },
+  {
+    "protocol": "profibus-dp",
+    "name": "PROFIBUS DP",
+    "network": "profibus-dp",
+    "description": "Passive DP input responses from an operator-mapped raw 8E1 receive-only Linux adapter. Requires station addresses and exact input length.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "masterAddress",
+        "slaveAddress",
+        "baudRate",
+        "inputBytes"
+      ],
+      "properties": {
+        "masterAddress": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 125
+        },
+        "slaveAddress": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 125
+        },
+        "inputBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 244
+        },
+        "baudRate": {
+          "type": "integer",
+          "enum": [
+            9600,
+            19200,
+            45450,
+            93750,
+            187500,
+            500000,
+            1500000,
+            3000000,
+            6000000,
+            12000000
+          ]
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "masterAddress": 2,
+      "slaveAddress": 3,
+      "baudRate": 187500,
+      "inputBytes": 2
+    }
+  },
+  {
+    "protocol": "io-link",
+    "name": "IO-Link Master",
+    "network": "http",
+    "defaultPort": 80,
+    "description": "JSON for IO-Link v1 master1portN. Read valid input bytes over HTTP(S), without login. Stream field: port:byte offset:type, big-endian.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {}
+  },
+  {
+    "protocol": "keyence-iv2",
+    "name": "Keyence IV2",
+    "network": "tcp",
+    "defaultPort": 8500,
+    "description": "IV2 nonprocedural TCP. Read current program and standard inspection results without triggering inspections.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {}
+  },
+  {
+    "protocol": "ethernet-ip",
+    "name": "EtherNet/IP (Logix CIP)",
+    "network": "tcp",
+    "defaultPort": 44818,
+    "description": "Symbolic tag or member (Motor.Speed). Atomic values only, no PCCC or implicit I/O. Result is typed little-endian hex.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "points"
+      ],
+      "properties": {
+        "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Symbolic tag or member (Motor.Speed). Atomic values only, no PCCC or implicit I/O. Result is typed little-endian hex."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              },
+              "writeType": {
+                "type": "string",
+                "enum": [
+                  "BOOL",
+                  "SINT",
+                  "INT",
+                  "DINT",
+                  "LINT",
+                  "USINT",
+                  "UINT",
+                  "UDINT",
+                  "ULINT",
+                  "REAL",
+                  "LREAL"
+                ]
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "slot": 0,
+      "points": [
+        {
+          "id": "temperature",
+          "address": "Temperature"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "mc-slmp",
+    "name": "Mitsubishi MC/SLMP",
+    "network": "tcp",
+    "defaultPort": 5000,
+    "description": "D:0:word or M:0:bit; decimal offsets. Binary 3E frames.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "D:0:word or M:0:bit; decimal offsets. Binary 3E frames."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "points": [
+        {
+          "id": "temperature",
+          "address": "D:100:word"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "fins",
+    "name": "Omron FINS/UDP",
+    "network": "udp",
+    "defaultPort": 9600,
+    "description": "DM:0, CIO:0, W:0, H:0. Count is words. Local FINS network only.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceNode",
+        "destinationNode",
+        "points"
+      ],
+      "properties": {
+        "sourceNode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 254
+        },
+        "destinationNode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 254
+        },
+        "destinationUnit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "DM:0, CIO:0, W:0, H:0. Count is words. Local FINS network only."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "sourceNode": 10,
+      "destinationNode": 20,
+      "points": [
+        {
+          "id": "temperature",
+          "address": "DM:100"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "ads",
+    "name": "Beckhoff ADS",
+    "network": "tcp",
+    "defaultPort": 48898,
+    "description": "Authorized TwinCAT ADS connection. Select read-only PLC symbols or addresses and polling interval in the Stream.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceNetId",
+        "targetNetId",
+        "sourcePort",
+        "targetPort"
+      ],
+      "properties": {
+        "sourceNetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 23
+        },
+        "targetNetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 23
+        },
+        "sourcePort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "targetPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "sourceNetId": "1.2.3.4.1.1",
+      "targetNetId": "5.6.7.8.1.1",
+      "sourcePort": 32905,
+      "targetPort": 851
+    }
+  },
+  {
+    "protocol": "modbus-rtu",
+    "name": "Modbus RTU",
+    "network": "tcp",
+    "defaultPort": 502,
+    "description": "Serial port or transparent TCP gateway. Read coils, discrete inputs, input or holding registers. Supports RTU or ASCII framing.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unitId",
+        "points"
+      ],
+      "properties": {
+        "unitId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 247
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "holding:0, input:0, coil:0, discrete:0. Transparent TCP serial gateway; not Modbus TCP and not direct serial. Words max 125, bits max 2000."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2000,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "baudRate": {
+          "type": "integer",
+          "enum": [
+            1200,
+            2400,
+            4800,
+            9600,
+            19200,
+            38400,
+            57600,
+            115200
+          ]
+        },
+        "parity": {
+          "type": "string",
+          "enum": [
+            "none",
+            "odd",
+            "even"
+          ]
+        },
+        "stopBits": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "dataBits": {
+          "type": "integer",
+          "enum": [
+            7,
+            8
+          ]
+        },
+        "framing": {
+          "type": "string",
+          "enum": [
+            "rtu",
+            "ascii"
+          ],
+          "default": "rtu"
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "unitId": 1,
+      "points": [
+        {
+          "id": "temperature",
+          "address": "holding:0"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "serial-line",
+    "name": "Serial text instrument",
+    "network": "tcp",
+    "defaultPort": 4001,
+    "description": "Read one instrument line. Local serial or transparent TCP gateway.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "const": "line"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "baudRate": {
+          "type": "integer",
+          "enum": [
+            1200,
+            2400,
+            4800,
+            9600,
+            19200,
+            38400,
+            57600,
+            115200
+          ]
+        },
+        "parity": {
+          "type": "string",
+          "enum": [
+            "none",
+            "odd",
+            "even"
+          ]
+        },
+        "stopBits": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "dataBits": {
+          "type": "integer",
+          "enum": [
+            7,
+            8
+          ]
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "points": [
+        {
+          "id": "line",
+          "address": "line"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "mt-sics",
+    "name": "METTLER TOLEDO MT-SICS",
+    "network": "tcp",
+    "defaultPort": 4001,
+    "description": "Read immediate weight, stability and unit with MT-SICS SI. Local serial or transparent TCP gateway.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "const": "weight"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "baudRate": {
+          "type": "integer",
+          "enum": [
+            1200,
+            2400,
+            4800,
+            9600,
+            19200,
+            38400,
+            57600,
+            115200
+          ]
+        },
+        "parity": {
+          "type": "string",
+          "enum": [
+            "none",
+            "odd",
+            "even"
+          ]
+        },
+        "stopBits": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "dataBits": {
+          "type": "integer",
+          "enum": [
+            7,
+            8
+          ]
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "points": [
+        {
+          "id": "weight",
+          "address": "weight"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "heidenhain-lsv2",
+    "name": "HEIDENHAIN LSV2",
+    "network": "tcp",
+    "defaultPort": 19000,
+    "description": "Controller-enabled DNC status reads. Does not change programs, machine state or files.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "pattern": "^(execution-state|program-state|program-stack|file:TNC:\\\\([A-Za-z0-9_-]+\\\\)*[A-Za-z0-9_-]+\\.[tT][xX][tT])$",
+                "maxLength": 180
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "points": [
+        {
+          "id": "execution-state",
+          "address": "execution-state"
+        },
+        {
+          "id": "program-state",
+          "address": "program-state"
+        },
+        {
+          "id": "program-stack",
+          "address": "program-stack"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "fanuc-focas",
+    "name": "FANUC FOCAS2",
+    "network": "tcp",
+    "defaultPort": 8193,
+    "description": "Requires the licensed FANUC runtime and the locally installed matching read helper. Reads only controller status and current program.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "pattern": "^(status|program|macro:[5-9][0-9]{2})$",
+                "maxLength": 180
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "points": [
+        {
+          "id": "status",
+          "address": "status"
+        },
+        {
+          "id": "program",
+          "address": "program"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "iec104",
+    "name": "IEC 60870-5-104",
+    "network": "tcp",
+    "defaultPort": 2404,
+    "description": "Decimal IOA, count 1. Station must implement read command C_RD_NA_1. Returns ASDU value, quality and timestamp.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commonAddress",
+        "points"
+      ],
+      "properties": {
+        "commonAddress": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65534
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Decimal IOA, count 1. Station must implement read command C_RD_NA_1. Returns ASDU value, quality and timestamp."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              },
+              "writeType": {
+                "type": "string",
+                "enum": [
+                  "single",
+                  "single-select",
+                  "scaled",
+                  "scaled-select",
+                  "float",
+                  "float-select"
+                ]
+              }
+            }
+          }
+        },
+        "operationTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        }
+      }
+    },
+    "exampleOptions": {
+      "commonAddress": 1,
+      "points": [
+        {
+          "id": "temperature",
+          "address": "100"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "snmp",
+    "name": "SNMPv3",
+    "network": "udp",
+    "defaultPort": 161,
+    "description": "Numeric OID, count 1. SNMPv3 authPriv uses SHA-256 and AES-128 with a Source credential.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "securityName",
+        "points"
+      ],
+      "properties": {
+        "securityName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "securityLevel": {
+          "type": "string",
+          "enum": ["noAuthNoPriv", "authPriv"],
+          "default": "noAuthNoPriv"
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "Numeric OID, count 1. SNMPv3 authPriv uses SHA-256 and AES-128 with a Source credential."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              },
+              "writable": {
+                "type": "boolean",
+                "default": false
+              },
+              "writeType": {
+                "type": "string",
+                "enum": [
+                  "integer",
+                  "octet-string",
+                  "gauge"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "exampleOptions": {
+      "securityName": "reader",
+      "points": [
+        {
+          "id": "temperature",
+          "address": "1.3.6.1.2.1.1.3.0"
+        }
+      ]
+    }
+  },
+  {
+    "protocol": "dlt645",
+    "name": "DL/T 645-2007 over TCP gateway",
+    "network": "tcp",
+    "defaultPort": 4001,
+    "description": "8-digit hex data identifier (00010000), count 1. Transparent serial gateway, one-frame reads only. Result preserves encoded meter bytes.",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "meterAddress",
+        "points"
+      ],
+      "properties": {
+        "meterAddress": {
+          "type": "string",
+          "pattern": "^[0-9]{12}$"
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "8-digit hex data identifier (00010000), count 1. Transparent serial gateway, one-frame reads only. Result preserves encoded meter bytes."
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1,
+                "default": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "exampleOptions": {
+      "meterAddress": "123456789012",
+      "points": [
+        {
+          "id": "temperature",
+          "address": "00010000"
+        }
+      ]
+    }
+  }
+]

@@ -9,7 +9,7 @@ import SharedSourceCredentials from '../source-stream/SharedSourceCredentials';
 import { saveConfiguration, unsV2Api } from '@/apis/core-api/uns-v2';
 
 export interface SharedConfiguration {
-  kind: 'source' | 'stream' | 'app';
+  kind: 'source' | 'stream';
   id: string;
   revision: number;
   data: Record<string, unknown> & { name: string; schemaVersion?: number };
@@ -38,13 +38,7 @@ export default function ConfigEditor({
   const [error, setError] = useState(false);
   const editable =
     row.data.schemaVersion === 1 &&
-    hasPermission(
-      row.kind === 'source'
-        ? ButtonPermission['uns.sourceManage']
-        : row.kind === 'stream'
-          ? ButtonPermission['uns.streamManage']
-          : ButtonPermission['uns.appManage']
-    );
+    hasPermission(row.kind === 'source' ? ButtonPermission['uns.sourceManage'] : ButtonPermission['uns.streamManage']);
   const save = async () => {
     let data: unknown;
     try {

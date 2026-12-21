@@ -575,12 +575,19 @@
   width: 126px;
 }
 
-.node-filter {
-  width: 180px;
+.filterField {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+
+  :global(.ant-select) {
+    width: 100%;
+  }
 }
 
-.rule-filter {
-  width: 174px;
+.filterTags {
+  padding: 8px 16px;
 }
 
 .issues-table {

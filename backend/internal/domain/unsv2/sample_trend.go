@@ -35,7 +35,7 @@ type sampleTrendPoint struct {
 
 // 趋势仅查询一个明确的 Record 和声明为数值的字段，时间桶在数据库聚合。
 // 空桶不补零，异常质量的点不进入均值/极值；count 保留实际采样数量。
-func sampleTrendQuery(ctx context.Context, schema *unsmeta.Schema, q Query) (map[string]any, error) {
+func sampleTrendQuery(ctx context.Context, doc unsmeta.Document, q Query) (map[string]any, error) {
 	limit, err := trendPointLimit(q.MaxPoints)
 	if err != nil {
 		return nil, err
@@ -49,19 +49,20 @@ func sampleTrendQuery(ctx context.Context, schema *unsmeta.Schema, q Query) (map
 	if len(q.FieldPath) < 1 || len(q.FieldPath) > 8 {
 		return nil, invalid("fieldPath", "expected 1..8 declared field segments")
 	}
-	field := *schema
-	for _, segment := range q.FieldPath {
-		child, ok := field.Properties[segment]
-		if field.Type != "object" || !ok || segment == "" {
-			return nil, invalid("fieldPath", "field is not declared in sampleSchema")
-		}
-		field = child
+	record, err := repo.NewUnsMetaRepo(ctx).Record(ctx, q.CollectionID, q.RecordIDs[0])
+	if err != nil {
+		return nil, err
+	}
+	schema, err := doc.RecordSampleSchema(record.Data)
+	if err != nil {
+		return nil, err
+	}
+	field, found := unsmeta.SchemaField(schema, q.FieldPath)
+	if !found {
+		return nil, invalid("fieldPath", "field is not declared in sampleSchema")
 	}
 	if field.Type != "number" && field.Type != "integer" {
 		return nil, invalid("fieldPath", "trend requires a numeric field")
-	}
-	if _, err := repo.NewUnsMetaRepo(ctx).Record(ctx, q.CollectionID, q.RecordIDs[0]); err != nil {
-		return nil, err
 	}
 	rangeValue := q.TimeRange
 	width := (rangeValue.To - rangeValue.From + int64(limit) - 1) / int64(limit)

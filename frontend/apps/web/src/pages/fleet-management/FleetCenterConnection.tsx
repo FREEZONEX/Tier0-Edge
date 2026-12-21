@@ -1,20 +1,18 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Alert, App, Button, Drawer, Form, Input, Modal, Space, Steps, Tag, Typography, Checkbox } from 'antd';
-import { Activity, Download, FileClock, FileSearch, Inspect, Plug, Settings, Upload, Users } from 'lucide-react';
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { Alert, App, Button, ConfigProvider, Drawer, Form, Input, Modal, Space, Steps, Tag, Typography } from 'antd';
+import { Download, FileClock, FileSearch, Inspect, Plug, Settings, Upload, Users } from 'lucide-react';
 import { toolbarIconProps } from '@/components/lucide-icon/icon-props';
 import { Renew } from '@/components/lucide-icon/carbon';
 import { configureCurrentFleetConnection } from '@/apis/core-api/fleet';
 import {
   getFleetConnection,
-  saveFleetCollectionScope,
-  type FleetCollectionScope,
   saveFleetRemoteAccess,
   getFleetSyncedUsers,
   type FleetConnectionState,
   type FleetSyncedUser,
 } from '@/apis/core-api/fleet-connection';
 import { getClusterSyncLogs, type CloudSyncLogItem } from '@/apis/core-api/cloudsync';
-import { collectionStorageAction, type CollectionStorage, type StorageMode } from '@/apis/core-api/collection-storage';
+import { getFleetCollectionStorage, type CollectionStorage } from '@/apis/core-api/collection-storage';
 import { AuthButton } from '@/components/auth';
 import HelpTooltip from '@/components/help-tooltip';
 import ProTable from '@/components/pro-table';
@@ -24,10 +22,31 @@ import { formatTimestamp } from '@/utils';
 import { hasPermission } from '@/utils/auth';
 import styles from './FleetCenterConnection.module.scss';
 import FleetCollectionSelection from './FleetCollectionSelection';
+import { FleetManagementStatus, FleetReportStatus } from './FleetBusinessStatus';
+import FleetUploadPolicy from './FleetUploadPolicy';
+import FleetSampleRetentionSettings from './FleetSampleRetentionSettings';
+import { useFleetCollectionScopeAutoSave } from './useFleetCollectionScopeAutoSave';
+import { getFleetUploadPolicy, type FleetUploadPolicyConfig } from '@/apis/core-api/fleet-node-config';
+import settingsStyles from './FleetDataSettings.module.scss';
+
+const syncDialogTheme = {
+  components: {
+    Button: { controlHeightSM: 32 },
+    InputNumber: { controlHeight: 36 },
+    Select: { controlHeight: 36 },
+  },
+};
+
+type ConnectionFormValues = {
+  accessToken?: string;
+};
 
 const connectionReasons: Record<string, string> = {
+  FLEET_MANAGEMENT_OFFLINE: 'fleet.link.offline',
+  FLEET_AUTH_REVOKED: 'fleet.edge.diag.expired',
   FLEET_BUSINESS_CHECK_TIMEOUT: 'fleet.edge.diag.businessTimeout',
   FLEET_BUSINESS_CHECK_FAILED: 'fleet.edge.diag.businessFailed',
+  FLEET_CLOUD_UNAVAILABLE: 'fleet.edge.diag.businessFailed',
   FLEET_INVALID_TOKEN: 'fleet.edge.diag.token',
   FLEET_CENTER_ENDPOINT_NOT_FOUND: 'fleet.edge.diag.endpoint',
   FLEET_NETWORK_BOOTSTRAP_UNAVAILABLE: 'fleet.edge.diag.bootstrap',
@@ -57,8 +76,11 @@ const connectionReasons: Record<string, string> = {
   FLEET_CONNECTION_PREPARE_FAILED: 'fleet.edge.diag.prepare',
 };
 
+const externalClientCodes = new Set(['FLEET_NETWORK_CLIENT_UNAVAILABLE', 'FLEET_NETWORK_PREFERENCES_UNAVAILABLE']);
+
 export default function FleetCenterConnection() {
   const t = useTranslate();
+  const scopeTitleId = useId();
   const { message } = App.useApp();
   const [current, setCurrent] = useState<FleetConnectionState>();
   const [lastStorage, setStorage] = useState<CollectionStorage>();
@@ -66,15 +88,13 @@ export default function FleetCenterConnection() {
   const [accountRefresh, setAccountRefresh] = useState(0);
   const [open, setOpen] = useState(false);
   const [replacingToken, setReplacingToken] = useState(false);
-  const [scopeEditing, setScopeEditing] = useState<FleetCollectionScope>();
-  const [storageDraft, setStorageDraft] = useState<string[]>([]);
-  const [storageRevision, setStorageRevision] = useState(0);
-  const [configError, setConfigError] = useState('');
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [uploadPolicy, setUploadPolicy] = useState<FleetUploadPolicyConfig>();
+  const [uploadPolicyError, setUploadPolicyError] = useState(false);
   const [connectionError, setConnectionError] = useState('');
   const [storageError, setStorageError] = useState(false);
   const storage = storageError ? undefined : lastStorage;
   const [saving, setSaving] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [drawer, setDrawer] = useState<'users' | 'history'>();
   const [users, setUsers] = useState<FleetSyncedUser[]>([]);
@@ -84,18 +104,9 @@ export default function FleetCenterConnection() {
   const [total, setTotal] = useState(0);
   const [drawerBusy, setDrawerBusy] = useState(false);
   const [drawerError, setDrawerError] = useState(false);
-  const [connectionDetails, setConnectionDetails] = useState(false);
-  const [diagnostics, setDiagnostics] = useState(false);
   const [syncDetails, setSyncDetails] = useState(false);
-  const [form] = Form.useForm<{
-    accessToken: string;
-    allowSSH: boolean;
-    allowMetadataWrite: boolean;
-    allowControl: boolean;
-    collectionScope: FleetCollectionScope;
-  }>();
+  const [form] = Form.useForm<ConnectionFormValues>();
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       const result = await getFleetConnection();
       setCurrent((previous) => ({
@@ -109,21 +120,59 @@ export default function FleetCenterConnection() {
       setError(false);
     } catch {
       setError(true);
-    } finally {
-      setLoading(false);
     }
   }, []);
   const loadStorage = useCallback(async () => {
     try {
-      setStorage(await collectionStorageAction<CollectionStorage>(undefined, 'get'));
+      setStorage(await getFleetCollectionStorage());
       setStorageError(false);
     } catch {
       setStorageError(true);
     }
   }, []);
+  const settingsDisabled = saving || error || !hasPermission(ButtonPermission['FleetConnection.configure']);
+  const {
+    selection,
+    saving: scopeSaving,
+    failed: scopeFailed,
+    resetScope,
+    changeScope,
+  } = useFleetCollectionScopeAutoSave({
+    enabled: !settingsDisabled,
+    onSaved: (collectionScope) => {
+      setCurrent((previous) =>
+        previous && previous.collectionScope.revision <= collectionScope.revision
+          ? { ...previous, collectionScope }
+          : previous
+      );
+      void loadStorage();
+      message.success(t('UnsMeta.saved'));
+    },
+    onFailed: () => message.error(t('fleet.collections.saveFailed')),
+  });
   useEffect(() => {
     void loadStorage();
   }, [loadStorage, current?.checkedAt]);
+  useEffect(() => {
+    let active = true;
+    getFleetUploadPolicy().then(
+      (value) => {
+        if (active) {
+          setUploadPolicy((previous) => (previous && previous.revision > value.revision ? previous : value));
+          setUploadPolicyError(false);
+        }
+      },
+      () => {
+        if (active) {
+          setUploadPolicy(undefined);
+          setUploadPolicyError(true);
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [current?.checkedAt]);
   useEffect(() => {
     void load();
     const timer = window.setInterval(
@@ -193,27 +242,20 @@ export default function FleetCenterConnection() {
     setDrawer(view);
     void loadDrawer(view);
   };
-  const save = async () => {
-    const values = await form.validateFields();
+  const save = async (values: ConnectionFormValues) => {
+    if (saving || connectBlocked || !current) return;
     setSaving(true);
     setConnectionError('');
     try {
-      if (!current?.access) throw new Error(t('fleet.resources.unavailable'));
       await saveFleetRemoteAccess({
-        allowSSH: values.allowSSH,
-        allowMetadataWrite: values.allowMetadataWrite,
-        allowControl: values.allowControl,
+        allowSSH: true,
+        allowMetadataWrite: true,
+        allowControl: true,
         expectedRevision: current.access.revision,
-      });
-      await saveFleetCollectionScope({
-        mode: values.collectionScope.mode,
-        collectionIds: values.collectionScope.collectionIds,
-        expectedRevision: current.collectionScope.revision,
       });
       if (values.accessToken?.trim()) await configureCurrentFleetConnection({ accessToken: values.accessToken.trim() });
       form.resetFields();
       setOpen(false);
-      await load();
       message.success(t(values.accessToken?.trim() ? 'fleet.edge.tokenSaved' : 'appGui.saveSuccess'));
     } catch (failure) {
       const code = (failure as { code?: number })?.code;
@@ -224,79 +266,15 @@ export default function FleetCenterConnection() {
       setSaving(false);
     }
   };
-  const openTokenForm = () => {
-    setConnectionDetails(false);
+  const openConnectionForm = () => {
     setReplacingToken(false);
     setConnectionError('');
     setOpen(true);
   };
   const openSyncSettings = () => {
-    if (!storage || !current?.collectionScope) return;
-    setScopeEditing(current.collectionScope);
-    setStorageDraft(storage.policy.mode === 'both' ? ['local', 'center'] : [storage.policy.mode]);
-    setStorageRevision(storage.policy.revision);
-    setConfigError('');
-  };
-  const saveScope = async () => {
-    if (!scopeEditing || !storage || !current) return;
-    if (!storageDraft.length) {
-      setConfigError(t('collectionStorage.atLeastOne'));
-      return;
-    }
-    setSaving(true);
-    setConfigError('');
-    let scopeSaved = false;
-    try {
-      const changed =
-        scopeEditing.mode !== current.collectionScope.mode ||
-        JSON.stringify([...scopeEditing.collectionIds].sort()) !==
-          JSON.stringify([...current.collectionScope.collectionIds].sort());
-      if (changed) {
-        const collectionScope = await saveFleetCollectionScope({
-          mode: scopeEditing.mode,
-          collectionIds: scopeEditing.collectionIds,
-          expectedRevision: scopeEditing.revision,
-        });
-        setCurrent((previous) => (previous ? { ...previous, collectionScope } : previous));
-        setScopeEditing(collectionScope);
-        scopeSaved = true;
-      }
-      const mode: StorageMode = storageDraft.length === 2 ? 'both' : (storageDraft[0] as StorageMode);
-      if (mode !== storage.policy.mode) {
-        setStorage(
-          await collectionStorageAction<CollectionStorage>(undefined, 'save', {
-            expectedRevision: storageRevision,
-            mode,
-          })
-        );
-      }
-      setScopeEditing(undefined);
-      message.success(t('UnsMeta.saved'));
-    } catch {
-      setConfigError(t(scopeSaved ? 'fleet.collections.policyNotSaved' : 'fleet.detail.accountsSaveFailed'));
-    } finally {
-      await Promise.all([load(), loadStorage()]);
-      setSaving(false);
-    }
-  };
-  const updateAccess = async (key: 'allowSSH' | 'allowMetadataWrite' | 'allowControl', checked: boolean) => {
-    if (!current?.access || saving) return;
-    setSaving(true);
-    try {
-      const access = await saveFleetRemoteAccess({
-        allowSSH: current.access.allowSSH,
-        allowMetadataWrite: current.access.allowMetadataWrite,
-        allowControl: current.access.allowControl ?? false,
-        [key]: checked,
-        expectedRevision: current.access.revision,
-      });
-      setCurrent((previous) => (previous ? { ...previous, access } : previous));
-    } catch {
-      message.error(t('fleet.access.saveFailed'));
-      await load();
-    } finally {
-      setSaving(false);
-    }
+    if (!current?.collectionScope || settingsDisabled) return;
+    if (!scopeSaving) resetScope(current.collectionScope);
+    setScopeOpen(true);
   };
   const time = (value?: number) => (value ? formatTimestamp(value) : '-');
   const field = (label: string, value: ReactNode) => (
@@ -321,14 +299,20 @@ export default function FleetCenterConnection() {
     </Tag>
   );
   const connected = !error && current?.businessStatus === 'available';
-  const activeSwitch = current?.switch && !['ready', 'cancelled'].includes(current.switch.state);
-  const networkMode =
-    (activeSwitch && current?.switch?.networkMode) || current?.connection?.networkMode || current?.network?.mode;
-  const networkState = error ? 'unchecked' : current?.network?.state || 'unchecked';
+  const activeSwitch =
+    current?.switch && !['ready', 'cancelled'].includes(current.switch.state) ? current.switch : undefined;
+  const connection = current?.connection;
+  const networkMode = activeSwitch
+    ? activeSwitch.networkMode
+    : (connection?.networkMode ?? (connection?.centerType === 'cloud' ? 'tailscale' : undefined));
+  const usesTailscale = networkMode === 'tailscale';
+  const networkCode = usesTailscale ? current?.network?.errorCode : undefined;
+  const businessCode =
+    current?.connectionReason && connectionReasons[current.connectionReason] ? current.connectionReason : undefined;
   const diagnosticCode = !error
-    ? (activeSwitch && current?.switch?.causeCode) ||
-      current?.network?.errorCode ||
-      (current?.connectionReason && connectionReasons[current.connectionReason] ? current.connectionReason : undefined)
+    ? [activeSwitch?.causeCode, networkCode, businessCode].find(
+        (code) => code && (!externalClientCodes.has(code) || usesTailscale)
+      )
     : undefined;
   const diagnosticKey = diagnosticCode ? connectionReasons[diagnosticCode] || 'fleet.edge.diag.prepare' : undefined;
   const connectBlocked = error
@@ -341,7 +325,7 @@ export default function FleetCenterConnection() {
   const stage = connected
     ? 3
     : activeSwitch
-      ? ['network', 'registration', 'verification'].indexOf(current.switch!.state)
+      ? ['network', 'registration', 'verification'].indexOf(activeSwitch.state)
       : 0;
   const summary = (log?: CloudSyncLogItem) => {
     if (!log) return '-';
@@ -392,38 +376,24 @@ export default function FleetCenterConnection() {
         <div className={styles.branchBlockHeader}>
           <h2 className={styles.branchConnectionTitle}>{t('fleet.sync.connection')}</h2>
           <div className={styles.branchBlockActions}>
-            {current?.registrationStatus === 'unconfigured' && !current.tokenConfigured && (
-              <AuthButton
-                type="primary"
-                icon={<Plug {...toolbarIconProps} />}
-                className={styles.branchPrimaryAction}
-                auth={ButtonPermission['FleetConnection.configure']}
-                disabled={saving || !!connectBlocked}
-                onClick={openTokenForm}
-              >
-                {t('fleet.runtime.connect')}
-              </AuthButton>
-            )}
-            <Button
-              className={styles.branchMutedAction}
-              icon={<Settings {...toolbarIconProps} />}
-              onClick={() => setConnectionDetails(true)}
+            <AuthButton
+              type={connected ? 'default' : 'primary'}
+              className={connected ? styles.branchMutedAction : styles.branchPrimaryAction}
+              icon={connected ? <Settings {...toolbarIconProps} /> : <Plug {...toolbarIconProps} />}
+              auth={ButtonPermission['FleetConnection.configure']}
+              disabled={saving || !!connectBlocked}
+              onClick={openConnectionForm}
             >
-              {t('nativeApp.connectionSettings')}
-            </Button>
-            <Button
-              className={styles.branchSecondaryAction}
-              icon={<Activity {...toolbarIconProps} />}
-              onClick={() => setDiagnostics(true)}
-            >
-              {t('nativeApp.diagnostics')}
-            </Button>
+              {t(connected ? 'nativeApp.connectionSettings' : 'fleet.runtime.connect')}
+            </AuthButton>
           </div>
         </div>
-        <div className={styles.branchMetaGrid}>
+        <div className={current?.managementTransport ? styles.branchLinkGrid : styles.branchMetaGrid}>
           {field(t('fleet.sync.centerAddress'), displayedConnection?.centerUrl || '—')}
           {field(
-            t('mqttAuth.connectionStatus'),
+            current?.dataTransport
+              ? t('fleet.link.data', { protocol: current.dataTransport.toUpperCase() })
+              : t('mqttAuth.connectionStatus'),
             <Tag
               className={styles.connectionStatus}
               color={!current || error ? 'default' : connected ? 'success' : 'warning'}
@@ -439,6 +409,10 @@ export default function FleetCenterConnection() {
               )}
             </Tag>
           )}
+          {current?.managementTransport &&
+            field(t('fleet.link.transport'), <FleetManagementStatus link={error ? undefined : current} />)}
+          {current?.reportTransport &&
+            field(t('fleet.link.reportTitle'), <FleetReportStatus link={error ? undefined : current} />)}
           {field(t('fleet.edge.lastChecked'), time(current?.checkedAt))}
         </div>
         {connectBlocked && <Alert type={error ? 'error' : 'info'} showIcon message={t(connectBlocked)} />}
@@ -447,7 +421,7 @@ export default function FleetCenterConnection() {
             className={styles['connection-steps']}
             size="small"
             current={stage}
-            status={error || current?.switch?.errorCode ? 'error' : connected ? 'finish' : 'process'}
+            status={error || activeSwitch.errorCode ? 'error' : connected ? 'finish' : 'process'}
             items={['network', 'registration', 'verification'].map((step) => ({
               title: t(`fleet.edge.stage.${step}`),
             }))}
@@ -455,15 +429,14 @@ export default function FleetCenterConnection() {
         ) : null}
         {!error && activeSwitch ? (
           <Alert
-            type={current?.switch?.errorCode ? 'error' : 'info'}
+            type={activeSwitch.errorCode ? 'error' : 'info'}
             showIcon
-            message={t(`fleet.edge.switch.${current?.switch?.state}`)}
+            message={t(`fleet.edge.switch.${activeSwitch.state}`)}
             description={
               <Space direction="vertical">
                 <span>
                   {t(
-                    diagnosticKey ||
-                      (current?.switch?.errorCode ? 'fleet.edge.switchFailed' : 'fleet.edge.diag.autoRetry')
+                    diagnosticKey || (activeSwitch.errorCode ? 'fleet.edge.switchFailed' : 'fleet.edge.diag.autoRetry')
                   )}
                 </span>
                 {diagnosticCode && (
@@ -479,118 +452,6 @@ export default function FleetCenterConnection() {
         ) : current?.connectionReason === 'BUSINESS_REGISTRATION_PENDING' ? (
           <Alert type="warning" showIcon message={t('fleet.edge.registrationMismatch')} />
         ) : null}
-        <Drawer
-          width={720}
-          title={t('nativeApp.connectionSettings')}
-          open={connectionDetails}
-          onClose={() => setConnectionDetails(false)}
-        >
-          <div className={styles['drawer-body']}>
-            <Typography.Text>
-              {current?.requestedConnection?.centerUrl ||
-                current?.connection?.centerUrl ||
-                t('fleet.sync.notConnected')}
-            </Typography.Text>
-            <AuthButton
-              auth={ButtonPermission['FleetConnection.configure']}
-              disabled={saving || !!connectBlocked}
-              onClick={openTokenForm}
-            >
-              {t(current?.tokenConfigured ? 'fleet.edge.changeToken' : 'fleet.runtime.connect')}
-            </AuthButton>
-            <Space wrap>
-              <Checkbox
-                checked={!!current?.access?.allowSSH}
-                disabled={saving || !current?.access || !hasPermission(ButtonPermission['FleetConnection.configure'])}
-                onChange={(e) => void updateAccess('allowSSH', e.target.checked)}
-              >
-                {t('fleet.access.ssh')}
-              </Checkbox>
-              <Checkbox
-                checked={!!current?.access?.allowMetadataWrite}
-                disabled={saving || !current?.access || !hasPermission(ButtonPermission['FleetConnection.configure'])}
-                onChange={(e) => void updateAccess('allowMetadataWrite', e.target.checked)}
-              >
-                {t('fleet.access.metadata')}
-              </Checkbox>
-              <HelpTooltip title={t('fleet.access.help')} />
-              <Checkbox
-                checked={!!current?.access?.allowControl}
-                disabled={saving || !current?.access || !hasPermission(ButtonPermission['FleetConnection.configure'])}
-                onChange={(e) => void updateAccess('allowControl', e.target.checked)}
-              >
-                {t('fleet.access.control')}
-              </Checkbox>
-              <HelpTooltip title={t('fleet.access.controlHelp')} />
-            </Space>
-          </div>
-        </Drawer>
-        <Drawer width={640} title={t('nativeApp.diagnostics')} open={diagnostics} onClose={() => setDiagnostics(false)}>
-          <div className={styles['drawer-body']}>
-            <div className={styles['drawer-toolbar']}>
-              <Button icon={<Renew size={16} />} loading={loading} onClick={() => void load()}>
-                {t('common.refresh')}
-              </Button>
-            </div>
-            {diagnosticKey && <Alert type="warning" showIcon message={t(diagnosticKey)} />}
-            {diagnosticCode && (
-              <Typography.Text type="secondary">{t('fleet.edge.diag.code', { code: diagnosticCode })}</Typography.Text>
-            )}
-            <div className={styles.grid}>
-              {field(
-                t('fleet.sync.centerAddress'),
-                <span>{current?.requestedConnection?.centerUrl || current?.connection?.centerUrl || '-'}</span>
-              )}
-              {field(t('fleet.collaboration.nodeId'), displayedConnection?.nodeId || '—')}
-              {field(
-                t('mqttAuth.connectionStatus'),
-                <Tag color={connected ? 'success' : current?.connection ? 'warning' : 'default'}>
-                  {t(
-                    error
-                      ? 'fleet.collaboration.unchecked'
-                      : connected
-                        ? 'fleet.ui.connected'
-                        : current?.connectionReason === 'FLEET_BUSINESS_CHECK_TIMEOUT'
-                          ? 'fleet.edge.checkTimeout'
-                          : current?.connection
-                            ? 'fleet.edge.disconnected'
-                            : 'fleet.sync.notConnected'
-                  )}
-                </Tag>
-              )}
-              {networkMode !== 'direct' &&
-                field(
-                  t('fleet.edge.network.title'),
-                  <Space>
-                    <Tag color={networkState === 'online' ? 'success' : diagnosticCode ? 'error' : 'default'}>
-                      {t(
-                        `fleet.edge.network.${['online', 'offline', 'unjoined', 'initializing', 'unavailable'].includes(networkState) ? networkState : 'unchecked'}`
-                      )}
-                    </Tag>
-                    <HelpTooltip title={t('fleet.edge.network.help')} />
-                  </Space>
-                )}
-              {networkMode !== 'direct' && field(t('fleet.edge.network.checked'), time(current?.network?.checkedAt))}
-              {field(t('fleet.edge.lastChecked'), time(current?.checkedAt || current?.switch?.updatedAt))}
-              {field(
-                t('fleet.collaboration.registration'),
-                <Tag>
-                  {t(
-                    current?.registrationStatus === 'registered'
-                      ? 'fleet.collaboration.registeredStatus'
-                      : current?.registrationStatus === 'pending'
-                        ? 'fleet.edge.registrationPending'
-                        : 'fleet.collaboration.unregistered'
-                  )}
-                </Tag>
-              )}
-              {field(
-                t('fleet.edge.registeredAt'),
-                time(current?.registrationStatus === 'registered' ? current.connection?.registeredAt : undefined)
-              )}
-            </div>
-          </div>
-        </Drawer>
       </section>
       <section className={styles.branchDataSync} aria-label={t('fleet.sync.dataSync')}>
         <h2 className={styles.branchDataSyncTitle}>{t('fleet.sync.dataSync')}</h2>
@@ -606,7 +467,7 @@ export default function FleetCenterConnection() {
             <h3 className={styles.branchBlockTitle}>
               <Upload {...toolbarIconProps} />
               {t('fleet.edge.collectionSync')}
-              <HelpTooltip title={t('fleet.edge.collectionHelp')} />
+              <HelpTooltip title={t('fleet.collections.scopeHelp')} />
             </h3>
             <div className={styles.branchBlockActions}>
               <Button
@@ -620,7 +481,7 @@ export default function FleetCenterConnection() {
                 className={styles.branchDarkAction}
                 icon={<Inspect {...toolbarIconProps} />}
                 auth={ButtonPermission['FleetConnection.configure']}
-                disabled={error || !current?.collectionScope || !storage}
+                disabled={error || !current?.collectionScope}
                 onClick={openSyncSettings}
               >
                 {t('nativeApp.syncSettings')}
@@ -630,7 +491,16 @@ export default function FleetCenterConnection() {
           {storageError && <Alert type="error" message={t('collectionStorage.loadFailed')} />}
           <div className={styles.branchMetaGrid}>
             {field(t('fleet.collections.scope'), scopeLabel)}
-            {field(t('collectionStorage.title'), storage ? t(`collectionStorage.${storage.policy.mode}`) : '—')}
+            {field(
+              t('fleet.upload.policy'),
+              uploadPolicy
+                ? uploadPolicy.config.mode === 'immediate'
+                  ? t('fleet.rollout.upload.immediate')
+                  : t('fleet.upload.everySeconds', { seconds: uploadPolicy.config.flushIntervalMs / 1000 })
+                : uploadPolicyError
+                  ? t('fleet.upload.loadFailed')
+                  : '—'
+            )}
           </div>
           <div className={styles.branchSectionDividerLine} aria-hidden />
           <dl className={styles.metrics}>
@@ -643,7 +513,6 @@ export default function FleetCenterConnection() {
             <div className={styles['drawer-body']}>
               <div className={styles.grid}>
                 {field(t('fleet.collections.scope'), scopeLabel)}
-                {field(t('collectionStorage.title'), storage ? t(`collectionStorage.${storage.policy.mode}`) : '-')}
                 {field(t('collectionStorage.definitions'), syncedDefinitions)}
                 {field(t('collectionStorage.syncPending'), counts?.pending ?? '—')}
                 {field(t('fleet.edge.definitionFailures'), counts?.failed ?? '—')}
@@ -812,67 +681,45 @@ export default function FleetCenterConnection() {
           </div>
         ))}
       </Drawer>
-      <Modal
-        title={t('fleet.edge.collectionSync')}
-        open={!!scopeEditing}
-        onCancel={() => setScopeEditing(undefined)}
-        onOk={() => void saveScope()}
-        okText={t('common.save')}
-        okButtonProps={{ disabled: !storage || error }}
-        confirmLoading={saving}
-        destroyOnHidden
-      >
-        <Form layout="vertical">
-          <Form.Item
-            label={
-              <Space>
-                {t('fleet.collections.scope')}
-                <HelpTooltip title={t('fleet.collections.scopeHelp')} />
-              </Space>
-            }
-          >
+      <ConfigProvider theme={syncDialogTheme}>
+        <Modal
+          title={t('fleet.edge.collectionSync')}
+          open={scopeOpen}
+          onCancel={() => setScopeOpen(false)}
+          width={672}
+          footer={null}
+          centered
+          rootClassName={settingsStyles['sync-dialog']}
+        >
+          <section className={settingsStyles.section} aria-labelledby={scopeTitleId}>
+            <h3 id={scopeTitleId} className={settingsStyles.heading}>
+              {t('fleet.collections.scope')}
+              <HelpTooltip title={t('fleet.collections.scopeHelp')} />
+            </h3>
             <FleetCollectionSelection
-              value={scopeEditing}
-              onChange={(value) => setScopeEditing((previous) => (previous ? { ...previous, ...value } : undefined))}
+              value={selection}
+              disabled={settingsDisabled}
+              onChange={changeScope}
+              aria-labelledby={scopeTitleId}
             />
-          </Form.Item>
-          <Form.Item
-            label={
-              <Space>
-                {t('collectionStorage.title')}
-                <HelpTooltip title={t('collectionStorage.hint')} />
-              </Space>
-            }
-            validateStatus={!storageDraft.length ? 'error' : undefined}
-            help={!storageDraft.length ? t('collectionStorage.atLeastOne') : undefined}
-          >
-            <Checkbox.Group
-              value={storageDraft}
-              disabled={saving || !hasPermission(ButtonPermission['uns.metadataWrite'])}
-              onChange={(values) => {
-                setStorageDraft(values.map(String));
-                setConfigError('');
-              }}
-              options={[
-                { value: 'local', label: t('collectionStorage.localLabel') },
-                { value: 'center', label: t('collectionStorage.centerLabel'), disabled: !storage?.connected },
-              ]}
-            />
-          </Form.Item>
-        </Form>
-        {(configError || storageError || error) && (
-          <Alert
-            type="error"
-            showIcon
-            message={configError || t(storageError ? 'collectionStorage.loadFailed' : 'fleet.edge.diag.status')}
-          />
-        )}
-      </Modal>
+            {scopeSaving && (
+              <Typography.Text type="secondary" className={settingsStyles.hint} role="status">
+                {t('fleet.settings.saving')}
+              </Typography.Text>
+            )}
+            {scopeFailed && <Alert type="error" showIcon message={t('fleet.collections.saveFailed')} />}
+          </section>
+          <FleetUploadPolicy disabled={settingsDisabled} onSaved={setUploadPolicy} />
+          <FleetSampleRetentionSettings disabled={settingsDisabled} />
+          {error && !scopeFailed && <Alert type="error" showIcon message={t('fleet.edge.diag.status')} />}
+        </Modal>
+      </ConfigProvider>
       <Modal
         title={t('fleet.runtime.connectTitle')}
         open={open}
         onCancel={() => setOpen(false)}
-        onOk={() => void save()}
+        onOk={() => form.submit()}
+        okText={t('common.save')}
         confirmLoading={saving}
         okButtonProps={{ disabled: !!connectBlocked }}
         destroyOnHidden
@@ -880,47 +727,27 @@ export default function FleetCenterConnection() {
         {(connectionError || connectBlocked) && (
           <Alert type="error" showIcon message={t(connectionError || connectBlocked!)} />
         )}
-        <Form
-          form={form}
-          layout="vertical"
-          preserve={false}
-          initialValues={{
-            collectionScope: current?.collectionScope || { mode: 'all', collectionIds: [], revision: 0 },
-            allowSSH: current?.access?.allowSSH ?? true,
-            allowMetadataWrite: current?.access?.allowMetadataWrite ?? true,
-            allowControl: current?.access?.allowControl ?? false,
-          }}
-        >
-          {current?.tokenConfigured && !replacingToken ? (
-            <Form.Item label={t('fleet.runtime.accessToken')}>
-              <Space>
-                <Tag>{t('fleet.edge.tokenConfigured')}</Tag>
-                <HelpTooltip title={t('fleet.edge.tokenRetained')} />
+        <Form form={form} layout="vertical" className={styles['connection-form']} preserve={false} onFinish={save}>
+          <div className={styles['connection-section']}>
+            {current?.tokenConfigured && !replacingToken ? (
+              <div className={styles['connection-row']}>
+                <div className={styles['connection-token']}>
+                  <span>{t('fleet.runtime.accessToken')}</span>
+                  <HelpTooltip title={t('fleet.edge.tokenRetained')} />
+                  <Tag color="success">{t('fleet.edge.tokenConfigured')}</Tag>
+                </div>
                 <Button onClick={() => setReplacingToken(true)}>{t('fleet.edge.replaceToken')}</Button>
-              </Space>
-            </Form.Item>
-          ) : (
-            <Form.Item
-              name="accessToken"
-              label={t('fleet.runtime.accessToken')}
-              rules={[{ required: true, whitespace: true, message: t('fleet.runtime.tokenRequired') }]}
-            >
-              <Input.Password autoComplete="new-password" placeholder={t('fleet.runtime.tokenPlaceholder')} />
-            </Form.Item>
-          )}
-          <Form.Item name="collectionScope" label={t('fleet.collections.scope')}>
-            <FleetCollectionSelection />
-          </Form.Item>
-          <Form.Item name="allowSSH" valuePropName="checked">
-            <Checkbox>{t('fleet.access.ssh')}</Checkbox>
-          </Form.Item>
-          <Form.Item name="allowMetadataWrite" valuePropName="checked">
-            <Checkbox>{t('fleet.access.metadata')}</Checkbox>
-          </Form.Item>
-          <Form.Item name="allowControl" valuePropName="checked">
-            <Checkbox>{t('fleet.access.control')}</Checkbox>
-          </Form.Item>
-          <HelpTooltip title={t('fleet.access.controlHelp')} />
+              </div>
+            ) : (
+              <Form.Item
+                name="accessToken"
+                label={t('fleet.runtime.accessToken')}
+                rules={[{ required: true, whitespace: true, message: t('fleet.runtime.tokenRequired') }]}
+              >
+                <Input.Password autoComplete="new-password" placeholder={t('fleet.runtime.tokenPlaceholder')} />
+              </Form.Item>
+            )}
+          </div>
         </Form>
       </Modal>
     </div>

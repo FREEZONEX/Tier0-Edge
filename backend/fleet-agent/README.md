@@ -4,6 +4,20 @@ Fleet Agent 是随每套 Tier0 Enterprise 安装的宿主机进程。它只承�
 
 源码位于 `backend/fleet-agent`，与 Backend 共用 `backend/go.mod`，但仍单独构建为 `tier0-fleet-agent` 二进制。Agent 与 Backend 共用的管理面 DTO 位于 `backend/internal/fleetprotocol`。
 
+原生安装使用 Agent 自有的 tsnet 管理监听 `9444/TLS`；业务监听 `9443` 继续使用原有透明 TCP 通道。管理监听复用已登记的 `FLEET_IDENTITY_DIR/ingress.pem` 和中心保存的证书公钥指纹，启动与请求均不依赖 Backend 或 PostgreSQL。首次接入仍需完成既有登记；没有保留身份或证书时不会创建替代身份或放宽认证。Windows/macOS 的 Agent 继续由桌面 launcher 管理，不额外安装系统服务。
+
+管理协议提供 `POST /api/node/v1/fleet/management/get`、`POST /api/node/v1/fleet/management/runtime`、`POST /api/node/v1/fleet/management/host/disk` 以及 `POST /api/node/v1/fleet/management/upgrade/*`。请求沿用 `{resourceId,payload}`，成功响应沿用 `{code:200,data}`。`management/get` 要求 `management.get` / `node`，只返回安装版本、Agent 状态和本地 SSH 许可；成功代表管理链路可达，不代表业务就绪。`management/runtime` 只接受现有 RuntimeRequest 的 `list` / `logs`，分别要求 `management.runtime.list` / `node`、`management.runtime.logs` / 目标资源 ID；日志沿用运行时的资源归属、尾部行数与大小限制，不提供控制或任意路径。`management/host/disk` 返回受限的宿主机磁盘摘要；`management/upgrade/*` 用于受控程序升级事务。
+
+宿主机现场网络诊断使用 `POST /api/node/v1/fleet/management/host/network`，要求短期令牌的 `management.host.network` scope、`resourceId: "node"` 与当前安装身份匹配，并复用本机远程 SSH 许可。`payload` 仅接受 `{operation,host?,port?,printerId?}`：`resolveHost` / `ping` 要求单个 IP 或 DNS 主机名，`tcpConnect` 另要求一个 `1..65535` 端口；`discoverPrinters` 不接受目标参数，`printerStatus` 只接受本进程近期发现返回的 `dns-sd:` 不透明 ID。所有操作有 5 秒总预算，同一管理入口最多执行一项诊断。
+
+IP / DNS 诊断只面向宿主机物理网卡直连的私有现场网段（包括可追溯到物理网卡的 Linux VLAN / bond）。拒绝本机、回环、链路本地、组播、网段/广播、云元数据和显式代理端点；代理域名不会被额外解析，也不会使用代理连接。DNS 最多接受 16 个地址且逐一校验，实际探测固定一个地址并绑定对应本机源地址，不轮询地址或扫描端口。ICMP 只发送一次固定 Echo；TCP 只握手并立即断开，不发送应用数据。跨 VLAN 或经专用网络访问的工业设备继续使用已配置的 Source 驱动。
+
+打印机发现只在可用物理链路查询 `_ipp._tcp.local` 与 `_ipps._tcp.local` 的 DNS-SD 广告，不扫描地址段。`printerStatus` 固定近期广告的接口、IP、端口和资源路径，仅发送 IPP `Get-Printer-Attributes`；不打印、管理队列、尝试凭据或跟随重定向。IPv6 链路本地地址仅在真实广告绑定单接口时使用。缓存最长两分钟，广告 TTL 更短时按较短 TTL 失效；Agent 重启后需要重新发现。
+
+成功响应 `data` 含 `outcome` 与 Unix 毫秒 `checkedAt`，按操作可含 `addresses`、`latencyMs`、`printers` 或 `printer`。空发现保留 `printers: []`。`noReply` 只表示 ICMP 未回复；缺少 ICMP 权限或系统能力返回 `unavailable`，不能解释为设备不可达。打印机认证、TLS、部分接口失败分别返回 `authFailed`、`tlsError`、`partial` 等真实结果；管理鉴权、许可、目标边界和请求错误仍返回独立 HTTP 错误。
+
+所有远程请求使用既有短期 EdDSA Fleet service token；Agent 每次读取本地登记的中心公钥及安装身份，核对签发者、受众、主体、scope、resourceId 和有效期。local API token 不进入远程协议。Edge 的 SSH 默认启用，已隐藏的 SSH 开关及其历史存值不再参与准入；已登记设备身份、SSH readiness、受信任 CA 和证书认证继续生效。Enterprise edition 保留现有 `remote-access.json` 许可策略。
+
 当前实现包含基础进程、本地状态、中心长连接和容器管理面：
 
 - `GET /v1/health`：公开存活检查。
@@ -14,12 +28,12 @@ Fleet Agent 是随每套 Tier0 Enterprise 安装的宿主机进程。它只承�
 - `POST /v1/containers/{containerID}/logs`：返回有行数、时间和 2 MiB 上限的尾部日志。
 - `POST /v1/containers/{containerID}/restart`：按 operationID 持久化幂等执行；当前安装的托管容器默认允许重启，Backend、PostgreSQL/TimescaleDB 和 Redis 永久禁止。
 - `POST /v1/ha/sync`：活动节点把配置中的固定 `fileSet` 加入 rsync 队列；不接受任意路径或业务 DTO。
-- 使用现有协同 Token 主动连接 Center MQTT，完成 hello、心跳、快照、断线重连和新 session 替换旧 session。
+- 未启用 HTTPS 组网引导时，使用现有协同 Token 主动连接 Center MQTT，完成 hello、心跳、快照、断线重连和新 session 替换旧 session；已配置 HTTPS 组网（`TokenNetworkBootstrapURL` / `FleetBootstrapURL`）的安装走 overlay/HTTPS 管理面，不再建立 MQTT 管理连接。
 - 只接受固定的容器详情、有限日志和安全重启命令，不提供通用 Docker 代理或 shell。
 - 返回 hostname、OS、架构和逻辑 CPU 数。
 - 结构化日志和优雅退出。
 
-deploy zip 已支持按 Compose project 安装独立进程级服务，并为每套 Enterprise 隔离 service、端口、配置、数据目录和 installationID：Linux 使用 systemd，Windows 使用原生 SCM service，macOS 使用当前登录用户的 LaunchAgent。打包同时生成 Linux、Windows、macOS 的 amd64/arm64 六个目标；真机验收状态以任务板为准。
+deploy zip 已支持按 Compose project 安装独立进程级服务，并为每套 Enterprise 隔离 service、端口、配置、数据目录和 installationID：Linux 使用 systemd，Windows 使用原生 SCM service，macOS 使用当前登录用户的 LaunchAgent。单个架构的载体打包（`Dockerfile.bundle`）会生成对应目标 Linux 架构（`linux/amd64` 或 `linux/arm64`）、`windows/amd64` 与 `darwin/arm64` 三个宿主机二进制及 `checksums.sha256`。
 
 Agent 在 `FLEET_AGENT_DATA_DIR` 下使用 SQLite 保存配置和 operationID 去重记录。协同 Token 复用既有 EdgeNode/CloudSync Token 格式，使用 AES-GCM 加密；Windows 的主密钥由 DPAPI 机器级保护，Linux/macOS 主密钥文件权限固定为 `0600`。local API token 只保存 SHA-256 摘要。
 

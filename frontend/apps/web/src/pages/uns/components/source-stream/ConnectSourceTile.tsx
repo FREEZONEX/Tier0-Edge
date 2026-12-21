@@ -1,3 +1,5 @@
+import { sourceHealthLabelKey } from './source-check-message';
+import { type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import type { FC } from 'react';
 import { Tag } from 'antd';
 import { Add, ArrowRight, ChevronDown, ChevronRight, Edit, Flow, Plug, Settings } from '@carbon/icons-react';
@@ -7,6 +9,7 @@ import { useTranslate } from '@/hooks';
 import type { ConnectSourceCard, ConnectStreamCard } from './connect-model';
 import { sourceKey } from './connect-model';
 import { sourceCardLayout } from './connect-source';
+import { sourceProtocolId } from './source-types';
 import styles from './connect-workspace.module.scss';
 
 export type ConnectSourceTileProps = {
@@ -16,11 +19,11 @@ export type ConnectSourceTileProps = {
   readable: boolean;
   complete: boolean;
   onToggle: () => void;
-  onOpen: (id: number) => void;
-  onManage?: (id: number) => void;
-  onCreate?: (id: number) => void;
-  onOpenStream: (id: number) => void;
-  onEditStream?: (id: number) => void;
+  onOpen: (id: RuntimeInt64) => void;
+  onManage?: (id: RuntimeInt64) => void;
+  onCreate?: (id: RuntimeInt64) => void;
+  onOpenStream: (id: RuntimeInt64) => void;
+  onEditStream?: (id: RuntimeInt64) => void;
 };
 
 const ConnectSourceTile: FC<ConnectSourceTileProps> = ({
@@ -48,7 +51,8 @@ const ConnectSourceTile: FC<ConnectSourceTileProps> = ({
           <span>
             <strong title={source.name}>{source.name}</strong>
             <small title={t(`SourceStream.role.${source.role}`)}>
-              {source.protocol.toUpperCase()} · {t(`SourceStream.role.${source.role}`)}
+              {t(`SourceStream.catalogName.${sourceProtocolId(source.protocol)}`)} ·{' '}
+              {t(`SourceStream.role.${source.role}`)}
             </small>
           </span>
           <ArrowRight size={16} />
@@ -65,7 +69,7 @@ const ConnectSourceTile: FC<ConnectSourceTileProps> = ({
         )}
       </div>
       <div className={styles['card-status']}>
-        <Tag>{t(`SourceStream.health.${source.health}`)}</Tag>
+        <Tag>{t(sourceHealthLabelKey(source))}</Tag>
       </div>
       <div className={styles['source-expand-row']}>
         {readable && (

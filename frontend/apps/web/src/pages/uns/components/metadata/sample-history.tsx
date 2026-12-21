@@ -1,25 +1,34 @@
 import { useEffect, useState } from 'react';
-import { Alert, DatePicker, Empty, Select, Space, Spin, Tag } from 'antd';
+import { Alert, DatePicker, Empty, Select, Space, Spin } from 'antd';
 import { Renew } from '@carbon/icons-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import dayjs from 'dayjs';
 import ComButton from '@/components/com-button';
 import ProTable from '@/components/pro-table';
 import { usePagination, useTranslate } from '@/hooks';
-import { metadataApi, type UnsMetadata, type UnsSample } from '@/apis/core-api/uns-metadata';
-import { DataValue, displayTime, FieldsTable } from './data-values';
+import { metadataApi, type UnsMetadata, type UnsRecord, type UnsSample } from '@/apis/core-api/uns-metadata';
+import {
+  DataValue,
+  displayTime,
+  FieldsTable,
+  isNonGoodQuality,
+  QualityTag,
+  sampleSchemaForRecord,
+} from './data-values';
 import styles from './index.module.scss';
 
 type Query = { pageNo: number; pageSize: number; startTime?: number; endTime?: number };
 export default function SampleHistory({
   collectionId,
   recordId,
+  record,
   collection,
   compact = false,
   readSamples = metadataApi.samples,
 }: {
   collectionId: string;
   recordId: string;
+  record?: UnsRecord;
   collection?: UnsMetadata;
   compact?: boolean;
   readSamples?: typeof metadataApi.samples;
@@ -53,7 +62,8 @@ export default function SampleHistory({
       }
     },
   });
-  const properties = collection?.data.sampleSchema?.properties || {};
+  const schema = sampleSchemaForRecord(collection?.data, record);
+  const properties = schema?.properties || {};
   const fields = [...new Set([...Object.keys(properties), ...data.flatMap((sample) => Object.keys(sample.data))])];
   const numeric = fields.filter(
     (name) =>
@@ -90,20 +100,29 @@ export default function SampleHistory({
           ) : current ? (
             <>
               <div className={styles['sample-metrics']}>
-                {Object.entries(current.data)
-                  .filter(([, value]) => compact || typeof value === 'number')
+                {(Object.keys(current.data).length > 0
+                  ? Object.entries(current.data).filter(([, value]) => compact || typeof value === 'number')
+                  : isNonGoodQuality(current.quality)
+                    ? Object.keys(properties).map((name) => [name, undefined] as const)
+                    : []
+                )
                   .slice(0, 4)
                   .map(([name, value]) => (
                     <div className={styles['sample-metric']} key={name}>
                       <span>{properties[name]?.title || name}</span>
                       <strong>
-                        <DataValue value={value} unit={properties[name]?.unit} />
+                        <DataValue
+                          value={value}
+                          unit={properties[name]?.unit}
+                          badQuality={isNonGoodQuality(current.quality)}
+                          sampleResource={name === 'value' ? record?.data.nodeId : undefined}
+                        />
                       </strong>
                     </div>
                   ))}
               </div>
               <Space className={styles['sample-stamp']} wrap>
-                <Tag>{current.quality || '—'}</Tag>
+                <QualityTag quality={current.quality} />
                 <span>
                   {t('UnsMeta.eventTime')} · {displayTime(current.time)}
                 </span>
@@ -112,9 +131,11 @@ export default function SampleHistory({
               {!compact && (
                 <FieldsTable
                   data={current.data}
-                  schema={collection?.data.sampleSchema}
+                  schema={schema}
                   origin="Sample"
                   time={current.time}
+                  quality={current.quality}
+                  sampleResource={record?.data.nodeId}
                 />
               )}
             </>
@@ -204,14 +225,19 @@ export default function SampleHistory({
               key: name,
               width: 160,
               render: (_: unknown, sample: UnsSample) => (
-                <DataValue value={sample.data[name]} unit={properties[name]?.unit} />
+                <DataValue
+                  value={sample.data[name]}
+                  unit={properties[name]?.unit}
+                  badQuality={isNonGoodQuality(sample.quality)}
+                  sampleResource={name === 'value' ? record?.data.nodeId : undefined}
+                />
               ),
             })),
             {
               title: t('UnsMeta.quality'),
               dataIndex: 'quality',
-              width: 100,
-              render: (quality: string) => <Tag>{quality || '—'}</Tag>,
+              width: 180,
+              render: (quality: string) => <QualityTag quality={quality} />,
             },
             { title: t('UnsMeta.receivedAt'), dataIndex: 'receivedAt', width: 220, render: displayTime },
           ]}

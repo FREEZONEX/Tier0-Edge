@@ -2,6 +2,8 @@ package unsv2
 
 import (
 	"backend/internal/contextx"
+	"backend/internal/domain/mqtt"
+	"backend/internal/domain/sourcehealth"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/repo"
 	"context"
@@ -9,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -21,6 +24,10 @@ import (
 func (s *Service) sharedRuntimeQuery(ctx context.Context, name string, fields map[string]json.RawMessage) (any, error) {
 	id := resourceString(fields, "id")
 	if name == "sourceRuntimeGet" {
+		ctx, err := repo.BindStreamVisibility(ctx, repo.FleetEngineerLocalNode)
+		if err != nil {
+			return nil, err
+		}
 		source, err := meta(ctx, "source", id, false)
 		if err != nil {
 			return nil, err
@@ -29,8 +36,16 @@ func (s *Service) sharedRuntimeQuery(ctx context.Context, name string, fields ma
 		if err != nil {
 			return nil, err
 		}
-		var data SourceData
-		if json.Unmarshal(source.Data, &data) != nil || data.SchemaVersion != 1 {
+		var data struct {
+			SchemaVersion int `json:"schemaVersion"`
+			Config        struct {
+				Streams map[string]struct {
+					Enabled  bool `json:"enabled"`
+					StreamID any  `json:"streamId"`
+				} `json:"streams"`
+			} `json:"config"`
+		}
+		if decodeNumberJSON(source.Data, &data) != nil || data.SchemaVersion != 1 {
 			return nil, invalid("id", "shared Source required; existing runtime Sources retain their lifecycle API")
 		}
 		// Only the declared runtime projection crosses the API boundary. Legacy
@@ -44,6 +59,9 @@ func (s *Service) sharedRuntimeQuery(ctx context.Context, name string, fields ma
 		_ = json.Unmarshal(state.Data, &snapshot)
 		streams := map[string]acquisitionState{}
 		for bindingID, binding := range data.Config.Streams {
+			if sourceBindingHidden(ctx, bindingID, fmt.Sprint(binding.StreamID)) {
+				continue
+			}
 			observed, exists := snapshot.Streams[bindingID]
 			observed.LeaseToken = ""
 			if observed.Cursor != "" {
@@ -114,6 +132,9 @@ func int64Number(v any) int64 {
 	case json.Number:
 		i, _ := n.Int64()
 		return i
+	case string:
+		i, _ := strconv.ParseInt(n, 10, 64)
+		return i
 	}
 	return 0
 }
@@ -121,17 +142,32 @@ func int64Number(v any) int64 {
 // Runtime lifecycle adapters call the colleague's existing domain implementation,
 // not internal HTTP handlers. They preserve revision, Source-impact and deployed
 // dependency checks. Secrets/OAuth authorizations stay on the credential APIs.
-func (s *Service) runtimeResource(ctx context.Context, op ResourceOperation, fields map[string]json.RawMessage) (any, error) {
-	credentialIntent := false
-	if op.Name == "sourceDocumentCreate" {
-		credentialIntent = len(fields["credentials"]) > 0
-		var items []map[string]json.RawMessage
-		_ = json.Unmarshal(fields["items"], &items)
-		for _, item := range items {
-			credentialIntent = credentialIntent || len(item["credentials"]) > 0
+func (s *Service) runtimeResource(ctx context.Context, op ResourceOperation, fields map[string]json.RawMessage) (value any, resultErr error) {
+	defer func() {
+		if resultErr == nil {
+			projectRuntimeState(op.Name, value)
+		}
+	}()
+	if runtimeUsesStreamVisibility(op) {
+		if !runtimeTargetsOneStream(op.Name) {
+			var err error
+			ctx, err = repo.BindStreamVisibility(ctx, repo.FleetEngineerLocalNode)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if op.Resource == "stream" && len(fields["id"]) > 0 {
+			id, err := nativeID(fields, "id")
+			if err != nil {
+				return nil, err
+			}
+			if err := requireVisibleNativeStream(ctx, repo.FleetEngineerLocalNode, id); err != nil {
+				return nil, err
+			}
 		}
 	}
-	credentialIntent = credentialIntent || op.Name == "sourceNativeCredentialsUpdate" || op.Name == "sourceCredentialsSave"
+	credentialedSource := op.Name == "sourceDocumentCreate" && sourceCreateCredentialIntent(fields)
+	credentialIntent := credentialedSource || op.Name == "sourceNativeCredentialsUpdate" || op.Name == "sourceCredentialsSave" || op.Name == "sourceCertificateActivate"
 	if credentialIntent {
 		if err := require(ctx, "uns.source.credentials", "uns.source.manage"); err != nil {
 			return nil, err
@@ -139,8 +175,25 @@ func (s *Service) runtimeResource(ctx context.Context, op ResourceOperation, fie
 	}
 	var dryRun bool
 	_ = json.Unmarshal(fields["dryRun"], &dryRun)
+	if raw, exists := fields["rolloutEvidence"]; exists {
+		subject, ok := contextx.SubjectFrom(ctx)
+		if !ok || subject.FleetTask == nil || subject.FleetTask.Scope != "runtime.execute" || !fleetReleaseOperation(op.Name) {
+			return nil, problem("FORBIDDEN", "Rollout binding requires Fleet runtime authorization")
+		}
+		if !dryRun && resourceString(fields, "idempotencyKey") == "" {
+			return nil, invalid("idempotencyKey", "required for a rollout binding")
+		}
+		binding, err := decodeFleetRolloutBinding(raw)
+		if err != nil {
+			return nil, err
+		}
+		// The authenticated Fleet subject names a center principal. Replication
+		// bindings use the installation ID that the storage policy persists.
+		binding.CenterID, binding.Actor = strings.TrimPrefix(subject.FleetTask.NodeID, "center:"), subject.FleetTask.GrantID
+		ctx = repo.WithStreamRolloutBinding(ctx, binding)
+	}
 	if op.Mutation == "" || dryRun || resourceString(fields, "idempotencyKey") == "" || op.Name == "sourceProbe" || op.Name == "streamProgramTest" || op.Name == "streamProgramInvoke" {
-		return s.executeRuntimeResource(ctx, op, fields)
+		return s.executeRuntimeResource(ctx, op, fields, credentialedSource)
 	}
 	identity, err := requestIdentity(ctx, resourceString(fields, "idempotencyKey"))
 	if err != nil {
@@ -160,7 +213,7 @@ func (s *Service) runtimeResource(ctx context.Context, op ResourceOperation, fie
 			return nil, problem("SOURCE_CREDENTIAL_UNAVAILABLE", "credential encryption is not configured")
 		}
 	}
-	if databaseRuntimeMutation(op.Name) {
+	if atomic, exclusive := runtimeMutationMetadataLock(op.Name, credentialedSource); atomic {
 		deferred, refresh := ctx, func() {}
 		if s.sourceRuntime != nil {
 			deferred, refresh = s.sourceRuntime.DeferSourceRefresh(ctx)
@@ -168,6 +221,11 @@ func (s *Service) runtimeResource(ctx context.Context, op ResourceOperation, fie
 		var value any
 		readyToCommit := false
 		err := repo.GetUnsConn(ctx).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Lock before the principal-wide receipt. All atomic writers use the
+			// same order, and credentialed creates never promote a shared lock.
+			if err := repo.LockStreamRuntimeMetadata(tx, exclusive); err != nil {
+				return err
+			}
 			var operationErr error
 			value, operationErr = s.runtimeResourceReceipt(repo.WithUnsTransaction(deferred, tx), op, fields, identity, digest, true)
 			readyToCommit = operationErr == nil
@@ -188,16 +246,20 @@ func (s *Service) runtimeResource(ctx context.Context, op ResourceOperation, fie
 // These document mutations only change the local database. OAuth exchanges,
 // deployment, probes and execution retain their durable admission boundary:
 // a database rollback cannot prove that an external action did not happen.
-func databaseRuntimeMutation(operation string) bool {
+func runtimeMutationMetadataLock(operation string, credentialedSource bool) (atomic, exclusive bool) {
 	switch operation {
-	case "sourceDocumentCreate", "sourceDocumentUpdate", "sourceDocumentDelete", "sourceDocumentStateUpdate", "sourceNativeCredentialsUpdate",
-		"streamDocumentCreate", "streamDocumentUpdate", "streamDocumentDisable", "streamProgramDelete":
-		return true
+	case "sourceDocumentCreate":
+		return true, credentialedSource
+	case "sourceDocumentUpdate", "sourceDocumentDelete", "sourceDocumentStateUpdate", "sourceNativeCredentialsUpdate", "sourceCertificateActivate":
+		return true, true
+	case "streamDocumentCreate", "streamDocumentUpdate", "streamDocumentDisable", "streamProgramDelete":
+		return true, false
 	}
-	return false
+	return false, false
 }
 
 func (s *Service) runtimeResourceReceipt(ctx context.Context, op ResourceOperation, fields map[string]json.RawMessage, identity, digest string, atomic bool) (any, error) {
+	release := fleetReleaseOperation(op.Name)
 	id := "api-runtime-" + identity
 	now := time.Now().UnixMilli()
 	pending, _ := json.Marshal(map[string]any{"type": "apiRuntimeReceipt", "digest": digest, "status": "running"})
@@ -225,13 +287,33 @@ func (s *Service) runtimeResourceReceipt(ctx context.Context, op ResourceOperati
 		if receipt.Status == "completed" {
 			return receipt.Value, nil
 		}
+		readFailed := receipt.Failure != nil && receipt.Failure.Code == RuntimeResultUnavailable
+		legacyFailure := receipt.Failure != nil && receipt.Failure.Code == "RUNTIME_OPERATION_FAILED"
+		if release && (receipt.Status == "running" || readFailed || legacyFailure) {
+			// Older Edge versions could record an activated release as a generic
+			// failure. Only an exact, currently activated intent can recover it.
+			if value, ok := s.recoverFleetRelease(ctx, fields, identity, digest, readFailed); ok {
+				return value, nil
+			}
+		}
 		if receipt.Status == "failed" && receipt.Failure != nil {
 			receipt.Failure.Message = receipt.Failure.Reason
 			return nil, receipt.Failure
 		}
-		return nil, &Fault{Code: "RUNTIME_RESULT_UNAVAILABLE", Message: "Runtime request was already admitted; it will not be repeated", Repair: "Read the Source/Stream state and versions to reconcile the original operation; a new intended action needs the latest revision and a new key"}
+		return nil, &Fault{Code: RuntimeResultUnavailable, Message: "Runtime request was already admitted; it will not be repeated", Repair: "Read the Source/Stream state and versions to reconcile the original operation; a new intended action needs the latest revision and a new key"}
 	}
-	value, operationErr := s.executeRuntimeResource(ctx, op, fields)
+	executionContext := ctx
+	if release {
+		executionContext = repo.WithStreamReleaseIntent(ctx, identity, digest)
+	}
+	value, operationErr := s.executeRuntimeResource(executionContext, op, fields, false)
+	if release && errors.Is(operationErr, sourcestream.ErrReleaseViewUnavailable) {
+		if recovered, ok := s.recoverFleetRelease(ctx, fields, identity, digest, true); ok {
+			value, operationErr = recovered, nil
+		} else {
+			operationErr = &Fault{Code: RuntimeResultUnavailable, Message: "The Stream release was recorded but its result could not be read", Repair: RuntimeResultReconcile}
+		}
+	}
 	status := "completed"
 	var failure *Fault
 	if operationErr != nil {
@@ -244,7 +326,7 @@ func (s *Service) runtimeResourceReceipt(ctx context.Context, op ResourceOperati
 			failure = &copy
 		}
 	}
-	completed, _ := json.Marshal(map[string]any{"type": "apiRuntimeReceipt", "digest": digest, "status": status, "value": value, "failure": failure})
+	completed, _ := json.Marshal(map[string]any{"type": "apiRuntimeReceipt", "operation": op.Name, "digest": digest, "status": status, "value": value, "failure": failure})
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if e := repo.GetUnsConn(saveCtx).Model(&repo.UnsMeta{}).Where("kind='task' AND id=?", id).Updates(map[string]any{"data": completed, "revision": 2, "updated_at": time.Now().UnixMilli()}).Error; e != nil {
@@ -256,13 +338,16 @@ func (s *Service) runtimeResourceReceipt(ctx context.Context, op ResourceOperati
 	return value, operationErr
 }
 
-func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperation, fields map[string]json.RawMessage) (any, error) {
+func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperation, fields map[string]json.RawMessage, lockCredentialedCreate bool) (any, error) {
 	if nativeDocumentOperation(op.Name) {
-		value, err := s.runtimeDocument(ctx, op, fields)
+		value, err := s.runtimeDocument(ctx, op, fields, lockCredentialedCreate)
+		if err != nil && (op.Name == "sourceDocumentCreate" || op.Name == "sourceDocumentUpdate" || op.Name == "sourceNativeCredentialsUpdate") {
+			err = sourceConfigurationError(err)
+		}
 		return runtimeOperationResult(value, err)
 	}
 	if op.Name == "sourceProtocolsList" {
-		return sourceProtocolCatalog(), nil
+		return sourceProtocolCatalog(s.sourceRuntime), nil
 	}
 	if s.sourceRuntime == nil {
 		return nil, problem("UNAVAILABLE", "Source runtime unavailable")
@@ -270,6 +355,43 @@ func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperati
 	if op.Name == "sourceDevicesList" {
 		value, err := s.sourceRuntime.Devices(ctx, resourceString(fields, "kind"))
 		return runtimeOperationResult(value, err)
+	}
+	if op.Name == "sourceOpcuaEndpoints" {
+		value, err := s.sourceRuntime.OPCUAEndpoints(ctx, resourceString(fields, "endpoint"))
+		var failure *sourcehealth.Failure
+		if errors.As(err, &failure) {
+			return nil, problem(failure.Code, failure.Message)
+		}
+		result, err := runtimeOperationResult(value, err)
+		var fault *Fault
+		if errors.As(err, &fault) {
+			// Discovery can also fail before the driver identifies a device
+			// status. Keep the classification without publishing its wire text.
+			fault.Diagnostic = nil
+		}
+		return result, err
+	}
+	if op.Name == "sourceOpcdaServers" {
+		timeoutMs := 5000
+		if raw, exists := fields["timeoutMs"]; exists && json.Unmarshal(raw, &timeoutMs) != nil {
+			return nil, invalid("timeoutMs", "outOfRange")
+		}
+		if idValue := resourceString(fields, "id"); idValue != "" {
+			sourceID, err := strconv.ParseInt(idValue, 10, 64)
+			if err != nil || sourceID <= 0 {
+				return nil, invalid("id", "invalid")
+			}
+			servers, err := s.sourceRuntime.OPCDAServersForSource(ctx, sourceID, timeoutMs)
+			if err != nil {
+				return runtimeOperationResult(nil, err)
+			}
+			return map[string]any{"servers": servers}, nil
+		}
+		servers, err := s.sourceRuntime.OPCDAServers(ctx, resourceString(fields, "endpoint"), resourceString(fields, "username"), resourceString(fields, "secret"), timeoutMs)
+		if err != nil {
+			return runtimeOperationResult(nil, err)
+		}
+		return map[string]any{"servers": servers}, nil
 	}
 	id := resourceString(fields, "id")
 	if op.Name == "sourceCredentialsList" {
@@ -449,28 +571,81 @@ func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperati
 			}
 			return map[string]any{"validated": true, "sideEffects": false}, nil
 		}
+		if subject, ok := contextx.SubjectFrom(ctx); ok && subject.FleetTask != nil {
+			ctx = sourcestream.WithFreshSourceProbe(ctx)
+		}
 		current, e := repo.NewSourceStreamRepo(ctx).Source(ctx, numeric)
 		if e != nil {
 			return nil, e
 		}
-		result, e := r.CheckSource(ctx, numeric, resourceString(fields, "mode"), timeout)
-		err = e
-		if e == nil {
-			value = map[string]any{"sourceId": id, "protocol": current.Protocol, "mode": result.Mode, "stage": result.Stage, "health": result.Health, "reachable": result.Health == "healthy", "latencyMs": result.LatencyMs, "errorCode": result.ErrorCode, "message": result.Message, "checkedAt": result.CheckedAt, "testedAt": result.CheckedAt}
+		var result sourcehealth.Result
+		if ctx.Value(fleetEngineerScopeKey{}) != nil && !sourcestream.Protocol(current.Protocol).EngineerAcquisitionProtocol() {
+			return nil, problem("FORBIDDEN", "Unsupported engineer acquisition protocol")
 		}
-	case "sourceDiscover":
+		ref := resourceString(fields, "resourceRef")
+		if ref == "" {
+			result, err = r.CheckSource(ctx, numeric, resourceString(fields, "mode"), timeout)
+		} else {
+			result, err = r.CheckOPCUAPoint(ctx, numeric, ref, timeout)
+		}
+		if err == nil {
+			probe := map[string]any{"sourceId": id, "protocol": current.Protocol, "mode": result.Mode, "stage": result.Stage, "health": result.Health, "reachable": result.Health == "healthy", "latencyMs": result.LatencyMs, "errorCode": result.ErrorCode, "message": result.Message, "checkedAt": result.CheckedAt, "testedAt": result.CheckedAt}
+			if ref != "" {
+				probe["resourceRef"] = ref
+			}
+			value = probe
+		}
+	case "sourceDiscover", "sourceOpcuaPointsDiscover", "sourceOpcdaPointsDiscover":
 		current, e := repo.NewSourceStreamRepo(ctx).Source(ctx, numeric)
 		if e != nil {
 			return nil, e
+		}
+		if ctx.Value(fleetEngineerScopeKey{}) != nil && !sourcestream.Protocol(current.Protocol).EngineerAcquisitionProtocol() {
+			return nil, problem("FORBIDDEN", "Unsupported engineer acquisition protocol")
 		}
 		if revision > 0 && revision != current.Revision {
 			return nil, problem("VERSION_CONFLICT", "Source revision changed")
+		}
+		var refs []string
+		selectionOnly := false
+		if op.Name == "sourceOpcuaPointsDiscover" {
+			if current.Protocol != string(sourcestream.OPCUA) || revision != current.Revision {
+				return nil, invalid("id", "current OPC UA Source revision required")
+			}
+			if raw, exists := fields["resourceRefs"]; exists && (json.Unmarshal(raw, &refs) != nil || len(refs) < 1 || len(refs) > 100 || resourceString(fields, "parentResourceRef") != "") {
+				return nil, invalid("resourceRefs", "expected 1..100 references without a browse parent")
+			}
+			if raw, exists := fields["selectionOnly"]; exists {
+				if json.Unmarshal(raw, &selectionOnly) != nil || (selectionOnly && refs != nil) {
+					return nil, invalid("selectionOnly", "expected a boolean for folder browsing only")
+				}
+			}
+			for _, ref := range refs {
+				if _, ok := sourcestream.OPCUANodeIDFromRef(ref); !ok {
+					return nil, invalid("resourceRefs", "expected opcua: followed by a NodeId of at most 1023 UTF-8 bytes")
+				}
+			}
+		}
+		if op.Name == "sourceOpcdaPointsDiscover" {
+			if current.Protocol != string(sourcestream.OPCDA) || revision != current.Revision {
+				return nil, invalid("id", "current OPC DA Source revision required")
+			}
+			parent := resourceString(fields, "parentResourceRef")
+			if len(parent) < 1 || len(parent) > 2048 || !strings.HasPrefix(parent, "opcda:") {
+				return nil, invalid("parentResourceRef", "expected opcda: followed by an optional address-space branch")
+			}
+			selectionOnly = true
 		}
 		revision = current.Revision
 		if dryRun {
 			return map[string]any{"validated": true, "sideEffects": false}, nil
 		}
-		value, err = r.Discover(ctx, numeric, revision, resourceString(fields, "parentResourceRef"))
+		parent := resourceString(fields, "parentResourceRef")
+		if selectionOnly {
+			value, err = r.DiscoverSelection(ctx, numeric, revision, parent)
+		} else {
+			value, err = r.Discover(ctx, numeric, revision, parent, refs...)
+		}
 	case "streamProgramValidate":
 		value, err = r.ValidationView(ctx, document, sourceRevision)
 	case "streamProgramInvoke":
@@ -495,7 +670,13 @@ func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperati
 		if key == "" {
 			key = uuid.NewString()
 		}
-		value, err = r.InvokeEntry(ctx, numeric, version, resourceString(fields, "entryId"), key, input, timeout)
+		if ctx.Value(fleetEngineerScopeKey{}) != nil {
+			value, err = r.RunEntry(ctx, numeric, version, resourceString(fields, "entryId"), key, input, timeout)
+		} else {
+			value, err = r.InvokeEntry(ctx, numeric, version, resourceString(fields, "entryId"), key, input, timeout)
+		}
+	case "streamSampleTest":
+		return r.SampleTest(ctx, fields["document"], fields["input"], resourceString(fields, "entryId"))
 	case "streamProgramTest":
 		if resourceString(fields, "phase") == "fetch" {
 			if e := require(ctx, "uns.stream.execute", "uns.source", "uns.read"); e != nil {
@@ -582,6 +763,10 @@ func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperati
 					return nil, e
 				}
 				if _, _, e = r.Validate(ctx, definition, sourceRevision, true); e != nil {
+					var unhealthy *repo.SourceNotHealthyError
+					if errors.As(e, &unhealthy) {
+						return nil, streamSourceHealthFault(unhealthy)
+					}
 					return nil, invalid("document", "deployment dependencies or definition invalid")
 				}
 			}
@@ -598,6 +783,15 @@ func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperati
 				}
 			}
 			value, err = r.Deploy(ctx, numeric, revision, sourceRevision, version)
+			if errors.Is(err, sourcestream.ErrReleaseViewUnavailable) && resourceString(fields, "idempotencyKey") != "" {
+				subject, _ := contextx.SubjectFrom(ctx)
+				if subject.FleetTask != nil && subject.FleetTask.Scope == "runtime.execute" {
+					return nil, err
+				}
+			}
+			if _, bound := fields["rolloutEvidence"]; bound && errors.Is(err, repo.ErrStorageDefinitionPending) {
+				return nil, problem("COLLECTION_DEFINITION_PENDING", "Collection definition must synchronize with center before remote writes")
+			}
 		}
 	case "streamProgramRunsList":
 		var p Pagination
@@ -607,13 +801,16 @@ func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperati
 		if e != nil {
 			return nil, e
 		}
-		value, err = r.Runs(ctx, repo.StreamRunFilter{StreamID: numeric, Status: resourceString(fields, "status"), Page: page, Size: size})
+		value, err = r.Runs(ctx, repo.StreamRunFilter{StreamID: numeric, Status: nativeRunStatus(resourceString(fields, "status")), Page: page, Size: size})
 	case "streamProgramRunsGet":
 		value, err = r.Run(ctx, resourceString(fields, "runId"))
 		if err == nil {
 			v := value.(map[string]any)
 			if n, ok := v["streamId"].(int64); !ok || n != numeric {
 				return nil, problem("NOT_FOUND", "run not found for this Stream")
+			}
+			if fullRuntimeDocument(ctx, "stream") == nil {
+				sourcestream.AddRunSourceDiagnostics(ctx, v)
 			}
 		}
 	default:
@@ -622,7 +819,20 @@ func (s *Service) executeRuntimeResource(ctx context.Context, op ResourceOperati
 	return runtimeOperationResult(value, err)
 }
 
-func runtimeOperationResult(value any, err error) (any, error) {
+func streamSourceHealthFault(source *repo.SourceNotHealthyError) *Fault {
+	return &Fault{Code: "STREAM_SOURCE_NOT_HEALTHY", Message: source.Error(), Reason: source.Error(), ObjectKind: "source", ObjectID: strconv.FormatInt(source.ID, 10), Repair: "Open the bound Source and run its connection check before publishing."}
+}
+
+func runtimeOperationResult(value any, err error) (result any, resultErr error) {
+	// 业务分类仍由原分支决定，可信宿主的原生诊断随同结果传递。
+	defer func() {
+		var native interface{ SourceError() (string, string) }
+		var fault *Fault
+		if errors.As(err, &native) && errors.As(resultErr, &fault) {
+			fault.Diagnostic = sourcestream.NativeErrorInfo(err)
+		}
+	}()
+
 	if err != nil {
 		var fault *Fault
 		if errors.As(err, &fault) {
@@ -631,15 +841,31 @@ func runtimeOperationResult(value any, err error) (any, error) {
 		if errors.Is(err, sourcestream.ErrForbidden) {
 			return nil, problem("FORBIDDEN", "runtime permission required")
 		}
+		if errors.Is(err, mqtt.ErrManagedDisabled) {
+			return nil, problem("UNSUPPORTED_CAPABILITY", "The built-in MQTT broker is disabled for this installation")
+		}
+		var unhealthy *repo.SourceNotHealthyError
+		if errors.As(err, &unhealthy) {
+			return nil, streamSourceHealthFault(unhealthy)
+		}
 		var v *sourcestream.ValidationError
 		if errors.As(err, &v) {
 			if v.Code == "unsupportedCapability" {
 				return nil, problem("UNSUPPORTED_CAPABILITY", "The selected target does not implement "+v.Field)
 			}
+			if v.Code == "STREAM_SOURCE_EVENT_RESOURCES_REQUIRED" {
+				return nil, &Fault{Code: "INVALID_REQUEST", Path: v.Field, Reason: v.Code, Message: "onMessage/onSource requires non-empty resourceRefs", Repair: "Set resourceRefs to resources declared by the selected Source binding."}
+			}
+			if v.Code == "STREAM_TIMER_INTERVAL_INVALID" {
+				return nil, &Fault{Code: "INVALID_REQUEST", Path: v.Field, Reason: v.Code, Message: "Timer interval must be at least 1000 ms", Repair: "Set intervalMs to 1000 or more."}
+			}
 			return nil, invalid(v.Field, v.Code)
 		}
 		if errors.Is(err, repo.ErrConflict) {
 			return nil, problem("VERSION_CONFLICT", "runtime revision or dependency changed")
+		}
+		if errors.Is(err, repo.ErrDuplicate) {
+			return nil, problem("DUPLICATE", "runtime object identity or name already exists")
 		}
 		if errors.Is(err, repo.ErrNotFound) {
 			return nil, problem("NOT_FOUND", "runtime object not found")
@@ -677,4 +903,78 @@ func runtimeIdentityStrings(value any) any {
 		}
 	}
 	return value
+}
+
+// Apply Cloud spelling at the v2 response boundary, including idempotent
+// responses saved by earlier versions. Embedded documents and application
+// payloads have their own contracts.
+func projectRuntimeState(operation string, value any) {
+	var key, previous, canonical string
+	switch operation {
+	case "sourceDocumentGet", "sourceDocumentList", "sourceDocumentCreate", "sourceDocumentUpdate", "sourceDocumentStateUpdate", "sourceNativeCredentialsUpdate", "sourceObservationsGet":
+		key, previous, canonical = "health", "unverified", "unknown"
+	case "streamDocumentGet", "streamDocumentCreate", "streamDocumentUpdate", "streamDocumentDisable", "streamProgramList", "streamProgramGet", "streamProgramCreate", "streamProgramUpdate", "streamProgramDeploy", "streamProgramRollback", "streamProgramDisable":
+		key, previous, canonical = "status", "enabled", "active"
+	case "streamRunGet", "streamRunsList", "streamProgramRunsGet", "streamProgramRunsList":
+		key, previous, canonical = "status", "succeeded", "completed"
+	default:
+		if !strings.HasPrefix(operation, "source") && !strings.HasPrefix(operation, "stream") {
+			return
+		}
+	}
+	project := func(row map[string]any) {
+		if key != "" && row[key] == previous {
+			row[key] = canonical
+		}
+		for _, field := range []string{"revision", "configRevision", "sourceRevision", "credentialRevision"} {
+			if n, ok := row[field].(json.Number); ok {
+				row[field] = n.String()
+			}
+		}
+		if strings.HasPrefix(operation, "stream") {
+			for _, name := range []string{"document", "activeDocument"} {
+				doc, _ := row[name].(map[string]any)
+				for _, field := range []string{"sources", "sourceBindings"} {
+					bindings, _ := doc[field].([]any)
+					for _, value := range bindings {
+						binding, _ := value.(map[string]any)
+						if n, ok := binding["configRevision"].(json.Number); ok {
+							binding["configRevision"] = n.String()
+						}
+						if target, ok := binding["target"].(map[string]any); ok {
+							if n, ok := target["configRevision"].(json.Number); ok {
+								target["configRevision"] = n.String()
+							}
+						}
+					}
+				}
+			}
+		}
+		if key == "health" && row["document"] != nil {
+			raw, err := json.Marshal(row["document"])
+			if err == nil {
+				var portable map[string]any
+				if decodeNumberJSON(portableIndustrialDocument(raw), &portable) == nil {
+					row["document"] = portable
+				}
+			}
+		}
+	}
+	row, _ := value.(map[string]any)
+	project(row)
+	for _, name := range []string{"list", "items", "results"} {
+		children, _ := row[name].([]any)
+		for _, child := range children {
+			if item, ok := child.(map[string]any); ok {
+				project(item)
+			}
+		}
+	}
+}
+
+func nativeRunStatus(status string) string {
+	if status == "completed" {
+		return "succeeded"
+	}
+	return status
 }

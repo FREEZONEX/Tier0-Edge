@@ -53,6 +53,12 @@ func (d MQTTServerDriver) connection(id int64, def sourcestream.SourceDefinition
 	for _, filter := range def.MQTT.TopicFilters {
 		options.TopicFilters = append(options.TopicFilters, prefix+filter)
 	}
+	if def.MQTT.Subscriptions != nil {
+		options.Subscriptions = make(map[string]byte, len(def.MQTT.Subscriptions))
+		for filter, qos := range def.MQTT.Subscriptions {
+			options.Subscriptions[prefix+filter] = qos
+		}
+	}
 	if options.RequestTopic != "" {
 		options.RequestTopic = prefix + options.RequestTopic
 		options.ReplyTopic = prefix + options.ReplyTopic

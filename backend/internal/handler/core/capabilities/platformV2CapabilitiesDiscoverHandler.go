@@ -35,6 +35,7 @@ func PlatformV2CapabilitiesDiscoverHandler(svcCtx *svc.ServiceContext) http.Hand
 			platform.WriteError(w, r, err)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		zerohttp.OkJson(w, resp)
 	}
 }

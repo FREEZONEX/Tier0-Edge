@@ -1,6 +1,6 @@
-import { useTabName, useTranslate } from '@/hooks';
-import { useActivate, useUnActivate, usePageIsShow } from '@/contexts/tabs-lifecycle-context';
-import { type FC, useCallback, useEffect, useState } from 'react';
+import { useTabLifecycle } from '@/contexts/tabs-lifecycle-context';
+import { type FC, useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { useUnsTreeMapContext } from '@/UnsTreeMapContext';
 import { useDeepCompareEffect } from 'ahooks';
 import {
   getTreeStoreSnapshot,
@@ -22,7 +22,6 @@ import IntegrationWorkspace from './components/source-stream/IntegrationWorkspac
 import WorkspaceTransition from './components/source-stream/WorkspaceTransition';
 import SourceOAuthCallback from './components/source-stream/SourceOAuth';
 import MetadataWorkspace from './components/metadata';
-import { ConnectEdgeWorkspace } from '@/pages/mqtt-auth';
 import RelationshipCanvas from './components/relationship-canvas';
 import type { UnsTreeNode } from './types';
 // import { useLocation } from 'react-router';
@@ -75,10 +74,18 @@ const findFirstMatchingNode = (treeData: UnsTreeNode[], rawValue: string) => {
   return walk(treeData) || fallback;
 };
 
-
 const Module: FC = () => {
   const location = useLocation();
   const { view: integrationView } = useIntegrationRoute();
+  const { setHasTopicDrawer, setTreeMapVisible } = useUnsTreeMapContext();
+  useLayoutEffect(() => {
+    if (integrationView !== 'namespace') return;
+    setHasTopicDrawer(true);
+    return () => {
+      setHasTopicDrawer(false);
+      setTreeMapVisible(false);
+    };
+  }, [integrationView, setHasTopicDrawer, setTreeMapVisible]);
   const { treeType, selectedNode, operationFns, rootInitialized } = useTreeStore((state) => ({
     rootInitialized: state.rootInitialized,
     treeType: state.treeType,
@@ -294,7 +301,7 @@ const Module: FC = () => {
             unusedTopicBreadcrumbList={unusedTopicBreadcrumbList}
             currentUnusedTopicNode={currentUnusedTopicNode}
           />
-          <DetailDom handleDelete={handleDelete} currentUnusedTopicNode={currentUnusedTopicNode} />
+            <DetailDom handleDelete={handleDelete} currentUnusedTopicNode={currentUnusedTopicNode} />
         </div>
       </ComContent>
       <ModalContext
@@ -313,7 +320,10 @@ const Workspace: FC = () => {
   // Metadata UUIDs and historic UNS numeric IDs are distinct contracts.
   // Existing Stream links must still open the legacy Topic/history workspace.
   const legacyTarget = params.has('namespaceId') || params.has('namespaceKey');
-  if (view === 'edge') return <ConnectEdgeWorkspace />;
+  if (view === 'edge') {
+    params.delete('view');
+    return <Navigate to={{ pathname: '/edge-connection', search: `?${params}`, hash: location.hash }} replace />;
+  }
   if (view === 'collections') {
     const params = new URLSearchParams(location.search);
     params.set('view', 'record');
@@ -330,15 +340,8 @@ const Workspace: FC = () => {
 };
 
 const WrapperModule: FC<PageProps> = () => {
-  const isShow = usePageIsShow();
-  const [active, setActive] = useState(isShow?.current ?? true);
-  useActivate(useCallback(() => setActive(true), []));
-  useUnActivate(useCallback(() => setActive(false), []));
-  const location = useLocation();
-  const t = useTranslate();
-  useTabName(t(location.pathname === '/connect' ? 'UnsConnect.connect' : 'UnsMeta.namespace'));
-  // 缓存的 Namespace 与 Connect 共用入口；隐藏页不能跟随全局路由挂载抽屉。
-  if (!active) return null;
+  const { isCurrent } = useTabLifecycle();
+  if (!isCurrent) return null;
   return (
     <IntegrationGuardProvider>
       <SourceOAuthCallback />

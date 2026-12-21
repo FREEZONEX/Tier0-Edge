@@ -1,20 +1,25 @@
 package unsv2
 
 import (
-	repo "backend/internal/repo"
 	"context"
+	"database/sql"
 	"encoding/json"
-	"gorm.io/gorm"
 	"time"
+
+	"backend/internal/repo"
+	"gorm.io/gorm"
 )
 
 // 评估只读取有界匹配结果并返回数据库实际计划，不执行任何写入。
 func (s *Service) recordExplain(ctx context.Context, r novaRecordRequest) (any, error) {
+	if r.Op == "aggregate" {
+		return s.recordAggregateExplain(ctx, r)
+	}
 	if r.Op == "" {
 		r.Op = "find"
 	}
 	if !contains([]string{"find", "updateMany", "deleteMany"}, r.Op) {
-		return nil, invalid("op", "expected find, updateMany or deleteMany")
+		return nil, invalid("op", "expected find, updateMany, deleteMany or aggregate")
 	}
 	if err := authorizeCollection(ctx, "read", r.CollectionID); err != nil {
 		return nil, err
@@ -88,4 +93,67 @@ func (s *Service) recordExplain(ctx context.Context, r novaRecordRequest) (any, 
 		return nil
 	})
 	return result, classify(err)
+}
+
+// 只规划与实际聚合相同的分页语句，不读取结果或执行 ANALYZE。
+func (s *Service) recordAggregateExplain(ctx context.Context, r novaRecordRequest) (any, error) {
+	if r.Count != nil || len(r.Sort) > 0 || len(r.Projection) > 0 || len(r.Filter) != 0 && string(r.Filter) != "{}" {
+		return nil, invalid("pipeline", "aggregate explain accepts pipeline and pagination only")
+	}
+	query, _, err := recordReadQuery(ctx, "aggregate", r)
+	if err != nil {
+		return nil, err
+	}
+	if len(query.Pipeline) > 32 {
+		return nil, pipelineError("at most 32 stages")
+	}
+	size, offset, err := pipelinePagination("records", query)
+	if err != nil {
+		return nil, err
+	}
+	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	release, err := s.admitDataWork(bounded)
+	if err != nil {
+		return nil, pipelineRuntimeError(err)
+	}
+	defer release()
+	var plan map[string]any
+	err = repo.GetUnsConn(bounded).WithContext(bounded).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL statement_timeout='15000ms'").Error; err != nil {
+			return err
+		}
+		qctx := repo.WithUnsTransaction(bounded, tx)
+		compiled, err := compileDataQueryPage(qctx, "records", query, nil)
+		if err != nil {
+			return err
+		}
+		mode, err := pipelinePageMode(query, compiled)
+		if err != nil {
+			return err
+		}
+		statement, args, _, err := s.dataQueryPageStatement(qctx, "records", query, compiled, mode, size, offset)
+		if err != nil {
+			return err
+		}
+		var raw []byte
+		if err = tx.Raw("EXPLAIN (FORMAT JSON) "+statement, args...).Row().Scan(&raw); err != nil {
+			return err
+		}
+		if len(raw) > MaxQueryResponseBytes {
+			return problem("RESPONSE_TOO_LARGE", "query plan exceeds 8 MiB; simplify the pipeline")
+		}
+		var plans []map[string]any
+		if err = json.Unmarshal(raw, &plans); err != nil {
+			return err
+		}
+		if len(plans) > 0 {
+			plan = plans[0]
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, pipelineRuntimeError(err)
+	}
+	return map[string]any{"op": "aggregate", "plan": plan, "writesCommitted": false, "executionGuaranteed": false}, nil
 }

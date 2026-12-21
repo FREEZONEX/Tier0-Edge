@@ -1,14 +1,15 @@
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
-import { useState, type FC } from 'react';
+import { useMemo, useState, type FC } from 'react';
 import { Alert, App, Space } from 'antd';
-import { javascript } from '@codemirror/lang-javascript';
+import { editorProgramDocument, isProgramDocument } from '@/apis/core-api/source-stream-program-codec';
 import { type Stream, type StreamVersion } from '@/apis/core-api/source-stream';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { usePagination, useTranslate } from '@/hooks';
 import ComButton from '@/components/com-button';
 import ProTable from '@/components/pro-table';
 import ProModal from '@/components/pro-modal';
-import ProCodemirror from '@/components/pro-codemirror';
+import StreamReadme from './StreamReadme';
+import { programPreview } from './program-preview';
 import { openConfirmModal } from '@/components/confirm-modal';
 import styles from './index.module.scss';
 
@@ -22,6 +23,8 @@ const ProgramVersions: FC<{ stream: Stream; readOnly?: boolean; onChanged: (stre
   const { modal, message } = App.useApp();
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<StreamVersion>();
+  const document = useMemo(() => selected && editorProgramDocument(selected.document), [selected]);
+  const preview = useMemo(() => (isProgramDocument(document) ? programPreview(document) : undefined), [document]);
   const { data, loading, pagination } = usePagination<StreamVersion>({
     fetchApi: async ({ pageNo }: { pageNo: number }) => {
       try {
@@ -34,6 +37,19 @@ const ProgramVersions: FC<{ stream: Stream; readOnly?: boolean; onChanged: (stre
       }
     },
   });
+  const rollback = (version: StreamVersion) =>
+    openConfirmModal(modal, {
+      title: t('SourceStream.rollback'),
+      content: t('SourceStream.rollbackHint'),
+      okText: t('common.confirm'),
+      cancelText: t('common.cancel'),
+      onOk: async () => {
+        const result = await sourceStreamApi.rollback(stream.id, version.id, stream.revision, 0);
+        onChanged(result);
+        setSelected(undefined);
+        message.info(t(result.pendingVersion ? 'SourceStream.deployPending' : 'SourceStream.deployed'));
+      },
+    });
   return (
     <div className={styles.section}>
       {failed && <Alert type="error" showIcon message={t('SourceStream.loadFailed')} />}
@@ -57,12 +73,35 @@ const ProgramVersions: FC<{ stream: Stream; readOnly?: boolean; onChanged: (stre
             width: 180,
             render: (time: number) => new Date(time).toLocaleString(),
           },
+          ...(!readOnly
+            ? [
+                {
+                  title: t('common.operation'),
+                  key: 'actions',
+                  width: 120,
+                  render: (_: unknown, version: StreamVersion) => (
+                    <ComButton
+                      type="link"
+                      size="small"
+                      auth={ButtonPermission['uns.streamDeploy']}
+                      disabled={!version.activatedAt || !!stream.pendingVersion}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        rollback(version);
+                      }}
+                    >
+                      {t('SourceStream.rollback')}
+                    </ComButton>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
       <ProModal
         open={!!selected}
-        title={t('SourceStream.version')}
-        width={760}
+        title={[t('SourceStream.version'), selected?.id].join(' ')}
+        width={preview ? 1080 : 760}
         onCancel={() => setSelected(undefined)}
         footer={
           <Space>
@@ -72,20 +111,7 @@ const ProgramVersions: FC<{ stream: Stream; readOnly?: boolean; onChanged: (stre
                 className={styles['manage-button']}
                 auth={ButtonPermission['uns.streamDeploy']}
                 disabled={!selected.activatedAt || !!stream.pendingVersion}
-                onClick={() =>
-                  openConfirmModal(modal, {
-                    title: t('SourceStream.rollback'),
-                    content: t('SourceStream.rollbackHint'),
-                    okText: t('common.confirm'),
-                    cancelText: t('common.cancel'),
-                    onOk: async () => {
-                      const result = await sourceStreamApi.rollback(stream.id, selected.id, stream.revision, 0);
-                      onChanged(result);
-                      setSelected(undefined);
-                      message.info(t(result.pendingVersion ? 'SourceStream.deployPending' : 'SourceStream.deployed'));
-                    },
-                  })
-                }
+                onClick={() => rollback(selected)}
               >
                 {t('SourceStream.rollback')}
               </ComButton>
@@ -93,19 +119,18 @@ const ProgramVersions: FC<{ stream: Stream; readOnly?: boolean; onChanged: (stre
           </Space>
         }
       >
-        {selected && (
-          <ProCodemirror
-            value={
-              typeof selected.document.script === 'string'
-                ? selected.document.script
-                : JSON.stringify(selected.document, null, 2)
-            }
-            extensions={[javascript()]}
-            readOnly
-            height="440px"
-            showHint={false}
-          />
-        )}
+        {selected &&
+          (isProgramDocument(document) ? (
+            <StreamReadme
+              key={selected.id}
+              document={document}
+              preview={preview}
+              manifest={selected.manifest}
+              canManage={false}
+            />
+          ) : (
+            <pre className={styles.code}>{JSON.stringify(selected.document, null, 2)}</pre>
+          ))}
       </ProModal>
     </div>
   );

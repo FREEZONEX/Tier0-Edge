@@ -95,6 +95,30 @@ type IngestValue struct {
 	Sample   map[string]any `json:"sample,omitempty"`
 	Time     int64          `json:"time"`
 	Quality  string         `json:"quality,omitempty"`
+
+	repeatedTime *bool `json:"-"` // Optional result for a sealed collector write, never part of the value on the wire.
+}
+
+// MarshalJSON preserves an explicit non-nil empty Sample ({}) instead of letting
+// encoding/json's omitempty drop empty maps, while still omitting nil Samples.
+func (v IngestValue) MarshalJSON() ([]byte, error) {
+	type alias struct {
+		RecordID string          `json:"recordId"`
+		Record   map[string]any  `json:"record"`
+		Sample   *map[string]any `json:"sample,omitempty"`
+		Time     int64           `json:"time"`
+		Quality  string          `json:"quality,omitempty"`
+	}
+	out := alias{
+		RecordID: v.RecordID,
+		Record:   v.Record,
+		Time:     v.Time,
+		Quality:  v.Quality,
+	}
+	if v.Sample != nil {
+		out.Sample = &v.Sample
+	}
+	return json.Marshal(out)
 }
 
 type sharedOrigin struct {
@@ -133,6 +157,9 @@ func PrepareMappedSamples(ctx context.Context, tx *gorm.DB, m Mapping, inputs []
 		}
 		times = append(times, time.UnixMilli(value.Time))
 	}
+	if !doc.SamplePolicy.StoreHistory() {
+		return nil
+	}
 	return repo.PrepareUnsSampleWrites(tx, times...)
 }
 
@@ -152,10 +179,21 @@ func mappedValue(doc Document, m Mapping, data any, receivedAt int64) (IngestVal
 	if !ValidID(value.RecordID) || value.Record == nil || doc.RecordSchema == nil || !doc.RecordSchema.accepts(value.Record) {
 		return value, ErrData
 	}
+	schema, err := doc.EffectiveSampleSchema(value.Record)
+	if err != nil {
+		return value, err
+	}
 	if m.SampleEnabled {
+		if m.QualityPath != "" {
+			var ok bool
+			value.Quality, ok = mappingValue(data, m.QualityPath).(string)
+			if !ok || len(value.Quality) > 64 {
+				return value, ErrData
+			}
+		}
 		value.Sample, _ = mappingValue(data, m.SamplePath).(map[string]any)
-		if doc.SampleSchema == nil || value.Sample == nil || !doc.SampleSchema.accepts(value.Sample) {
-			return value, ErrData
+		if err := validateSampleWithQuality(schema, value.Sample, value.Quality); err != nil {
+			return value, err
 		}
 		if m.TimePath != "" {
 			switch stamp := mappingValue(data, m.TimePath).(type) {
@@ -172,13 +210,6 @@ func mappedValue(doc Document, m Mapping, data any, receivedAt int64) (IngestVal
 				}
 				value.Time = parsed.UnixMilli()
 			default:
-				return value, ErrData
-			}
-		}
-		if m.QualityPath != "" {
-			var ok bool
-			value.Quality, ok = mappingValue(data, m.QualityPath).(string)
-			if !ok || len(value.Quality) > 64 {
 				return value, ErrData
 			}
 		}
@@ -236,11 +267,20 @@ func CommitMapped(ctx context.Context, eventID string, m Mapping, input any, rec
 		if err != nil {
 			return err
 		}
+		if m.SampleEnabled && !doc.SamplePolicy.StoreHistory() {
+			policy, err := repo.CollectionStorage(tx, m.CollectionID)
+			if err != nil {
+				return err
+			}
+			if policy.Mode != "local" {
+				return repo.ErrStorageOperation
+			}
+		}
 		value, err := mappedValue(doc, m, data, receivedAt)
 		if err != nil {
 			return err
 		}
-		if value.Sample != nil {
+		if value.Sample != nil && doc.SamplePolicy.StoreHistory() {
 			if err := repo.PrepareUnsSampleWrites(tx, time.UnixMilli(value.Time)); err != nil {
 				return err
 			}
@@ -272,6 +312,11 @@ func CommitMapped(ctx context.Context, eventID string, m Mapping, input any, rec
 		if err != nil && !errors.Is(err, repo.ErrNotFound) {
 			return err
 		}
+		if doc.SampleSchemaMode == RecordSampleSchemaMode {
+			if err := doc.validateRecordSamples(tx, old, value.Record, value.Sample, value.Quality, false); err != nil {
+				return err
+			}
+		}
 		now := time.Now().UnixMilli()
 		if old.ID == "" {
 			row := repo.UnsRecord{SourceID: sourceID, CollectionID: m.CollectionID, ID: value.RecordID, Data: mustJSON(value.Record), Revision: 1, CreatedAt: now, UpdatedAt: now}
@@ -295,8 +340,8 @@ func CommitMapped(ctx context.Context, eventID string, m Mapping, input any, rec
 				}
 			}
 		}
-		if m.SampleEnabled {
-			row := repo.UnsSample{CollectionID: m.CollectionID, RecordID: value.RecordID, ID: eventID, Time: time.UnixMilli(value.Time), ReceivedAt: time.UnixMilli(receivedAt), Data: mustJSON(value.Sample), Quality: value.Quality}
+		if m.SampleEnabled && doc.SamplePolicy.StoreHistory() {
+			row := repo.UnsSample{CollectionID: m.CollectionID, RecordID: value.RecordID, Time: time.UnixMilli(value.Time), ReceivedAt: time.UnixMilli(receivedAt), Data: mustJSON(value.Sample), Quality: value.Quality}
 			if isShared {
 				row.SourceID = sourceID
 				row.StreamID = shared.StreamID
@@ -312,13 +357,29 @@ func CommitMapped(ctx context.Context, eventID string, m Mapping, input any, rec
 				row.Seq = seq
 				row.ProducerID = *sourceID + ":" + row.StreamID
 			}
-			if err := tx.Create(&row).Error; err != nil {
+			inserted, err := repo.InsertSamples(tx, []repo.UnsSample{row})
+			if err != nil {
 				return err
 			}
+			if len(inserted) == 0 {
+				value.Sample = nil
+			}
+		}
+		if value.Sample != nil && doc.SamplePolicy.PublishRealtime() {
+			live := repo.CommittedProgramSample{CollectionID: m.CollectionID, RecordID: value.RecordID, Values: value.Sample, SampleTimeMS: value.Time, ReceivedAt: receivedAt, Quality: value.Quality, RealtimeEnabled: true}
+			if sourceID != nil {
+				live.SampleSourceID = *sourceID
+			}
+			if isShared {
+				live.SampleStreamID, live.SampleBindingID = shared.StreamID, shared.BindingID
+			} else if len(origin) > 0 {
+				live.SampleStreamID = strconv.FormatInt(origin[0].StreamID, 10)
+			}
+			repo.StageRealtimeSample(tx, live)
 		}
 		event := repo.MetadataResourceEvent{MessageID: eventID, CollectionID: m.CollectionID, RecordID: value.RecordID,
 			ReceivedAt: receivedAt, Data: value, Change: "record"}
-		if m.SampleEnabled {
+		if value.Sample != nil {
 			event.Change = "record-sample"
 		}
 		if len(origin) > 0 {

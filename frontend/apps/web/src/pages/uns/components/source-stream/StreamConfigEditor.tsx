@@ -1,3 +1,4 @@
+import { type RuntimeInt64, hasRuntimeID } from '../../../../apis/core-api/runtime-int64.ts';
 import { useMemo, useState, type FC, type ReactNode } from 'react';
 import { Alert, Input, InputNumber, Segmented, Select, Space } from 'antd';
 import { json } from '@codemirror/lang-json';
@@ -119,14 +120,14 @@ export function readStreamDocument(raw: string, legacySource?: Source): StreamDo
             /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(s.alias) &&
             !['__proto__', 'prototype', 'constructor'].includes(s.alias) &&
             Number.isSafeInteger(s.sourceId) &&
-            Number(s.sourceId) > 0 &&
+            hasRuntimeID(s.sourceId) &&
             refs(s.readResources)
         )
       )
         return;
       if (
         new Set(p.sources.map((s: { alias: string }) => s.alias)).size !== p.sources.length ||
-        new Set(p.sources.map((s: { sourceId: number }) => s.sourceId)).size !== p.sources.length
+        new Set(p.sources.map((s: { sourceId: RuntimeInt64 }) => s.sourceId)).size !== p.sources.length
       )
         return;
       const trigger = p.trigger;
@@ -153,7 +154,7 @@ export function readStreamDocument(raw: string, legacySource?: Source): StreamDo
       )
         return;
       if (trigger.kind !== 'uns' && trigger.topicIds?.length) return;
-    } else if (d.sourceId <= 0) return;
+    } else if (!hasRuntimeID(d.sourceId)) return;
     return { ...d, description: d.description ?? '', nativeResourceRef: d.nativeResourceRef ?? '' };
   } catch {
     /* Invalid documents remain editable and cannot be submitted. */

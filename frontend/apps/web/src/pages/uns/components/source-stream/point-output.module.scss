@@ -1,0 +1,364 @@
+.output,
+.dialog {
+  min-width: 0;
+  border: 0;
+  color: var(--ui-text-color);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+
+  input:not([type='checkbox']),
+  select {
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--ui-control-border);
+    border-radius: 2px;
+    background: var(--ui-bg-color);
+    color: inherit;
+    font: inherit;
+    font-weight: 400;
+  }
+
+  select,
+  input[type='checkbox'] {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ui-theme-color);
+    outline-offset: 1px;
+  }
+  :is(input, select, button):disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.output {
+  display: grid;
+  margin: 0;
+  padding: 12px 0;
+  gap: 8px;
+}
+
+.heading,
+.title,
+.actions,
+.toolbar,
+.toolbar nav,
+.filters,
+.toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.heading {
+  flex-wrap: wrap;
+  strong {
+    font-size: 18px;
+    font-weight: 500;
+    margin-inline-end: auto;
+  }
+}
+
+.title {
+  gap: 6px;
+  font-weight: 500;
+  margin-inline-end: auto;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  border: 0;
+  label {
+    display: grid;
+    flex: 1 1 116px;
+    max-width: 220px;
+    gap: 4px;
+    min-width: 0;
+    font-size: 13px;
+  }
+  label:first-child {
+    flex-basis: 154px;
+  }
+  input,
+  select {
+    width: 100%;
+  }
+  output {
+    line-height: 32px;
+    font-size: 13px;
+  }
+}
+
+.action,
+.link,
+.icon,
+.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--ui-control-border);
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+  &:enabled:hover {
+    background: var(--ui-fill-tertiary);
+  }
+}
+
+.link,
+.icon {
+  padding: 0 4px;
+  border: 0;
+}
+.link {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.icon {
+  width: 32px;
+}
+.primary {
+  color: var(--ui-primary-button-text);
+  background: var(--ui-primary-button-bg);
+  border: 0;
+  &:enabled:hover {
+    background: var(--ui-primary-button-bg-hover);
+  }
+}
+
+.dialog {
+  box-sizing: border-box;
+  padding: 20px 24px;
+  margin: auto;
+  width: min(1080px, 94vw);
+  height: min(780px, 92vh);
+  max-height: 94vh;
+  background: var(--ui-bg-color);
+  border-radius: 4px;
+  box-shadow: 0 12px 36px rgb(0 0 0 / 15%);
+  &[open] {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  &::backdrop {
+    background: var(--ui-modal-mask-bg);
+  }
+  input[type='checkbox'] {
+    accent-color: var(--ui-theme-color);
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    vertical-align: middle;
+  }
+}
+.filters {
+  flex-wrap: wrap;
+  input {
+    flex: 1 1 240px;
+  }
+  select {
+    flex: 0 1 138px;
+    text-overflow: ellipsis;
+    &:nth-last-child(3) {
+      flex-basis: 218px;
+    }
+  }
+}
+.toolbar {
+  flex-wrap: wrap;
+  min-height: 32px;
+  font-size: 13px;
+  gap: 16px;
+  label {
+    cursor: pointer;
+  }
+  span {
+    font-weight: 500;
+    padding: 2px 8px;
+    background: var(--ui-primary-bg);
+  }
+  nav {
+    margin-inline-start: auto;
+  }
+}
+
+.grid {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  border: 1px solid var(--ui-border-color);
+  table {
+    width: 100%;
+    min-width: 780px;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 13px;
+  }
+  th,
+  td {
+    height: 38px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--ui-line-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: start;
+  }
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--ui-description-card-bg, var(--ui-bg-color));
+    font-weight: 500;
+  }
+  th:nth-child(1) {
+    width: 25%;
+  }
+  th:nth-child(2) {
+    width: 21%;
+  }
+  th:nth-child(3) {
+    width: 14%;
+  }
+  th:nth-child(5) {
+    width: 11%;
+  }
+  td input[type='checkbox'] {
+    margin-inline-end: 10px;
+  }
+  td:nth-child(2),
+  td:nth-child(5) {
+    color: var(--ui-description-card-color);
+  }
+  tbody tr {
+    cursor: pointer;
+    &:hover {
+      background: var(--ui-fill-tertiary);
+    }
+  }
+  tr[data-checked='true'] {
+    background: var(--ui-primary-bg);
+  }
+  .empty {
+    text-align: center;
+    height: 96px;
+    cursor: default;
+  }
+}
+.actions {
+  justify-content: flex-end;
+  padding-top: 4px;
+  .link {
+    margin-inline-end: auto;
+  }
+}
+.error {
+  color: var(--ui-error-color);
+  font-size: 12px;
+}
+
+.output[data-simple='true'] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 4px 0;
+  .heading {
+    display: contents;
+  }
+  .title {
+    margin-inline-end: 4px;
+  }
+  .row {
+    order: 1;
+    margin-inline-end: auto;
+  }
+  .row label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    max-width: none;
+    font-weight: 400;
+  }
+  .row select {
+    width: auto;
+  }
+  .link,
+  .action {
+    order: 2;
+  }
+  .progress,
+  .error {
+    order: 3;
+    flex-basis: 100%;
+  }
+}
+.progress,
+.batch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 13px;
+  progress {
+    accent-color: var(--ui-theme-color);
+  }
+}
+.batch {
+  label {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+  input {
+    accent-color: var(--ui-theme-color);
+  }
+  select {
+    height: 32px;
+    border: 1px solid var(--ui-control-border);
+    background: var(--ui-bg-color);
+    padding: 0 8px;
+    color: inherit;
+  }
+}
+.batch label.action {
+  position: relative;
+  overflow: hidden;
+  font-size: 13px;
+  &:focus-within {
+    outline: 2px solid var(--ui-theme-color);
+  }
+}
+.file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.csv {
+  padding: 8px 10px;
+  background: var(--ui-bg-color);
+  border: 1px solid var(--ui-control-border);
+  color: inherit;
+  resize: vertical;
+  white-space: pre;
+  font: 13px/1.5 monospace;
+}

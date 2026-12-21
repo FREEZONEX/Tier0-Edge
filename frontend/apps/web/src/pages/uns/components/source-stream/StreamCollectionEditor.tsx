@@ -15,7 +15,30 @@ export function initialCollection(protocol: Protocol): StreamCollection {
     case 'edge-sql':
     case 'file-read':
     case 'open-protocol':
-      return {}; // HTTP API Sources are used by independent script Streams.
+    case 'kafka':
+    case 'profinet-io':
+    case 'profibus-dp':
+    case 'io-link':
+    case 'keyence-iv2':
+    case 'ethercat':
+    case 'ethernet-ip':
+    case 'mc-slmp':
+    case 'iec104':
+    case 'tcp':
+    case 'fins':
+    case 'ads':
+    case 'serial-line':
+    case 'mt-sics':
+    case 'modbus-rtu':
+    case 'fanuc-focas':
+    case 'dlt645':
+    case 'heidenhain-lsv2':
+    case 's7':
+    case 'opcda':
+    case 'knxnet-ip':
+    case 'bacnet-ip':
+    case 'snmp':
+      return {}; // HTTP API and unified fieldbus Sources are used by independent program Streams.
     case 'mqtt':
       return { mqtt: { qos: 1 } };
     case 'opcua':

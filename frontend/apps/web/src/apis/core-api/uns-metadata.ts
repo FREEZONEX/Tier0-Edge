@@ -32,6 +32,7 @@ export interface FieldBinding {
   recordId: string;
   fieldPath: string;
 }
+export type TopicColumn = Pick<FieldBinding, 'name' | 'kind' | 'fieldPath'>;
 export interface MetaDocument {
   schemaVersion?: number;
   viewMode?: 'records' | 'fields';
@@ -40,8 +41,10 @@ export interface MetaDocument {
   parentId?: string;
   collectionId?: string;
   fields?: FieldBinding[];
+  columns?: TopicColumn[];
   recordSchema?: MetaSchema;
   sampleSchema?: MetaSchema;
+  sampleSchemaMode?: 'record';
   directoryTrashId?: string;
   purgeJobId?: string;
 }
@@ -73,7 +76,6 @@ export interface UnsSample {
   bindingId?: string;
   collectionId: string;
   recordId: string;
-  id: string;
   time: number;
   receivedAt: number;
   quality: string;
@@ -130,8 +132,19 @@ const readMeta = async (kind: MetaKind, id: string) => {
   return legacyMeta(result.items[0]);
 };
 
+/** insertOne 明确未写入，后续读取失败或无法确认提交状态时不使用此错误。 */
+export class MetadataWriteRejected extends Error {
+  readonly fault: { code: string; execution: string };
+
+  constructor(fault: { code: string; execution: string }, message: string) {
+    super(message);
+    this.name = 'MetadataWriteRejected';
+    this.fault = fault;
+  }
+}
+
 export const saveMetadataDocument = (
-  value: { id?: string; kind: MetaKind; expectedRevision: number; document: MetaDocument },
+  value: { id?: string; kind: MetaKind; expectedRevision: number; document: MetaDocument; idempotencyKey?: string },
   read: typeof readMeta = readMeta,
   write: typeof unsV2Api.metadataAction = unsV2Api.metadataAction
 ) =>
@@ -149,7 +162,7 @@ export const saveMetadataDocument = (
         ...(value.kind === 'collection'
           ? ['recordSchema', 'sampleSchema']
           : value.kind === 'topic'
-            ? ['collectionId', 'fields', 'viewMode']
+            ? ['collectionId', 'fields', 'columns', 'viewMode']
             : []),
       ];
       for (const field of editableFields) delete replacement[field];
@@ -164,19 +177,29 @@ export const saveMetadataDocument = (
         })
       );
     } else {
-      committedMetadata(
-        await write<MetadataOutcome>('insertOne', {
+      let outcome: MetadataOutcome;
+      try {
+        outcome = await write<MetadataOutcome>('insertOne', {
           kind: canonicalKind(value.kind),
           id,
           data: document,
-          idempotencyKey: uuidv4(),
-        })
-      );
+          idempotencyKey: value.idempotencyKey ?? uuidv4(),
+        });
+      } catch (cause) {
+        const failure = cause as { msg?: string; error?: { code: string; execution: string } } | null;
+        const fault = failure?.error;
+        if (fault && fault.code !== 'IDEMPOTENCY_CONFLICT' && ['notStarted', 'rolledBack'].includes(fault.execution)) {
+          throw new MetadataWriteRejected(fault, failure?.msg || fault.code);
+        }
+        throw cause;
+      }
+      committedMetadata(outcome);
     }
     return read(value.kind, id);
   })();
 
 export const metadataApi = {
+  latestSamples,
   find: (kind: MetaKind, id: string, archived = false, signal?: AbortSignal) =>
     unsV2Api
       .metadataAction<{ items: UnsMetadata[] }>(
@@ -200,8 +223,6 @@ export const metadataApi = {
       },
       signal
     ).then((result) => (result.ancestors ?? []).map(legacyMeta)),
-  createCollection: (parentId: string | undefined, document: MetaDocument) =>
-    saveMetadataDocument({ kind: 'collection', expectedRevision: 0, document: { ...document, parentId } }),
   list: (params: { kind?: string; deleted?: boolean; page?: number; size?: number }, signal?: AbortSignal) =>
     metadataPage<UnsMetadata>(
       params.kind === 'namespace'

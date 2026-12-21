@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"backend/internal/contextx"
+	"backend/internal/domain/unsmeta"
 	"backend/internal/repo"
 	"backend/internal/unsref"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -71,6 +74,9 @@ func projection(row repo.UnsMeta) map[string]any {
 		}
 	}
 	out := map[string]any{"kind": row.Kind, "id": row.ID, "mountId": row.MountID, "data": data, "revision": row.Revision, "createdAt": row.CreatedAt, "updatedAt": row.UpdatedAt, "deletedAt": row.DeletedAt}
+	if row.OriginNodeID != "" {
+		out["originNodeId"] = row.OriginNodeID
+	}
 	if row.Kind == "app" {
 		out["launch"] = appLaunch(data["entry"])
 		if data["status"] == "disabled" || row.DeletedAt != 0 {
@@ -142,6 +148,13 @@ func (s *Service) Query(ctx context.Context, operation string, request Queries) 
 	if budget > 2000 {
 		return nil, invalid("queries", "query response row budget exceeds 2000")
 	}
+	if operation == "metadata" || operation == "references" || operation == "graph" {
+		var err error
+		ctx, err = repo.BindStreamVisibility(ctx, repo.FleetEngineerLocalNode)
+		if err != nil {
+			return nil, err
+		}
+	}
 	results := make([]map[string]any, 0, len(request.Queries))
 	if complex {
 		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -190,6 +203,51 @@ func (s *Service) Query(ctx context.Context, operation string, request Queries) 
 		return nil, problem("RESPONSE_TOO_LARGE", "query exceeds 8 MiB; reduce page size or included data")
 	}
 	return out, nil
+}
+
+// Metadata stores native numeric IDs as text alongside IDs owned by other resources.
+// Filter the Stream and its related rows before paging, counting or building graph edges.
+func hiddenStreamIDList(ctx context.Context) string {
+	hidden := repo.HiddenStreams(ctx)
+	ids := make([]string, len(hidden))
+	for i, id := range hidden {
+		ids[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(ids, ",")
+}
+
+func streamMetadataVisibility(ctx context.Context) (string, []any) {
+	ids := hiddenStreamIDList(ctx)
+	if ids == "" {
+		return "TRUE", nil
+	}
+	return `COALESCE(CASE WHEN kind='stream' THEN id
+		WHEN kind IN ('source_plan','source_version','subscription','task') THEN data->>'streamId' END, '')
+		<> ALL(string_to_array(?, ','))`, []any{ids}
+}
+
+// Native acquisition Streams use the binding key as their ID, while shared
+// bindings identify a referenced Stream explicitly. A binding can identify both.
+func sourceBindingHidden(ctx context.Context, key, streamID string) bool {
+	for _, candidate := range []string{key, streamID} {
+		id, err := strconv.ParseUint(candidate, 10, 63)
+		if err == nil && repo.StreamHidden(ctx, int64(id)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Check both identities before deriving relations. Text comparison accepts
+// arbitrary binding aliases without casting untrusted input to SQL integers.
+func visibleSourceBindingsSQL(ctx context.Context) (string, []any) {
+	const bindings = `jsonb_each(CASE WHEN jsonb_typeof(data->'config'->'streams')='object' THEN data->'config'->'streams' ELSE '{}'::jsonb END) b`
+	ids := hiddenStreamIDList(ctx)
+	if ids == "" {
+		return bindings, nil
+	}
+	return `(SELECT b.key,b.value FROM ` + bindings + ` WHERE NOT
+		(ARRAY[ltrim(b.key,'0'),ltrim(b.value->>'streamId','0')] && string_to_array(?, ','))) b`, []any{ids}
 }
 func (s *Service) query(ctx context.Context, operation string, q Query) (map[string]any, error) {
 	if err := appQueryAccess(ctx, operation, q); err != nil {
@@ -280,6 +338,9 @@ func (s *Service) metadataQuery(ctx context.Context, operation string, q Query) 
 	}
 	query := repo.GetUnsConn(ctx).Model(&repo.UnsMeta{}).Where("kind IN ?", kinds).
 		Where("id NOT LIKE ?", unsref.StreamRuntimePrefix+"%")
+	if filter, args := streamMetadataVisibility(ctx); len(args) > 0 {
+		query = query.Where(filter, args...)
+	}
 	if contains(kinds, "app") {
 		filter, args, err := nativeAppVisibility(ctx)
 		if err != nil {
@@ -408,7 +469,7 @@ func recordsQuery(ctx context.Context, q Query) (map[string]any, error) {
 	return result, nil
 }
 func sampleView(row repo.UnsSample) map[string]any {
-	return map[string]any{"id": row.ID, "collectionId": row.CollectionID, "recordId": row.RecordID, "time": row.Time.UnixMilli(), "receivedAt": row.ReceivedAt.UnixMilli(), "quality": row.Quality, "data": row.Data, "sourceId": row.SourceID}
+	return map[string]any{"id": unsmeta.SampleID(row.Time.UnixMilli()), "collectionId": row.CollectionID, "recordId": row.RecordID, "time": row.Time.UnixMilli(), "receivedAt": row.ReceivedAt.UnixMilli(), "quality": row.Quality, "data": row.Data, "sourceId": row.SourceID}
 }
 func latestQuery(ctx context.Context, collection string, ids []string) ([]map[string]any, error) {
 	list := make([]map[string]any, 0, len(ids))
@@ -416,7 +477,7 @@ func latestQuery(ctx context.Context, collection string, ids []string) ([]map[st
 		return list, nil
 	}
 	rows := []repo.UnsSample{}
-	if err := repo.GetUnsConn(ctx).Raw("SELECT DISTINCT ON(record_id) * FROM public.uns_sample WHERE collection_id=? AND record_id IN ? ORDER BY record_id,time DESC,id DESC", collection, ids).Scan(&rows).Error; err != nil {
+	if err := repo.GetUnsConn(ctx).Raw("SELECT DISTINCT ON(record_id) * FROM public.uns_sample WHERE collection_id=? AND record_id IN ? ORDER BY record_id,time DESC", collection, ids).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	byID := map[string]repo.UnsSample{}
@@ -444,7 +505,7 @@ func samplesQuery(ctx context.Context, q Query) (map[string]any, error) {
 		return nil, invalid("recordIds", "too many records")
 	}
 	if q.Mode == "trend" {
-		return sampleTrendQuery(ctx, doc.SampleSchema, q)
+		return sampleTrendQuery(ctx, doc, q)
 	}
 	if q.Mode == "latest" {
 		if len(q.RecordIDs) == 0 || q.TimeRange != nil {
@@ -487,7 +548,7 @@ func samplesQuery(ctx context.Context, q Query) (map[string]any, error) {
 		return nil, err
 	}
 	rows := []repo.UnsSample{}
-	if err := query.Order("time DESC,id DESC,record_id").Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
+	if err := query.Order("time DESC,record_id").Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	list := make([]map[string]any, 0, len(rows))
@@ -560,6 +621,8 @@ func referencesQuery(ctx context.Context, q Query) (map[string]any, error) {
 		return nil, err
 	}
 	results := []map[string]any{}
+	streamFilter, streamArgs := streamMetadataVisibility(ctx)
+	sourceBindings, bindingArgs := visibleSourceBindingsSQL(ctx)
 	for _, target := range q.Targets {
 		if target.Kind != "collection" && target.Kind != "topic" && target.Kind != "stream" {
 			return nil, invalid("kind", "unsupported reference target")
@@ -567,21 +630,46 @@ func referencesQuery(ctx context.Context, q Query) (map[string]any, error) {
 		if err := readPermission(ctx, target.Kind); err != nil {
 			return nil, err
 		}
-		if _, err := meta(ctx, target.Kind, target.ID, false); err != nil {
+		targetRow, err := meta(ctx, target.Kind, target.ID, false)
+		if err != nil {
 			return nil, err
 		}
 		// Compare only fixed reference fields, not arbitrary user JSON content.
 		rows := []repo.UnsMeta{}
 		db := repo.GetUnsConn(ctx)
+		if len(streamArgs) > 0 {
+			db = db.Where(streamFilter, streamArgs...)
+		}
+		var owner map[string]any
 		if readPermission(ctx, "app") == nil {
 			filter, args, err := nativeAppVisibility(ctx)
 			if err != nil {
 				return nil, err
 			}
 			db = db.Where(filter, args...)
+			// 所有权独立于数据授权。只在第一页返回调用方可见的归属 App。
+			if page == 1 && target.Kind == "collection" && targetRow.NativeOwnerApp != "" {
+				actor, _ := contextx.SubjectFrom(ctx)
+				var summary struct {
+					ID, Name string
+					Archived bool
+				}
+				lookup := db.Session(&gorm.Session{}).Table(repo.UnsMeta{}.TableName()).
+					Select("id, data->>'name' AS name, deleted_at <> 0 AS archived").
+					Where("kind = 'app' AND id = ?", targetRow.NativeOwnerApp)
+				if !contextx.HasResource(actor, "uns.app.manage") {
+					lookup = lookup.Where("deleted_at = 0")
+				}
+				if err := lookup.Scan(&summary).Error; err != nil {
+					return nil, err
+				}
+				if summary.ID != "" {
+					owner = map[string]any{"id": summary.ID, "name": summary.Name, "archived": summary.Archived}
+				}
+			}
 		}
 		predicate := `(kind='topic' AND (data->>'collectionId'=? OR EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(data->'fields')='array' THEN data->'fields' ELSE '[]'::jsonb END) f WHERE f->>'collectionId'=?))) OR
- (kind='source' AND EXISTS(SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(data->'config'->'streams')='object' THEN data->'config'->'streams' ELSE '{}'::jsonb END) s WHERE s.value->'target'->>'collectionId'=? OR s.value->>'topicId'=? OR s.value->>'streamId'=?)) OR
+ (kind='source' AND EXISTS(SELECT 1 FROM ` + sourceBindings + ` WHERE b.value->'target'->>'collectionId'=? OR b.value->>'topicId'=? OR b.value->>'streamId'=?)) OR
  (kind='stream' AND data->'draft'->'execution'->'target'->>'collectionId'=?) OR
  (kind='app' AND (EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(data->'collections')='array' THEN data->'collections' ELSE '[]'::jsonb END) g WHERE g->>'collectionId'=?) OR data->'navigation'->'topicIds' @> ?::jsonb))`
 		// Different kinds may share an id; empty impossible IDs disable unrelated paths.
@@ -595,7 +683,9 @@ func referencesQuery(ctx context.Context, q Query) (map[string]any, error) {
 			stream = target.ID
 		}
 		nav, _ := json.Marshal([]string{topic})
-		if err := db.Where("deleted_at=0 AND ("+predicate+")", collection, collection, collection, topic, stream, collection, collection, string(nav)).Find(&rows).Error; err != nil {
+		args := append([]any{collection, collection}, bindingArgs...)
+		args = append(args, collection, topic, stream, collection, collection, string(nav))
+		if err := db.Where("deleted_at=0 AND ("+predicate+")", args...).Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		visible := []map[string]any{}
@@ -615,7 +705,11 @@ func referencesQuery(ctx context.Context, q Query) (map[string]any, error) {
 		if end > len(visible) {
 			end = len(visible)
 		}
-		results = append(results, map[string]any{"target": target, "references": pageResult(visible[start:end], int64(len(visible)), page, size), "hasHiddenReferences": hidden})
+		result := map[string]any{"target": target, "references": pageResult(visible[start:end], int64(len(visible)), page, size), "hasHiddenReferences": hidden}
+		if owner != nil {
+			result["ownerApp"] = owner
+		}
+		results = append(results, result)
 	}
 	return map[string]any{"targets": results}, nil
 }
@@ -637,11 +731,12 @@ func (s *Service) jobs(ctx context.Context, q Query) (map[string]any, error) {
 		if err := json.Unmarshal(row.Data, &data); err != nil {
 			return nil, err
 		}
-		if data.OwnerID != subject.UserID || appIdentity(ctx) != "" && (data.Actor.APIKeyAppID != appIdentity(ctx) || data.Actor.APIKeyID != subject.APIKeyID) {
+		if !data.visibleTo(subject) {
 			return nil, problem("NOT_FOUND", "job not found")
 		}
+		authorize := batchMutationAuthorizer(ctx, len(data.Batch.Items))
 		for _, c := range data.Batch.Items {
-			if err := mutationPermissions(ctx, c); err != nil {
+			if err := authorize(c); err != nil {
 				return nil, err
 			}
 		}

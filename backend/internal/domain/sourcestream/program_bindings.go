@@ -2,15 +2,12 @@ package sourcestream
 
 import (
 	"encoding/json"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 )
-
-var programAlias = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$`)
 
 // ProgramSourceBinding is the common public Source binding. The interpreter
 // receives a trusted alias table only after native revision/permission checks.
@@ -36,15 +33,33 @@ func (d StreamDefinition) programBindings() []ProgramSourceBinding {
 }
 func (d StreamDefinition) sourceAliases() map[string]streamexec.ProgramSource {
 	aliases := map[string]streamexec.ProgramSource{}
+	counts := d.programSourceBindingCounts()
 	for _, binding := range d.programBindings() {
 		if binding.Alias == "" {
 			continue
 		}
 		resources := append([]string{}, binding.Resources...)
-		aliases[binding.Alias] = streamexec.ProgramSource{ID: binding.SourceID, Resources: resources}
+		id := binding.SourceID
+		aliases[binding.Alias] = streamexec.ProgramSource{ID: id, Alias: binding.aliasForManifest(counts[id]), Resources: resources}
 	}
 	return aliases
 }
+func (d StreamDefinition) programSourceBindingCounts() map[string]int {
+	counts := make(map[string]int)
+	for _, binding := range d.programBindings() {
+		counts[binding.SourceID]++
+	}
+	return counts
+}
+
+func (b ProgramSourceBinding) aliasForManifest(count int) string {
+	// Preserve the manifest and digest of existing single bindings.
+	if count > 1 {
+		return b.Alias
+	}
+	return ""
+}
+
 func (d StreamDefinition) validateProgramBindings() error {
 	if d.ProgramSources != nil && d.ProgramSourceBindings != nil {
 		return invalid("sources", "mutuallyExclusive")
@@ -54,18 +69,21 @@ func (d StreamDefinition) validateProgramBindings() error {
 		return invalid("sources", "outOfRange")
 	}
 	seen := map[string]bool{}
-	ids := map[string]bool{}
+	ids := map[string]ProgramSourceBinding{}
 	for _, binding := range bindings {
 		if binding.Target != nil {
 			return invalid("target", "unsupportedCapability")
 		}
 		id, err := strconv.ParseInt(binding.SourceID, 10, 64)
-		if err != nil || id < 1 || strconv.FormatInt(id, 10) != binding.SourceID || binding.ConfigRevision < 1 || ids[binding.SourceID] {
+		if err != nil || id < 1 || strconv.FormatInt(id, 10) != binding.SourceID || binding.ConfigRevision < 1 {
 			return repo.ErrInvalidArgument
 		}
-		ids[binding.SourceID] = true
+		if previous, ok := ids[binding.SourceID]; ok && (previous.Alias == "" || binding.Alias == "" || previous.ConfigRevision != binding.ConfigRevision) {
+			return invalid("sources.alias", "ambiguousSourceBinding")
+		}
+		ids[binding.SourceID] = binding
 		if d.ProgramSources != nil || binding.Alias != "" {
-			if !programAlias.MatchString(binding.Alias) || seen[binding.Alias] {
+			if !streamexec.ValidSourceAlias(binding.Alias) || seen[binding.Alias] {
 				return invalid("sources.alias", "invalidOrDuplicate")
 			}
 			seen[binding.Alias] = true
@@ -77,7 +95,7 @@ func (d StreamDefinition) validateProgramBindings() error {
 			}
 			refs[ref] = true
 		}
-		if len(binding.Resources) > 1000 {
+		if !streamexec.ValidResourceCount(binding.Resources) {
 			return repo.ErrInvalidArgument
 		}
 		// 协议字段及资源边界在读取所选 Source 修订后校验。

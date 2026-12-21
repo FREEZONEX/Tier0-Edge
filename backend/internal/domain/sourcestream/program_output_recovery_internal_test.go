@@ -19,6 +19,12 @@ func TestProgramOutputRecoveryDispositionKeepsTransientSiblings(t *testing.T) {
 		require.False(t, permanent)
 		require.Equal(t, repo.ProgramRecoveryUnavailable, reason)
 	}
+	permanent, reason := programOutputRecoveryDisposition(fmt.Errorf("outer: %w", errors.Join(repo.ErrConflict, unsmeta.ErrCollectionStorageReplayUnverifiable)))
+	require.True(t, permanent)
+	require.Equal(t, repo.ProgramRecoveryReplayUnknown, reason)
+	permanent, reason = programOutputRecoveryDisposition(errors.Join(unsmeta.ErrCollectionStorageReplayUnverifiable, context.DeadlineExceeded))
+	require.False(t, permanent)
+	require.Equal(t, repo.ProgramRecoveryUnavailable, reason)
 	for _, cause := range []error{repo.ErrConflict, unsmeta.ErrData, fmt.Errorf("outer: %w", errors.Join(unsmeta.ErrInvalid, repo.ErrInvalidArgument))} {
 		permanent, reason := programOutputRecoveryDisposition(cause)
 		require.True(t, permanent)

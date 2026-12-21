@@ -69,7 +69,11 @@ func (s *Service) DisconnectCurrentConnection(ctx context.Context) (*fleetprotoc
 			return nil, err
 		}
 	}
-	return s.localAgent.DisconnectConnection(ctx)
+	status, err := s.localAgent.DisconnectConnection(ctx)
+	if err == nil && s.cfg.HeadscaleOrigin == "" {
+		s.overlay.close()
+	}
+	return status, err
 }
 
 type CurrentContainerLogsCommand struct {
@@ -86,10 +90,7 @@ type CurrentContainerRestartCommand struct {
 }
 
 func (s *Service) CurrentNode(ctx context.Context) (map[string]any, error) {
-	result := map[string]any{
-		"planCode": "edge",
-		"role":     "edge",
-	}
+	result := map[string]any{"planCode": "edge", "role": "edge"}
 	if s.localAgent == nil {
 		result["agent"] = map[string]any{"availability": "notConfigured"}
 		return result, nil
@@ -111,7 +112,8 @@ func (s *Service) CurrentNode(ctx context.Context) (map[string]any, error) {
 		return result, nil
 	}
 	var agentStatus map[string]any
-	rawStatus, err := json.Marshal(status)
+	currentStatus := *status
+	rawStatus, err := json.Marshal(currentStatus)
 	if err != nil {
 		result["agent"] = map[string]any{"availability": "error", "errorCode": "FLEET_AGENT_INVALID_RESPONSE"}
 		return result, nil
@@ -144,7 +146,7 @@ func fleetAgentErrorCode(err error) string {
 	return ErrFleetAgentUnavailable.Error()
 }
 
-// CurrentHost uses the Agent's platform-specific host collector on native installs.
+// CurrentHost reads host-level metrics from the installation's Fleet Agent.
 func (s *Service) CurrentHost(ctx context.Context) (*fleetprotocol.HostSnapshot, error) {
 	if s.localAgent == nil {
 		return nil, ErrFleetAgentNotConfigured
@@ -163,6 +165,12 @@ func (s *Service) CurrentContainers(ctx context.Context) (*fleetprotocol.Contain
 	snapshot, err := s.localAgent.Containers(ctx)
 	if err != nil {
 		return nil, err
+	}
+	for _, item := range snapshot.Errors {
+		if item.Code == fleetprotocol.ErrorCodeK3sRuntimeUnsupported {
+			snapshot.RuntimeMode = "k3s"
+			break
+		}
 	}
 	normalizeFleetContainerSummary(snapshot)
 	return snapshot, nil
@@ -188,12 +196,23 @@ func (s *Service) CurrentContainerLogs(ctx context.Context, cmd CurrentContainer
 }
 
 func (s *Service) RestartCurrentContainer(ctx context.Context, cmd CurrentContainerRestartCommand) (*fleetprotocol.ContainerRestartResult, error) {
-	if s.localAgent == nil {
-		return nil, ErrFleetAgentNotConfigured
-	}
 	operationID := strings.TrimSpace(cmd.RequestID)
 	if operationID == "" {
 		operationID = uuid.NewString()
 	}
+	if s.localAgent == nil {
+		return nil, ErrFleetAgentNotConfigured
+	}
 	return s.localAgent.RestartContainer(ctx, strings.TrimSpace(cmd.ContainerID), FleetAgentRestartRequest{OperationID: operationID})
+}
+
+type localFleetNetwork interface {
+	NetworkStatus(context.Context) (*fleetprotocol.NetworkStatus, error)
+	EnrollNetwork(context.Context, fleetprotocol.NetworkEnrollRequest) (*fleetprotocol.NetworkStatus, error)
+}
+
+func normalizeFleetContainerSummary(snapshot *fleetprotocol.ContainerSnapshot) {
+	if snapshot != nil {
+		snapshot.Summary = fleetprotocol.SummarizeContainers(snapshot.Containers)
+	}
 }

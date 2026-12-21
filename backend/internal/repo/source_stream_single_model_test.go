@@ -257,8 +257,9 @@ func TestSingleModelFrozenManifestStrictDecodePreservesHistory(t *testing.T) {
 	}
 }
 
-func TestSingleModelRepoDocumentRejectsSelectorsAndTransformBodies(t *testing.T) {
+func TestSingleModelRepoDocumentRejectsSelectorsAndInvalidShapes(t *testing.T) {
 	require.True(t, validProgramV2Document(`{"name":"Current","script":"module.exports=api=>{};","timeoutMs":1000}`))
+	require.True(t, validProgramV2Document(`{"name":"Current","script":{"code":"module.exports=api=>{};","timeoutMs":1000}}`))
 	for _, raw := range []string{
 		`{"sdkVersion":"tier0-stream/v2","script":"x"}`,
 		`{"configVersion":null,"script":"x"}`,
@@ -269,7 +270,9 @@ func TestSingleModelRepoDocumentRejectsSelectorsAndTransformBodies(t *testing.T)
 		`{"unknown":true,"script":"x"}`,
 		`{"model":"program","script":"x"}`,
 		`{"script":"x"} {"script":"y"}`,
-		`{"script":{"code":"return input;","timeoutMs":1000}}`,
+		`{"script":{"code":"module.exports=api=>{};","timeoutMs":0}}`,
+		`{"script":{"code":"module.exports=api=>{};","timeoutMs":1000,"transform":true}}`,
+		`{"script":{"code":"module.exports=api=>{};","timeoutMs":1000},"timeoutMs":1000}`,
 	} {
 		require.False(t, validProgramV2Document(raw), raw)
 	}

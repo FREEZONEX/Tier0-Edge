@@ -228,9 +228,13 @@ func metadataDocumentPermissions(ctx context.Context, c Change) error {
 
 func (s *Service) metadataAtomic(ctx context.Context, action string, r metadataRequest) (any, error) {
 	change := metadataChangeEnvelope(action, r)
-	out, err := s.Apply(ctx, Batch{Mode: "sync", DryRun: r.DryRun, IdempotencyKey: r.IdempotencyKey, Items: []Change{change}})
+	auditCtx, collector := withMetadataAuditCollector(ctx)
+	out, err := s.Apply(auditCtx, Batch{Mode: "sync", DryRun: r.DryRun, IdempotencyKey: r.IdempotencyKey, Items: []Change{change}})
 	if err != nil {
 		return nil, err
+	}
+	if !r.DryRun && !out.Replayed {
+		flushMetadataAudit(ctx, collector)
 	}
 	if len(out.Results) != 1 {
 		return nil, problem("INTERNAL_ERROR", "metadata result unavailable")
@@ -261,21 +265,22 @@ func metadataSchema() *unsmeta.Schema {
 		return unsmeta.Schema{Type: "object", Properties: p, AdditionalProperties: pipelineClosedObject()}
 	}
 	schema := obj(map[string]unsmeta.Schema{"type": str, "format": str, "title": str, "description": str, "unit": str, "required": {Type: "array", Items: &str}, "additionalProperties": {Type: "boolean"}})
+	column := obj(map[string]unsmeta.Schema{"name": str, "kind": str, "fieldPath": str})
 	field := obj(map[string]unsmeta.Schema{"name": str, "displayName": str, "kind": str, "collectionId": str, "recordId": str, "fieldPath": str})
 	index := obj(map[string]unsmeta.Schema{"path": str, "paths": {Type: "array", Items: &str}, "unique": {Type: "boolean"}, "target": str, "kind": str})
 	semanticField := obj(map[string]unsmeta.Schema{"kind": str, "path": str, "aggregationNote": str})
 	relationship := obj(map[string]unsmeta.Schema{"name": str, "sourceField": str, "targetCollectionId": str, "targetField": str, "cardinality": str, "description": str})
 	root := obj(map[string]unsmeta.Schema{
 		"directoryTrashId": str, "purgeJobId": str, "name": str, "description": str, "parentId": str, "schemaVersion": integer, "viewMode": str, "collectionId": str,
-		"recordSchema": schema, "sampleSchema": schema, "fields": {Type: "array", Items: &field}, "indexes": {Type: "array", Items: &index},
+		"recordSchema": schema, "sampleSchema": schema, "sampleSchemaMode": str, "samplePolicy": obj(map[string]unsmeta.Schema{"realtimeStream": obj(map[string]unsmeta.Schema{"enabled": {Type: "boolean"}}), "persistence": obj(map[string]unsmeta.Schema{"mode": str})}), "columns": {Type: "array", Items: &column}, "fields": {Type: "array", Items: &field}, "indexes": {Type: "array", Items: &index},
 		"semantics": obj(map[string]unsmeta.Schema{"recordGrain": str, "sampleGrain": str, "fields": {Type: "array", Items: &semanticField}, "relationships": {Type: "array", Items: &relationship}}), "_id": str,
-		"_meta": obj(map[string]unsmeta.Schema{"kind": str, "mountId": str, "revision": integer, "createdAt": integer, "updatedAt": integer, "deletedAt": integer}),
+		"_meta": obj(map[string]unsmeta.Schema{"kind": str, "originNodeId": str, "mountId": str, "revision": integer, "createdAt": integer, "updatedAt": integer, "deletedAt": integer}),
 	})
 	return &root
 }
 
 func metadataDocumentSQL() string {
-	return "((b.data-'audit'-'nodeType') || CASE WHEN b.kind IN ('directory','topic','collection') THEN jsonb_build_object('parentId',b.data->'parentId') ELSE '{}'::jsonb END || jsonb_build_object('_id',b.id,'_meta',jsonb_build_object('kind',b.kind,'mountId',b.mount_id,'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at,'deletedAt',b.deleted_at)))"
+	return "((b.data-'audit'-'nodeType') || CASE WHEN b.kind IN ('directory','topic','collection') THEN jsonb_build_object('parentId',b.data->'parentId') ELSE '{}'::jsonb END || jsonb_build_object('_id',b.id,'_meta',jsonb_build_object('kind',b.kind,'originNodeId',b.origin_node_id,'mountId',b.mount_id,'revision',b.revision,'createdAt',b.created_at,'updatedAt',b.updated_at,'deletedAt',b.deleted_at)))"
 }
 
 func metadataQuerySchema(ctx context.Context) *unsmeta.Schema {
@@ -389,7 +394,11 @@ func metadataResource(doc map[string]any, projection *docquery.Projection) map[s
 			}
 		}
 	}
-	return map[string]any{"id": id, "kind": system["kind"], "mountId": system["mountId"], "revision": system["revision"], "createdAt": system["createdAt"], "updatedAt": system["updatedAt"], "deletedAt": system["deletedAt"], "data": data}
+	result := map[string]any{"id": id, "kind": system["kind"], "mountId": system["mountId"], "revision": system["revision"], "createdAt": system["createdAt"], "updatedAt": system["updatedAt"], "deletedAt": system["deletedAt"], "data": data}
+	if origin, _ := system["originNodeId"].(string); origin != "" {
+		result["originNodeId"] = origin
+	}
+	return result
 }
 
 func metadataProjection(ctx context.Context, raw json.RawMessage) (*docquery.Projection, error) {
@@ -672,7 +681,7 @@ func metadataRowDocument(ctx context.Context, row repo.UnsMeta, raw json.RawMess
 	delete(data, "audit")
 	delete(data, "nodeType")
 	data["_id"] = row.ID
-	data["_meta"] = map[string]any{"kind": view["kind"], "mountId": row.MountID, "revision": row.Revision, "createdAt": row.CreatedAt, "updatedAt": row.UpdatedAt, "deletedAt": row.DeletedAt}
+	data["_meta"] = map[string]any{"kind": view["kind"], "originNodeId": row.OriginNodeID, "mountId": row.MountID, "revision": row.Revision, "createdAt": row.CreatedAt, "updatedAt": row.UpdatedAt, "deletedAt": row.DeletedAt}
 	return metadataResource(data, p), nil
 }
 
@@ -705,13 +714,13 @@ func metadataApplyUpdate(raw json.RawMessage, data map[string]any, insert bool) 
 			if err != nil {
 				return nil, err
 			}
-			if len(parts) == 0 || contains([]string{"_id", "_meta", "schemaVersion", "id", "kind", "mountId", "revision", "createdAt", "updatedAt", "deletedAt", "audit", "nodeType", "directoryTrashId", "purgeJobId"}, parts[0]) {
+			if len(parts) == 0 || contains([]string{"_id", "_meta", "schemaVersion", "id", "kind", "originNodeId", "mountId", "revision", "createdAt", "updatedAt", "deletedAt", "audit", "nodeType", "directoryTrashId", "purgeJobId"}, parts[0]) {
 				return nil, invalid("update", "server fields are read-only")
 			}
 			if _, known := metadataSchema().Properties[parts[0]]; !known {
 				return nil, invalid("update", "unknown metadata field: "+parts[0])
 			}
-			if len(parts) > 1 && contains([]string{"recordSchema", "sampleSchema", "indexes", "fields", "semantics"}, parts[0]) {
+			if len(parts) > 1 && contains([]string{"recordSchema", "sampleSchema", "samplePolicy", "indexes", "fields", "columns", "semantics"}, parts[0]) {
 				return nil, invalid("update", "replace configuration field as a whole: "+parts[0])
 			}
 		}
@@ -783,6 +792,15 @@ func (s *Service) metadataOne(ctx context.Context, tx *gorm.DB, action string, r
 		if err != nil {
 			return nil, err
 		}
+		afterMap, name := decodeAuditDocMap(saved.Data)
+		captureMetadataAudit(ctx, metadataAuditEntry{
+			kind:     r.Kind,
+			action:   action,
+			resID:    saved.ID,
+			resName:  name,
+			after:    afterMap,
+			revision: saved.Revision,
+		})
 		return map[string]any{"insertedId": saved.ID, "insertedCount": 1}, nil
 	}
 	if r.ID != "" {
@@ -920,6 +938,21 @@ func (s *Service) metadataOne(ctx context.Context, tx *gorm.DB, action string, r
 	if err != nil {
 		return nil, err
 	}
+	beforeMap, beforeName := decodeAuditDocMap(row.Data)
+	afterMap, afterName := decodeAuditDocMap(saved.Data)
+	resName := afterName
+	if resName == "" {
+		resName = beforeName
+	}
+	captureMetadataAudit(ctx, metadataAuditEntry{
+		kind:     r.Kind,
+		action:   action,
+		resID:    saved.ID,
+		resName:  resName,
+		before:   beforeMap,
+		after:    afterMap,
+		revision: saved.Revision,
+	})
 	if returnValue {
 		modified := 0
 		if saved.Revision != row.Revision {

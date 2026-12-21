@@ -30,9 +30,10 @@ type ModbusRange struct {
 }
 
 type ModbusOptions struct {
-	UnitID         int           `json:"unitId"`
-	PollIntervalMs int           `json:"pollIntervalMs,omitempty"`
-	Ranges         []ModbusRange `json:"ranges,omitempty"`
+	RegistrationPacket string        `json:"registrationPacket,omitempty"`
+	UnitID             int           `json:"unitId"`
+	PollIntervalMs     int           `json:"pollIntervalMs,omitempty"`
+	Ranges             []ModbusRange `json:"ranges,omitempty"`
 }
 
 func (r ModbusRange) EffectiveUnitID(fallback int) int {

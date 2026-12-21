@@ -52,8 +52,6 @@ func TestNativeWriteCommitThenBestEffortNotification(t *testing.T) {
 	require.Equal(t, 2, count)
 	require.NoError(t, s.writer.pool.QueryRow(ctx, `SELECT count(*) FROM public.stream_receipt`).Scan(&count))
 	require.Equal(t, 2, count)
-	require.NoError(t, s.writer.pool.QueryRow(ctx, `SELECT count(*) FROM public.stream_event_outbox`).Scan(&count))
-	require.Zero(t, count)
 }
 
 func TestNativeForwardOnlyEventHonorsTopicHistoryPolicy(t *testing.T) {
@@ -71,8 +69,5 @@ func TestNativeForwardOnlyEventHonorsTopicHistoryPolicy(t *testing.T) {
 	var relation *string
 	require.NoError(t, s.writer.pool.QueryRow(ctx, `SELECT to_regclass('uns.native_forward')::text`).Scan(&relation))
 	require.Nil(t, relation)
-	var count int
-	require.NoError(t, s.writer.pool.QueryRow(ctx, `SELECT count(*) FROM public.stream_event_outbox`).Scan(&count))
-	require.Zero(t, count)
 	require.Equal(t, 1, notifications)
 }

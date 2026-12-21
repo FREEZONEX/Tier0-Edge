@@ -23,9 +23,13 @@ $$;
 -- V3.0.0_015 installs private Checkpoint/commit receipt/metadata Outbox/history
 -- tables, lifecycle fields and the forward Meta-task cutover on fresh installs
 -- and upgrades. V3.0.0_016 protects those tables, not business Sample rows.
+-- V3.0.0_070 switches the history writer to minute counters and incident groups.
+-- V3.0.0_073 installs private frozen collector batch receipts and their minute writer.
+-- V3.0.0_074 provides temporary parts for batches with large Topic fan-out.
 -- Runtime table DDL is versioned after its existing Run/Task dependencies.
 -- Store.Migrate applies runtime ACLs after versioned migrations create the helper.
 
+-- V3.0.0_075 adds personal native_app_work after the historical uns_meta primary key migration.
 -- Atlas metadata: source + source_state share an ID; acquisition Streams live inside source, script Streams are independent.
 CREATE TABLE IF NOT EXISTS public.uns_meta (
     id VARCHAR(256) NOT NULL,
@@ -53,6 +57,37 @@ CREATE INDEX IF NOT EXISTS idx_uns_meta_task_status_time ON public.uns_meta
     WHERE kind = 'task';
 CREATE INDEX IF NOT EXISTS idx_uns_control_owner ON public.uns_meta
     ((data->'binding'->>'streamId')) WHERE kind='control';
+-- Append-only revision snapshots for UNS metadata objects (directory, topic, collection).
+CREATE TABLE IF NOT EXISTS public.uns_meta_revision (
+    kind VARCHAR(32) NOT NULL CHECK (kind IN ('directory', 'topic', 'collection')),
+    meta_id VARCHAR(256) NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    action VARCHAR(32) NOT NULL CHECK (action IN ('create', 'update', 'archive', 'restore', 'rollback', 'schema_replace', 'backfill')),
+    deleted_at BIGINT NOT NULL DEFAULT 0,
+    document JSONB NOT NULL CHECK (jsonb_typeof(document) = 'object'),
+    summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+    operator_id VARCHAR(128) NOT NULL DEFAULT '',
+    operator_name VARCHAR(128) NOT NULL DEFAULT '',
+    change_reason VARCHAR(512) NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL CHECK (created_at >= 0),
+    PRIMARY KEY (kind, meta_id, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_uns_meta_revision_lookup
+    ON public.uns_meta_revision (kind, meta_id, revision DESC);
+
+-- Immutable Source revision summaries. V3.0.0_066 installs transactional capture
+-- and integrity guards. Configuration and credential material are never stored.
+CREATE TABLE IF NOT EXISTS public.uns_source_revision (
+ source_id varchar(256) NOT NULL,
+ revision bigint NOT NULL CHECK (revision>0),
+ protocol varchar(32) NOT NULL,
+ origin varchar(32) NOT NULL CHECK (origin IN ('create','mutation','backfill_current')),
+ created_at bigint NOT NULL CHECK (created_at>=0),
+ format_version integer NOT NULL DEFAULT 1 CHECK (format_version>0),
+ fingerprint char(64) NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64}$'),
+ digest char(64) NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+ PRIMARY KEY(source_id,revision)
+);
 -- Per manual operation reservation: stable references and a request digest only.
 -- Never duplicate script code, business bodies or credentials here.
 CREATE TABLE IF NOT EXISTS public.uns_control_invocation (
@@ -74,6 +109,7 @@ CREATE TABLE IF NOT EXISTS public.uns_record (
     id VARCHAR(128) NOT NULL,
     data JSONB NOT NULL CHECK (jsonb_typeof(data) = 'object' AND NOT (data ?| ARRAY['_id','_meta'])),
     revision BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
+    realtime_instance UUID DEFAULT gen_random_uuid(),
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
     source_time TIMESTAMPTZ,
@@ -101,7 +137,6 @@ CREATE TABLE IF NOT EXISTS public.uns_sample (
     PRIMARY KEY (collection_id, record_id, id),
     FOREIGN KEY (collection_id, record_id) REFERENCES public.uns_record(collection_id, id)
 );
-CREATE INDEX IF NOT EXISTS idx_uns_sample_history ON public.uns_sample (collection_id, record_id, time DESC, id DESC);
 
 -- Stream 的可靠性辅助数据与目标数据使用同一个 UNS 事务。
 -- 这不是控制配置库与 UNS 数据库之间的跨库事务。
@@ -112,15 +147,6 @@ CREATE TABLE IF NOT EXISTS public.stream_receipt (
     topic_id bigint NOT NULL,
     completed_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE TABLE IF NOT EXISTS public.stream_event_outbox (
-    event_id text PRIMARY KEY REFERENCES public.stream_receipt(receipt_id),
-    subject text NOT NULL,
-    payload jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    sent_at timestamptz
-);
-CREATE INDEX IF NOT EXISTS idx_stream_event_outbox_pending
-    ON public.stream_event_outbox(created_at) WHERE sent_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS public."uns_timeserial" (
     "_id" int8 NOT NULL,
@@ -212,18 +238,6 @@ BEGIN
     END IF;
 END
 $$;
--- Enterprise UNS edge synchronization selections and center mount points.
-CREATE TABLE IF NOT EXISTS public.sync_mount (
-    id text PRIMARY KEY,
-    direction text NOT NULL CHECK (direction IN ('inbound', 'outbound')),
-    fleet_node_id text NOT NULL,
-    mount_point_id text NOT NULL DEFAULT '',
-    selected_directory_ids jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(selected_directory_ids) = 'array'),
-    selected_collection_ids jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(selected_collection_ids) = 'array'),
-    scope_revision bigint NOT NULL DEFAULT 0 CHECK (scope_revision >= 0),
-    enabled boolean NOT NULL DEFAULT false
-);
-CREATE INDEX IF NOT EXISTS idx_sync_mount_fleet_node ON public.sync_mount(fleet_node_id, direction);
 
 CREATE INDEX IF NOT EXISTS idx_uns_record_source ON public.uns_record(source_id) WHERE source_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_uns_record_updated ON public.uns_record(collection_id,updated_at DESC) WHERE deleted_at IS NULL;
@@ -245,18 +259,48 @@ CREATE TABLE IF NOT EXISTS public.uns_collection_storage_outbox (
  created_time timestamptz NOT NULL DEFAULT now(),updated_time timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS uns_collection_storage_pending ON public.uns_collection_storage_outbox(next_retry_time,id) WHERE status='pending';
+ALTER TABLE public.uns_collection_storage_outbox ADD COLUMN IF NOT EXISTS blocking_scope varchar(16) NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS collection_storage_rejected_parent
+    ON public.uns_collection_storage_outbox ((payload #>> '{policy,centerId}'), (payload #>> '{policy,targetCollectionId}'),
+        (payload #>> '{policy,collectionId}'), (payload #>> '{value,recordId}'), id)
+    WHERE status IN ('rejected','blocked') AND blocking_scope<>'';
+CREATE INDEX IF NOT EXISTS collection_storage_parked_sample
+    ON public.uns_collection_storage_outbox ((payload #>> '{policy,collectionId}'), (payload #>> '{value,recordId}'))
+    WHERE status IN ('rejected','blocked') AND event_type='collection.storage.deliver';
+CREATE INDEX IF NOT EXISTS idx_stream_cloud_output_run ON public.uns_collection_storage_outbox((payload->>'runId'),id) WHERE event_type='stream.cloud-output.deliver';
 CREATE TABLE IF NOT EXISTS public.uns_collection_storage_receipt (
- event_id text PRIMARY KEY,payload_hash text NOT NULL,committed_at bigint NOT NULL
+ event_id text PRIMARY KEY,payload_hash text NOT NULL,committed_at bigint NOT NULL,
+ sample_collection_id varchar(128),sample_record_id varchar(128),sample_time timestamptz(3),
+ CONSTRAINT uns_collection_storage_receipt_sample_key_complete
+  CHECK (num_nonnulls(sample_collection_id,sample_record_id,sample_time) IN (0,3))
 );
 REVOKE ALL ON public.uns_collection_storage_outbox,public.uns_collection_storage_receipt FROM PUBLIC;
 ALTER TABLE public.uns_collection_storage_outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.uns_collection_storage_receipt ENABLE ROW LEVEL SECURITY;
 
 SELECT pg_advisory_xact_lock(814206108);
-CREATE TABLE IF NOT EXISTS public.uns_global_storage_policy (
- id text PRIMARY KEY CHECK(id='edge'), mode text NOT NULL CHECK(mode IN ('local','center','both')),
- revision bigint NOT NULL, center_id text NOT NULL DEFAULT '', updated_at bigint NOT NULL
+CREATE TABLE IF NOT EXISTS public.uns_storage_policy (
+ id varchar(16) PRIMARY KEY,
+ destination_mode text CHECK(destination_mode IN ('local','center','both')),
+ destination_revision bigint,
+ center_id text,
+ destination_updated_at bigint,
+ scope_mode varchar(16) CHECK(scope_mode IN ('all','selected')),
+ collection_ids jsonb,
+ scope_revision bigint,
+ upload_mode text CHECK(upload_mode IN ('immediate','periodic')),
+ flush_interval_ms bigint,
+ upload_revision bigint CHECK(upload_revision > 0),
+ upload_effective_at_ms bigint,
+ CHECK (num_nonnulls(destination_mode, destination_revision, center_id, destination_updated_at) IN (0,4)),
+ CHECK (num_nonnulls(scope_mode, collection_ids, scope_revision) IN (0,3)),
+ CHECK (num_nonnulls(upload_mode, upload_revision, upload_effective_at_ms) IN (0,3)),
+ CHECK (id='edge' OR (destination_mode IS NULL AND upload_mode IS NULL)),
+ CHECK ((COALESCE(upload_mode, 'immediate')='immediate' AND flush_interval_ms IS NULL) OR
+        (upload_mode IS NOT NULL AND upload_mode='periodic' AND flush_interval_ms IS NOT NULL AND flush_interval_ms BETWEEN 1000 AND 3600000))
 );
+REVOKE ALL ON public.uns_storage_policy FROM PUBLIC;
+ALTER TABLE public.uns_storage_policy ENABLE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS public.uns_storage_collection_mapping (
  collection_id text PRIMARY KEY, center_id text NOT NULL, target_collection_id text NOT NULL,
  source_revision bigint NOT NULL DEFAULT 0, target_revision bigint NOT NULL DEFAULT 0,
@@ -267,8 +311,7 @@ CREATE TABLE IF NOT EXISTS public.uns_storage_inbound_collection (
  source_revision bigint NOT NULL, target_revision bigint NOT NULL, source_hash text NOT NULL,
  PRIMARY KEY(node_id,collection_id)
 );
-REVOKE ALL ON public.uns_global_storage_policy,public.uns_storage_collection_mapping,public.uns_storage_inbound_collection FROM PUBLIC;
-ALTER TABLE public.uns_global_storage_policy ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.uns_storage_collection_mapping,public.uns_storage_inbound_collection FROM PUBLIC;
 ALTER TABLE public.uns_storage_collection_mapping ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.uns_storage_inbound_collection ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.uns_storage_collection_mapping ADD COLUMN IF NOT EXISTS last_attempt_at bigint NOT NULL DEFAULT 0;
@@ -280,36 +323,31 @@ DROP INDEX IF EXISTS public.uk_uns_meta_active_name;
 CREATE UNIQUE INDEX uk_uns_meta_active_name ON public.uns_meta
  ((CASE WHEN kind IN ('directory','topic') THEN 'namespace' ELSE kind END),
  (CASE WHEN kind='collection' THEN COALESCE(mount_id,NULLIF(origin_node_id,''),'') ELSE '' END),
- (CASE WHEN mount_id IS NOT NULL THEN id ELSE '' END),
+ (CASE WHEN mount_id IS NOT NULL OR (kind='collection' AND origin_node_id<>'') THEN id ELSE '' END),
  COALESCE(data->>'parentId',''),lower(data->>'name'))
  WHERE deleted_at=0 AND kind IN ('directory','topic','collection','source');
 
-CREATE TABLE IF NOT EXISTS public.uns_storage_sync_scope (
- id varchar(16) PRIMARY KEY,
- mode varchar(16) NOT NULL DEFAULT 'all' CHECK (mode IN ('all','selected')),
- collection_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
- revision bigint NOT NULL DEFAULT 0
-);
-REVOKE ALL ON public.uns_storage_sync_scope FROM PUBLIC;
-ALTER TABLE public.uns_storage_sync_scope ENABLE ROW LEVEL SECURITY;
-
-CREATE OR REPLACE FUNCTION public.uns_collection_storage_guard() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE cid text;
+-- The historical storage migrations will create the legacy tables and
+-- replace this initial function. Migration 071 relies on the sample trigger.
+-- Once installed, leave both the function and the trigger definitions to
+-- their versioned migrations so a restart cannot restore the old routing.
+DO $bootstrap_storage_guard$
 BEGIN
- IF TG_OP='DELETE' THEN cid:=OLD.collection_id; ELSE cid:=NEW.collection_id; END IF;
- IF EXISTS(SELECT 1 FROM public.uns_global_storage_policy WHERE id='edge' AND mode<>'local')
- AND NOT EXISTS(SELECT 1 FROM public.uns_storage_sync_scope WHERE id='edge' AND mode='selected' AND NOT collection_ids @> jsonb_build_array(cid))
- AND NOT EXISTS(SELECT 1 FROM public.uns_storage_inbound_collection WHERE target_collection_id=cid)
- AND NOT EXISTS(SELECT 1 FROM public.uns_meta WHERE kind='collection' AND id=cid AND mount_id IS NOT NULL)
- AND COALESCE(current_setting('public.collection_storage_write',true),'')<>cid THEN
- RAISE EXCEPTION 'COLLECTION_STORAGE_UNSUPPORTED: writer must use global storage policy' USING ERRCODE='23514';
+ IF to_regprocedure('public.uns_collection_storage_guard()') IS NULL THEN
+  CREATE FUNCTION public.uns_collection_storage_guard() RETURNS trigger LANGUAGE plpgsql AS $guard$
+  BEGIN
+   IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+  END $guard$;
  END IF;
- IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
-END $$;
-DROP TRIGGER IF EXISTS uns_collection_storage_record ON public.uns_record;
-CREATE TRIGGER uns_collection_storage_record BEFORE INSERT OR UPDATE OR DELETE ON public.uns_record FOR EACH ROW EXECUTE FUNCTION public.uns_collection_storage_guard();
-DROP TRIGGER IF EXISTS uns_collection_storage_sample ON public.uns_sample;
-CREATE TRIGGER uns_collection_storage_sample BEFORE INSERT OR UPDATE OR DELETE ON public.uns_sample FOR EACH ROW EXECUTE FUNCTION public.uns_collection_storage_guard();
+ IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.uns_record'::regclass AND tgname='uns_collection_storage_record') THEN
+  CREATE TRIGGER uns_collection_storage_record BEFORE INSERT OR UPDATE OR DELETE ON public.uns_record
+   FOR EACH ROW EXECUTE FUNCTION public.uns_collection_storage_guard();
+ END IF;
+ IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.uns_sample'::regclass AND tgname='uns_collection_storage_sample') THEN
+  CREATE TRIGGER uns_collection_storage_sample BEFORE INSERT OR UPDATE OR DELETE ON public.uns_sample
+   FOR EACH ROW EXECUTE FUNCTION public.uns_collection_storage_guard();
+ END IF;
+END $bootstrap_storage_guard$;
 
 -- First valid EDI content observations, independent of cloud delivery/processing.
 CREATE TABLE IF NOT EXISTS public.source_edi_content_identity (
@@ -324,3 +362,290 @@ CREATE TABLE IF NOT EXISTS public.source_edi_content_identity (
 );
 REVOKE ALL ON public.source_edi_content_identity FROM PUBLIC;
 ALTER TABLE public.source_edi_content_identity ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.uns_collection_storage_outbox ADD COLUMN IF NOT EXISTS release_at_ms bigint NOT NULL DEFAULT 0;
+ALTER TABLE public.uns_collection_storage_outbox ADD COLUMN IF NOT EXISTS upload_policy_revision bigint;
+
+CREATE TABLE IF NOT EXISTS public.uns_stream_release_intent (
+    identity text PRIMARY KEY,
+    digest text NOT NULL,
+    stream_id bigint NOT NULL,
+    version_id bigint NOT NULL,
+    staged_revision bigint NOT NULL,
+    staged_at bigint NOT NULL,
+    activated_revision bigint NOT NULL DEFAULT 0,
+    activated_at bigint NOT NULL DEFAULT 0,
+    UNIQUE (stream_id, staged_revision)
+);
+
+-- The program runtime tables are installed by versioned migration V2.2.7_005
+-- after this baseline. Rollout input provenance and binding/sample tables are
+-- therefore owned by V3.0.0_060 and V3.0.0_061. Keep those applied migration
+-- files immutable: their checksums are verified before every startup.
+
+-- Versioned migration 073 installs the lifecycle triggers for these per-release observations.
+CREATE TABLE IF NOT EXISTS public.uns_stream_opcua_acquisition (
+    stream_id bigint NOT NULL, version_id bigint NOT NULL, entry_id text NOT NULL,
+    source_id bigint NOT NULL, config_revision bigint NOT NULL, observation jsonb NOT NULL,
+    PRIMARY KEY (stream_id, version_id, entry_id, source_id)
+);
+REVOKE ALL ON TABLE public.uns_stream_opcua_acquisition FROM PUBLIC;
+ALTER TABLE public.uns_stream_opcua_acquisition ENABLE ROW LEVEL SECURITY;
+
+-- Business roles are created by versioned migration 053 on fresh installs.
+-- An absent historical assignment time remains unknown, never upgrade time.
+ALTER TABLE IF EXISTS workspace_business_role
+    ADD COLUMN IF NOT EXISTS user_granted_at JSONB NOT NULL DEFAULT '{}',
+    ADD COLUMN IF NOT EXISTS group_granted_at JSONB NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS public.uns_edge_sample_retention_policy (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    mode text NOT NULL CHECK (mode IN ('disabled', 'preview', 'enabled')),
+    collection_ids jsonb NOT NULL,
+    max_age_days integer NOT NULL CHECK (max_age_days BETWEEN 1 AND 35),
+    confirmation_grace_seconds integer NOT NULL CHECK (confirmation_grace_seconds BETWEEN 0 AND 604800),
+    revision bigint NOT NULL CHECK (revision > 0),
+    effective_at_ms bigint NOT NULL,
+    adopted boolean NOT NULL,
+    row_ttl_adopted boolean NOT NULL DEFAULT false
+);
+
+CREATE TABLE IF NOT EXISTS public.uns_edge_sample_retention_delivery (
+    event_id text PRIMARY KEY,
+    collection_id varchar(128) NOT NULL,
+    record_id varchar(128) NOT NULL,
+    sample_time timestamptz(3) NOT NULL,
+    generation xid8 NOT NULL,
+    digest bytea NOT NULL,
+    admitted_at timestamptz NOT NULL,
+    confirmed_at timestamptz,
+    removed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS uns_edge_sample_retention_age
+    ON public.uns_edge_sample_retention_delivery (collection_id, admitted_at, record_id, sample_time, event_id)
+    WHERE confirmed_at IS NOT NULL AND removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS uns_edge_sample_retention_identity
+    ON public.uns_edge_sample_retention_delivery (collection_id, record_id, sample_time, generation);
+CREATE INDEX IF NOT EXISTS uns_edge_sample_retention_removed
+    ON public.uns_edge_sample_retention_delivery (collection_id, record_id, sample_time)
+    WHERE removed_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS uns_edge_sample_retention_confirmed_time
+    ON public.uns_edge_sample_retention_delivery (sample_time, collection_id, record_id)
+    WHERE confirmed_at IS NOT NULL AND removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS uns_edge_sample_retention_pending_key
+    ON public.uns_collection_storage_outbox ((payload #>> '{policy,collectionId}'),
+        (COALESCE(CASE WHEN jsonb_typeof(payload #> '{value,recordId}')='string' THEN payload #>> '{value,recordId}' END, '')),
+        (COALESCE(CASE WHEN jsonb_typeof(payload #> '{value,time}')='number' THEN payload #> '{value,time}' END, 'null'::jsonb)))
+    WHERE status='pending' AND event_type='collection.storage.deliver'
+        AND (payload->>'kind'='sample' OR jsonb_typeof(payload #> '{value,sample}')='object');
+
+CREATE TABLE IF NOT EXISTS public.uns_edge_sample_retention_status (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    data jsonb NOT NULL
+);
+
+REVOKE ALL ON public.uns_edge_sample_retention_policy, public.uns_edge_sample_retention_delivery,
+    public.uns_edge_sample_retention_status FROM PUBLIC;
+ALTER TABLE public.uns_edge_sample_retention_policy ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.uns_edge_sample_retention_delivery ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.uns_edge_sample_retention_status ENABLE ROW LEVEL SECURITY;
+
+-- Queue overflow recovery stores destination snapshots and identities only.
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_sample_binding (
+    id uuid PRIMARY KEY,
+    policy jsonb NOT NULL,
+    last_scan_at timestamptz NOT NULL DEFAULT 'epoch'
+);
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_sample_backfill (
+    binding_id uuid NOT NULL REFERENCES public.uns_collection_storage_sample_binding(id),
+    collection_id varchar(128) NOT NULL,
+    record_id varchar(128) NOT NULL,
+    sample_time timestamptz(3) NOT NULL,
+    generation xid8 NOT NULL,
+    status varchar(16) NOT NULL DEFAULT 'pending',
+    last_error text NOT NULL DEFAULT '',
+    registered_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    last_scan_at timestamptz NOT NULL DEFAULT 'epoch',
+    PRIMARY KEY(binding_id,collection_id,record_id,sample_time,generation)
+);
+CREATE INDEX IF NOT EXISTS uns_collection_sample_backfill_pending
+    ON public.uns_collection_storage_sample_backfill(binding_id,last_scan_at,sample_time,collection_id,record_id)
+    WHERE status='pending';
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_sample_backfill_batch (
+    id bigserial PRIMARY KEY,
+    binding_id uuid NOT NULL REFERENCES public.uns_collection_storage_sample_binding(id),
+    collection_id varchar(128) NOT NULL,
+    generation xid8 NOT NULL,
+    identities jsonb NOT NULL CHECK (jsonb_typeof(identities) = 'array' AND jsonb_array_length(identities) > 0),
+    status varchar(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'missing', 'oversized')),
+    last_error text NOT NULL DEFAULT '',
+    registered_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    last_scan_at timestamptz NOT NULL DEFAULT 'epoch'
+);
+CREATE INDEX IF NOT EXISTS uns_collection_sample_backfill_batch_pending
+    ON public.uns_collection_storage_sample_backfill_batch(binding_id, last_scan_at, id)
+    WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS uns_collection_sample_backfill_batch_collection
+    ON public.uns_collection_storage_sample_backfill_batch(collection_id, id)
+    WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS uns_collection_sample_backfill_batch_generation
+    ON public.uns_collection_storage_sample_backfill_batch(collection_id, generation);
+CREATE OR REPLACE FUNCTION public.collection_storage_record_hash(record_id text) RETURNS bigint
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT ('x'||substr(md5(record_id),1,16))::bit(64)::bigint
+$$;
+CREATE OR REPLACE FUNCTION public.collection_batch_record_hashes(identities jsonb) RETURNS bigint[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    WITH members AS MATERIALIZED (
+        SELECT value FROM jsonb_array_elements(CASE WHEN jsonb_typeof(identities)='array'
+            THEN identities ELSE '[]'::jsonb END)
+    ) SELECT CASE WHEN jsonb_typeof(identities) IS DISTINCT FROM 'array'
+        OR EXISTS (SELECT 1 FROM members WHERE jsonb_typeof(value->'recordId') IS DISTINCT FROM 'string' OR value->>'recordId'='')
+        THEN NULL::bigint[]
+        ELSE ARRAY(SELECT DISTINCT public.collection_storage_record_hash(value->>'recordId') FROM members ORDER BY 1) END
+$$;
+ALTER TABLE public.uns_collection_storage_sample_backfill
+    ADD COLUMN IF NOT EXISTS record_hash bigint GENERATED ALWAYS AS (public.collection_storage_record_hash(record_id)) STORED;
+CREATE INDEX IF NOT EXISTS uns_collection_sample_backfill_record_hash
+    ON public.uns_collection_storage_sample_backfill(collection_id, record_hash, registered_at)
+    WHERE status='pending';
+ALTER TABLE public.uns_collection_storage_sample_backfill_batch
+    ADD COLUMN IF NOT EXISTS record_hashes bigint[] GENERATED ALWAYS AS (public.collection_batch_record_hashes(identities)) STORED;
+CREATE INDEX IF NOT EXISTS uns_collection_sample_backfill_batch_record_hashes
+    ON public.uns_collection_storage_sample_backfill_batch USING gin(record_hashes)
+    WHERE status='pending';
+REVOKE ALL ON public.uns_collection_storage_sample_backfill_batch FROM PUBLIC;
+ALTER TABLE public.uns_collection_storage_sample_backfill_batch ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.uns_sample ADD COLUMN IF NOT EXISTS edge_storage_binding_id uuid;
+CREATE INDEX IF NOT EXISTS uns_sample_storage_backfill
+    ON public.uns_sample(edge_storage_binding_id,time,collection_id,record_id)
+    WHERE edge_storage_binding_id IS NOT NULL;
+REVOKE ALL ON public.uns_collection_storage_sample_binding,public.uns_collection_storage_sample_backfill FROM PUBLIC;
+ALTER TABLE public.uns_collection_storage_sample_binding ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.uns_collection_storage_sample_backfill ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_repair_audit (
+ repair_id uuid PRIMARY KEY,root_event_id varchar(64) NOT NULL,event_id varchar(64) NOT NULL,
+ operator varchar(128) NOT NULL,reason text NOT NULL,
+ prior_status varchar(32) NOT NULL,prior_error text NOT NULL,prior_scope varchar(16) NOT NULL,
+ root_scope varchar(16) NOT NULL,payload jsonb NOT NULL,created_time bigint NOT NULL
+);
+CREATE INDEX IF NOT EXISTS collection_storage_repair_root ON public.uns_collection_storage_repair_audit(root_event_id,created_time);
+CREATE INDEX IF NOT EXISTS collection_storage_repair_event ON public.uns_collection_storage_repair_audit(event_id,created_time);
+REVOKE ALL ON public.uns_collection_storage_repair_audit FROM PUBLIC;
+ALTER TABLE public.uns_collection_storage_repair_audit ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_window (
+    id bigserial PRIMARY KEY,
+    window_id uuid NOT NULL UNIQUE,
+    collection_id varchar(128) NOT NULL,
+    payload jsonb NOT NULL,
+    status varchar(16) NOT NULL DEFAULT 'pending',
+    attempts integer NOT NULL DEFAULT 0,
+    next_retry_time bigint NOT NULL DEFAULT 0,
+    last_error text NOT NULL DEFAULT '',
+    locked_by varchar(128) NOT NULL DEFAULT '',
+    locked_until_time bigint NOT NULL DEFAULT 0,
+    created_time timestamptz NOT NULL DEFAULT now(),
+    updated_time timestamptz NOT NULL DEFAULT now()
+) WITH (fillfactor = 75);
+CREATE OR REPLACE FUNCTION public.collection_window_record_hashes(doc jsonb) RETURNS bigint[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    WITH members AS MATERIALIZED (
+        SELECT value FROM jsonb_array_elements(CASE WHEN jsonb_typeof(doc->'samples')='array'
+            THEN doc->'samples' ELSE '[]'::jsonb END)
+    ) SELECT CASE WHEN jsonb_typeof(doc->'samples') IS DISTINCT FROM 'array'
+        OR EXISTS (SELECT 1 FROM members WHERE jsonb_typeof(value->'recordId') IS DISTINCT FROM 'string' OR value->>'recordId'='')
+        THEN NULL::bigint[]
+        ELSE ARRAY(SELECT DISTINCT ('x'||substr(md5(value->>'recordId'),1,16))::bit(64)::bigint FROM members ORDER BY 1) END
+$$;
+ALTER TABLE public.uns_collection_storage_window ADD COLUMN IF NOT EXISTS sample_record_hashes bigint[];
+CREATE OR REPLACE FUNCTION public.set_collection_window_record_hashes() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.sample_record_hashes := public.collection_window_record_hashes(NEW.payload);
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS collection_window_record_hashes ON public.uns_collection_storage_window;
+CREATE TRIGGER collection_window_record_hashes BEFORE INSERT OR UPDATE OF payload,sample_record_hashes
+    ON public.uns_collection_storage_window FOR EACH ROW EXECUTE FUNCTION public.set_collection_window_record_hashes();
+ALTER TABLE public.uns_collection_storage_window ADD COLUMN IF NOT EXISTS queued_events bigint NOT NULL DEFAULT 0;
+ALTER TABLE public.uns_collection_storage_window ADD COLUMN IF NOT EXISTS queued_bytes bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS collection_window_pending_usage
+    ON public.uns_collection_storage_window(id) INCLUDE (queued_events,queued_bytes) WHERE status='pending';
+CREATE OR REPLACE FUNCTION public.collection_window_source_generations(intent jsonb) RETURNS xid8[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+WITH top AS (
+  SELECT intent->>'generation' AS value,ltrim(intent->>'generation','0') AS normalized
+ )
+ SELECT CASE WHEN COALESCE(top.value,'')<>''
+ THEN CASE WHEN top.value ~ '^[0-9]+$' AND top.normalized<>''
+  AND (length(top.normalized)<20 OR (length(top.normalized)=20 AND top.normalized COLLATE "C"<='18446744073709551615'))
+  THEN ARRAY[top.normalized::xid8] ELSE '{}'::xid8[] END
+ ELSE (SELECT COALESCE(array_agg(DISTINCT generation) FILTER(WHERE generation IS NOT NULL),'{}'::xid8[])
+  FROM (SELECT CASE WHEN value ~ '^[0-9]+$' AND normalized<>''
+    AND (length(normalized)<20 OR (length(normalized)=20 AND normalized COLLATE "C"<='18446744073709551615'))
+    THEN normalized::xid8 END AS generation
+   FROM (SELECT value->>'generation' AS value,ltrim(value->>'generation','0') AS normalized FROM jsonb_array_elements(
+    CASE WHEN jsonb_typeof(intent->'samples')='array' THEN intent->'samples' ELSE '[]'::jsonb END)) members) safe) END
+ FROM top
+$$;
+REVOKE ALL ON FUNCTION public.collection_window_source_generations(jsonb) FROM PUBLIC;
+ALTER TABLE public.uns_collection_storage_window ADD COLUMN IF NOT EXISTS source_generations xid8[]
+ GENERATED ALWAYS AS (public.collection_window_source_generations(payload)) STORED;
+CREATE INDEX IF NOT EXISTS collection_window_source_generation_lookup
+ ON public.uns_collection_storage_window USING gin(source_generations);
+CREATE INDEX IF NOT EXISTS idx_collection_storage_window_pending
+    ON public.uns_collection_storage_window(id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS idx_collection_storage_window_completed
+    ON public.uns_collection_storage_window(updated_time) WHERE status='done';
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_window_page (
+    window_id bigint NOT NULL REFERENCES public.uns_collection_storage_window(id) ON DELETE CASCADE,
+    offset_index integer NOT NULL,
+    batch_id uuid NOT NULL UNIQUE,
+    sample_count integer NOT NULL CHECK (sample_count > 0 AND sample_count <= 16384),
+    payload jsonb NOT NULL,
+    status varchar(16) NOT NULL DEFAULT 'pending',
+    result jsonb,
+    confirmed_at timestamptz,
+    retention_recovered_at timestamptz,
+    PRIMARY KEY(window_id,offset_index)
+);
+REVOKE ALL ON public.uns_collection_storage_window_page FROM PUBLIC;
+ALTER TABLE public.uns_collection_storage_window_page ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS collection_window_page_retention_pending
+    ON public.uns_collection_storage_window_page(window_id,offset_index)
+    WHERE retention_recovered_at IS NULL AND status IN ('done','rejected');
+
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_record_backfill (
+    id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    center_id text NOT NULL,
+    collection_id text NOT NULL,
+    destination_revision bigint NOT NULL,
+    target_collection_id text NOT NULL,
+    record_id text NOT NULL,
+    event_id text NOT NULL UNIQUE,
+    receive_policy jsonb NOT NULL,
+    value jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    next_attempt_at timestamptz NOT NULL DEFAULT 'epoch',
+    failure text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS collection_record_backfill_destination
+    ON public.uns_collection_storage_record_backfill(center_id,collection_id,destination_revision,id)
+    WHERE failure='';
+CREATE INDEX IF NOT EXISTS collection_record_backfill_record
+    ON public.uns_collection_storage_record_backfill(center_id,collection_id,record_id)
+    WHERE failure='';
+
+CREATE TABLE IF NOT EXISTS public.uns_collection_storage_record_backfill_latest (
+    center_id text NOT NULL,
+    collection_id text NOT NULL,
+    destination_revision bigint NOT NULL,
+    record_id text NOT NULL,
+    record_hash text NOT NULL,
+    PRIMARY KEY(center_id,collection_id,destination_revision,record_id)
+);
+REVOKE ALL ON public.uns_collection_storage_record_backfill,public.uns_collection_storage_record_backfill_latest FROM PUBLIC;
+ALTER TABLE public.uns_collection_storage_record_backfill ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.uns_collection_storage_record_backfill_latest ENABLE ROW LEVEL SECURITY;

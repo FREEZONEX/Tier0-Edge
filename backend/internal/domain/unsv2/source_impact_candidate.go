@@ -28,5 +28,15 @@ func sourceImpactCandidate(before string, raw json.RawMessage) (any, error) {
 		}
 		return target
 	}
-	return merge(document, patch), nil
+	protocol, _ := document["protocol"].(string)
+	if _, legacy := patch[legacyIndustrialField(protocol)]; !legacy {
+		if decodeNumberJSON(portableIndustrialDocument(json.RawMessage(before)), &document) != nil {
+			return nil, invalid("document", "invalid Source document")
+		}
+	}
+	raw, err := json.Marshal(merge(document, patch))
+	if err != nil {
+		return nil, invalid("patch", "object required")
+	}
+	return nativeIndustrialDocument(raw)
 }

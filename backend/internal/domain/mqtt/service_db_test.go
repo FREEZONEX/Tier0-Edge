@@ -32,8 +32,8 @@ func newTestMQTT(t *testing.T) (*Service, context.Context) {
 
 func TestMQTTAuthInternalUser(t *testing.T) {
 	svc, ctx := newTestMQTT(t)
-	// secrets.AllowInternalMQTTUser：backend + 默认 fallback 密码
-	auth, err := svc.Auth(ctx, "backend", "T0BackendMqtt_8nV4qZ7pK2rY6mL", "cid", "")
+	t.Setenv("MQTT_BACKEND_PASSWORD", "test-only-backend")
+	auth, err := svc.Auth(ctx, "backend", "test-only-backend", "cid", "")
 	require.NoError(t, err)
 	require.Equal(t, true, auth["allow"])
 	require.Equal(t, true, auth["superuser"])

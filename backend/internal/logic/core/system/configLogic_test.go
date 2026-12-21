@@ -7,12 +7,10 @@ package system
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"backend/internal/config"
 	respx "backend/internal/httpx"
-	"backend/internal/repo"
 	"backend/internal/runtimeenv"
 	"backend/internal/svc/svctest"
 	"backend/internal/types"
@@ -22,10 +20,11 @@ import (
 )
 
 func TestConfigLogic_Config_Full(t *testing.T) {
-	svcCtx := svctest.NewTestServiceContext(t)
+	svcCtx := svctest.NewRetiredComponentTestServiceContext(t)
 	svcCtx.Config.ProductVersion = "v1.2.3"
 	svcCtx.Config.Cluster = config.ClusterConf{NodeKey: "edge-1", NodeName: "edge-node"}
 	svcCtx.Config.DataQuality.Enabled = true
+	svcCtx.App.ManagedMQTTEnabled = true
 	ctx := context.Background()
 
 	l := NewConfigLogic(ctx, svcCtx)
@@ -44,8 +43,9 @@ func TestConfigLogic_Config_Full(t *testing.T) {
 	assert.Equal(t, "auto", data["unsTreeLoadMode"])
 	assert.Equal(t, int64(2000), data["unsTreeAutoThreshold"])
 	assert.Equal(t, true, data["enableAutoCategorization"])
-	assert.Equal(t, false, data["aiChatConfigured"])
+	assert.Nil(t, data["aiChatConfigured"])
 	assert.Equal(t, true, data["dataQualityEnabled"])
+	assert.Equal(t, true, data["managedMqttEnabled"])
 	assert.Equal(t, "_quality", data["qualityName"])
 	assert.Equal(t, "_timestamp", data["timestampName"])
 	assert.Equal(t, "1883", data["mqttTcpPort"])
@@ -68,44 +68,8 @@ func TestConfigLogic_Config_Full(t *testing.T) {
 	}
 }
 
-func TestConfigLogic_AIChatConfigured(t *testing.T) {
-	t.Setenv("AI_GATEWAY_WORKSPACE_ID", "")
-	svcCtx := svctest.NewTestServiceContext(t)
-	ctx := context.Background()
-	_, err := repo.NewAIProviderConfigRepo(ctx).Create(ctx, repo.AIProviderConfig{
-		WorkspaceID: 1, Name: "Chat only", Provider: "openai-compatible",
-		BaseURL: "https://api.openai.com/v1", Model: "gpt-test", APIKeyCiphertext: "test-ciphertext",
-		IsDefault: true, Enabled: true,
-	})
-	require.NoError(t, err)
-	resp, err := NewConfigLogic(ctx, svcCtx).Config()
-	require.NoError(t, err)
-	assert.Equal(t, true, resp.Data.(map[string]any)["aiChatConfigured"])
-
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	assert.Nil(t, NewConfigLogic(cancelled, svcCtx).aiChatConfigured())
-
-	// 工作空间 1 已配置也不能让其他空间误判为就绪。
-	t.Setenv("AI_GATEWAY_WORKSPACE_ID", "2")
-	assert.Equal(t, false, NewConfigLogic(ctx, svcCtx).aiChatConfigured())
-	_, err = repo.NewAIProviderConfigRepo(ctx).Create(ctx, repo.AIProviderConfig{
-		WorkspaceID: 2, Name: "Agent workspace", Provider: "openai-compatible",
-		BaseURL: "https://api.openai.com/v1", Model: "gpt-test", APIKeyCiphertext: "test-ciphertext",
-		IsDefault: true, Enabled: true,
-	})
-	require.NoError(t, err)
-	for _, value := range []string{"2", " 2 "} {
-		t.Setenv("AI_GATEWAY_WORKSPACE_ID", value)
-		assert.Equal(t, true, NewConfigLogic(ctx, svcCtx).aiChatConfigured())
-	}
-	for _, value := range []string{"0", "-1", "invalid", "9223372036854775808"} {
-		t.Setenv("AI_GATEWAY_WORKSPACE_ID", value)
-		assert.Nil(t, NewConfigLogic(ctx, svcCtx).aiChatConfigured(), "workspace ID %q", value)
-	}
-}
-
 func TestConfigLogic_Config_NilSvcCtxFallbacks(t *testing.T) {
+	t.Setenv("MQTT_WEBSOCKET_PUBLIC_URL", "wss://edge.example.com/mqtt")
 	l := &ConfigLogic{ctx: context.Background()}
 	resp, err := l.Config()
 	require.NoError(t, err)
@@ -119,6 +83,8 @@ func TestConfigLogic_Config_NilSvcCtxFallbacks(t *testing.T) {
 	assert.Contains(t, data, "aiChatConfigured")
 	assert.Nil(t, data["aiChatConfigured"])
 	assert.Equal(t, false, data["dataQualityEnabled"])
+	assert.Equal(t, false, data["managedMqttEnabled"])
+	assert.Empty(t, data["mqttWebsocketUrl"])
 }
 
 func TestConfigLogic_ConfiguredLanguageAndPort(t *testing.T) {
@@ -128,6 +94,7 @@ func TestConfigLogic_ConfiguredLanguageAndPort(t *testing.T) {
 	t.Setenv("MQTT_WEBSOCKET_PUBLIC_URL", "wss://edge.example.com/mqtt")
 
 	svcCtx := svctest.NewTestServiceContext(t)
+	svcCtx.App.ManagedMQTTEnabled = true
 	l := NewConfigLogic(context.Background(), svcCtx)
 	resp, err := l.Config()
 	require.NoError(t, err)
@@ -185,27 +152,6 @@ func TestConfigLogic_ClusterRuntimeConfig(t *testing.T) {
 	// license 未装配时 isHost=false、role=edge
 	assert.Equal(t, false, cfg["isHost"])
 	assert.Equal(t, "edge", cfg["role"])
-}
-
-func TestConfigLogic_NormalizeLanguage(t *testing.T) {
-	assert.Equal(t, "zh-CN", normalizeLanguage("zh"))
-	assert.Equal(t, "zh-CN", normalizeLanguage("zh_CN"))
-	assert.Equal(t, "zh-CN", normalizeLanguage(" ZH-cn "))
-	assert.Equal(t, "en-US", normalizeLanguage("en"))
-	assert.Equal(t, "en-US", normalizeLanguage("en_us"))
-	assert.Equal(t, "en-US", normalizeLanguage("EN-US"))
-	assert.Equal(t, "", normalizeLanguage("fr"))
-	assert.Equal(t, "", normalizeLanguage(""))
-}
-
-func TestConfigLogic_ConfiguredLanguageEnvOrder(t *testing.T) {
-	t.Setenv("LANGUAGE", "")
-	t.Setenv("OS_LANG", "zh-CN")
-	assert.Equal(t, "zh-CN", configuredLanguage())
-
-	t.Setenv("LANGUAGE", "en-US")
-	assert.Equal(t, "en-US", configuredLanguage())
-	_ = os.Unsetenv("OS_LANG")
 }
 
 func TestConfigLogic_EnvelopeContract(t *testing.T) {

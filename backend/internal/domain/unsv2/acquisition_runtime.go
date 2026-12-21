@@ -514,10 +514,6 @@ func (s *Service) commitAcquisitionPage(ctx context.Context, t *acquisitionTask,
 
 func acquisitionErrorCode(err error, phase string) string {
 	switch {
-	case errors.Is(err, repo.ErrFleetStorageFull):
-		return "STORAGE_CAPACITY_REACHED"
-	case errors.Is(err, repo.ErrFleetStorageUnobserved):
-		return "STORAGE_MONITORING_UNAVAILABLE"
 	case errors.Is(err, repo.ErrFleetQueueFull):
 		return "UPLOAD_QUEUE_FULL"
 	case errors.Is(err, repo.ErrConflict):

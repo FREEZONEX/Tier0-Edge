@@ -17,6 +17,14 @@ func programRequest(code, entry string) ProgramRequest {
 	return ProgramRequest{Code: code, EntryID: entry, Input: json.RawMessage(`{"value":7}`), Context: json.RawMessage(`{"runId":"run-test"}`), TimeoutMs: 1000}
 }
 
+func TestProgramOPCUAPubSubJSON(t *testing.T) {
+	request := programRequest(`module.exports=api=>api.stream.onRequest({id:"r"},ctx=>api.opcua.decodePubSubJSON(ctx.input));`, "r")
+	request.Input = json.RawMessage(`{"MessageId":"m","MessageType":"ua-data","Messages":{"DataSetWriterId":7,"Payload":{"value":21.5}}}`)
+	result, err := ExecuteProgram(context.Background(), request, nil)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"messageId":"m","message":{"DataSetWriterId":7,"Payload":{"value":21.5}}}]`, string(result.Data))
+}
+
 func TestProgramTimeoutIndependentOfLegacyLimit(t *testing.T) {
 	request := programRequest(`module.exports=api=>{api.stream.onRequest({id:"r"},()=>1);};`, "r")
 	for _, timeout := range []int{1, MaxProgramTimeoutMs} {
@@ -318,4 +326,106 @@ func TestProgram_CancellationRejectionAndLimits(t *testing.T) {
 		_, err := ExecuteProgram(context.Background(), programRequest(strings.Repeat(" ", MaxCodeBytes+1), "r"), nil)
 		require.ErrorIs(t, err, ErrInput)
 	})
+}
+
+func TestOPCUAHandleEventScope(t *testing.T) {
+	for _, tc := range []struct {
+		options string
+		refs    []string
+		want    []string
+	}{
+		{"{id:'event',source:a}", []string{"opcua:a"}, []string{"opcua:a"}},
+		{"{id:'event',source:a,resourceRefs:['opcua:a']}", []string{"opcua:a"}, []string{"opcua:a"}},
+		{"{id:'event',source:a}", []string{"mqtt:a"}, nil},
+		{"{id:'event',source:a}", []string{}, nil},
+		{"{id:'event',sourceId:'1'}", []string{"opcua:a"}, nil},
+		{"{id:'event',source:a,resourceRefs:[]}", []string{"opcua:a"}, nil},
+		{"{id:'event',source:a,resourceRefs:['opcua:missing']}", []string{"opcua:a"}, nil},
+	} {
+		request := programRequest("module.exports=api=>{const a=api.sources.use('a');api.sources.use({id:'1',resources:['opcua:another']});api.stream.onMessage("+tc.options+",()=>{});};", "")
+		request.CheckOnly = true
+		request.SourceAliases = map[string]ProgramSource{"a": {ID: "1", Resources: tc.refs}}
+		result, err := ExecuteProgram(context.Background(), request, nil)
+		if tc.want == nil {
+			require.Error(t, err, tc)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.want, result.Manifest.Entries[0].ResourceRefs)
+		require.Equal(t, !strings.Contains(tc.options, "resourceRefs"), result.ImplicitSourceResources)
+	}
+	refs := make([]string, MaxSourceResources+1)
+	for i := range refs {
+		refs[i] = "opcua:tag"
+	}
+	require.True(t, ValidResourceCount(refs))
+	refs[0] = "mqtt:tag"
+	require.False(t, ValidResourceCount(refs))
+}
+
+// 真正执行脚本，检查错误位置指向编辑器行号，并验证异步错误的内部堆栈不触发脚本属性读取。
+func TestScriptFailureLocations(t *testing.T) {
+	for _, tc := range []struct{ handler, body, kind string }{
+		{"function", "throw new Error('private input');", "exception"},
+		{"async function", "throw new Error('private input');", "rejection"},
+		{"function", "Promise.reject(new Error('private input'));", "unhandledRejection"},
+		{"async function", "const e = new Error('private input'); Object.defineProperty(e, 'stack', {get(){throw 'private getter'}}); throw e;", "rejection"},
+	} {
+		code := "module.exports = api => {\napi.stream.onRequest({id:'call'}," + tc.handler + "(ctx){\n" + tc.body + "\n});\n};"
+		_, err := ExecuteProgram(context.Background(), programRequest(code, "call"), nil)
+		require.ErrorIs(t, err, ErrExecution)
+		f := ScriptFailureOf(err)
+		require.NotNil(t, f)
+		require.Equal(t, tc.kind, f.Kind)
+		require.Equal(t, 3, f.Line)
+		require.Positive(t, f.Column)
+		raw, err := json.Marshal(f)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "private")
+	}
+	_, err := Execute(context.Background(), Request{Code: "const a = 1;\nthrow new Error('private input')", Input: json.RawMessage("{}"), TimeoutMs: 500})
+	require.Equal(t, 2, ScriptFailureOf(err).Line)
+	require.Same(t, ErrExecution, WithScriptFailure(ErrExecution, &ScriptFailure{Kind: "private"}))
+	require.Same(t, ErrTimeout, WithScriptFailure(ErrTimeout, &ScriptFailure{Kind: "exception"}))
+}
+
+func TestProgramBindingsKeepSameSourceAliasesIndependent(t *testing.T) {
+	request := programRequest(`module.exports = api => {
+		const cold = api.sources.use("cold");
+		const hot = api.sources.use("hot");
+		api.stream.onMessage({id:"cold", source:cold, resourceRefs:["cold-point"]}, () => cold.read("cold-point"));
+		api.stream.onMessage({id:"hot", source:hot, resourceRefs:["hot-point"]}, () => hot.read("hot-point"));
+	};`, "")
+	request.SourceAliases = map[string]ProgramSource{
+		"cold": {ID: "42", Alias: "cold", Resources: []string{"cold-point"}},
+		"hot":  {ID: "42", Alias: "hot", Resources: []string{"hot-point"}},
+	}
+	request.CheckOnly = true
+	compiled, err := ExecuteProgram(context.Background(), request, nil)
+	require.NoError(t, err)
+	require.Equal(t, []ProgramSource{request.SourceAliases["cold"], request.SourceAliases["hot"]}, compiled.Manifest.Sources)
+	request.ExpectedManifest = &compiled.Manifest
+	request.CheckOnly = false
+	for _, alias := range []string{"cold", "hot"} {
+		request.EntryID = alias
+		result, err := ExecuteProgram(context.Background(), request, func(_ context.Context, call ProgramCall) (json.RawMessage, error) {
+			require.Equal(t, "42", call.SourceID)
+			require.Equal(t, alias, call.SourceAlias)
+			require.Equal(t, alias+"-point", call.ResourceRef)
+			require.True(t, AllowsProgramCall(compiled.Manifest, call))
+			call.ResourceRef = "other-point"
+			require.False(t, AllowsProgramCall(compiled.Manifest, call))
+			call.ResourceRef = alias + "-point"
+			call.SourceAlias = ""
+			require.False(t, AllowsProgramCall(compiled.Manifest, call))
+			return json.RawMessage(`42`), nil
+		})
+		require.NoError(t, err)
+		require.JSONEq(t, `42`, string(result.Data))
+	}
+	request.CheckOnly = true
+	request.ExpectedManifest = nil
+	request.Code = strings.ReplaceAll(request.Code, `api.sources.use("cold")`, `api.sources.use({id:"42",resources:["cold-point"]})`)
+	_, err = ExecuteProgram(context.Background(), request, nil)
+	require.Error(t, err)
 }

@@ -1,4 +1,6 @@
-export type NotificationReadStatus = 'all' | 'unread';
+import { postKeepalive } from '@/utils/request';
+
+export type NotificationReadStatus = 'all' | 'unread' | 'read';
 export type NotificationSourceType = 'platform' | 'app';
 export type NotificationRuntime = 'preview' | 'deployed';
 export type NotificationEventType = 'notification' | 'alert';
@@ -18,6 +20,7 @@ export interface NotificationItem {
   readAt?: string | null;
   targetAvailable?: boolean;
   targetPath?: string;
+  targetKind?: string;
   runtime?: NotificationRuntime;
   eventType?: NotificationEventType;
   alertSeverity?: NotificationAlertSeverity;
@@ -188,6 +191,11 @@ export const markNotificationsRead = async (ids: string[]): Promise<void> => {
   return coreApi.post('/notifications/read', { ids }, silentRequest);
 };
 
+export const markNotificationsUnread = async (ids: string[]): Promise<void> => {
+  const coreApi = await getCoreApi();
+  return coreApi.post('/notifications/unread', { ids }, silentRequest);
+};
+
 const normalizeAffectedCount = (payload: unknown, fallbackCount: number) => {
   if (typeof payload === 'number') return Math.max(0, payload);
   if (!payload || typeof payload !== 'object') return fallbackCount;
@@ -205,7 +213,17 @@ export const markAllNotificationsRead = async (
   return normalizeAffectedCount(payload, fallbackCount);
 };
 
-export const deleteNotifications = async (ids: string[]): Promise<void> => {
+export const deleteNotifications = async (
+  ids: string[],
+  keepalive = false,
+  isCurrentActor?: () => boolean
+): Promise<void> => {
+  const path = '/notifications/delete';
+  if (keepalive) {
+    if (isCurrentActor && !isCurrentActor()) throw new Error('notification-account-changed');
+    return postKeepalive(`/api/core${path}`, { ids });
+  }
   const coreApi = await getCoreApi();
-  return coreApi.post('/notifications/delete', { ids }, silentRequest);
+  if (isCurrentActor && !isCurrentActor()) throw new Error('notification-account-changed');
+  return coreApi.post(path, { ids }, silentRequest);
 };

@@ -10,9 +10,13 @@ import (
 // model selectors. Changing them would break receipt/effect deduplication.
 // Structured JSON values prevent delimiter ambiguity in execution IDs.
 func programIdentity(parts ...any) string {
-	encoded, _ := json.Marshal(parts)
-	sum := sha256.Sum256(encoded)
+	sum := programIdentityDigest(parts...)
 	return hex.EncodeToString(sum[:])
+}
+
+func programIdentityDigest(parts ...any) [sha256.Size]byte {
+	encoded, _ := json.Marshal(parts)
+	return sha256.Sum256(encoded)
 }
 
 // ProgramRunIdentity freezes the selected entry as well as the version. The

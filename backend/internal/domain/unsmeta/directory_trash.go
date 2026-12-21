@@ -11,6 +11,27 @@ import (
 
 var ErrTrashDirectory = errors.New("UnsMeta.trashDirectory")
 
+var ErrAppTrashed = errors.New("UnsMeta.appTrashed")
+
+type appTrashOwnerKey struct{}
+
+// WithAppTrashOwner is scoped to the owning App's server-side lifecycle transaction.
+func WithAppTrashOwner(ctx context.Context, appID string) context.Context {
+	return context.WithValue(ctx, appTrashOwnerKey{}, appID)
+}
+
+func appLifecycle(ctx context.Context, row repo.UnsMeta) bool {
+	owner, _ := ctx.Value(appTrashOwnerKey{}).(string)
+	return owner != "" && owner == row.NativeOwnerApp
+}
+
+func checkAppTrash(ctx context.Context, row repo.UnsMeta) error {
+	if row.NativeAppTrashRevision != 0 && !appLifecycle(ctx, row) {
+		return ErrAppTrashed
+	}
+	return nil
+}
+
 // 在同一元数据排他事务中改变整棵子树；删除前已在回收站的对象不加入本批次。
 func (s *Service) directoryState(ctx context.Context, tx *gorm.DB, root repo.UnsMeta, restore bool) (repo.UnsMeta, error) {
 	var rows []repo.UnsMeta
@@ -30,6 +51,9 @@ func (s *Service) directoryState(ctx context.Context, tx *gorm.DB, root repo.Uns
 	}
 	ids := make([]string, 0, len(rows))
 	for i := range rows {
+		if err := checkAppTrash(ctx, rows[i]); err != nil {
+			return root, err
+		}
 		// Raw Scan 不运行模型的 AfterFind。
 		rows[i].Kind = rows[i].StorageKind
 		if rows[i].Kind == "directory" {
@@ -59,6 +83,21 @@ func (s *Service) directoryState(ctx context.Context, tx *gorm.DB, root repo.Uns
 		Updates(map[string]any{"deleted_at": deletedAt, "updated_at": now, "revision": gorm.Expr("revision+1"), "data": data}).Error; err != nil {
 		return root, err
 	}
+	if !restore {
+		dependencies := make([]repo.StreamDependency, 0, len(rows))
+		for _, row := range rows {
+			if row.Kind == "collection" || row.Kind == "topic" {
+				dependencies = append(dependencies, repo.StreamDependency{Kind: row.Kind, DependencyID: row.ID})
+			}
+		}
+		if err := repo.StopProgramStreamsForDependencies(tx, dependencies); err != nil {
+			return root, err
+		}
+	}
+	action := "archive"
+	if restore {
+		action = "restore"
+	}
 	// 同一事务内校验恢复后的完整关系；删除保留外部引用，不让引用阻止回收。
 	for _, row := range rows {
 		doc, err := decode(row)
@@ -69,6 +108,13 @@ func (s *Service) directoryState(ctx context.Context, tx *gorm.DB, root repo.Uns
 			err = validateRestoredNamespace(ctx, tx, row, doc)
 		}
 		if err != nil {
+			return root, err
+		}
+		updated := row
+		updated.Revision = row.Revision + 1
+		updated.UpdatedAt = now
+		updated.DeletedAt = deletedAt
+		if err := appendMetaRevision(ctx, tx, row, updated, action, map[string]any{"deletedAt": deletedAt, "directoryTrashId": root.ID}); err != nil {
 			return root, err
 		}
 	}

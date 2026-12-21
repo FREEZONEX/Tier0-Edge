@@ -1,0 +1,76 @@
+# Build for the local Linux architecture. Only public base images are needed.
+ARG GO_IMAGE=golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab
+ARG NODE_IMAGE=node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+ARG NATS_IMAGE=nats:2.14.10@sha256:f73ccef1e5e5961462911cfafd59ab8e0532335b60b53bb10dc190571cd5df64
+ARG DB_IMAGE=timescale/timescaledb:2.32.3-pg17@sha256:5e9d87b4a007faff6d15c1c9cef8dfecdb7a178a5dcc5cc01aac942504c97764
+ARG REVISION=local
+ARG SITE_PROFILE=aws-prod
+FROM ${NATS_IMAGE} AS nats
+FROM ${NODE_IMAGE} AS node
+FROM ${GO_IMAGE} AS binaries
+WORKDIR /src
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/lib/libstdc++.so.6* /usr/lib/libgcc_s.so.1 /usr/lib/
+COPY third_party/ third_party/
+COPY backend/go.mod backend/go.sum backend/
+ARG GOPROXY=https://proxy.golang.org
+ENV GOTOOLCHAIN=local GOMAXPROCS=4 GOFLAGS=-mod=readonly
+RUN --mount=type=cache,target=/go/pkg/mod cd backend && go mod download
+COPY backend/ backend/
+COPY deploy/.env.default deploy/
+COPY scripts/deploy/ scripts/deploy/
+ARG TARGETARCH
+ARG REVISION
+ARG SITE_PROFILE
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    TIER0_NATIVE_SITE_PROFILE="$SITE_PROFILE" sh scripts/deploy/build-linux-native-binaries.sh "$TARGETARCH" /bin-out "$REVISION"
+
+FROM node AS web
+WORKDIR /src/frontend
+ENV TURBO_TELEMETRY_DISABLED=1
+COPY frontend/ ./
+COPY packages/app-data-client/ /src/packages/app-data-client/
+RUN --mount=type=cache,target=/pnpm-store \
+    npm install -g pnpm@10.13.1 --no-audit --no-fund && \
+    pnpm install --store-dir=/pnpm-store --config.shamefully-hoist=true --ignore-scripts --frozen-lockfile && pnpm build:web
+
+FROM node AS mqtt
+WORKDIR /mqtt
+COPY runtime/mqtt-native/ ./
+RUN npm ci --omit=dev --bin-links=false --no-audit --no-fund
+
+FROM ${DB_IMAGE} AS edge
+ARG REVISION
+ARG SITE_PROFILE
+LABEL org.opencontainers.image.source="https://github.com/FREEZONEX/Tier0-Edge" \
+      org.opencontainers.image.revision="${REVISION}" org.opencontainers.image.version="3.0.1" \
+      com.tier0.edge.site-profile="${SITE_PROFILE}"
+WORKDIR /opt/tier0
+COPY --from=node /usr/local/bin/node node/node
+COPY --from=nats /nats-server nats/nats-server
+COPY --from=mqtt /mqtt/ mqtt/
+COPY --from=web /src/frontend/apps/web/dist/ web/
+COPY --from=binaries /bin-out/native-launcher ./
+COPY --from=binaries /bin-out/backend /bin-out/stream-executor /bin-out/source-runtime /bin-out/fleet-agent backend/
+COPY backend/etc/i18n/*.json backend/etc/i18n/
+COPY backend/etc/backend.yaml backend/backend.template.yaml
+COPY backend/http/swagger.json backend/http/
+COPY --from=node /usr/local/LICENSE licenses/Node-LICENSE.txt
+COPY LICENSE deploy/docker/NATS-LICENSE.txt licenses/
+COPY third_party/go-msrpc/LICENSE licenses/go-msrpc-LICENSE.txt
+COPY third_party/gopcua/opcua/LICENSE licenses/opcua-LICENSE.txt
+COPY third_party/modbus/LICENSE.txt licenses/modbus-LICENSE.txt
+COPY --chmod=755 deploy/docker/entrypoint.sh ./
+# Git archive extraction and local checkouts may use a restrictive umask.
+# Only the immutable application files need to be readable by postgres.
+RUN --mount=type=bind,target=/src \
+    chmod -R a+rX,go-w web mqtt backend/etc backend/http backend/backend.template.yaml licenses && \
+    ln -s /usr/local postgres && \
+    TIER0_NATIVE_SITE_PROFILE="$SITE_PROFILE" node/node /src/deploy/docker/manifest.mjs "$REVISION"
+USER postgres
+EXPOSE 18080
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=10s --timeout=5s --start-period=120s --retries=6 \
+    CMD wget -q -T 4 -O /dev/null http://127.0.0.1:18080/readyz || exit 1
+ENTRYPOINT ["/opt/tier0/entrypoint.sh"]
+CMD []

@@ -19,7 +19,12 @@ import (
 // Collection document actions retain the platform transaction and authorization
 // boundary. They use the Nova document language rather than inventing a second
 // set of update operators for business Apps.
+type RecordTotalOption struct {
+	Max int `json:"max,omitempty"`
+}
+
 type novaRecordRequest struct {
+	Count            *RecordTotalOption           `json:"count,omitempty"`
 	AssertLocks      []RecordLockAssertion        `json:"assertLocks,omitempty"`
 	IDs              []string                     `json:"ids,omitempty"`
 	LockToken        string                       `json:"lockToken,omitempty"`
@@ -75,6 +80,9 @@ func (s *Service) novaRecordOperation(ctx context.Context, action string, raw []
 	}
 	if len(req.Filter) == 0 {
 		req.Filter = json.RawMessage(`{}`)
+	}
+	if action == "updateManyAtomic" {
+		return s.recordUpdateManyAtomic(ctx, raw)
 	}
 	if action == "restore" {
 		return s.recordRestore(ctx, req)
@@ -198,6 +206,7 @@ func (s *Service) novaRecordRead(ctx context.Context, action string, r novaRecor
 	if err != nil {
 		return nil, err
 	}
+	query.checkUnprojectedEnvelope = action == "find"
 	out, err := s.DataQuery(ctx, "records", DataQueries{Queries: []DataQuery{query}})
 	if err != nil {
 		return nil, err
@@ -244,9 +253,9 @@ func recordReadQuery(ctx context.Context, action string, r novaRecordRequest) (D
 	}
 	if action == "count" {
 		if r.MaxCount == 0 {
-			r.MaxCount = 100000
+			r.MaxCount = recordDefaultCount
 		}
-		if r.MaxCount < 1 || r.MaxCount > 100000 {
+		if r.MaxCount < 1 || r.MaxCount > recordMaximumCount {
 			return DataQuery{}, nil, invalid("maxCount", "must be 1 to 100000")
 		}
 		bound, _ := json.Marshal(r.MaxCount + 1)
@@ -264,7 +273,7 @@ func recordReadQuery(ctx context.Context, action string, r novaRecordRequest) (D
 	if limit < 1 || limit > 200 {
 		return DataQuery{}, nil, invalid("limit", "limit must be 1 to 200")
 	}
-	query := DataQuery{QueryID: "documents", CollectionID: r.CollectionID, Pipeline: stages, Page: &PipelinePage{Size: limit, Cursor: r.Cursor}}
+	query := DataQuery{total: r.Count, QueryID: "documents", CollectionID: r.CollectionID, Pipeline: stages, Page: &PipelinePage{Size: limit, Cursor: r.Cursor}}
 	if action == "aggregate" && r.Limit == 0 && r.Cursor == "" {
 		query.Page = nil
 	}
@@ -276,7 +285,21 @@ func recordReadQuery(ctx context.Context, action string, r novaRecordRequest) (D
 	}
 	if projection != nil {
 		query.projection = projection.String()
+		if action == "find" && projection.Include {
+			var keys []string
+			for _, field := range projection.Paths {
+				if len(field.Segs) != 1 {
+					keys = nil
+					break
+				}
+				keys = append(keys, field.Segs[0])
+			}
+			if len(keys) > 0 {
+				query.findProjection = append(keys, "_id", "_meta")
+			}
+		}
 	}
+	query.rawAggregateResult = action == "aggregate" && useRawAggregateResult(ctx, r)
 	if action == "count" {
 		query.Page = nil
 	}
@@ -386,7 +409,12 @@ func (s *Service) novaRecordMany(ctx context.Context, action string, r novaRecor
 		return nil, err
 	}
 	var rows []repo.UnsRecord
+	started := time.Now()
 	err = repo.GetUnsConn(ctx).WithContext(ctx).Table("public.uns_record AS r").Where("r.collection_id=? AND r.deleted_at IS NULL", r.CollectionID).Where(predicate, args...).Where("r.id>?", r.ResumeAfter).Select("r.id").Order("r.id").Limit(r.MaxDocs + 1).Find(&rows).Error
+	if unsmeta.AutoIndexModeOf(ctx) != unsmeta.AutoIndexModeOff {
+		doc, _ := definition(ctx, r.CollectionID)
+		s.observeShape(ctx, r.CollectionID, filterShape(action, r.Filter, doc.RecordSchema), time.Since(started), int64(len(rows)), pipelineRuntimeError(err))
+	}
 	if err != nil {
 		return nil, classify(err)
 	}
@@ -452,14 +480,14 @@ func (s *Service) novaRecordBulk(ctx context.Context, action string, r novaRecor
 	if len(batch.Items) == 0 || len(batch.Items) > MaxItems {
 		return nil, invalid("documents/operations", "1 to 10000 entries required")
 	}
-	if r.Atomic && len(batch.Items) > SyncItems {
-		return nil, invalid("atomic", fmt.Sprintf("atomic writes support at most %d documents", SyncItems))
+	if r.Atomic && len(batch.Items) > RecordBulkSyncItems {
+		return nil, invalid("atomic", fmt.Sprintf("atomic bulk writes support at most %d documents", RecordBulkSyncItems))
 	}
 	value, err := s.novaPersistedWrites(ctx, action, r, batch, false)
 	return recordBatchResponse(action, value), recordBatchFault(action, err)
 }
 
-func (s *Service) novaRunWrites(ctx context.Context, batch Batch, atomic bool, ordered *bool, hasMore bool) (any, error) {
+func (s *Service) novaRunWrites(ctx context.Context, batch Batch, atomic bool, ordered *bool, hasMore bool, syncLimit int) (any, error) {
 	if len(batch.Items) == 0 {
 		status := "committed"
 		if batch.DryRun {
@@ -468,7 +496,7 @@ func (s *Service) novaRunWrites(ctx context.Context, batch Batch, atomic bool, o
 		return novaBatchWriteResult(Outcome{Status: status}, batch.Items), nil
 	}
 	if atomic {
-		out, err := s.Apply(ctx, batch)
+		out, err := s.applyWithSyncLimit(ctx, batch, syncLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -501,12 +529,35 @@ func (s *Service) novaRunWrites(ctx context.Context, batch Batch, atomic bool, o
 		}
 		return nil, partialBatchFault(result, err, len(out.Results) > 0 || unknownUntil > next, "writeErrors")
 	}
-	for i, c := range batch.Items {
-		key := ""
-		if batch.IdempotencyKey != "" {
-			key = fmt.Sprintf("%s/%d", batch.IdempotencyKey, i)
+	fallbackUntil := 0
+	for i := 0; i < len(batch.Items); i++ {
+		c := batch.Items[i]
+		if i >= fallbackUntil && !batch.DryRun && len(batch.AssertLocks) == 0 && len(batch.Items)-i >= minNovaRecordCreateChunk {
+			end := novaRecordCreateChunkEnd(batch.Items, i)
+			if end-i >= minNovaRecordCreateChunk {
+				chunk, err := s.applyNovaRecordCreateChunk(ctx, batch, i, end)
+				if err == nil {
+					out.Results = append(out.Results, chunk.Results...)
+					lastID, next = batch.Items[end-1].ID.ID, end
+					i = end - 1
+					continue
+				}
+				if chunk.Status == "unknown" {
+					return interrupted(err, end)
+				}
+				if ctx.Err() != nil {
+					return interrupted(err, next)
+				}
+				var fault *Fault
+				if !errors.Is(err, errNovaRecordCreateChunkFallback) && (!errors.As(classify(err), &fault) || fault.Code == "TEMPORARILY_UNAVAILABLE" || fault.Code == "INTERNAL_ERROR") {
+					return interrupted(err, next)
+				}
+				// A rejected window made no changes. Retry that slice in original
+				// item order, preserving the fault index and ordered stop point.
+				fallbackUntil = end
+			}
 		}
-		one, err := s.Apply(ctx, Batch{AssertLocks: batch.AssertLocks, Mode: "sync", DryRun: batch.DryRun, IdempotencyKey: key, Items: []Change{c}})
+		one, err := s.Apply(ctx, novaRecordWriteItem(batch, i))
 		if err != nil {
 			var fault *Fault
 			if one.Status == "unknown" {
@@ -560,18 +611,41 @@ type novaWritePlan struct {
 	Response json.RawMessage `json:"response,omitempty"`
 }
 
+type novaRecordWriteAdmissionKey struct{}
+
 // Commit the selected identities before any per-document write. A retry keeps
 // its original plan even when prior partial writes changed the filter's result.
 // Child receipts survive a process failure; the root receipt records the final
 // response only after all attempted writes have their own committed outcome.
 func (s *Service) novaPersistedWrites(ctx context.Context, action string, r novaRecordRequest, batch Batch, hasMore bool) (any, error) {
+	syncLimit := SyncItems
+	if action == "bulkWrite" || action == "insertMany" {
+		syncLimit = RecordBulkSyncItems
+		if r.Atomic && len(batch.Items) > SyncItems {
+			// Acquire before opening the root transaction. Large requests
+			// can hold thousands of PostgreSQL identity locks until commit.
+			release, err := acquireWorkSlot(ctx, s.largeRecordWork)
+			if err != nil {
+				return nil, &Fault{Code: "TEMPORARILY_UNAVAILABLE", Message: "batch budget expired before execution", Retryable: true}
+			}
+			defer release()
+		}
+	}
 	if r.IdempotencyKey == "" || r.DryRun {
-		return s.novaRunWrites(ctx, batch, r.Atomic, r.Ordered, hasMore)
+		return s.novaRunWrites(ctx, batch, r.Atomic, r.Ordered, hasMore, syncLimit)
 	}
 	identity, err := requestIdentity(ctx, r.IdempotencyKey)
 	if err != nil {
 		return nil, err
 	}
+	// The root intent holds a connection while independent child transactions
+	// run. Admit the entire operation before it can occupy the connection pool.
+	release, err := s.admitDataWork(ctx)
+	if err != nil {
+		return nil, &Fault{Code: "TEMPORARILY_UNAVAILABLE", Message: "bulk response interrupted; retry the unchanged request with the same key", Retryable: true}
+	}
+	defer release()
+	ctx = context.WithValue(ctx, novaRecordWriteAdmissionKey{}, true)
 	raw, _ := json.Marshal([]any{action, r})
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
@@ -620,8 +694,9 @@ func (s *Service) novaPersistedWrites(ctx context.Context, action string, r nova
 		if plan.Type != "apiNovaRecordPlan" || plan.Digest != digest {
 			return problem("IDEMPOTENCY_CONFLICT", "request plan changed")
 		}
+		authorize := batchMutationAuthorizer(ctx, len(plan.Batch.Items))
 		for _, change := range plan.Batch.Items {
-			if err := mutationPermissions(ctx, change); err != nil {
+			if err := authorize(change); err != nil {
 				return err
 			}
 		}
@@ -638,7 +713,7 @@ func (s *Service) novaPersistedWrites(ctx context.Context, action string, r nova
 		if plan.Atomic {
 			work.IdempotencyKey += "/atomic"
 		}
-		value, err := s.novaRunWrites(ctx, work, plan.Atomic, plan.Ordered, plan.HasMore)
+		value, err := s.novaRunWrites(ctx, work, plan.Atomic, plan.Ordered, plan.HasMore, syncLimit)
 		if err != nil {
 			return err
 		}

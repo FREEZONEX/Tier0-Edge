@@ -38,10 +38,14 @@ func (s *Service) invokeProgramV2(ctx context.Context, stream repo.Stream, versi
 		return nil, invalid("entryId", "requestEntryRequired")
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || !contextx.HasResource(subject, "uns.stream.execute") {
+	if !ok || !hasRequestExecutionGuard(ctx) && !contextx.HasResource(subject, "uns.stream.execute") {
 		return nil, ErrForbidden
 	}
-	identity := sha256.Sum256([]byte(fmt.Sprintf("program-sync:%d:%d:%s", subject.UserID, subject.APIKeyID, key)))
+	identityInput := fmt.Sprintf("program-sync:%d:%d:%s", subject.UserID, subject.APIKeyID, key)
+	if task := subject.FleetTask; task != nil && task.EngineerAction != "" {
+		identityInput = fmt.Sprintf("engineer-sync:%q:%q:%d:%d:%q:%q", task.NodeID, task.GrantID, stream.ID, version.ID, entryID, key)
+	}
+	identity := sha256.Sum256([]byte(identityInput))
 	messageID := hex.EncodeToString(identity[:])
 	operationCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()

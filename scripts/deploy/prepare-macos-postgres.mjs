@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-const [source,target]=process.argv.slice(2);
+const [source,target,cpu]=process.argv.slice(2);
 if (!source || !target || fs.existsSync(target)) throw Error('New PostgreSQL destination required');
+if (!['x86_64','arm64'].includes(cpu)) throw Error('Expected macOS x86_64 or arm64');
 const copied=new Set();
 function copy(relative) {
   if(copied.has(relative))return;
@@ -12,8 +13,8 @@ function copy(relative) {
   fs.mkdirSync(path.dirname(to),{recursive:true});
   fs.copyFileSync(from,to);fs.chmodSync(to,0o755);
   const arch=execFileSync('lipo',['-archs',to],{encoding:'utf8'}).trim();
-  if(!arch.split(' ').includes('arm64'))throw Error('ARM64 missing: '+relative);
-  if(arch!=='arm64'){execFileSync('lipo',[to,'-thin','arm64','-output',to+'.arm64']);fs.renameSync(to+'.arm64',to);}
+  if(!arch.split(/\s+/).includes(cpu))throw Error(cpu+' missing: '+relative);
+  if(arch!==cpu){execFileSync('lipo',[to,'-thin',cpu,'-output',to+'.thin']);fs.renameSync(to+'.thin',to);}
   const libs=execFileSync('otool',['-L',to],{encoding:'utf8'}).split('\n').slice(1).map(l=>l.trim().split(' (')[0]).filter(Boolean);
   for(const lib of libs){
     if(lib.startsWith('/usr/lib/')||lib.startsWith('/System/Library/'))continue;
@@ -39,4 +40,4 @@ fs.cpSync(share,path.join(target,'share/postgresql'),{recursive:true,dereference
  return !relative.startsWith('extension/') || /^(timescaledb|pg_stat_statements|plpgsql)(--|\.)/.test(path.basename(from));
 }});
 // Copy only installed extensions, including their control and versioned SQL files.
-console.log('PostgreSQL ARM64 Mach-O dependency closure:',copied.size);
+console.log('PostgreSQL '+cpu+' Mach-O dependency closure:',copied.size);

@@ -5,8 +5,6 @@ package iam
 // 持久化、IsAdmin/UserRoleCode、ResourceActions。
 // 覆盖的异常情况：非法入参（空用户名/密码/角色）、tier0 系统账号只读、密码不匹配、
 // 不存在的用户/角色、重复用户名。
-// 说明：license 服务在 svctest 中不装配（domainlicense.Default() 为 nil），
-// checkUserQuota 与 ResolveUserHomePage 的 license 过滤分支不覆盖。
 
 import (
 	"context"
@@ -68,7 +66,7 @@ func TestIAMUserLifecycle(t *testing.T) {
 	_, err = svc.CreateUser(ctx, UserSaveCommand{Username: "bob", Password: "x", RoleList: nil})
 	require.ErrorIs(t, err, ErrInvalidUser)
 	// 重复用户名
-	_, err = svc.CreateUser(ctx, UserSaveCommand{Username: "alice", Password: "x2", RoleList: []UserRoleCommand{{RoleID: 2}}})
+	_, err = svc.CreateUser(ctx, UserSaveCommand{Username: "alice", Password: "duplicate123", RoleList: []UserRoleCommand{{RoleID: 2}}})
 	require.ErrorIs(t, err, repo.ErrUserAccountDuplicate)
 
 	// 更新用户（禁用 + 改名）
@@ -90,16 +88,16 @@ func TestIAMUserLifecycle(t *testing.T) {
 	require.Error(t, err)
 
 	// 重置密码
-	require.NoError(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: userID, Password: "newpass", ActorID: 1}))
+	require.NoError(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: userID, Password: "newpass1", ActorID: 1}))
 	require.NoError(t, db.Where("user_id = ?", userID).First(&row).Error)
-	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(row.Password), []byte("newpass")))
+	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(row.Password), []byte("newpass1")))
 	require.ErrorIs(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: 0, Password: "x", ActorID: 1}), ErrInvalidUser)
 	require.ErrorIs(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: userID, Password: "", ActorID: 1}), ErrInvalidUser)
 
 	// 修改当前用户密码
-	require.ErrorIs(t, svc.ChangeCurrentUserPassword(ctx, CurrentUserPasswordCommand{UserID: userID, OldPassword: "wrong", NewPassword: "p3"}), ErrInvalidPassword)
-	require.NoError(t, svc.ChangeCurrentUserPassword(ctx, CurrentUserPasswordCommand{UserID: userID, OldPassword: "newpass", NewPassword: "p3"}))
-	require.ErrorIs(t, svc.ChangeCurrentUserPassword(ctx, CurrentUserPasswordCommand{UserID: userID, OldPassword: "", NewPassword: "p3"}), ErrInvalidUser)
+	require.ErrorIs(t, svc.ChangeCurrentUserPassword(ctx, CurrentUserPasswordCommand{UserID: userID, OldPassword: "wrong", NewPassword: "changed3"}), ErrInvalidPassword)
+	require.NoError(t, svc.ChangeCurrentUserPassword(ctx, CurrentUserPasswordCommand{UserID: userID, OldPassword: "newpass1", NewPassword: "changed3"}))
+	require.ErrorIs(t, svc.ChangeCurrentUserPassword(ctx, CurrentUserPasswordCommand{UserID: userID, OldPassword: "", NewPassword: "changed3"}), ErrInvalidUser)
 
 	// 删除用户
 	require.NoError(t, svc.DeleteUser(ctx, userID, 1))
@@ -113,7 +111,7 @@ func TestIAMSystemUserReadonly(t *testing.T) {
 
 	// tier0 用户不可删除/重置密码
 	require.ErrorIs(t, svc.DeleteUser(ctx, 1, 1), repo.ErrSystemReadonly)
-	require.ErrorIs(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: 1, Password: "x", ActorID: 1}), repo.ErrSystemReadonly)
+	require.ErrorIs(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: 1, Password: "readonly1", ActorID: 1}), repo.ErrSystemReadonly)
 }
 
 func TestIAMRolesAndResources(t *testing.T) {
@@ -148,8 +146,12 @@ func TestIAMRolesAndResources(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, menus)
 
-	// 保存资源（先取一个已存在资源做更新）
-	existing := resources[0]
+	// Seed resources are read-only. Updates apply only to a custom resource.
+	seed := resources[0]
+	_, err = svc.SaveResource(ctx, ResourceSaveCommand{ResourceID: seed.ID, ResourceKey: seed.ResourceKey, Name: seed.Name, Type: seed.Type, Enabled: 1}, 1)
+	require.ErrorIs(t, err, repo.ErrSystemReadonly)
+	existing, err := svc.SaveResource(ctx, ResourceSaveCommand{ResourceKey: "custom.test", Name: "Custom resource", Type: 1, Enabled: 1}, 1)
+	require.NoError(t, err)
 	saved, err := svc.SaveResource(ctx, ResourceSaveCommand{
 		ResourceID:  existing.ID,
 		ResourceKey: existing.ResourceKey,
@@ -198,25 +200,10 @@ func TestIAMResolveUserHomePage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, page, updated)
 
-	// 不存在的用户
-	_, err = svc.ResolveUserHomePage(ctx, 999999, "")
-	require.Error(t, err)
-}
-
-func TestIAMLaunchpadHomePageFallback(t *testing.T) {
-	// 纯函数路径：/launchpad/xx/yy 前缀且非法 ID 时回退默认
-	svc, ctx := newTestIAM(t)
-
-	resolved, matched, err := svc.resolveLaunchpadAppHomePage(ctx, 1, "/launchpad/not-a-number/2")
+	// A missing role or stale Launchpad preference must not select a retired page.
+	page, err = svc.ResolveUserHomePage(ctx, 999999, "/launchpad")
 	require.NoError(t, err)
-	require.True(t, matched)
-	require.Equal(t, repo.DefaultOperatorHomePage, resolved)
-
-	// 非 launchpad 前缀不处理
-	resolved, matched, err = svc.resolveLaunchpadAppHomePage(ctx, 1, "/home")
-	require.NoError(t, err)
-	require.False(t, matched)
-	require.Empty(t, resolved)
+	require.Equal(t, "/uns", page)
 }
 
 func TestIAMCountEnabledUsers(t *testing.T) {
@@ -228,7 +215,7 @@ func TestIAMCountEnabledUsers(t *testing.T) {
 
 	// 创建用户后再计数
 	_, err = svc.CreateUser(ctx, UserSaveCommand{
-		Username: "counter", Password: "pw", Enabled: true,
+		Username: "counter", Password: "counter1", Enabled: true,
 		RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleOperatorID}}, UserID: 1,
 	})
 	require.NoError(t, err)
@@ -238,10 +225,9 @@ func TestIAMCountEnabledUsers(t *testing.T) {
 }
 
 func TestIAMLicenseQuotaHook(t *testing.T) {
-	// 当 license.Default() 被装配时 checkUserQuota 才生效；此处验证 nil license 时跳过
 	svc, ctx := newTestIAM(t)
 
-	require.Nil(t, license.Default()) // svctest 不装配 license
+	require.NotNil(t, license.Default())
 	require.NoError(t, svc.checkUserQuota(ctx))
 }
 
@@ -250,12 +236,14 @@ func TestIAMFilterHelpers(t *testing.T) {
 		{ID: 1, Name: "r1", ResourceList: []map[string]string{{"resourceKey": "launchpad.view", "routePath": "/launchpad"}}},
 		{ID: 2, Name: "r2", ResourceList: []map[string]string{{"resourceKey": "", "routePath": "/x"}}},
 	}
-	// license nil 时不过滤
-	filtered := filterRoleResourceList(roles[0].ResourceList, nil)
-	require.Len(t, filtered, 1)
+	// Edge filters Launchpad entries even for callers with a stale role assignment.
+	resources := append(roles[0].ResourceList, map[string]string{"resourceKey": "home.page", "routePath": "/home"})
+	filtered := filterRoleResourceList(resources, license.Default())
+	require.Equal(t, resources[1:], filtered)
+	require.Equal(t, "/home", normalizeRoleHomePage("/launchpad", filtered))
 	page := normalizeRoleHomePage("/launchpad", roles[0].ResourceList)
 	require.Equal(t, "/launchpad", page)
-	require.Equal(t, repo.DefaultOperatorHomePage, normalizeRoleHomePage("/nope", roles[0].ResourceList))
+	require.Equal(t, repo.DefaultOperatorHomePage, normalizeRoleHomePage("/nope", filterRoleResourceList(roles[0].ResourceList, license.Default())))
 	// 非法 routePath 跳过
 	require.Equal(t, repo.DefaultOperatorHomePage, normalizeRoleHomePage("", []map[string]string{{"routePath": "relative"}}))
 
@@ -335,4 +323,80 @@ func TestIAMErrGuard(t *testing.T) {
 	require.ErrorIs(t, ErrInvalidUser, ErrInvalidUser)
 	require.ErrorIs(t, ErrInvalidPassword, ErrInvalidPassword)
 	_ = errors.Is // 保持 import
+}
+
+func TestIAMNonAdminCannotEscalateOrModifyAdmin(t *testing.T) {
+	svc, ctx := newTestIAM(t)
+
+	// Admin creates a non-admin operator and a second admin user.
+	opView, err := svc.CreateUser(ctx, UserSaveCommand{
+		Username: "sec-op",
+		Password: "secret123",
+		Enabled:  true,
+		RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleOperatorID}},
+		UserID:   1,
+	})
+	require.NoError(t, err)
+	opID := opView["userId"].(int64)
+
+	admin2View, err := svc.CreateUser(ctx, UserSaveCommand{
+		Username: "sec-admin2",
+		Password: "secret123",
+		Enabled:  true,
+		RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleAdminID}},
+		UserID:   1,
+	})
+	require.NoError(t, err)
+	admin2ID := admin2View["userId"].(int64)
+
+	// Non-admin cannot create a user with Admin role.
+	_, err = svc.CreateUser(ctx, UserSaveCommand{
+		Username: "rogue-admin",
+		Password: "secret123",
+		Enabled:  true,
+		RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleAdminID}},
+		UserID:   opID,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+
+	// Non-admin cannot promote self or others to Admin role.
+	_, err = svc.UpdateUser(ctx, UserUpdateCommand{
+		ID:       opID,
+		Username: "sec-op",
+		Enabled:  true,
+		RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleAdminID}},
+		UserID:   opID,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+
+	// Non-admin cannot modify, delete, or reset password of an Admin user.
+	_, err = svc.UpdateUser(ctx, UserUpdateCommand{
+		ID:        admin2ID,
+		Username:  "sec-admin2",
+		FirstName: "pwned",
+		Enabled:   false,
+		UserID:    opID,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+	require.ErrorIs(t, svc.DeleteUser(ctx, admin2ID, opID), ErrForbidden)
+	require.ErrorIs(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: admin2ID, Password: "pwn", ActorID: opID}), ErrForbidden)
+
+	// Non-admin cannot batch-assign Admin role or batch-modify an Admin user.
+	_, err = svc.BatchUpdateUsers(ctx, UserBatchUpdateCommand{
+		UserIDs:  []int64{opID},
+		RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleAdminID}},
+		ActorID:  opID,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+	hp := "/launchpad"
+	_, err = svc.BatchUpdateUsers(ctx, UserBatchUpdateCommand{
+		UserIDs:  []int64{admin2ID},
+		HomePage: &hp,
+		ActorID:  opID,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+
+	// Admin can still reset password and delete admin2.
+	require.NoError(t, svc.ResetUserPassword(ctx, UserPasswordResetCommand{UserID: admin2ID, Password: "newpass123", ActorID: 1}))
+	require.NoError(t, svc.DeleteUser(ctx, admin2ID, 1))
 }

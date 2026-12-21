@@ -3,9 +3,15 @@ package repo
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
+
+	"backend/internal/streamexec"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -44,14 +50,29 @@ type StreamSource struct {
 func (StreamSource) TableName() string { return "public.uns_stream_source" }
 
 type StreamSourceSnapshot struct {
-	Alias          string   `json:"alias"`
-	SourceID       int64    `json:"sourceId"`
-	ConfigRevision int64    `json:"configRevision"`
-	ReadResources  []string `json:"readResources"`
-	Resources      []string `json:"resources"`
+	Alias             string   `json:"alias"`
+	SourceID          int64    `json:"sourceId"`
+	ConfigRevision    int64    `json:"configRevision"`
+	ReadResources     []string `json:"readResources"`
+	Resources         []string `json:"resources"`
+	DeclaredResources []string `json:"declaredResources,omitempty"`
+}
+
+func (s StreamSourceSnapshot) programSourceAlias() string {
+	if alias, ok := strings.CutPrefix(s.Alias, strconv.FormatInt(s.SourceID, 10)+":"); ok {
+		return alias
+	}
+	return ""
 }
 
 func (v StreamVersion) Sources() ([]StreamSourceSnapshot, error) {
+	if v.ID > 0 && v.StreamID > 0 && len(v.SourceManifest) >= 64<<10 {
+		return cachedProgramSourceSnapshots(v)
+	}
+	return v.programSourcesUncached()
+}
+
+func (v StreamVersion) programSourcesUncached() ([]StreamSourceSnapshot, error) {
 	items := []StreamSourceSnapshot{}
 	if v.SourceManifest == "" { // Old in-memory callers; DB defaults to [].
 		return items, nil
@@ -59,12 +80,15 @@ func (v StreamVersion) Sources() ([]StreamSourceSnapshot, error) {
 	if err := json.Unmarshal([]byte(v.SourceManifest), &items); err != nil || items == nil {
 		return nil, ErrInvalidArgument
 	}
-	aliases, ids := map[string]bool{}, map[int64]bool{}
+	aliases, ids := map[string]bool{}, map[int64]string{}
 	for _, item := range items {
-		if item.Alias == "" || item.SourceID <= 0 || item.ConfigRevision <= 0 || aliases[item.Alias] || ids[item.SourceID] {
+		alias := item.programSourceAlias()
+		previous, duplicate := ids[item.SourceID]
+		if item.Alias == "" || item.SourceID <= 0 || item.ConfigRevision <= 0 || aliases[item.Alias] ||
+			alias != "" && !streamexec.ValidSourceAlias(alias) || duplicate && (alias == "" || previous == "") {
 			return nil, ErrInvalidArgument
 		}
-		aliases[item.Alias], ids[item.SourceID] = true, true
+		aliases[item.Alias], ids[item.SourceID] = true, alias
 	}
 	return items, nil
 }
@@ -203,6 +227,15 @@ func (r *SourceStreamRepo) SaveProgram(ctx context.Context, item Stream, revisio
 	return item, normalizeDBError(err)
 }
 
+type SourceNotHealthyError struct {
+	ID   int64
+	Name string
+}
+
+func (e *SourceNotHealthyError) Error() string {
+	return fmt.Sprintf("Bound Source %q (%d) is not healthy. Check its connection before publishing.", e.Name, e.ID)
+}
+
 func checkProgramSnapshots(sources []Source, snapshots []StreamSourceSnapshot, requireHealthy bool) error {
 	for _, snapshot := range snapshots {
 		found := false
@@ -211,8 +244,11 @@ func checkProgramSnapshots(sources []Source, snapshots []StreamSourceSnapshot, r
 				continue
 			}
 			found = true
-			if source.DesiredState == "disabled" || source.ConfigRevision != snapshot.ConfigRevision || (requireHealthy && source.Health != "healthy") {
+			if source.DesiredState == "disabled" || source.ConfigRevision != snapshot.ConfigRevision {
 				return ErrConflict
+			}
+			if requireHealthy && source.Health != "healthy" {
+				return &SourceNotHealthyError{ID: source.ID, Name: source.Name}
 			}
 		}
 		if !found {
@@ -297,13 +333,20 @@ func (r *SourceStreamRepo) ActivateProgram(ctx context.Context, id, revision, ve
 // Validate the persisted version, not caller-supplied grants. Status/version
 // checks are repeated at task admission while dependency rows are locked.
 func (r *SourceStreamRepo) ProgramVersionSources(ctx context.Context, version StreamVersion) ([]Source, error) {
+	return programVersionSources(version, func(id int64) (Source, error) { return r.Source(ctx, id) })
+}
+
+func programVersionSources(version StreamVersion, sourceByID func(int64) (Source, error)) ([]Source, error) {
 	snapshots, err := version.Sources()
 	if err != nil {
 		return nil, err
 	}
 	sources := make([]Source, 0, len(snapshots))
 	for _, snapshot := range snapshots {
-		source, err := r.Source(ctx, snapshot.SourceID)
+		source, err := sourceByID(snapshot.SourceID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, errors.Join(ErrStreamDependencyDeleted, err)
+		}
 		if err != nil {
 			return nil, err
 		}

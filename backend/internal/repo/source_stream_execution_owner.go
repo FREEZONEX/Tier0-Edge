@@ -17,6 +17,11 @@ import (
 )
 
 const ProgramExecutionOwnerLease = 30 * time.Second
+
+// A short database/VM stall must not revoke a still-held session lock. Keep
+// the heartbeat budget bounded well below the server's idle-session lease;
+// connection loss and caller cancellation still fail immediately.
+const programOwnerHeartbeatTimeout = ProgramExecutionOwnerLease / 3
 const maxProgramRecoveryBatch = 100
 const maxProgramOwnerLineage = 32
 const programOwnerLockClass int32 = 0x5354524d // STRM: separate from existing pair-lock domains.
@@ -125,7 +130,7 @@ func (o *ProgramExecutionOwner) Ping(ctx context.Context) error {
 	if o.conn == nil {
 		return ErrConflict
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, programOwnerHeartbeatTimeout)
 	defer cancel()
 	var active bool
 	err := o.conn.QueryRowContext(ctx, `SELECT state='active' FROM public.uns_stream_execution_owner WHERE id=$1`, o.id).Scan(&active)
@@ -164,33 +169,73 @@ func (o *ProgramExecutionOwner) Close() error {
 // Called before Source/Stream/Run locks. Recovery takes owner -> Run in the
 // same order; taking the Run first would deadlock against retirement.
 func guardProgramOwner(tx *gorm.DB, id string) error {
-	var owner programExecutionOwnerRow
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=?", id).Take(&owner).Error; err != nil {
-		return err
-	}
-	if owner.State != "active" {
-		return ErrConflict
-	}
-	var unowned bool
-	if err := tx.Raw(`SELECT pg_try_advisory_xact_lock(?,?)`, programOwnerLockClass, owner.LockID).Scan(&unowned).Error; err != nil {
-		return err
-	}
-	if unowned {
-		return ErrConflict
-	}
-	return nil
+	return readProgramOwnerFence(tx.Raw(`WITH execution_owner_binding AS MATERIALIZED
+		(SELECT ?::uuid AS owner_id)`+programOwnerFenceSQL, id, programOwnerLockClass), false)
 }
 
 func guardProgramRunOwner(tx *gorm.DB, runID string) error {
-	var binding programRunOwner
-	query := tx.Where("run_id=?", runID).Limit(1).Find(&binding)
+	return readProgramOwnerFence(tx.Raw(`WITH execution_owner_binding AS MATERIALIZED
+		(SELECT owner_id FROM public.uns_stream_run_owner WHERE run_id=?)`+programOwnerFenceSQL, runID, programOwnerLockClass), true)
+}
+
+const programOwnerMetadataGateSQL = `WITH metadata_gate AS MATERIALIZED
+	(SELECT pg_advisory_xact_lock_shared(814206108)), `
+
+// These variants are the first statement of their transaction. Materializing
+// the metadata gate before the owner binding preserves gate -> owner -> Source
+// -> Stream ordering without a separate round trip for the shared gate.
+func guardProgramOwnerWithMetadata(tx *gorm.DB, id string) error {
+	return readProgramOwnerFence(tx.Raw(programOwnerMetadataGateSQL+`execution_owner_binding AS MATERIALIZED
+		(SELECT ?::uuid AS owner_id FROM metadata_gate)`+programOwnerFenceSQL, id, programOwnerLockClass), false)
+}
+
+func guardProgramRunOwnerWithMetadata(tx *gorm.DB, runID string) error {
+	return readProgramOwnerFence(tx.Raw(programOwnerMetadataGateSQL+`execution_owner_binding AS MATERIALIZED
+		(SELECT (SELECT owner_id FROM public.uns_stream_run_owner WHERE run_id=?) AS owner_id
+		 FROM metadata_gate)`+programOwnerFenceSQL, runID, programOwnerLockClass), true)
+}
+
+// Materialize the row lock before evaluating the advisory-lock expression.
+// A SELECT expression on a FOR SHARE query can run before LockRows; combining
+// those directly could impersonate a departed session while awaiting its row.
+const programOwnerFenceSQL = `,
+	locked_owner AS MATERIALIZED (
+		SELECT owner.state,owner.lock_id FROM public.uns_stream_execution_owner AS owner
+		JOIN execution_owner_binding AS binding ON binding.owner_id=owner.id
+		FOR SHARE OF owner
+	)
+	SELECT execution_owner_binding.owner_id,locked_owner.state,
+		CASE WHEN locked_owner.state='active'
+			THEN pg_try_advisory_xact_lock(?,locked_owner.lock_id)
+			ELSE true END AS unowned
+	FROM execution_owner_binding LEFT JOIN locked_owner ON true`
+
+func readProgramOwnerFence(query *gorm.DB, allowHistorical bool) error {
+	var fence struct {
+		OwnerID *string
+		State   *string
+		Unowned bool
+	}
+	query = query.Scan(&fence)
 	if query.Error != nil {
 		return query.Error
 	}
 	if query.RowsAffected == 0 {
-		return nil // Historical runs did not have this protocol; never adopt them.
+		if allowHistorical {
+			return nil // Historical runs did not have this protocol; never adopt them.
+		}
+		return gorm.ErrRecordNotFound
 	}
-	return guardProgramOwner(tx, binding.OwnerID)
+	if fence.State == nil {
+		if allowHistorical && fence.OwnerID == nil {
+			return nil // No owner association; the metadata gate is still held.
+		}
+		return gorm.ErrRecordNotFound
+	}
+	if *fence.State != "active" || fence.Unowned {
+		return ErrConflict
+	}
+	return nil
 }
 
 func (r *SourceStreamRepo) AdmitOwnedProgramV2Run(ctx context.Context, run StreamRun, activeOnly bool, ownerID string, lineage []int64) (bool, error) {
@@ -207,16 +252,14 @@ func (r *SourceStreamRepo) AdmitOwnedProgramV2Run(ctx context.Context, run Strea
 	}
 	encoded, _ := json.Marshal(lineage)
 	created := false
-	err := streamRuntimeTransaction(ctx, r.db, false, func(tx *gorm.DB) error {
-		if err := guardProgramOwner(tx, ownerID); err != nil {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := guardProgramOwnerWithMetadata(tx, ownerID); err != nil {
 			return err
 		}
 		var err error
-		created, err = NewSourceStreamRepo(tx).AdmitProgramV2Run(ctx, run, activeOnly)
-		if err != nil || !created {
-			return err
-		}
-		return tx.Create(&programRunOwner{RunID: run.ID, OwnerID: ownerID, Lineage: string(encoded)}).Error
+		created, err = admitProgramV2Run(tx, run, activeOnly,
+			&programRunOwner{RunID: run.ID, OwnerID: ownerID, Lineage: string(encoded)})
+		return err
 	})
 	return created, normalizeDBError(err)
 }
@@ -240,16 +283,21 @@ func (r *SourceStreamRepo) ProgramRunLineage(ctx context.Context, runID string) 
 	if q.RowsAffected == 0 {
 		return nil, false, nil
 	}
+	lineage, err := decodeProgramRunLineage(binding.Lineage)
+	return lineage, true, err
+}
+
+func decodeProgramRunLineage(document string) ([]int64, error) {
 	var lineage []int64
-	if json.Unmarshal([]byte(binding.Lineage), &lineage) != nil || lineage == nil || len(lineage) >= maxProgramOwnerLineage {
-		return nil, true, ErrInvalidArgument
+	if json.Unmarshal([]byte(document), &lineage) != nil || lineage == nil || len(lineage) >= maxProgramOwnerLineage {
+		return nil, ErrInvalidArgument
 	}
 	for _, id := range lineage {
 		if id <= 0 {
-			return nil, true, ErrInvalidArgument
+			return nil, ErrInvalidArgument
 		}
 	}
-	return lineage, true, nil
+	return lineage, nil
 }
 
 type ProgramOwnerRecovery struct {

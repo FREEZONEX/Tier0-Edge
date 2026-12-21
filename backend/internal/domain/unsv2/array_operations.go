@@ -68,7 +68,7 @@ func containsPullExpression(value any) bool {
 	switch v := value.(type) {
 	case map[string]any:
 		for key, child := range v {
-			if key == "$expr" || containsPullExpression(child) {
+			if key == "$expr" || key == "$like" || key == "$ilike" || containsPullExpression(child) {
 				return true
 			}
 		}
@@ -174,6 +174,10 @@ func matchArrayComparisons(value any, exists bool, ops map[string]any, schema *u
 			matched = exists == operand.(bool)
 		case "$not":
 			matched = !matchArrayComparisons(value, exists, operand.(map[string]any), schema)
+		case "$contains":
+			text, ok := value.(string)
+			needle, valid := operand.(string)
+			matched = ok && valid && strings.Contains(asciiLower(text), asciiLower(needle))
 		case "$eq":
 			matched = equalJSONValue(value, operand)
 		case "$ne":

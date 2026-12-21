@@ -4,29 +4,10 @@
 package project
 
 import (
-	respx "backend/internal/httpx"
-	"backend/internal/logic/core/project"
-	"backend/internal/svc"
-	"backend/internal/types"
-
-	gozerohttpx "github.com/zeromicro/go-zero/rest/httpx"
 	"net/http"
+
+	"backend/internal/handler/handlerx"
+	"backend/internal/svc"
 )
 
-func ProjectListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req types.ProjectListReq
-		if err := gozerohttpx.Parse(r, &req); err != nil {
-			respx.WriteError(w, respx.NewHTTPError(http.StatusBadRequest, "invalid request: "+err.Error()))
-			return
-		}
-
-		l := project.NewProjectListLogic(r.Context(), svcCtx)
-		resp, err := l.ProjectList(&req)
-		if err != nil {
-			respx.WriteError(w, err)
-			return
-		}
-		gozerohttpx.OkJson(w, resp)
-	}
-}
+func ProjectListHandler(*svc.ServiceContext) http.HandlerFunc { return handlerx.CapabilityDisabled }

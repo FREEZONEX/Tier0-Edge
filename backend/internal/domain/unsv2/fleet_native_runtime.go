@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"backend/internal/contextx"
+	"backend/internal/repo"
 )
 
 // Fleet transports the existing document/lifecycle operations. It never adds a
@@ -20,13 +21,15 @@ type FleetRuntimeRequest struct {
 	Data      json.RawMessage `json:"data"`
 }
 type FleetRuntimePacket struct {
-	Operation     string          `json:"operation"`
-	Data          json.RawMessage `json:"data"`
-	Permissions   []string        `json:"permissions"`
-	Actor         string          `json:"actor"`
-	ReadOnly      bool            `json:"readOnly"`
-	MCPRestricted bool            `json:"mcpRestricted"`
-	MCPScopes     []string        `json:"mcpScopes"`
+	HiddenStreamIDs []int64             `json:"hiddenStreamIds,omitempty"`
+	EngineerScope   *FleetEngineerScope `json:"engineerScope,omitempty"`
+	Operation       string              `json:"operation"`
+	Data            json.RawMessage     `json:"data"`
+	Permissions     []string            `json:"permissions"`
+	Actor           string              `json:"actor"`
+	ReadOnly        bool                `json:"readOnly"`
+	MCPRestricted   bool                `json:"mcpRestricted"`
+	MCPScopes       []string            `json:"mcpScopes"`
 }
 
 func fleetNativePermissions() []string {
@@ -47,18 +50,33 @@ func fleetNativePermissions() []string {
 }
 
 func fleetNativeOperation(name string) (ResourceOperation, bool) {
+	switch name {
+	case StreamReleaseStatusGet, StreamRolloutEvidenceGet:
+		return ResourceOperation{Name: name, Permission: "uns.stream.manage", MinPermission: 3}, true
+	case "sourceCertificateProbeCandidate", "sourceCertificateActivate":
+		// Candidate keys and the activation token stay in Edge local management.
+		return ResourceOperation{}, false
+	}
 	if name == "sourceSubscriptionExchange" {
-		return ResourceOperation{Name: name, Permission: "uns.source"}, true
+		return ResourceOperation{Name: name, Permission: "uns.source", MinPermission: 1}, true
 	}
 	// Catalog has no resource discriminator, but uses the same read permission
 	// and audience filtering as the local UNS schema discovery entry point.
 	if name == "catalog" || name == "transactionStatus" {
-		return ResourceOperation{Name: name, Permission: "uns.read"}, true
+		return ResourceOperation{Name: name, Permission: "uns.read", MinPermission: 1}, true
 	}
 	if name == "recordTransactionExecute" {
-		return ResourceOperation{Name: name, Permission: "uns.write", Mutation: "transaction"}, true
+		return ResourceOperation{Name: name, Permission: "uns.write", Mutation: "transaction", MinPermission: 2}, true
 	}
 	return FindResourceOperation(name)
+}
+
+type fleetRolloutSourceProbeKey struct{}
+
+// WithFleetRolloutSourceProbe permits the rollout worker to sign its frozen
+// point. Callers of the generic Fleet runtime use the public probe contract.
+func WithFleetRolloutSourceProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fleetRolloutSourceProbeKey{}, true)
 }
 
 func PrepareFleetRuntime(ctx context.Context, req FleetRuntimeRequest) (FleetRuntimePacket, error) {
@@ -68,13 +86,17 @@ func PrepareFleetRuntime(ctx context.Context, req FleetRuntimeRequest) (FleetRun
 		return packet, problem("FORBIDDEN", "native runtime operation not allowed")
 	}
 	if op.Request != "" {
-		if _, err := validateResourceRequest(op, req.Data); err != nil {
+		validate := validateFleetResourceRequest
+		if op.Name == "sourceProbe" && ctx.Value(fleetRolloutSourceProbeKey{}) != true {
+			validate = validateResourceRequest
+		}
+		if _, err := validate(op, req.Data); err != nil {
 			return packet, err
 		}
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.UserID < 1 {
-		return packet, problem("UNAUTHENTICATED", "user required")
+	if !ok || !contextx.HasIdentity(subject) {
+		return packet, problem("UNAUTHENTICATED", "authenticated principal required")
 	}
 	packet = FleetRuntimePacket{Operation: req.Operation, Data: req.Data, Actor: fmt.Sprintf("%d/%d/%s", subject.UserID, subject.APIKeyID, subject.MCPGrantID), ReadOnly: subject.AuthType == "apiKey" && subject.APIKeyPermission == "read_only", MCPRestricted: subject.MCPRestricted}
 	permissions := fleetNativePermissions()
@@ -90,6 +112,45 @@ func PrepareFleetRuntime(ctx context.Context, req FleetRuntimeRequest) (FleetRun
 		}
 	}
 	return packet, nil
+}
+func runtimeUsesStreamVisibility(op ResourceOperation) bool {
+	switch op.Name {
+	case "sourceDocumentGet", "sourceRuntimeGet", "sourceImpact", "sourceDocumentDelete", "sourceDocumentUpdate", "sourceDocumentStateUpdate", "sourceNativeCredentialsUpdate", "sourceCertificateActivate", StreamReleaseStatusGet, StreamRolloutEvidenceGet:
+		return true
+	}
+	return op.Resource == "stream"
+}
+
+func runtimeTargetsOneStream(name string) bool {
+	return name == "streamDocumentGet" || name == "streamProgramInvoke"
+}
+
+// Bind the center directory decision before signing. An older Edge cannot verify
+// the packet digest if it drops a nonempty visibility restriction.
+func (packet *FleetRuntimePacket) BindStreamVisibility(ctx context.Context, nodeID string) error {
+	op, _ := fleetNativeOperation(packet.Operation)
+	if !runtimeUsesStreamVisibility(op) {
+		return nil
+	}
+	if runtimeTargetsOneStream(op.Name) {
+		// The packet signature binds both the operation and its single target.
+		var fields map[string]json.RawMessage
+		if err := Decode(packet.Data, &fields); err != nil {
+			return err
+		}
+		id, err := nativeID(fields, "id")
+		if err != nil {
+			return err
+		}
+		packet.HiddenStreamIDs = nil
+		return requireVisibleNativeStream(ctx, nodeID, id)
+	}
+	ctx, err := repo.BindStreamVisibility(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	packet.HiddenStreamIDs = repo.HiddenStreams(ctx)
+	return nil
 }
 func FleetRuntimeTarget(packet FleetRuntimePacket) string {
 	raw, _ := json.Marshal(packet)
@@ -115,6 +176,14 @@ func (s *Service) ExecuteFleetRuntime(ctx context.Context, peer, target string, 
 		subject.AuthType = "apiKey"
 		subject.APIKeyPermission = "read_only"
 	}
+	if packet.EngineerScope != nil {
+		if err := packet.EngineerScope.authorize(packet.Operation, packet.Data); err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, fleetEngineerScopeKey{}, packet.EngineerScope)
+		subject.FleetTask.EngineerAction = packet.EngineerScope.Action
+		subject.FleetTask.EngineerSiteWide = packet.EngineerScope.All
+	}
 	{
 		// The center authenticates and constrains this caller. Its user/API key
 		// is not an Edge IAM identity. Recheck the signed permission snapshot
@@ -122,7 +191,18 @@ func (s *Service) ExecuteFleetRuntime(ctx context.Context, peer, target string, 
 		// and per-mutation permission checks. Never substitute a local user.
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		execution := *s
+		execution := &Service{
+			autoIndex:        s.autoIndex,
+			recordChangesKey: s.recordChangesKey,
+			sessionAuth:      s.sessionAuth,
+			metadata:         s.metadata,
+			stop:             s.stop,
+			done:             s.done,
+			dataWork:         s.dataWork,
+			sourceRuntime:    s.sourceRuntime,
+			edgeConfig:       s.edgeConfig,
+			queryCursorKey:   s.queryCursorKey,
+		}
 		execution.refresh = func(check context.Context, actor contextx.Subject) (contextx.Subject, error) {
 			if err := check.Err(); err != nil {
 				return contextx.Subject{}, err
@@ -132,9 +212,72 @@ func (s *Service) ExecuteFleetRuntime(ctx context.Context, peer, target string, 
 			}
 			return actor, nil
 		}
-		if packet.Operation == "sourceSubscriptionExchange" {
-			return execution.exchangeSourceSubscription(contextx.WithSubject(bounded, subject), packet.Data)
+		bounded = repo.WithHiddenStreams(bounded, packet.HiddenStreamIDs)
+		bounded = contextx.WithSubject(bounded, subject)
+		switch packet.Operation {
+		case "sourceSubscriptionExchange":
+			return execution.exchangeSourceSubscription(bounded, packet.Data)
+		case StreamReleaseStatusGet:
+			return execution.streamReleaseStatus(bounded, packet.Data)
+		case StreamRolloutEvidenceGet:
+			return execution.streamRolloutEvidence(bounded, packet.Data)
+		default:
+			return execution.Execute(bounded, packet.Operation, packet.Data)
 		}
-		return execution.Execute(contextx.WithSubject(bounded, subject), packet.Operation, packet.Data)
 	}
+}
+
+// The target point is part of the signed Fleet intent and is not accepted by
+// the public Source probe. Validate it separately from the common request.
+func validateFleetSourceProbeRequest(op ResourceOperation, raw []byte) (map[string]json.RawMessage, error) {
+	var request map[string]json.RawMessage
+	if err := Decode(raw, &request); err != nil {
+		return nil, err
+	}
+	ref, exists := request["resourceRef"]
+	if !exists {
+		return validateResourceRequest(op, raw)
+	}
+	point := resourceString(request, "resourceRef")
+	if !rolloutEvidenceText(point, 2048) ||
+		resourceString(request, "mode") != "data" || string(request["dryRun"]) != "false" {
+		return nil, invalid("resourceRef", "a live data check requires a resource reference")
+	}
+	delete(request, "resourceRef")
+	native, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := validateResourceRequest(op, native)
+	if err == nil {
+		fields["resourceRef"] = ref
+	}
+	return fields, err
+}
+
+// Fleet management can request full Stream documents. The shared list contract
+// remains summary-only, and execution checks the caller's management permission.
+func validateFleetStreamProgramListRequest(op ResourceOperation, raw []byte) (map[string]json.RawMessage, error) {
+	var request map[string]json.RawMessage
+	if err := Decode(raw, &request); err != nil {
+		return nil, err
+	}
+	includeDocument, exists := request["includeDocument"]
+	if !exists {
+		return validateResourceRequest(op, raw)
+	}
+	var full *bool
+	if err := json.Unmarshal(includeDocument, &full); err != nil || full == nil {
+		return nil, invalid("includeDocument", "boolean required")
+	}
+	delete(request, "includeDocument")
+	native, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := validateResourceRequest(op, native)
+	if err == nil {
+		fields["includeDocument"] = includeDocument
+	}
+	return fields, err
 }

@@ -30,7 +30,7 @@ func TestNamespacePurgeDurableLifecycle(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = m.SaveRecord(ctx, c.ID, "machine", 0, map[string]any{"value": 1})
 	assert.NoError(t, err)
-	_, err = m.AppendSamples(ctx, c.ID, []unsmeta.SampleInput{{ID: "sample", RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{"value": 2}}})
+	_, err = m.AppendSamples(ctx, c.ID, []unsmeta.SampleInput{{RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{"value": 2}}})
 	assert.NoError(t, err)
 	// Reject active targets before accepting a job or fencing any subtree member.
 	request := collectionPurgeRequest{Kind: "directory", IDs: []string{root.ID}, IdempotencyKey: "purge-root"}

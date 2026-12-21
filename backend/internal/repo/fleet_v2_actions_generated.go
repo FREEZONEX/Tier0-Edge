@@ -5,16 +5,18 @@ func fleetV2Actions() []ResourceAction {
 	return []ResourceAction{{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/collections/save", Methods: "POST"},
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/access/get", Methods: "POST"},
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/access/save", Methods: "POST"},
+		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/v2/fleet/alarms/local/rules/get", Methods: "POST"},
+		{ResourceID: 3311, ActionType: "api", ActionValue: "/api/core/v2/fleet/alarms/local/rules/put", Methods: "POST"},
+		{ResourceID: 3310, ActionType: "api", ActionValue: "/api/core/v2/fleet/alarms/local/records/list", Methods: "POST"},
+		{ResourceID: 3311, ActionType: "api", ActionValue: "/api/core/v2/fleet/alarms/local/records/ack", Methods: "POST"},
 		{ResourceID: 212, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/storage/get", Methods: "POST"},
-		{ResourceID: 214, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/storage/save", Methods: "POST"},
 		{ResourceID: 170, ActionType: "api", ActionValue: "/api/core/v2/fleet/collection-sync/catalog", Methods: "POST"},
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/control-grants/catalog", Methods: "POST"},
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/control-grants/get", Methods: "POST"},
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/control-grants/save", Methods: "POST"},
 		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/v2/fleet/current/get", Methods: "POST"},
 		{ResourceID: 110, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/users", Methods: "POST"},
-		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/configure", Methods: "POST"},
-	}
+		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/configure", Methods: "POST"}}
 }
 func IsFleetV2Route(method, path string) bool {
 	for _, action := range fleetV2Actions() {
@@ -24,3 +26,4 @@ func IsFleetV2Route(method, path string) bool {
 	}
 	return false
 }
+func FleetRolloutOpenAPIPaths() []string { return []string{} }

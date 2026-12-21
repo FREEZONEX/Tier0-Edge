@@ -279,14 +279,16 @@
           return value ? value.trim() : "";
         }
 
-        // 只接受 http(s) 与 App 自己的 tier0:// 深链，其余一律丢弃
+        // 只接受同源 http(s) 与 App 自己的 tier0:// 深链，其余一律丢弃
         function safeUrl(raw) {
           if (!raw) return "";
           try {
-            var decoded = decodeURIComponent(raw);
+            var decoded = decodeURIComponent(raw).trim();
+            if (!decoded || /[\u0000-\u001f\u007f]/.test(decoded)) return "";
             if (/^tier0:\/\//i.test(decoded)) return decoded;
-            var url = new URL(decoded);
-            return url.protocol === "http:" || url.protocol === "https:"
+            var url = new URL(decoded, window.location.origin);
+            return (url.protocol === "http:" || url.protocol === "https:") &&
+              url.origin === window.location.origin
               ? url.toString()
               : "";
           } catch (error) {

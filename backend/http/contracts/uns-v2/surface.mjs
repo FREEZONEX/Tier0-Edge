@@ -30,6 +30,22 @@ export const starterOperations = new Set([
   'sampleAppend', 'sampleFind', 'sampleLatestValues',
 ]);
 
+// Published clients may still call these compatibility paths. New
+// integrations discover the document and version APIs.
+export const deprecatedSourceStreamPaths = new Set([
+  '/uns/streams/list',
+  '/uns/streams/get',
+  '/uns/streams/create',
+  '/uns/streams/update',
+  '/uns/streams/draft/update',
+  '/uns/streams/publish',
+  '/uns/streams/releases/list',
+  '/uns/streams/releases/get',
+  '/uns/streams/releases/restore',
+  '/uns/sources-replace',
+  '/uns/streams-replace',
+]);
+
 export function operationAudience(op) {
   if (['controlGrantGet', 'controlGrantSet', 'appStreamAccessList', 'appCollectionsList'].includes(op.name) || op.resource === 'app') return 'governance';
   if (/Observation|RunsList|History|Runtime|Probe|SampleTest/.test(op.name) || /^control(Discover|Describe|Invoke)$/.test(op.name)) return 'operations';
@@ -64,5 +80,6 @@ export function decorateApiSurface(spec, operations) {
     if (!endpoint) throw new Error(`Missing public surface: ${op.name}`);
     endpoint['x-tier0-audience'] = op.audience;
     endpoint['x-tier0-starter'] = op.starter;
+    if (deprecatedSourceStreamPaths.has(op.suffix)) endpoint.deprecated = true;
   }
 }

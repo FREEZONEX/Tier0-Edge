@@ -38,6 +38,7 @@ export default function WorkflowConnectionDialog({
     return 'source' + index;
   });
   const [resource, setResource] = useState(value?.resource ?? '');
+  const [preferredMode, setMode] = useState<WorkflowConnection['mode'] | undefined>(value?.mode);
   const { data, loading, error, refresh } = useRequest(() => sourceStreamApi.source(Number(value?.id)), {
     ready: !!value,
   });
@@ -46,7 +47,8 @@ export default function WorkflowConnectionDialog({
     source?.resources.filter((item) => sourceInsertionModes(source, item.id).some((mode) => mode !== 'http-server')) ??
     [];
   const aliasOK = validConnectionAlias(alias) && !aliases.includes(alias);
-  const connection = source && connectionFromSource(source, alias, resource);
+  const modes = source ? sourceInsertionModes(source, resource).filter((mode) => mode !== 'http-server') : [];
+  const connection = source && connectionFromSource(source, alias, resource, preferredMode);
   const valid = aliasOK && !!connection;
   return (
     <ProModal
@@ -105,6 +107,17 @@ export default function WorkflowConnectionDialog({
               placeholder={t('SourceStream.nativeResource')}
               onChange={setResource}
               options={resources.map((item) => ({ value: item.id, label: item.name + ' · ' + item.id }))}
+            />
+          </label>
+        )}
+        {modes.length > 1 && (
+          <label className={styles.field}>
+            <span>{t('Workflow.connectionOperation')}</span>
+            <Select
+              value={connection?.mode}
+              onChange={setMode}
+              aria-label={t('Workflow.connectionOperation')}
+              options={modes.map((mode) => ({ value: mode, label: t('Workflow.connectionOperation.' + mode) }))}
             />
           </label>
         )}

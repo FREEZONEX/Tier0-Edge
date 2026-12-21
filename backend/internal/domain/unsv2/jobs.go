@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"backend/internal/contextx"
+	"backend/internal/domain/license"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/repo"
 	"github.com/google/uuid"
@@ -33,6 +34,16 @@ type jobData struct {
 	FinishedAt   int64                   `json:"finishedAt,omitempty"`
 	Result       *Outcome                `json:"result,omitempty"`
 	Error        *Fault                  `json:"error,omitempty"`
+}
+
+func (job jobData) visibleTo(actor contextx.Subject) bool {
+	if job.OwnerID != actor.UserID {
+		return false
+	}
+	if actor.UserID == 0 || actor.APIKeyUsageType == repo.APIKeyUsageAppData {
+		return actor.APIKeyID > 0 && job.Actor.APIKeyID == actor.APIKeyID && job.Actor.APIKeyAppID == actor.APIKeyAppID
+	}
+	return true
 }
 
 // jobExecutionOutcome separates worker completion from durable write results.
@@ -102,6 +113,7 @@ func (s *Service) enqueueWork(ctx context.Context, b Batch, p *plan, identity, d
 }
 
 func (s *Service) Start(ctx context.Context) {
+	s.startCapture()
 	ctx, s.stop = context.WithCancel(ctx)
 	s.done = make(chan struct{})
 	go func() {
@@ -112,6 +124,17 @@ func (s *Service) Start(ctx context.Context) {
 		indexesDone := make(chan struct{})
 		go func() { defer close(indexesDone); unsmeta.RunQueryIndexWorker(ctx) }()
 		defer func() { <-indexesDone }()
+		ttlDone := make(chan struct{})
+		go func() { defer close(ttlDone); unsmeta.RunRecordTTLWorker(ctx) }()
+		defer func() { <-ttlDone }()
+		sampleRetentionDone := make(chan struct{})
+		go func() {
+			defer close(sampleRetentionDone)
+			unsmeta.RunEdgeSampleRetentionWorker(ctx, func() bool {
+				return !license.Default().IsHost()
+			})
+		}()
+		defer func() { <-sampleRetentionDone }()
 		retention := time.NewTicker(time.Minute)
 		defer retention.Stop()
 		timer := time.NewTicker(time.Second)
@@ -136,6 +159,10 @@ func (s *Service) Close() {
 	if s.stop != nil {
 		s.stop()
 		<-s.done
+	}
+	s.stopCapture()
+	if s.sampleDispatcher != nil {
+		s.sampleDispatcher.Close()
 	}
 }
 func (s *Service) work(ctx context.Context) error {

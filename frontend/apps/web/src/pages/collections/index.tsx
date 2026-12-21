@@ -7,6 +7,7 @@ import ComLayout from '@/components/com-layout';
 import ComLeft from '@/components/com-layout/ComLeft';
 import ComContent from '@/components/com-layout/ComContent';
 import { ButtonPermission } from '@/common-types/button-permission';
+import { useTabLifecycle } from '@/contexts/tabs-lifecycle-context';
 import { useTranslate } from '@/hooks';
 import { loadMetadata, type UnsMetadata } from '@/apis/core-api/uns-metadata';
 import { unsV2Api } from '@/apis/core-api/uns-v2';
@@ -25,15 +26,17 @@ export default function Collections() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const { isCurrent } = useTabLifecycle();
   const t = useTranslate();
   const [revision, setRevision] = useState(0);
   const collectionId = route.collectionId || params.get('collectionId') || '';
   const select = (id: string, replace = false) => {
     // 缓存页签失活后，不允许自动选择首项把用户导航拉回集合页。
     if (
-      location.pathname !== '/uns' &&
-      location.pathname !== '/collections' &&
-      !location.pathname.startsWith('/collections/')
+      !isCurrent ||
+      (location.pathname !== '/uns' &&
+        location.pathname !== '/collections' &&
+        !location.pathname.startsWith('/collections/'))
     )
       return;
     if (location.pathname === '/uns') {

@@ -3,7 +3,7 @@ import { useTranslate } from '@/hooks';
 import { App, Button, Form, Input } from 'antd';
 import { resetPwd } from '@/apis/core-api/user-manage';
 import ProModal from '@/components/pro-modal';
-import { passwordRegex, passwordStrengthRegex } from '@/utils';
+import { passwordLength, passwordRegex, passwordStrengthRegex } from '@/utils';
 
 const useResetPassword = ({ onSaveBack }: any) => {
   const { message } = App.useApp();
@@ -56,7 +56,10 @@ const useResetPassword = ({ onSaveBack }: any) => {
               pattern: passwordRegex,
               message: formatMessage('rule.password'),
             },
-            { pattern: passwordStrengthRegex, message: formatMessage('rule.passwordStrength') },
+            {
+              pattern: passwordStrengthRegex,
+              message: formatMessage('rule.passwordStrength', passwordLength),
+            },
           ]}
         >
           <Input.Password placeholder={formatMessage('appGui.password')} />
@@ -74,7 +77,10 @@ const useResetPassword = ({ onSaveBack }: any) => {
               pattern: passwordRegex,
               message: formatMessage('rule.password'),
             },
-            { pattern: passwordStrengthRegex, message: formatMessage('rule.passwordStrength') },
+            {
+              pattern: passwordStrengthRegex,
+              message: formatMessage('rule.passwordStrength', passwordLength),
+            },
             ({ getFieldValue }) => ({
               validator(_, value) {
                 if (!value || getFieldValue('password') === value) {

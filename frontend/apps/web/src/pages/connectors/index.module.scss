@@ -1,0 +1,81 @@
+.heading {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0 0 12px;
+  color: var(--ui-text-color);
+}
+
+.channels {
+  container-type: inline-size;
+}
+
+.catalog {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(max-content, 1fr));
+  gap: 12px;
+  margin-bottom: 32px;
+
+  @container (width < 1080px) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--ui-bg-color);
+    padding: 16px 10px;
+    border: 1px solid var(--ui-line-color);
+    border-radius: 3px;
+    color: var(--ui-text-color);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      background: var(--ui-card-hover-color);
+      border-color: var(--ui-theme-color);
+    }
+
+    svg {
+      flex-shrink: 0;
+
+      &:last-child {
+        margin-left: auto;
+        color: var(--ui-description-card-color);
+      }
+    }
+  }
+
+  @container (width < 704px) {
+    grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+    gap: 8px;
+
+    button {
+      padding: 12px 8px;
+      gap: 4px;
+    }
+  }
+}
+
+.configured :global(.ant-table-container .ant-table-content) {
+  // 窄屏小于列最小宽度总和时，仅让表格内部横向滚动。
+  overflow-x: auto !important;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(112px, 1fr);
+  gap: 0 16px;
+
+  @media (width <= 520px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.form {
+  max-height: 65vh;
+  overflow: auto;
+  padding-inline: 4px;
+}

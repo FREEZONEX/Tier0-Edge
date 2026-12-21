@@ -12,28 +12,27 @@ const isSuperAdmin = (user?: any) => {
   const roleCode = String(user?.roleCode || '')
     .trim()
     .toLowerCase();
-  if (roleCode === 'admin' || roleCode === 'builder') {
-    return true;
+  if (roleCode) {
+    return roleCode === 'admin' || roleCode === 'builder';
   }
+  const roleCodes = Array.isArray(user?.roleList)
+    ? user.roleList
+        .map((role: { roleCode?: string }) =>
+          String(role?.roleCode || '')
+            .trim()
+            .toLowerCase()
+        )
+        .filter(Boolean)
+    : [];
+  if (roleCodes.length > 0) {
+    return roleCodes.some((code: string) => code === 'admin' || code === 'builder');
+  }
+  // 仅兼容未返回角色信息的旧接口，明确角色不能被同名账号覆盖。
   return ['tier0', 'admin'].includes(String(user?.userName || '').trim());
 };
 const defaultHomePage = '/home';
 const defaultProfileEmail = 'tier0@example.com';
 const validEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-// cookie 寿命跟随登录有效期设置(后端按设置签发 JWT 并返回 sessionExpireAt);
-// 旧后端未返回该字段时回退原 0.5 天。
-// 注意:Chrome 104+ 将 cookie 显式有效期钳制在 400 天内,permanent(100 年)实际
-// 按 400 天写入;真正的"永不掉线"需要滑动续期机制,另行跟进。
-const DEFAULT_TOKEN_COOKIE_EXPIRES_DAYS = 0.5;
-const MAX_TOKEN_COOKIE_EXPIRES_DAYS = 400;
-const tokenCookieExpires = (sessionExpireAt?: string) => {
-  if (!sessionExpireAt) return DEFAULT_TOKEN_COOKIE_EXPIRES_DAYS;
-  const expireAt = new Date(sessionExpireAt);
-  if (Number.isNaN(expireAt.getTime())) return DEFAULT_TOKEN_COOKIE_EXPIRES_DAYS;
-  const maxExpires = new Date(Date.now() + MAX_TOKEN_COOKIE_EXPIRES_DAYS * 24 * 60 * 60 * 1000);
-  return expireAt > maxExpires ? maxExpires : expireAt;
-};
 
 const normalizeProfileEmail = (email?: string, user?: any) => {
   const value = String(email || '').trim();
@@ -47,7 +46,6 @@ const normalizeHomePage = (homePage?: string | null) => {
 };
 
 const routeUri = (item: any) => String(item?.uri || '').trim();
-const isLaunchpadAppHomePage = (value: string) => /^\/launchpad\/[^/?#]+\/[^/?#]+\/?$/i.test(value);
 
 export const resolveAllowedHomePage = (homePage?: string | null, resourceList: any[] = [], superAdmin = false) => {
   const normalized = normalizeHomePage(homePage);
@@ -58,8 +56,7 @@ export const resolveAllowedHomePage = (homePage?: string | null, resourceList: a
   if (!allowedRoutes.length) {
     return defaultHomePage;
   }
-  const permissionRoute = isLaunchpadAppHomePage(normalized) ? '/launchpad' : normalized;
-  if (permissionRoute && allowedRoutes.some((uri) => uri.toLowerCase() === permissionRoute.toLowerCase())) {
+  if (normalized && allowedRoutes.some((uri) => uri.toLowerCase() === normalized.toLowerCase())) {
     return normalized;
   }
   return allowedRoutes.find((uri) => uri.toLowerCase() === defaultHomePage) || allowedRoutes[0] || defaultHomePage;
@@ -104,7 +101,9 @@ const buildUserPermissions = (resources: CoreResource[] = [], user?: any, config
 
 const completeLogin = async (result: any) => {
   if (result?.token) {
-    setToken(result.token, { expires: tokenCookieExpires(result?.sessionExpireAt), path: '/' });
+    // The backend owns production cookies and their expiry; dev keeps its
+    // existing per-origin bearer session without writing a readable JWT cookie.
+    setToken(result.token);
   }
   const [resources, config] = await Promise.all([getPermissionResources(result), getCurrentUserConfig()]);
   const permissions = buildUserPermissions(resources as CoreResource[], result, config);
@@ -126,6 +125,7 @@ export const loginApi = async (data?: Record<string, unknown>) => {
 };
 
 export type ExternalSSOPending = {
+  allowRegistration?: boolean;
   displayName?: string;
   email?: string;
   suggestedUsername?: string;
@@ -193,9 +193,8 @@ export const getUserInfo = async () => {
 };
 
 export const logoutApi = async () => {
-  try {
-    await authApi.post('/logout');
-  } finally {
-    removeToken();
-  }
+  // HttpOnly credentials can only be cleared by the server. Do not present a
+  // failed logout as a cleared session while the credential is still active.
+  await authApi.post('/logout');
+  removeToken();
 };

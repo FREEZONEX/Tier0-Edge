@@ -126,7 +126,7 @@ Tier0 Enterprise 多数页面是工作台，不是展示页。默认采用高密
 | 主题色       | `--ui-theme-color`               | `#1d77fe`          | 主按钮、链接、激活态 |
 | 主题 hover   | `--ui-theme-button-hover-color`  | `#134fa9`          | 主按钮悬停           |
 | 主题 active  | `--ui-theme-button-active-color` | `#0f3c7f`          | 主按钮按下           |
-| 边框         | `--ui-border-color`              | `#393939`          | 标准分隔线           |
+| 边框         | `--ui-border-color`              | `#e0e0e0`          | 标准分隔线（Dark 为 `#393939`） |
 | 菜单 hover   | `--ui-menu-hover-color`          | `#e0e0e0`          | 菜单项悬停           |
 | 菜单 active  | `--ui-menu-active-color`         | `#e6f4ff`          | 菜单项选中           |
 | 卡片背景     | `--ui-card-color`                | `#fff`             | 卡片默认底色         |
@@ -326,7 +326,7 @@ Ant Design Table token 配置：
 - 表头文字：`--ui-text-color`，14px，`font-weight: 400`
 - 表头行高：47px（`padding: 12px 16px`）
 - 行 hover：`--ui-charttop-bg-color`
-- 边框色：`--ui-table-tr-color`（`#c6c6c6`）
+- 边框色：`--ui-table-tr-color`（Light 下为 `#e0e0e0`，继承 `--ui-line-color`）
 - 表头圆角：0（无圆角）
 - 列宽：默认支持拖拽调整（`ProTable` 全局开启 `resizeable` + `columnFit`）
 - 行内操作图标：16×16px（全局统一）

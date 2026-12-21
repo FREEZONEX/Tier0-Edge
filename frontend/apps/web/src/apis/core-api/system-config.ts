@@ -4,6 +4,7 @@ import { CustomAxiosConfigEnum } from '@/utils/request';
 
 export type RuntimeMetricItem = {
   available?: boolean;
+  errorCode?: string;
   usagePercent?: number;
   usedBytes?: number;
   totalBytes?: number;

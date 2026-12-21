@@ -6,6 +6,26 @@ type NativeAppActionReq struct {
 	Action string `json:"action,options=start|stop|restart|uninstall|refreshCredentials"`
 }
 
+type NativeAppConfiguration struct {
+	AccessMode   string                         `json:"accessMode,optional,options=path|port|subdomain"`
+	Port         int                            `json:"port,optional"`
+	Domains      []string                       `json:"domains,optional"`
+	Name         string                         `json:"name"`
+	Description  string                         `json:"description,optional"`
+	IconAssetId  string                         `json:"iconAssetId,optional"`
+	CoverAssetId string                         `json:"coverAssetId,optional"`
+	NetworkAlias string                         `json:"networkAlias,optional"`
+	Environment  []NativeAppEnvironmentVariable `json:"environment,optional"`
+	Volumes      []NativeAppVolume              `json:"volumes,optional"`
+}
+
+type NativeAppEnvironmentVariable struct {
+	Key    string  `json:"key"`
+	Value  *string `json:"value,optional"`
+	Scope  string  `json:"scope"`
+	Secret bool    `json:"secret,optional"`
+}
+
 type NativeAppGrant struct {
 	Alias        string   `json:"alias"`
 	CollectionId string   `json:"collectionId"`
@@ -17,17 +37,24 @@ type NativeAppIdReq struct {
 }
 
 type NativeAppInstallReq struct {
-	FileId           string           `json:"fileId"`
-	AppId            string           `json:"appId,optional"`
-	IdempotencyKey   string           `json:"idempotencyKey"`
-	SkipInvalidRoles bool             `json:"skipInvalidRoles,optional"`
-	RolePlanDigest   string           `json:"rolePlanDigest,optional"`
-	RenameRoleKeys   []string         `json:"renameRoleKeys,optional"`
-	Collections      []NativeAppGrant `json:"collections,optional"`
+	Configuration    *NativeAppConfiguration `json:"configuration,optional"`
+	FileId           string                  `json:"fileId"`
+	AppId            string                  `json:"appId,optional"`
+	IdempotencyKey   string                  `json:"idempotencyKey"`
+	SkipInvalidRoles bool                    `json:"skipInvalidRoles,optional"`
+	RolePlanDigest   string                  `json:"rolePlanDigest,optional"`
+	RenameRoleKeys   []string                `json:"renameRoleKeys,optional"`
+	Collections      []NativeAppGrant        `json:"collections,optional"`
 }
 
 type NativeAppJobReq struct {
 	JobId string `path:"jobId"`
+}
+
+type NativeAppLaunchpadPreferencesReq struct {
+	Revision      int64    `json:"revision"`
+	OrderedAppIds []string `json:"orderedAppIds"`
+	PinnedAppIds  []string `json:"pinnedAppIds"`
 }
 
 type NativeAppListReq struct {
@@ -35,8 +62,19 @@ type NativeAppListReq struct {
 	Launchable bool `form:"launchable,optional"`
 }
 
+type NativeAppMediaReq struct {
+	AppId string `path:"appId"`
+	Kind  string `path:"kind"`
+}
+
 type NativeAppPreviewReq struct {
 	FileId string `json:"fileId"`
+}
+
+type NativeAppPurgeReq struct {
+	ImpactDigest     string `json:"impactDigest,optional"`
+	AppId            string `path:"appId"`
+	ExpectedRevision int64  `json:"expectedRevision"`
 }
 
 type NativeAppRoleAssignmentReq struct {
@@ -63,5 +101,22 @@ type NativeAppRoleReq struct {
 type NativeAppTrashReq struct {
 	AppId            string `path:"appId"`
 	ExpectedRevision int64  `json:"expectedRevision"`
+	ImpactDigest     string `json:"impactDigest,optional"`
 	Trashed          bool   `json:"trashed"`
+}
+
+type NativeAppVolume struct {
+	HostPath      string `json:"hostPath"`
+	ContainerPath string `json:"containerPath"`
+	ReadOnly      bool   `json:"readOnly,optional"`
+}
+
+type NativeAppWorkListReq struct {
+	View string `form:"view,options=recent|favorite"`
+	Page int    `form:"page,optional,default=1"`
+}
+
+type NativeAppWorkUpdateReq struct {
+	AppId  string `path:"appId"`
+	Action string `json:"action,options=visit|activity|remove|favorite|unfavorite"`
 }

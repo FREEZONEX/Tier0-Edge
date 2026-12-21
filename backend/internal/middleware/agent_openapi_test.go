@@ -42,9 +42,13 @@ func TestAgentOpenAPIExplicitScopes(t *testing.T) {
 		check(key, "/streams/42/deploy", 403)
 	}
 	n := 0
+	_, readOnlyManagementKey, err := keys.CreateAPIKey(ctx, "read-only-management", 1, 1, "read_only", "external", "personal", []string{"uns.source.manage"})
+	require.NoError(t, err)
+	check(readOnlyManagementKey, "/sources/create", 403)
 	for path, scope := range paths {
 		n++
-		_, key, err := keys.CreateAPIKey(ctx, fmt.Sprintf("explicit-%d", n), 1, 1, "read_only", "external", "personal", []string{scope})
+		// An explicit management grant also needs a compatible key mode.
+		_, key, err := keys.CreateAPIKey(ctx, fmt.Sprintf("explicit-%d", n), 1, 1, "full_access", "external", "personal", []string{scope})
 		require.NoError(t, err)
 		check(key, path, 204)
 		if scope != "uns.source.credentials" {

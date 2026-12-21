@@ -1,3 +1,4 @@
+import { type RuntimeInt64, positiveRuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import {
   createContext,
   useCallback,
@@ -17,12 +18,21 @@ import { openConfirmModal } from '@/components/confirm-modal';
 import { hasPermission } from '@/utils/auth';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useBaseStore } from '@/stores/base';
+import { useTabLifecycle } from '@/contexts/tabs-lifecycle-context';
 
-export type IntegrationView = 'metadata' | 'namespace' | 'collections' | 'source' | 'stream' | 'edge';
+export type IntegrationView = 'metadata' | 'namespace' | 'collections' | 'source' | 'stream' | 'tags' | 'edge';
 export type IntegrationTarget = {
   view: IntegrationView;
-  sourceId?: number;
-  streamId?: number;
+  sourceId?: RuntimeInt64;
+  draftSourceId?: RuntimeInt64;
+  streamId?: RuntimeInt64;
+  runId?: string;
+  runScope?: 'minute' | 'failures24h';
+  runBucket?: number;
+  runVersion?: string;
+  recordId?: string;
+  alarmRuleId?: string;
+  alarmInstanceId?: string;
   namespaceId?: string | number;
   topicId?: number;
   tab?: string;
@@ -48,13 +58,15 @@ export const IntegrationGuardProvider: FC<{ children: ReactNode }> = ({ children
   const registry = useMemo(() => ({ revision, changed }), [revision, changed]);
   const [state] = useState(() => ({ dirty: new Set<string>() }));
   const location = useLocation();
+  const { isCurrent } = useTabLifecycle();
   const t = useTranslate();
-  const currentIndex = useRef<number | undefined>(window.history.state?.idx);
+  const currentIndex = useRef<number>();
   const restoring = useRef(false);
   useEffect(() => {
-    currentIndex.current = window.history.state?.idx;
-  }, [location.key]);
+    if (isCurrent) currentIndex.current = window.history.state?.idx;
+  }, [isCurrent, location.key]);
   useEffect(() => {
+    if (!isCurrent) return;
     const guard = (event: PopStateEvent) => {
       if (restoring.current) {
         restoring.current = false;
@@ -74,7 +86,7 @@ export const IntegrationGuardProvider: FC<{ children: ReactNode }> = ({ children
     };
     window.addEventListener('popstate', guard, true);
     return () => window.removeEventListener('popstate', guard, true);
-  }, [state, t]);
+  }, [isCurrent, state, t]);
   return (
     <RegistryRevisionContext.Provider value={registry}>
       <DraftContext.Provider value={state}>{children}</DraftContext.Provider>
@@ -90,7 +102,7 @@ export function useIntegrationDirty(key: string, dirty: boolean) {
       state?.dirty.delete(key);
     };
   }, [state, key, dirty]);
-  // 仅在实际保存成功后调用，避免关闭已保存弹窗时仍被旧的 dirty effect 拦截。
+  // 保存成功或确认放弃后，在路由变更前清除守卫。
   return useCallback(() => {
     state?.dirty.delete(key);
   }, [state, key]);
@@ -101,19 +113,49 @@ export function useIntegrationLeave() {
   const { modal } = App.useApp();
   const t = useTranslate();
   return useCallback(
-    (commit: () => void) => {
+    (commit: () => void, onDiscard?: () => void) => {
       if (draft?.dirty.size) {
         openConfirmModal(modal, {
           title: t('SourceStream.unsaved'),
           content: t('SourceStream.discardHint'),
           okText: t('SourceStream.discard'),
           cancelText: t('common.cancel'),
-          onOk: commit,
+          onOk: () => {
+            onDiscard?.();
+            commit();
+          },
         });
       } else commit();
     },
     [draft, modal, t]
   );
+}
+
+export function readIntegrationTarget<V extends IntegrationView>(params: URLSearchParams, view: V) {
+  const scope = params.get('runScope');
+  const runScope: IntegrationTarget['runScope'] = scope === 'minute' || scope === 'failures24h' ? scope : undefined;
+  return {
+    runId: params.get('runId') || undefined,
+    runScope,
+    runBucket: Number(params.get('runBucket')) || undefined,
+    runVersion: params.get('runVersion') || undefined,
+    view,
+    detail: params.get('detail') || 'data',
+    metaId: params.get('metaId') || '',
+    section: params.get('section') === 'collections' ? 'collections' : 'namespace',
+    sourceId: positiveRuntimeInt64(params.get('sourceId')) || 0,
+    draftSourceId: positiveRuntimeInt64(params.get('draftSourceId')) || 0,
+    streamId: positiveRuntimeInt64(params.get('streamId')) || 0,
+    topicId: Number(params.get('topicId')) || 0,
+    tab: params.get('tab') || 'overview',
+    collectionId: params.get('collectionId') || undefined,
+    recordId: params.get('recordId') || undefined,
+    alarmRuleId: params.get('alarmRuleId') || undefined,
+    alarmInstanceId: params.get('alarmInstanceId') || undefined,
+    create: params.get('create'),
+    layout: params.get('layout') === 'canvas' ? ('canvas' as const) : ('list' as const),
+    edit: params.get('edit'),
+  };
 }
 
 export function useIntegrationRoute() {
@@ -127,19 +169,23 @@ export function useIntegrationRoute() {
   useBaseStore((state) => state.systemInfo?.authEnable);
   const rawView = params.get('view');
   const view: IntegrationView =
-    rawView === 'source' || rawView === 'stream' || rawView === 'collections' || rawView === 'edge'
+    rawView === 'source' ||
+    rawView === 'stream' ||
+    rawView === 'tags' ||
+    rawView === 'collections' ||
+    rawView === 'edge'
       ? rawView
       : location.pathname === '/connect'
         ? hasPermission(ButtonPermission['uns.sources'])
           ? 'source'
           : hasPermission(ButtonPermission['uns.streams'])
             ? 'stream'
-            : 'edge'
+            : 'source'
         : 'namespace';
   const go = useCallback(
     (target: IntegrationTarget, replace = false) => {
       const next = new URLSearchParams();
-      if (target.view === 'source' || target.view === 'stream') {
+      if (target.view === 'source' || target.view === 'stream' || target.view === 'tags') {
         if (params.get('metaId')) next.set('metaId', params.get('metaId')!);
         if (params.get('detail')) next.set('detail', params.get('detail')!);
       }
@@ -155,14 +201,16 @@ export function useIntegrationRoute() {
                 pathname:
                   target.view === 'collections'
                     ? '/collections'
-                    : target.view === 'source' || target.view === 'stream' || target.view === 'edge'
-                      ? '/connect'
-                      : '/uns',
+                    : target.view === 'edge'
+                      ? '/edge-connection'
+                      : target.view === 'source' || target.view === 'stream' || target.view === 'tags'
+                        ? '/connect'
+                        : '/uns',
                 search: `?${next}`,
               },
               { replace }
             );
-      const sameObject = ['view', 'sourceId', 'streamId', 'create', 'metaId', 'section', 'edit'].every(
+      const sameObject = ['view', 'sourceId', 'draftSourceId', 'streamId', 'create', 'metaId', 'section', 'edit'].every(
         (key) =>
           String(target[key as keyof IntegrationTarget] || '') ===
           String(scoped ? scoped.target[key as keyof IntegrationTarget] || '' : params.get(key) || '')
@@ -173,26 +221,24 @@ export function useIntegrationRoute() {
     [params, navigate, leave, scoped]
   );
   return {
-    view,
-    detail: params.get('detail') || 'data',
-    metaId: params.get('metaId') || '',
-    section: params.get('section') === 'collections' ? 'collections' : 'namespace',
-    sourceId: Number(params.get('sourceId')) || 0,
-    streamId: Number(params.get('streamId')) || 0,
-    topicId: Number(params.get('topicId')) || 0,
-    tab: params.get('tab') || 'overview',
-    create: params.get('create'),
-    layout: params.get('layout') === 'canvas' ? 'canvas' : 'list',
-    edit: params.get('edit'),
+    ...readIntegrationTarget(params, view),
     go,
     ...(scoped
       ? {
           ...scoped.target,
+          runId: scoped.target.runId,
+          runScope: scoped.target.runScope,
+          runBucket: scoped.target.runBucket,
+          runVersion: scoped.target.runVersion,
           sourceId: scoped.target.sourceId || 0,
           streamId: scoped.target.streamId || 0,
           create: scoped.target.create || null,
           edit: scoped.target.edit || null,
           tab: scoped.target.tab || 'overview',
+          alarmRuleId: scoped.target.alarmRuleId,
+          alarmInstanceId: scoped.target.alarmInstanceId,
+          collectionId: scoped.target.collectionId,
+          recordId: scoped.target.recordId,
           go,
         }
       : {}),

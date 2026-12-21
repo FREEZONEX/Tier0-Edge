@@ -1,6 +1,8 @@
 package unsv2
 
 import (
+	"backend/internal/industrialread"
+	"backend/internal/kafkaread"
 	"context"
 	"encoding/json"
 	"strconv"
@@ -11,12 +13,15 @@ import (
 	"backend/internal/domain/unsmeta"
 	"backend/internal/mcpaccess"
 	"backend/internal/repo"
+	"backend/internal/sourceresource"
+
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
 type ResourceOperation struct {
 	MetadataAction string   `json:"metadataAction,omitempty"`
 	AppAllowed     bool     `json:"appAllowed,omitempty"`
+	MinPermission  int      `json:"minPermission,omitempty"`
 	NovaAction     string   `json:"novaAction,omitempty"`
 	Name           string   `json:"name"`
 	PathParams     []string `json:"pathParams,omitempty"`
@@ -50,6 +55,9 @@ func loadResourceOperations() {
 		Schemas    map[string]any      `json:"schemas"`
 	}
 	resourceSchemaError = json.Unmarshal([]byte(ContractJSON), &contract)
+	if resourceSchemaError == nil {
+		augmentFieldbusSchemas(contract.Schemas)
+	}
 	resourceOperations = map[string]ResourceOperation{}
 	appAllowedOperations = map[string]bool{}
 	resourceShapes = map[string]resourceShape{}
@@ -91,6 +99,182 @@ func loadResourceOperations() {
 		return
 	}
 	resourceSchema, resourceSchemaError = schema.Resolve(nil)
+}
+
+// augmentFieldbusSchemas registers Enterprise's unified Go fieldbus protocols
+// (Siemens S7, KNXnet/IP, BACnet/IP, SNMPv3) into the runtime JSON Schema validator
+// without drifting the pinned Cloud shared contract snapshot.
+func augmentFieldbusSchemas(schemas map[string]any) {
+	if schemas == nil {
+		return
+	}
+	schemas["S7Point"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []any{"id", "area", "start", "size", "dataType"},
+		"properties": map[string]any{
+			"id":       map[string]any{"type": "string", "minLength": 1},
+			"area":     map[string]any{"type": "string", "enum": []any{"db", "merker", "input", "output"}},
+			"dbNumber": map[string]any{"type": "integer", "minimum": 0, "maximum": 65535},
+			"start":    map[string]any{"type": "integer", "minimum": 0, "maximum": 65535},
+			"size":     map[string]any{"type": "integer", "minimum": 1, "maximum": 2048},
+			"dataType": map[string]any{"type": "string", "enum": []any{"bool", "byte", "int16", "uint16", "int32", "uint32", "float32", "float64", "string"}},
+			"writable": map[string]any{"type": "boolean"},
+			"unit":     map[string]any{"type": "string"},
+		},
+	}
+	schemas["S7Options"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []any{"rack", "slot"},
+		"properties": map[string]any{
+			"rack":           map[string]any{"type": "integer", "minimum": 0, "maximum": 7},
+			"slot":           map[string]any{"type": "integer", "minimum": 0, "maximum": 31},
+			"pollIntervalMs": map[string]any{"type": "integer", "minimum": 0, "maximum": 3600000},
+			"points":         map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/S7Point"}},
+		},
+	}
+	schemas["KNXPoint"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []any{"id", "groupAddress", "dpt"},
+		"properties": map[string]any{
+			"id":           map[string]any{"type": "string", "minLength": 1},
+			"groupAddress": map[string]any{"type": "string", "minLength": 1},
+			"dpt":          map[string]any{"type": "string", "minLength": 1},
+			"writable":     map[string]any{"type": "boolean"},
+			"unit":         map[string]any{"type": "string"},
+		},
+	}
+	schemas["KNXOptions"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"individualAddress": map[string]any{"type": "string", "maxLength": 15},
+			"pollIntervalMs":    map[string]any{"type": "integer", "minimum": 0, "maximum": 3600000},
+			"points":            map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/KNXPoint"}},
+		},
+	}
+	schemas["BACnetPoint"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []any{"id", "objectType", "instance", "property"},
+		"properties": map[string]any{
+			"id":         map[string]any{"type": "string", "minLength": 1},
+			"objectType": map[string]any{"type": "integer", "minimum": 0, "maximum": 1023},
+			"instance":   map[string]any{"type": "integer", "minimum": 0, "maximum": 4194302},
+			"property":   map[string]any{"type": "integer", "minimum": 1, "maximum": 255},
+			"writable":   map[string]any{"type": "boolean"},
+			"unit":       map[string]any{"type": "string"},
+		},
+	}
+	schemas["BACnetOptions"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"deviceInstance": map[string]any{"type": "integer", "minimum": 0, "maximum": 4194303},
+			"pollIntervalMs": map[string]any{"type": "integer", "minimum": 0, "maximum": 3600000},
+			"points":         map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/BACnetPoint"}},
+		},
+	}
+
+	schemas["SNMPPoint"] = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"id", "oid"},
+		"properties": map[string]any{
+			"id":        map[string]any{"type": "string", "minLength": 1},
+			"oid":       map[string]any{"type": "string", "minLength": 3, "maxLength": 1408},
+			"unit":      map[string]any{"type": "string"},
+			"writeType": map[string]any{"type": "string", "enum": []any{"integer", "gauge", "octet-string"}},
+		},
+	}
+	schemas["SNMPOptions"] = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"authProtocol"},
+		"properties": map[string]any{
+			"authProtocol":   map[string]any{"type": "string", "enum": []any{"sha256", "sha1"}},
+			"pollIntervalMs": map[string]any{"type": "integer", "minimum": 100, "maximum": 3600000},
+			"points":         map[string]any{"type": "array", "maxItems": sourceresource.MaxSNMPPoints, "items": map[string]any{"$ref": "#/components/schemas/SNMPPoint"}},
+		},
+	}
+
+	extraProtocols := []string{"s7", "knxnet-ip", "bacnet-ip", "kafka"}
+	for _, spec := range industrialread.Specs() {
+		extraProtocols = append(extraProtocols, spec.Protocol)
+	}
+	appendProtocolEnum := func(prop map[string]any) {
+		enumSlice, ok := prop["enum"].([]any)
+		if !ok {
+			return
+		}
+		existing := map[string]bool{}
+		for _, item := range enumSlice {
+			if s, ok := item.(string); ok {
+				existing[s] = true
+			}
+		}
+		for _, proto := range extraProtocols {
+			if !existing[proto] {
+				enumSlice = append(enumSlice, proto)
+			}
+		}
+		prop["enum"] = enumSlice
+	}
+
+	for _, name := range []string{"SourceDefinition", "NativeSourceDocument", "SourceDefinitionPatch"} {
+		doc, ok := schemas[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		props, ok := doc["properties"].(map[string]any)
+		if !ok {
+			continue
+		}
+		props["kafka"] = kafkaread.Schema()
+		props["industrial"] = map[string]any{"type": "object"}
+		props["s7"] = map[string]any{"$ref": "#/components/schemas/S7Options"}
+		props["knx"] = map[string]any{"$ref": "#/components/schemas/KNXOptions"}
+		props["bacnet"] = map[string]any{"$ref": "#/components/schemas/BACnetOptions"}
+		props["snmp"] = map[string]any{"$ref": "#/components/schemas/SNMPOptions"}
+		if proto, ok := props["protocol"].(map[string]any); ok {
+			appendProtocolEnum(proto)
+		}
+		if name != "SourceDefinitionPatch" {
+			allOf, _ := doc["allOf"].([]any)
+			for _, pair := range [][2]string{{"bacnet-ip", "bacnet"}, {"kafka", "kafka"}} {
+				allOf = append(allOf, map[string]any{
+					"if":   map[string]any{"properties": map[string]any{"protocol": map[string]any{"const": pair[0]}}, "required": []any{"protocol"}},
+					"then": map[string]any{"required": []any{pair[1]}},
+				})
+			}
+			for _, spec := range industrialread.Specs() {
+				require := map[string]any{"required": []any{"industrial"}, "properties": map[string]any{"industrial": spec.Schema}}
+				legacy := map[string]string{"s7": "s7", "snmp": "snmp", "knxnet-ip": "knx"}[spec.Protocol]
+				if legacy != "" {
+					compatibility := map[string]any{
+						"required":   []any{"extensions"},
+						"properties": map[string]any{"extensions": map[string]any{"required": []any{legacyIndustrialExtension}}},
+					}
+					noLegacy := map[string]any{"required": []any{legacy}}
+					require["not"] = map[string]any{"anyOf": []any{noLegacy, compatibility}}
+					require = map[string]any{"oneOf": []any{
+						require,
+						map[string]any{"required": []any{legacy}, "not": map[string]any{"required": []any{"industrial"}}},
+						map[string]any{"allOf": []any{compatibility, map[string]any{"required": []any{"industrial"}, "not": noLegacy}}},
+					}}
+				}
+				allOf = append(allOf, map[string]any{"if": map[string]any{"properties": map[string]any{"protocol": map[string]any{"const": spec.Protocol}}, "required": []any{"protocol"}}, "then": require})
+			}
+			doc["allOf"] = allOf
+		}
+	}
+	for _, listReq := range []string{"UnsV2SourceDocumentListReq", "CloudSourceDocumentListReq"} {
+		if req, ok := schemas[listReq].(map[string]any); ok {
+			if props, ok := req["properties"].(map[string]any); ok {
+				if proto, ok := props["protocol"].(map[string]any); ok {
+					appendProtocolEnum(proto)
+				}
+			}
+		}
+	}
 }
 
 func resourceNullable(value any) {
@@ -136,19 +320,41 @@ func IsAppOperationAllowed(name string) bool {
 	return appAllowedOperations[name]
 }
 
+// OperationCredentialAllowed filters both discovery and execution. Shared App
+// credentials keep their explicit data grants, never management authority.
+func OperationCredentialAllowed(subject contextx.Subject, operation string) bool {
+	switch operation {
+	case "appKeyCreate", "appKeyRevoke", "appStreamAccessList", "appStreamPolicyGet", "appStreamPolicyUpdate",
+		"appCollectionsEnsure", "appCollectionsList", "appCollectionsSchemaReplace", "appCollectionsArchive", "appCollectionsRestore":
+		return false
+	}
+	if subject.APIKeyUsageType == repo.APIKeyUsageAppData || subject.KeyType == "app" || subject.APIKeyAppID != "" {
+		return subject.APIKeyUsageType == repo.APIKeyUsageAppData && subject.KeyType == "app" &&
+			subject.APIKeyAppID != "" && IsAppOperationAllowed(operation)
+	}
+	return true
+}
+
 func ResourceAllowed(ctx context.Context, operation ResourceOperation) bool {
 	subject, _ := contextx.SubjectFrom(ctx)
-	if subject.APIKeyUsageType == repo.APIKeyUsageAppData && !operation.AppAllowed {
+	if !OperationCredentialAllowed(subject, operation.Name) {
 		return false
+	}
+	if subject.AuthType == "apiKey" && subject.APIKeyUsageType != repo.APIKeyUsageAppData &&
+		(operation.MinPermission < 1 || contextx.KeyPermissionRank(subject.APIKeyPermission) < operation.MinPermission) {
+		return false
+	}
+	switch operation.Name {
+	case "streamRequestGrantGet", "streamRequestGrantSet":
+		return appStreamPolicyManager(ctx) == nil
+	case "edgeConfigGet", "edgeConfigUpdate", "edgeCollectionSyncValidate":
+		return require(ctx, operation.Permission) == nil && (!subject.MCPRestricted || mcpaccess.Has(subject, "uns.model.manage"))
 	}
 	if require(ctx, operation.Permission) != nil {
 		return false
 	}
 	if operation.Mutation == "" {
 		return true
-	}
-	if subject.AuthType == "apiKey" && subject.APIKeyPermission == "read_only" && appIdentity(ctx) == "" {
-		return false
 	}
 	if operation.Runtime {
 		return !subject.MCPRestricted || mcpaccess.Has(subject, operation.Permission)
@@ -181,9 +387,16 @@ func validateResourceRequest(operation ResourceOperation, raw []byte) (map[strin
 	if fields == nil {
 		return nil, invalid("", "JSON object required")
 	}
+	if operation.Runtime && (operation.Resource == "source" || operation.Resource == "stream") {
+		normalizeNativeRevisions(fields)
+	}
+
+	originalIndustrialFields := map[string]json.RawMessage{}
 	if operation.Name == "sourceDocumentCreate" || operation.Name == "sourceDocumentUpdate" {
 		if document, exists := fields["document"]; exists {
-			fields["document"] = normalizeSourceUnitID(document)
+			document = normalizeSourceUnitID(document)
+			originalIndustrialFields["document"] = document
+			fields["document"] = normalizeLegacyBACnetDocument(document)
 		}
 		var items []map[string]json.RawMessage
 		if json.Unmarshal(fields["items"], &items) == nil {
@@ -192,6 +405,13 @@ func validateResourceRequest(operation ResourceOperation, raw []byte) (map[strin
 					item["document"] = normalizeSourceUnitID(document)
 				}
 			}
+			originalIndustrialFields["items"], _ = json.Marshal(items)
+			for _, item := range items {
+				if document, exists := item["document"]; exists {
+					item["document"] = normalizeLegacyBACnetDocument(document)
+				}
+			}
+
 			fields["items"], _ = json.Marshal(items)
 		}
 	}
@@ -221,7 +441,56 @@ func validateResourceRequest(operation ResourceOperation, raw []byte) (map[strin
 	if err := resourceSchema.Validate(map[string]any{operation.Name: value}); err != nil {
 		return nil, invalid("request", "request does not match "+operation.Request+"; inspect api_contract_get for required fields, types and allowed properties")
 	}
+	// Keep legacy idempotent intents byte-compatible with earlier requests.
+	for key, original := range originalIndustrialFields {
+		fields[key] = original
+	}
+
 	return fields, nil
+}
+
+// Keep decimal revision strings exact through JSON decoding, while older
+// agents can continue sending the integer form declared in their contracts.
+func normalizeNativeRevisions(fields map[string]json.RawMessage) {
+	for _, key := range []string{"expectedRevision", "expectedSourceRevision", "expectedCredentialRevision", "configRevision"} {
+		text := resourceString(fields, key)
+		if n, err := strconv.ParseInt(text, 10, 64); err == nil && n >= 0 && strconv.FormatInt(n, 10) == text {
+			fields[key] = json.RawMessage(text)
+		}
+	}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(fields["items"], &items) == nil && items != nil {
+		for _, item := range items {
+			normalizeNativeRevisions(item)
+		}
+		fields["items"], _ = json.Marshal(items)
+	}
+	for _, field := range []string{"document", "program"} {
+		var doc map[string]json.RawMessage
+		if json.Unmarshal(fields[field], &doc) != nil {
+			continue
+		}
+		changed := false
+		for _, name := range []string{"sources", "sourceBindings"} {
+			var bindings []map[string]json.RawMessage
+			if json.Unmarshal(doc[name], &bindings) != nil || bindings == nil {
+				continue
+			}
+			for _, binding := range bindings {
+				normalizeNativeRevisions(binding)
+				var target map[string]json.RawMessage
+				if json.Unmarshal(binding["target"], &target) == nil && target != nil {
+					normalizeNativeRevisions(target)
+					binding["target"], _ = json.Marshal(target)
+				}
+			}
+			doc[name], _ = json.Marshal(bindings)
+			changed = true
+		}
+		if changed {
+			fields[field], _ = json.Marshal(doc)
+		}
+	}
 }
 
 // Only Modbus unitId has this legacy representation. Keep object IDs and all
@@ -252,14 +521,8 @@ func resourceString(fields map[string]json.RawMessage, key string) string {
 }
 
 func (s *Service) resourceExecute(ctx context.Context, operation ResourceOperation, raw []byte) (any, error) {
-	if operation.Name == "appStreamAccessList" {
-		return s.executeAppStreamAccess(ctx, operation, raw)
-	}
 	if operation.Name == "streamRequestGrantGet" || operation.Name == "streamRequestGrantSet" {
-		return s.executeAppRequestGrant(ctx, operation, raw)
-	}
-	if operation.Name == "appStreamPolicyGet" || operation.Name == "appStreamPolicyUpdate" {
-		return s.executeAppStreamPolicy(ctx, operation, raw)
+		return s.executeRequestGrant(ctx, operation, raw)
 	}
 	if operation.Name == "metadataPurge" {
 		return s.purgeCollections(ctx, raw)
@@ -286,9 +549,42 @@ func (s *Service) resourceExecute(ctx context.Context, operation ResourceOperati
 	if err != nil {
 		return nil, err
 	}
-	fields, err := validateResourceRequest(operation, raw)
+	validate := validateResourceRequest
+	if subject, ok := contextx.SubjectFrom(ctx); ok && subject.FleetTask != nil && subject.FleetTask.Scope == "runtime.execute" {
+		validate = validateFleetResourceRequest
+	}
+	fields, err := validate(operation, raw)
 	if err != nil {
 		return nil, err
+	}
+	if operation.Resource == "edgeConfig" {
+		if s.edgeConfig == nil {
+			return nil, problem("UNSUPPORTED_OPERATION", "Edge configuration is unavailable")
+		}
+		var request EdgeConfigRequest
+		if err := Decode(raw, &request); err != nil {
+			return nil, err
+		}
+		if operation.Name == "edgeCollectionSyncValidate" {
+			request.Section = "collectionSyncValidate"
+		}
+		if operation.Name == "edgeConfigUpdate" && request.Section == "sampleRetention" {
+			var config struct {
+				Mode string `json:"mode"`
+			}
+			if err := json.Unmarshal(request.Config, &config); err != nil {
+				return nil, invalid("config", "invalid Sample retention configuration")
+			}
+			if config.Mode == repo.EdgeSampleRetentionEnabled {
+				if err := require(ctx, "uns.delete"); err != nil {
+					return nil, err
+				}
+				if subject, ok := contextx.SubjectFrom(ctx); ok && subject.MCPRestricted && !mcpaccess.Has(subject, "uns.delete") {
+					return nil, problem("FORBIDDEN", "Sample deletion is outside the active MCP scope")
+				}
+			}
+		}
+		return s.edgeConfig(ctx, request)
 	}
 	if legacyKey != "" {
 		fields["idempotencyKey"], _ = json.Marshal(legacyKey)

@@ -1,6 +1,5 @@
 import { type FC, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import { Tabs } from 'antd';
-import { Box, LayoutGrid, Play } from 'lucide-react';
 import { getKeepAliveTabKey, useTabs } from '@/layout/useTabs';
 import styles from './index.module.scss';
 import { createPortal } from 'react-dom';
@@ -15,7 +14,8 @@ const TabsLayout: FC<{
   menuType: MenuTypeProps;
   tabsContextRef: any;
 }> = ({ menuType, tabsContextRef }) => {
-  const { activeTabRoutePath, tabs, onCloseTab, onCloseOtherTab, onRefreshTab, onRemoveTab, setTabs } = useTabs();
+  const { activeTabRoutePath, currentTabKey, tabs, onCloseTab, onCloseOtherTab, onRefreshTab, onRemoveTab, setTabs } =
+    useTabs();
   const [container, setContainer] = useState<HTMLElement | null>(null);
   const navigate = useLocationNavigate();
 
@@ -33,30 +33,17 @@ const TabsLayout: FC<{
       ) : (
         tab.title
       );
-      const ContextIcon =
-        tab.routePath === '/project/:projectId'
-          ? LayoutGrid
-          : tab.routePath === '/launchpad/:projectName'
-            ? Play
-            : tab.routePath === '/launchpad/:projectName/:appName'
-              ? Box
-              : undefined;
-      let label = textLabel;
-      if (ContextIcon) {
-        label = (
-          <span className={styles['tab-label-with-icon']}>
-            <ContextIcon size={14} strokeWidth={1.75} aria-hidden="true" />
-            {textLabel}
-          </span>
-        );
-      }
       return {
-        label,
+        label: textLabel,
         fullTitle: tab.fullTitle,
         key: tabKey,
         children: (
           <div key={tab.key} style={{ height: '100%', overflow: 'hidden' }}>
-            <TabWrapper isActive={activeTabRoutePath === tabKey}>
+            <TabWrapper
+              isActive={activeTabRoutePath === tabKey}
+              isCurrent={currentTabKey === tabKey}
+              location={tab.location}
+            >
               {injectPropsToRouteNode(tab.children, { location: tab.location, title: tab?.title })}
             </TabWrapper>
           </div>
@@ -64,7 +51,7 @@ const TabsLayout: FC<{
         closable: tab.closable !== false && tabs.length > 1, // 剩最后一个就不能删除了
       };
     });
-  }, [tabs, activeTabRoutePath]);
+  }, [tabs, activeTabRoutePath, currentTabKey]);
   const onTabsChange = useMemoizedFn((tabKey: string) => {
     const tab = tabs.find((o) => getKeepAliveTabKey(o) === tabKey);
     if (tab?.location) {

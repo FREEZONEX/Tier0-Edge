@@ -18,12 +18,8 @@ service backend {
  post /infrastructure/runtime (FleetV2TransportRequest) returns (FleetV2Envelope)
  @handler fleetNodeStorageGet
  post /storage/get (FleetV2TransportRequest) returns (FleetV2Envelope)
- @handler fleetNodeStorageSave
- post /storage/save (FleetV2TransportRequest) returns (FleetV2Envelope)
  @handler fleetNodeStorageDefinition
  post /storage/definition (FleetV2TransportRequest) returns (FleetV2Envelope)
- @handler fleetNodeStorageTarget
- post /storage/target (FleetV2TransportRequest) returns (FleetV2Envelope)
  @handler fleetNodeCollectionsCatalog
  post /collections/catalog (FleetV2TransportRequest) returns (FleetV2Envelope)
  @handler fleetNodeUsersApply
@@ -32,6 +28,10 @@ service backend {
  post /runtime/execute (FleetV2TransportRequest) returns (FleetV2Envelope)
  @handler fleetNodeCapabilitiesGet
  post /capabilities/get (FleetV2TransportRequest) returns (FleetV2Envelope)
+ @handler fleetNodeAlarmsRulesGet
+ post /alarms/rules/get (FleetV2TransportRequest) returns (FleetV2Envelope)
+ @handler fleetNodeAlarmsRulesPut
+ post /alarms/rules/put (FleetV2TransportRequest) returns (FleetV2Envelope)
 }
 
 @server(
@@ -43,4 +43,15 @@ service backend {
 service backend {
  @handler fleetNodeInfrastructureRestart
  post /infrastructure/restart (FleetV2TransportRequest) returns (FleetV2Envelope)
+}
+
+@server(
+ prefix: /api/node/v1/fleet/execution
+ group: node/fleetexecution
+ maxBytes: 8388608
+ timeout: 30s
+)
+service backend {
+ @handler fleetNodeStorageTarget
+ post /storage/target (FleetV2TransportRequest) returns (FleetV2Envelope)
 }

@@ -1,18 +1,31 @@
 import { useState } from 'react';
-import { Button, Descriptions, Dropdown, Modal, Tabs, TreeSelect } from 'antd';
-import { Edit, FolderMoveTo, Link, OverflowMenuHorizontal, Table as TableIcon, TrashCan } from '@carbon/icons-react';
+import { App, Breadcrumb, Button, Descriptions, Dropdown, Modal, Tabs, TreeSelect } from 'antd';
+import {
+  Copy,
+  Edit,
+  FolderMoveTo,
+  Flow,
+  Link,
+  OverflowMenuHorizontal,
+  Table as TableIcon,
+  TrashCan,
+} from '@carbon/icons-react';
 import { metadataApi, type UnsMetadata } from '@/apis/core-api/uns-metadata';
+import { copyToClipboard } from '@/utils/common';
 import { useTranslate } from '@/hooks';
 import { useIntegrationRoute } from '../source-stream/IntegrationTabs';
 import { displayTime, SchemaView } from './data-panel';
 import { metadataPath } from './collection-usage';
 import type useConnections from './use-connections';
+import RecordAlarmAction, { usePointAlarmWriters } from '@/pages/fleet-management/alarms/RecordAlarmAction';
 import CollectionRecords from './collection-records';
 import CollectionRelations from './collection-relations';
+import CollectionHistory from './collection-history';
 import styles from './collection-detail.module.scss';
 
 export default function CollectionDetail({
   collection,
+  breadcrumb,
   items,
   connections,
   canEdit,
@@ -25,27 +38,31 @@ export default function CollectionDetail({
   onRefresh,
 }: {
   collection: UnsMetadata;
+  breadcrumb: UnsMetadata[];
   items: UnsMetadata[];
-  connections: ReturnType<typeof useConnections>;
+  connections?: ReturnType<typeof useConnections>;
   canEdit: boolean;
   canDelete: boolean;
   onEdit: () => void;
   onArchive: () => void;
-  onReference: () => void;
+  onReference?: () => void;
   onFlow?: () => void;
-  onSelect: (id: string) => void;
+  onSelect: (id?: string) => void;
   onRefresh: () => void;
 }) {
   const t = useTranslate();
+  const { message } = App.useApp();
   const route = useIntegrationRoute();
+  const writers = usePointAlarmWriters(collection, items, connections?.readable ? connections.streams : undefined);
   const [move, setMove] = useState(false);
   const [saving, setSaving] = useState(false);
   const [parent, setParent] = useState<string>();
   const go = (detail: string) => route.go({ view: 'namespace', metaId: collection.id, detail });
-  const related = route.detail === 'relations' || route.detail === 'topology';
+  const related = !!connections && (route.detail === 'relations' || route.detail === 'topology');
+  const showingHistory = route.detail === 'history';
   const menu = [
     { key: 'details', label: t('common.detail'), onClick: () => go('details') },
-    ...(canEdit
+    ...(canEdit && onReference
       ? [{ key: 'reference', label: t('UnsMeta.addReference'), icon: <Link size={16} />, onClick: onReference }]
       : []),
     ...(canDelete
@@ -54,6 +71,34 @@ export default function CollectionDetail({
   ];
   return (
     <section className={styles.detail}>
+      <div className={styles.path}>
+        <Breadcrumb
+          separator="›"
+          items={[
+            { title: <button onClick={() => onSelect()}>{t('UnsMeta.root')}</button> },
+            ...breadcrumb.map((item) => ({
+              title:
+                item.id === collection.id ? (
+                  item.data.name
+                ) : (
+                  <button onClick={() => onSelect(item.id)}>{item.data.name}</button>
+                ),
+            })),
+          ]}
+        />
+        <Button
+          type="text"
+          size="small"
+          icon={<Copy size={13} />}
+          onClick={() =>
+            copyToClipboard(collection.id, (ok) =>
+              ok ? message.success(t('common.copySuccess')) : message.error(t('common.copyFail'))
+            )
+          }
+        >
+          {t('NamespaceView.copyTableId')}
+        </Button>
+      </div>
       <header className={styles.heading}>
         <div>
           <h2>
@@ -88,37 +133,71 @@ export default function CollectionDetail({
       </header>
       <Tabs
         className={styles.tabs}
-        activeKey={related ? 'relations' : route.detail === 'schema' ? 'schema' : 'data'}
+        activeKey={related ? 'relations' : route.detail === 'schema' ? 'schema' : showingHistory ? 'history' : 'data'}
         onChange={go}
         items={[
           { key: 'data', label: t('NamespaceView.records') },
           { key: 'schema', label: t('NamespaceView.schema') },
+          { key: 'history', label: t('NamespaceView.versionAudit') },
         ]}
         tabBarExtraContent={
-          <Button
-            type={related ? 'default' : 'text'}
-            aria-expanded={related}
-            icon={<Link size={15} />}
-            onClick={() => go(related ? 'data' : 'relations')}
-          >
-            {t('NamespaceView.viewRelations')}
-          </Button>
+          connections && (
+            <div className={styles.actions}>
+              <Button
+                type={related ? 'default' : 'text'}
+                aria-expanded={related}
+                icon={<Link size={15} />}
+                onClick={() => go(related ? 'data' : 'relations')}
+              >
+                {t('NamespaceView.viewRelations')}
+              </Button>
+              {related && onFlow && (
+                <Button icon={<Flow size={16} />} onClick={onFlow}>
+                  {t('NamespaceView.connections')}
+                </Button>
+              )}
+            </div>
+          )
         }
       />
-      {related ? (
+      {related && connections ? (
         <CollectionRelations
+          key={collection.id}
           collection={collection}
           items={items}
           connections={connections}
-          onFlow={onFlow}
+          onRefresh={onRefresh}
           onSelect={onSelect}
         />
       ) : route.detail === 'schema' ? (
         <div className={styles.schema}>
           <SchemaView collection={collection} />
         </div>
+      ) : showingHistory ? (
+        <CollectionHistory
+          key={`${collection.id}:${collection.revision}`}
+          collection={collection}
+          canEdit={canEdit && !collection.mountId}
+          onRolledBack={onRefresh}
+        />
       ) : (
-        <CollectionRecords key={collection.revision} collection={collection} />
+        <CollectionRecords
+          key={collection.id + ':' + collection.revision}
+          collection={collection}
+          canAdd={canEdit && !collection.mountId && !collection.originNodeId && !!collection.data.recordSchema}
+          alarmAction={
+            writers.length
+              ? (recordId) => (
+                  <RecordAlarmAction
+                    writers={writers}
+                    open={(streamId) =>
+                      route.go({ view: 'stream', tab: 'alarms', streamId, collectionId: collection.id, recordId })
+                    }
+                  />
+                )
+              : undefined
+          }
+        />
       )}
       <Modal open={route.detail === 'details'} title={t('common.detail')} footer={null} onCancel={() => go('data')}>
         <Descriptions
@@ -126,6 +205,7 @@ export default function CollectionDetail({
           size="small"
           items={[
             { key: 'id', label: 'ID', children: collection.id },
+            { key: 'revision', label: t('NamespaceView.revision'), children: `v${collection.revision}` },
             { key: 'path', label: t('UnsUi.path'), children: metadataPath(collection, items) },
             { key: 'created', label: t('UnsUi.createdAt'), children: displayTime(collection.createdAt) },
             { key: 'updated', label: t('UnsMeta.updatedAt'), children: displayTime(collection.updatedAt) },

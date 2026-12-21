@@ -10,11 +10,40 @@ import (
 // BuildPackageVersion identifies the installer, independently of business binaries.
 var BuildPackageVersion = "dev"
 
+const NativePackageRevisionEnv = "TIER0_NATIVE_PACKAGE_REVISION"
+
 var productVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-r([1-9][0-9]*))?$`)
 var packageSuffixPattern = regexp.MustCompile(`^[0-9a-f]{6}$`)
 
 func ValidPackageVersion(productVersion, packageVersion string) bool {
-	return productVersionPattern.MatchString(productVersion) && strings.HasPrefix(packageVersion, productVersion+"-") && packageSuffixPattern.MatchString(strings.TrimPrefix(packageVersion, productVersion+"-"))
+	if !productVersionPattern.MatchString(productVersion) {
+		return false
+	}
+	return packageVersion == productVersion && NativeBaseVersion(productVersion) == productVersion ||
+		strings.HasPrefix(packageVersion, productVersion+"-") && packageSuffixPattern.MatchString(strings.TrimPrefix(packageVersion, productVersion+"-"))
+}
+
+func NativeBaseVersion(version string) string {
+	if productVersionPattern.MatchString(version) {
+		version, _, _ = strings.Cut(version, "-r")
+	}
+	return version
+}
+
+// CompareNativeVersions gives legacy manifests revision zero. The legacy -rN
+// suffix and build nonce do not reserve revisions in the new release series.
+func CompareNativeVersions(a string, aRevision uint32, b string, bRevision uint32) (int, error) {
+	order, err := CompareProductVersions(NativeBaseVersion(a), NativeBaseVersion(b))
+	if err != nil || order != 0 {
+		return order, err
+	}
+	if aRevision < bRevision {
+		return -1, nil
+	}
+	if aRevision > bRevision {
+		return 1, nil
+	}
+	return 0, nil
 }
 
 // CompareProductVersions compares numeric business revisions; build nonces are never ordered.

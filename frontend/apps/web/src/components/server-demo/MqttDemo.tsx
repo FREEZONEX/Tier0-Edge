@@ -8,6 +8,7 @@ import { resolveMqttWebsocketUrl } from '@/utils/mqtt';
 
 const MqttDemo: FC<any> = ({ instanceInfo, ...other }) => {
   const systemInfo = useBaseStore((state) => state.systemInfo);
+  if (!systemInfo?.managedMqttEnabled) return null;
   const mqttWebsocketUrl = resolveMqttWebsocketUrl(systemInfo);
   const tcpPort = systemInfo?.mqttTcpPort ?? window.location.port;
   const topic = instanceInfo.topic;

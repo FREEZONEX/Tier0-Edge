@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"backend/internal/contextx"
@@ -61,11 +62,51 @@ func programV2ServiceContext(keys ...string) context.Context {
 func programV2Definition(code string) StreamDefinition {
 	return StreamDefinition{Model: ProgramAccess, Name: "Complete program", Script: ScriptDefinition{Code: code, TimeoutMs: 1000}}
 }
+
+func TestPortableProgramAuthoringTimerCompatibility(t *testing.T) {
+	service := &Service{executor: programV2RealExecutor{}}
+	ctx := programV2ServiceContext("uns.stream.manage")
+	def := programV2Definition(`module.exports=api=>api.stream.onTimer({id:"tick",intervalMs:999},()=>null);`)
+	_, _, err := service.compileProgramV2(ctx, def, false)
+	require.NoError(t, err, "existing scripts still use native registration")
+	_, _, err = service.compileProgramV2(WithPortableProgramAuthoring(ctx), def, false)
+	require.EqualError(t, err, "document.script.code: STREAM_TIMER_INTERVAL_INVALID")
+	def.Script.Code = strings.Replace(def.Script.Code, "999", "1000", 1)
+	_, _, err = service.compileProgramV2(WithPortableProgramAuthoring(ctx), def, false)
+	require.NoError(t, err)
+}
+
+func TestPortableBACnetBindingKeepsAcquisitionOutsideSource(t *testing.T) {
+	connection := SourceDefinition{
+		Name: "Plant BACnet", Protocol: BACnet, RuntimeLocation: "local", Endpoint: "udp://192.0.2.12:47808",
+		BACnet: &BACnetOptions{DeviceInstance: 1001},
+	}
+	require.NoError(t, connection.Validate())
+	resolved, err := programAcquiredSource(connection, []string{"bacnet:0:17"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []BACnetPoint{{ID: "0:17", Instance: 17, Property: 85}}, resolved.BACnet.Points)
+	require.Empty(t, connection.BACnet.Points)
+	for _, value := range []string{"bacnet:999:1", "bacnet:0:017", "bacnet:0:4194303", "bacnet:legacy"} {
+		_, err := programAcquiredSource(connection, []string{value}, nil)
+		require.Error(t, err, value)
+	}
+}
 func programV2Raw(t *testing.T, definition StreamDefinition) string {
 	t.Helper()
 	raw, err := json.Marshal(definition)
 	require.NoError(t, err)
 	return string(raw)
+}
+
+func TestEdgeRejectsCenterSourceReferences(t *testing.T) {
+	source := SourceDefinition{Name: "remote", Protocol: CenterEdgeSource, Endpoint: "edge://fn_test/99", RuntimeLocation: "local",
+		Extensions: map[string]json.RawMessage{"edgeTarget": json.RawMessage(`{"fleetNodeId":"fn_test","sourceId":"99","configRevision":1}`)}}
+	require.Error(t, source.Validate())
+	stream := StreamDefinition{ProgramSources: []ProgramSourceBinding{{
+		Alias: "remote", Resources: []string{"mqtt:test"},
+		Target: &ProgramSourceTarget{FleetNodeID: "fn_test", SourceID: "99", ConfigRevision: 1},
+	}}}
+	require.Error(t, stream.validateProgramBindings())
 }
 
 func TestProgramV2ServiceZeroSourceMultipleEntriesAndVersionActivation(t *testing.T) {
@@ -104,6 +145,7 @@ func TestProgramV2ServiceZeroSourceMultipleEntriesAndVersionActivation(t *testin
 	view, err = s.saveProgramV2(ctx, 0, 0, def, raw)
 	require.NoError(t, err)
 	require.NotContains(t, view, "activeRelease")
+	require.NotContains(t, view, "activeDocument")
 	id := view["id"].(int64)
 	item, err := repo.NewSourceStreamRepo(store).Stream(ctx, id)
 	require.NoError(t, err)
@@ -133,18 +175,37 @@ func TestProgramV2ServiceZeroSourceMultipleEntriesAndVersionActivation(t *testin
 	require.NotContains(t, string(historyJSON), "_executionPlan", "publication authority is not a public manifest field")
 	require.NotContains(t, string(historyJSON), "_unsBindings")
 	require.NotContains(t, string(historyJSON), "_requestPolicies")
+	publishedName := def.Name
 	def.Name = "Edited draft"
 	_, err = s.saveProgramV2(ctx, id, active.Revision, def, programV2Raw(t, def))
 	require.NoError(t, err)
 	edited, err := repo.NewSourceStreamRepo(store).Stream(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, active.ActiveVersion, edited.ActiveVersion, "saving a draft never replaces the serving version")
+	detail, err := s.Stream(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, def.Name, detail["document"].(StreamDefinition).Name)
+	require.Equal(t, publishedName, detail["activeDocument"].(StreamDefinition).Name)
 	view, err = s.deployProgramV2(ctx, edited, edited.Revision, 0, def, programV2Raw(t, def))
 	require.NoError(t, err)
 	require.EqualValues(t, 2, view["activeRelease"])
+	list, err := s.Streams(ctx, repo.StreamFilter{Page: 1, Size: 20})
+	require.NoError(t, err)
+	listed := list["list"].([]map[string]any)
+	require.Len(t, listed, 1)
+	require.EqualValues(t, 2, listed[0]["activeRelease"])
 	view, err = s.Deploy(ctx, id, view["revision"].(int64), 0, active.ActiveVersion)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, view["activeRelease"], "rollback returns the selected historical release")
+	list, err = s.Streams(ctx, repo.StreamFilter{Page: 1, Size: 20})
+	require.NoError(t, err)
+	listed = list["list"].([]map[string]any)
+	require.Len(t, listed, 1)
+	detail, err = s.Stream(ctx, id)
+	require.NoError(t, err)
+	for _, key := range []string{"id", "activeVersion", "activeRelease", "status", "executionState", "document", "activeDocument", "manifest", "dependencies"} {
+		require.Equal(t, detail[key], listed[0][key], "list and detail differ for %s", key)
+	}
 	rolledBack, err := repo.NewSourceStreamRepo(store).Version(ctx, id, active.ActiveVersion)
 	require.NoError(t, err)
 	rollbackPolicy, rollbackDigest, err := rolledBack.ProgramRequestPolicy("echo")
@@ -160,6 +221,78 @@ func TestProgramV2ServiceZeroSourceMultipleEntriesAndVersionActivation(t *testin
 	require.Error(t, err)
 	_, err = s.Versions(ctx, id, 1, 20)
 	require.NoError(t, err, "deleted Stream retains release history")
+}
+
+// Sample execution uses real program semantics, but no Source adapter or UNS
+// writer. PostgreSQL is used only to validate the declared permission closure.
+func TestProgramSampleNoExternalIOAndNoWrites(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.stream.manage", "uns.source", "uns.read", "uns.write")
+	s := New(nil, programV2RealExecutor{}, "")
+	t.Cleanup(s.Close)
+	call := func(def StreamDefinition, input string, entry string) map[string]any {
+		view, err := s.SampleTest(ctx, json.RawMessage(programV2Raw(t, def)), json.RawMessage(input), entry)
+		require.NoError(t, err)
+		return view
+	}
+	def := programV2Definition(`module.exports=api=>{api.sources.use({id:'123',resources:[]});api.stream.onRequest({id:'run'},()=>1);};`)
+	require.Equal(t, "SAMPLE_SOURCE_BINDING_INVALID", call(def, `null`, "run")["errorCode"], "empty document bindings cannot grant a script Source")
+	r := repo.NewSourceStreamRepo(store)
+	sourceDef := SourceDefinition{Name: "Sample never contacts HTTP", Protocol: HTTP, RuntimeLocation: "local", Endpoint: "http://127.0.0.1:1", HTTP: &HTTPConnection{Authentication: "none"}}
+	raw, err := json.Marshal(sourceDef)
+	require.NoError(t, err)
+	source, err := r.CreateSource(ctx, repo.Source{Name: sourceDef.Name, Protocol: string(HTTP), Document: string(raw)})
+	require.NoError(t, err)
+	for _, operation := range []string{`source.parameters()`, `source.secrets()`, `source.request({method:'GET',path:'/'})`} {
+		def = programV2Definition(`module.exports=api=>{const source=api.sources.use('remote');api.stream.onRequest({id:'run'},async()=>{try{await ` + operation + `}catch(e){};return 'caught'});};`)
+		def.ProgramSources = []ProgramSourceBinding{{Alias: "remote", SourceID: strconv.FormatInt(source.ID, 10), ConfigRevision: source.ConfigRevision, Resources: []string{}}}
+		view := call(def, `null`, "run")
+		require.Equal(t, "failed", view["status"])
+		require.Equal(t, "SAMPLE_EXTERNAL_IO_BLOCKED", view["errorCode"])
+		require.Empty(t, view["data"])
+		require.Empty(t, view["writePreview"])
+	}
+	_, err = s.SampleTest(programV2ServiceContext("uns.stream.manage"), json.RawMessage(programV2Raw(t, def)), json.RawMessage(`null`), "run")
+	require.ErrorIs(t, err, ErrForbidden)
+	metadata := unsmeta.New()
+	created, err := metadata.CreateCollection(ctx, "", unsmeta.Document{Name: "Sample write target", RecordSchema: &unsmeta.Schema{Type: "object", Properties: map[string]unsmeta.Schema{"value": {Type: "number"}}}})
+	require.NoError(t, err)
+	collection := created["collection"].(repo.UnsMeta).ID
+	def = programV2Definition(fmt.Sprintf(`module.exports=api=>{const target=api.uns.use({collectionId:%q,access:'write'});api.stream.onRequest({id:'run'},async()=>{await target.write({recordId:'would-write',record:{value:7}});return 7});};`, collection))
+	view := call(def, `null`, "run")
+	require.Equal(t, "completed", view["status"])
+	preview := view["writePreview"].([]map[string]any)
+	require.Len(t, preview, 1)
+	require.Equal(t, "buffered", preview[0]["stage"])
+	var records int64
+	require.NoError(t, store.UnsDB().Model(&repo.UnsRecord{}).Count(&records).Error)
+	require.Zero(t, records, "writePreview must not create a Record")
+	view2 := call(def, `null`, "run")
+	require.Equal(t, view["snapshot"], view2["snapshot"])
+	t.Setenv("SOURCE_HTTP_PORT_RANGE_START", "19173")
+	t.Setenv("SOURCE_HTTP_PORT_RANGE_END", "19173")
+	t.Setenv("SOURCE_HTTP_ENABLED", "false")
+	serverDef := SourceDefinition{Name: "Sample HTTP reply", Protocol: HTTP, Role: ServerRole, RuntimeLocation: "local", Endpoint: "http://managed", HTTP: &HTTPConnection{Port: 19173, Anonymous: true}}
+	raw, err = json.Marshal(serverDef)
+	require.NoError(t, err)
+	server, err := r.CreateSource(ctx, repo.Source{Name: serverDef.Name, Protocol: string(HTTP), Document: string(raw)})
+	require.NoError(t, err)
+	for _, body := range []string{
+		`await ctx.reply({status:202,body:ctx.request.body});await api.stream.checkpoint.set({sample:true});return {status:500};`,
+		`await ctx.reply({status:200,headers:{'Set-Cookie':'blocked'}});`,
+	} {
+		def = programV2Definition(`module.exports=api=>{const source=api.sources.use('incoming');api.stream.onRequest({id:'receive',source,method:'POST',path:'/'},async ctx=>{` + body + `});};`)
+		def.ProgramSources = []ProgramSourceBinding{{Alias: "incoming", SourceID: strconv.FormatInt(server.ID, 10), ConfigRevision: server.ConfigRevision, Resources: []string{}}}
+		view = call(def, `{"body":{"value":7}}`, "receive")
+		if strings.Contains(body, "Set-Cookie") {
+			require.Equal(t, "SAMPLE_EXECUTION_FAILED", view["errorCode"])
+		} else {
+			require.Equal(t, "completed", view["status"])
+			require.JSONEq(t, `{"status":202,"body":{"value":7}}`, string(view["data"].(json.RawMessage)))
+		}
+	}
+	require.NoError(t, store.UnsDB().Model(&repo.StreamRun{}).Count(&records).Error)
+	require.Zero(t, records, "samples must not create durable runs")
 }
 
 func TestProgramV2DeclaredModbusRangeBeforeDiscovery(t *testing.T) {
@@ -207,6 +340,81 @@ func TestProgramV2DeclaredModbusRangeBeforeDiscovery(t *testing.T) {
 	// publications must be rejected instead of replacing it with the declaration.
 	current.Resources = `[{"id":"modbus:value","models":["request-reply"],"metadata":{"unitId":7,"table":"holding-register","address":5,"quantity":1,"writable":false}}]`
 	require.ErrorIs(t, version.ValidateProgramExecutionSource(current), repo.ErrConflict)
+}
+
+func TestProgramV2ConfiguredEventsBeforeDiscovery(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.stream.manage", "uns.source", "uns.read")
+	r := repo.NewSourceStreamRepo(store)
+	mqtt := mqttSource()
+	connectionOnly := mqttSource()
+	connectionOnly.Name = "Connection-only MQTT"
+	connectionOnly.MQTT.TopicFilters, connectionOnly.MQTT.Subscriptions = nil, nil
+	opcua := opcuaSource()
+	opcua.OPCUA.NodeIDs = []string{"ns=2;s=temp"}
+	cases := []struct {
+		source SourceDefinition
+		ref    string
+		reject string
+	}{
+		{mqtt, "mqtt:factory/line/telemetry", "mqtt:outside/scope"},
+		{connectionOnly, "mqtt:factory/line/state", "mqtt:factory/#"},
+		{opcua, "opcua:ns=2;s=temp", "opcua:ns=2;s=outside"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.source.Name, func(t *testing.T) {
+			id := int64(8101 + i)
+			raw, err := json.Marshal(tc.source)
+			require.NoError(t, err)
+			source, err := r.CreateSource(ctx, repo.Source{ID: id, Name: tc.source.Name, Protocol: string(tc.source.Protocol), Document: string(raw)})
+			require.NoError(t, err)
+			require.NoError(t, r.ObserveSource(ctx, id, source.Revision, "healthy", "", nil))
+			s := New(nil, programV2RealExecutor{}, "")
+			t.Cleanup(s.Close)
+			program := func(ref string) StreamDefinition {
+				def := programV2Definition(fmt.Sprintf(`module.exports=api=>{
+ const source=api.sources.use({id:%q,resources:[%q]});
+ api.stream.onMessage({id:"sample",source,resourceRefs:[%q]},()=>{});
+ };`, strconv.FormatInt(id, 10), ref, ref))
+				def.Name = tc.source.Name + " stream"
+				return def
+			}
+			_, _, err = s.compileProgramV2(ctx, program(tc.reject), false)
+			require.ErrorContains(t, err, "missingOrUnsupported")
+			s.SetAsyncReady(func() bool { return true })
+			view, err := s.SaveStream(ctx, 0, 0, program(tc.ref))
+			require.NoError(t, err)
+			streamID := view["id"].(int64)
+			view, err = s.Deploy(ctx, streamID, view["revision"].(int64), 0, 0)
+			require.NoError(t, err)
+			require.Equal(t, "pending", view["deploymentState"])
+			version, err := r.Version(ctx, streamID, view["pendingVersion"].(int64))
+			require.NoError(t, err)
+			snapshots, err := version.Sources()
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.ref}, snapshots[0].DeclaredResources)
+			s.SetWatchState(func(query WatchQuery) string {
+				if query.SourceID == id && slices.Equal(query.ResourceRefs, []string{tc.ref}) {
+					return "ready"
+				}
+				return "pending"
+			})
+			require.NoError(t, s.ActivateReadyProgramV2(ctx))
+			active, err := r.Stream(ctx, streamID)
+			require.NoError(t, err)
+			require.Equal(t, version.ID, active.ActiveVersion)
+
+			// Browsing this Source later cannot change the selected release's identity or authority.
+			observed, err := json.Marshal([]NativeResource{{ID: tc.ref, Models: []AccessModel{Publish, Subscribe}}})
+			require.NoError(t, err)
+			require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=?", id).Update("resources", string(observed)).Error)
+			_, err = r.ProgramVersionSources(ctx, version)
+			require.NoError(t, err)
+			_, err = s.Deploy(ctx, streamID, active.Revision, 0, version.ID)
+			require.NoError(t, err, "rollback preserves the original selection after browsing")
+			require.NoError(t, s.ActivateReadyProgramV2(ctx))
+		})
+	}
 }
 
 func TestProgramV2RequestSourceTargetsFrozenWithRelease(t *testing.T) {
@@ -302,19 +510,27 @@ func TestProgramV2RequestPolicyClosedCapabilities(t *testing.T) {
 	policies, err = programV2RequestPolicies(manifest, nil, nil, bindings)
 	require.NoError(t, err)
 	require.Equal(t, "unbound-data", policies[0].UnsupportedReason)
-	// HTTP is a server-bound invoke capability, including scripts choosing GET.
+	// HTTP read targets use the host's GET/HEAD boundary, independent of auth.
 	http := SourceDefinition{Name: "HTTP", Protocol: HTTP, Endpoint: "https://example.test", RuntimeLocation: "local", HTTP: &HTTPConnection{}}
 	contract := repo.ProgramSourceContract{SourceID: 1, ConfigDigest: "config"}
-	_, reason := programV2RequestSourceTargets(manifest, http, nil, contract, "read")
-	require.Equal(t, "read-effect-conflict", reason)
-	targets, reason := programV2RequestSourceTargets(manifest, http, nil, contract, "write")
+	targets, reason := programV2RequestSourceTargets(manifest, http, nil, contract, "read")
+	require.Empty(t, reason)
+	require.Len(t, targets, 1)
+	require.Equal(t, "read", targets[0].Action)
+	require.Equal(t, "read", targets[0].Effect)
+	targets, reason = programV2RequestSourceTargets(manifest, http, nil, contract, "write")
 	require.Empty(t, reason)
 	require.Len(t, targets, 1)
 	require.Equal(t, "invoke", targets[0].Action)
 	require.Equal(t, "http:request", targets[0].ResourceRef)
-	// A vendor template cannot silently become the generic HTTP descriptor.
+	// Vendor authentication does not restrict generic HTTP to a catalog.
 	http.SourceType = "pi-web-api"
-	_, reason = programV2RequestSourceTargets(manifest, http, nil, contract, "write")
+	targets, reason = programV2RequestSourceTargets(manifest, http, nil, contract, "read")
+	require.Empty(t, reason)
+	require.Equal(t, "read", targets[0].Effect)
+	// Named operations cannot silently become generic HTTP grants.
+	contract.Resources = []repo.ProgramResourceContract{{Ref: "vendor:pi-web-api/streams"}}
+	_, reason = programV2RequestSourceTargets(manifest, http, nil, contract, "read")
 	require.Equal(t, "unsupported-resource", reason)
 }
 
@@ -381,6 +597,64 @@ func TestProgramV2RequestDataTargetsFrozenWithRelease(t *testing.T) {
 			if oldTarget.Action == nextTarget.Action {
 				require.NotEqual(t, oldTarget.Digest, nextTarget.Digest, "data target authority is release-bound, even when the Collection is unchanged")
 			}
+		}
+	}
+}
+
+func TestProgramV2HTTPGrantMatchesOnlyGenericCalls(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.source", "uns.read", "uns.write", "uns.stream.manage")
+	s := New(nil, programV2RealExecutor{}, "")
+	t.Cleanup(s.Close)
+	for _, profile := range []string{"", "pi-web-api"} {
+		for _, effect := range []string{"read", "write"} {
+			t.Run(profile+"/"+effect, func(t *testing.T) {
+				name := "HTTP grant " + profile + " " + effect
+				source, err := s.CreateSource(ctx, SourceDefinition{Name: name, Protocol: HTTP, SourceType: profile,
+					Endpoint: "https://example.test/api", RuntimeLocation: "local", HTTP: &HTTPConnection{Authentication: "none"}}, 0)
+				require.NoError(t, err)
+				require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id = ?", source["id"]).Update("health", "healthy").Error)
+				id := strconv.FormatInt(source["id"].(int64), 10)
+				def := programV2Definition(fmt.Sprintf(`module.exports=api=>{
+ const source=api.sources.use({id:%q,resources:[]});
+ api.stream.onRequest({id:"run",request:{code:"http.target.%s",name:"HTTP",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:%q,idempotency:"required",timeoutMs:1000}},()=>source.request({method:"GET",path:"items"}));
+};`, id, id, effect))
+				def.Name = name
+				raw := programV2Raw(t, def)
+				view, err := s.saveProgramV2(ctx, 0, 0, def, raw)
+				require.NoError(t, err)
+				r := repo.NewSourceStreamRepo(store)
+				stream, err := r.Stream(ctx, view["id"].(int64))
+				require.NoError(t, err)
+				view, err = s.deployProgramV2(ctx, stream, stream.Revision, 0, def, raw)
+				require.NoError(t, err)
+				version, err := r.Version(ctx, stream.ID, view["activeVersion"].(int64))
+				require.NoError(t, err)
+				policy, _, err := version.ProgramRequestPolicy("run")
+				require.NoError(t, err, "read HTTP target must survive frozen policy validation")
+				require.Empty(t, policy.UnsupportedReason)
+				require.Len(t, policy.Targets, 1)
+				require.Equal(t, effect, policy.Targets[0].Effect)
+				appCtx := contextx.WithSubject(ctx, contextx.Subject{APIKeyUsageType: repo.APIKeyUsageAppData})
+				for _, method := range []string{"GET", "HEAD", "POST"} {
+					call := streamexec.ProgramCall{Kind: "source.request", SourceID: id, Options: json.RawMessage(fmt.Sprintf(`{"method":%q,"path":"items"}`, method))}
+					err = s.checkAppRequestCall(appCtx, version, "run", call)
+					if method == "POST" && effect == "read" {
+						require.ErrorIs(t, err, ErrForbidden)
+					} else {
+						require.NoError(t, err)
+					}
+				}
+				for _, call := range []streamexec.ProgramCall{
+					{Kind: "source.read", SourceID: id, ResourceRef: "http:request"},
+					{Kind: "source.invoke", SourceID: id, ResourceRef: "http:request"},
+					{Kind: "source.read", SourceID: id, ResourceRef: "vendor:pi-web-api:streams"},
+					{Kind: "source.request", SourceID: id, ResourceRef: "vendor:pi-web-api:streams", Options: json.RawMessage(`{"method":"GET"}`)},
+					{Kind: "source.request", SourceID: "999999", Options: json.RawMessage(`{"method":"GET"}`)},
+				} {
+					require.ErrorIs(t, s.checkAppRequestCall(appCtx, version, "run", call), ErrForbidden, "%+v", call)
+				}
+			})
 		}
 	}
 }
@@ -453,7 +727,7 @@ func TestProgramBindingAcquisitionParity(t *testing.T) {
 	ctx := programV2ServiceContext("uns.stream.manage", "uns.source", "uns.read")
 	programV2SourceFixture(t, store, 8101)
 	service := New(nil, programV2RealExecutor{}, "")
-	binding := ProgramSourceBinding{Alias: "sensor", SourceID: "8101", ConfigRevision: 1, Resources: []string{"opcua:ns=2;s=temp"}, Acquisition: map[string]json.RawMessage{"samplingIntervalMs": json.RawMessage("2000"), "nodeIds": json.RawMessage(`["ns=2;s=temp"]`)}}
+	binding := ProgramSourceBinding{Alias: "sensor", SourceID: "8101", ConfigRevision: 1, Resources: []string{"opcua:ns=2;s=temp"}, Acquisition: map[string]json.RawMessage{"samplingIntervalMs": json.RawMessage("2000"), "nodeIds": json.RawMessage(`["ns=2;s=temp"]`), "pointIdentity": json.RawMessage("true"), "namespaceUris": json.RawMessage(`{"2":"urn:test:temp"}`)}}
 	for _, field := range []string{"sources", "sourceBindings"} {
 		definition := programV2Definition(`module.exports=api=>{const source=api.sources.use('sensor');api.stream.onMessage({id:'samples',source,resourceRefs:['opcua:ns=2;s=temp']},()=>{});};`)
 		if field == "sources" {
@@ -471,7 +745,9 @@ func TestProgramBindingAcquisitionParity(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2000, effective.OPCUA.SamplingIntervalMs)
 		require.Equal(t, 1000, source.OPCUA.SamplingIntervalMs, "Source defaults must not be mutated")
-		require.NotEmpty(t, plan.ProgramWatchQuery().AcquisitionKey)
+		require.Equal(t, "urn:test:temp", effective.WatchNamespaceURIs["2"])
+		require.True(t, effective.WatchNamespacePinned)
+		require.Contains(t, plan.ProgramWatchQuery().AcquisitionKey, "urn:test:temp")
 	}
 	source := modbusSource()
 	source.Modbus.Ranges[0].ID = "temperature"
@@ -530,7 +806,7 @@ func TestProgramV2DeleteAfterSourceDeletion(t *testing.T) {
 			r := repo.NewSourceStreamRepo(store)
 			stream, err := r.Stream(ctx, created["id"].(int64))
 			require.NoError(t, err)
-			view, err := s.deployProgramV2(ctx, stream, stream.Revision, 0, def, stream.Document)
+			_, err = s.deployProgramV2(ctx, stream, stream.Revision, 0, def, stream.Document)
 			require.NoError(t, err)
 			source, err := r.Source(ctx, 8101)
 			require.NoError(t, err)
@@ -543,10 +819,11 @@ func TestProgramV2DeleteAfterSourceDeletion(t *testing.T) {
 			require.NoError(t, err, "confirmed deletion stops an enabled and referenced Source")
 			stream, err = r.Stream(ctx, stream.ID)
 			require.NoError(t, err)
+			require.Equal(t, "disabled", stream.Status, "source deletion deterministically stops the bound active Stream")
 			_, err = r.AdmitProgramV2Run(ctx, repo.StreamRun{ID: "deleted-source-request", StreamID: stream.ID, VersionID: stream.ActiveVersion, EntryID: "request", Model: "program", Status: "processing", Summary: `{}`}, true)
 			require.Error(t, err, "a retained release cannot execute using a deleted Source")
 			if repair {
-				_, err = s.Disable(ctx, stream.ID, view["revision"].(int64), false)
+				_, err = s.Disable(ctx, stream.ID, stream.Revision, false)
 				require.NoError(t, err, "stopping a Stream must not require its deleted dependencies")
 				stopped, err := r.Stream(ctx, stream.ID)
 				require.NoError(t, err)
@@ -556,14 +833,16 @@ func TestProgramV2DeleteAfterSourceDeletion(t *testing.T) {
 				require.NoError(t, err, "removing a deleted Source from the draft must preserve the Stream identity")
 				draft, err := r.Stream(ctx, stream.ID)
 				require.NoError(t, err)
-				view, err = s.deployProgramV2(ctx, draft, draft.Revision, 0, repaired, draft.Document)
+				_, err = s.deployProgramV2(ctx, draft, draft.Revision, 0, repaired, draft.Document)
 				require.NoError(t, err)
 				_, err = r.Version(ctx, stream.ID, stream.ActiveVersion)
 				require.NoError(t, err, "repair retains the previous release history")
 				_, _, err = s.compileProgramV2(ctx, def, true)
 				require.Error(t, err, "the deleted Source must remain unavailable to new execution references")
 			}
-			_, err = s.Disable(ctx, stream.ID, view["revision"].(int64), true)
+			current, err := r.Stream(ctx, stream.ID)
+			require.NoError(t, err)
+			_, err = s.Disable(ctx, stream.ID, current.Revision, true)
 			require.NoError(t, err, "deleting a Stream must not require its deleted dependencies")
 			_, err = r.Version(ctx, stream.ID, stream.ActiveVersion)
 			require.NoError(t, err)
@@ -699,11 +978,26 @@ func TestProgramV2ServiceSourceTopicManifestPreviewAndPendingWatch(t *testing.T)
 	require.Zero(t, staged.ActiveVersion, "a healthy Source is not a ready Watch")
 	require.Positive(t, staged.PendingVersion)
 	require.Equal(t, "draft", staged.Status)
+	version, err := repo.NewSourceStreamRepo(store).Version(ctx, item.ID, staged.PendingVersion)
+	require.NoError(t, err)
 	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=8101").Update("health", "unverified").Error)
 	_, _, err = s.compileProgramV2(ctx, def, true)
-	require.ErrorIs(t, err, repo.ErrConflict)
+	var unhealthy *repo.SourceNotHealthyError
+	require.ErrorAs(t, err, &unhealthy)
+	require.EqualValues(t, 8101, unhealthy.ID)
+	require.Contains(t, unhealthy.Error(), "OPC scope fixture")
 	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=8101").Update("resources", "[]").Error)
-	_, _, err = s.compileProgramV2(ctx, def, false)
+	source, err := repo.NewSourceStreamRepo(store).Source(ctx, 8101)
+	require.NoError(t, err)
+	require.ErrorIs(t, version.ValidateProgramExecutionSource(source), repo.ErrConflict, "a publication with captured discovery retains that contract")
+	_, snapshots, err = s.compileProgramV2(ctx, def, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"opcua:ns=2;s=temp"}, snapshots[0].DeclaredResources)
+	readOnly := programV2Definition(`module.exports=api=>{
+	 const source=api.sources.use({id:"8101",resources:["opcua:ns=2;s=temp"]});
+	 api.stream.onRequest({id:"sample"},()=>source.read("opcua:ns=2;s=temp"));
+	};`)
+	_, _, err = s.compileProgramV2(ctx, readOnly, false)
 	require.ErrorContains(t, err, "missingOrUnsupported")
 }
 
@@ -787,4 +1081,149 @@ func TestProgramV2ServiceEmptyResourceGrantPreservesCanonicalSnapshot(t *testing
 	snapshots, err := version.Sources()
 	require.NoError(t, err)
 	require.Equal(t, []string{}, snapshots[0].Resources, "empty grant must stay [], never silently expand or become nil")
+}
+
+func TestOPCUAPlantPointSelection(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.stream.manage", "uns.source", "uns.read", "uns.stream.execute")
+	s := New(nil, programV2RealExecutor{}, "")
+	t.Cleanup(s.Close)
+	s.SetAsyncReady(func() bool { return true })
+	s.SetWatchState(func(WatchQuery) string { return "ready" })
+	r := repo.NewSourceStreamRepo(store)
+	def := opcuaSource()
+	def.OPCUA.NodeIDs = nil
+	raw, err := json.Marshal(def)
+	require.NoError(t, err)
+	source, err := r.CreateSource(ctx, repo.Source{ID: 8101, Name: def.Name, Protocol: string(OPCUA), Document: string(raw)})
+	require.NoError(t, err)
+	_, err = r.ChangeSource(ctx, source.ID, source.Revision, func(_ *gorm.DB, item *repo.Source) error {
+		item.Resources, item.DesiredState, item.Health = "[]", "enabled", "healthy"
+		return nil
+	})
+	require.NoError(t, err)
+	refs := make([]string, 10000)
+	nodes := make([]string, len(refs))
+	approved := make([]string, len(refs))
+	for i := range refs {
+		nodes[i] = fmt.Sprintf("ns=2;s=Plant/Unit/Reactor/Instrumentation/Engineering/Measurements/Pressure/Production/Main/PrimaryLoop/Section/Transmitter/%05d", i)
+		refs[i] = "opcua:" + nodes[i]
+		identity, err := json.Marshal([2]string{"urn:test", strings.TrimPrefix(nodes[i], "ns=2;")})
+		require.NoError(t, err)
+		approved[i] = string(identity)
+	}
+	pinned := def.Connection()
+	pinned.Name = "Plant point allowlist"
+	pinned.OPCUA.NodeIDs = nodes
+	require.NoError(t, s.ValidateSource(pinned))
+	saved, err := s.CreateSource(ctx, pinned, 0)
+	require.NoError(t, err)
+	pinnedID := saved["id"].(int64)
+	_, err = r.ChangeSource(ctx, pinnedID, saved["revision"].(int64), func(_ *gorm.DB, item *repo.Source) error {
+		item.Resources, item.DesiredState, item.Health = "[]", "enabled", "healthy"
+		return nil
+	})
+	require.NoError(t, err)
+	code := `module.exports=api=>{const source=api.sources.use("plant");api.stream.onMessage({id:"collect",source},()=>{});};`
+	for _, mode := range []string{"fixed", "approved"} {
+		t.Run(mode, func(t *testing.T) {
+			program := programV2Definition(code)
+			program.Name = "Plant " + mode
+			binding := ProgramSourceBinding{Alias: "plant", SourceID: "8101", ConfigRevision: 1, Resources: refs, Acquisition: map[string]json.RawMessage{"method": json.RawMessage(`"poll"`), "samplingIntervalMs": json.RawMessage(`1000`)}}
+			sourceDefinition := def
+			if mode == "fixed" {
+				sourceDefinition = pinned
+				binding.SourceID = strconv.FormatInt(pinnedID, 10)
+				binding.Acquisition["namespaceUris"] = json.RawMessage(`{"2":"urn:test"}`)
+				binding.Acquisition["pointIdentity"] = json.RawMessage(`true`)
+				// Existing documents may include the optional explicit nodeIds declaration.
+				binding.Acquisition["nodeIds"], err = json.Marshal(nodes)
+				require.NoError(t, err)
+			} else {
+				binding.Resources = []string{"opcua:ns=2;s=Plant"}
+				rule := OPCUADiscoveryRule{Root: "ns=2;s=Plant", NamespaceURI: "urn:test", ValueType: "number", IntervalMs: 60000, Approved: approved}
+				binding.Acquisition["discovery"], err = json.Marshal(rule)
+				require.NoError(t, err)
+			}
+			program.ProgramSources = []ProgramSourceBinding{binding}
+			view, err := s.SaveStream(ctx, 0, 0, program)
+			require.NoError(t, err)
+			id := view["id"].(int64)
+			_, err = s.Deploy(ctx, id, view["revision"].(int64), 0, 0)
+			require.NoError(t, err)
+			require.NoError(t, s.ActivateReadyProgramV2(ctx))
+			item, err := r.Stream(ctx, id)
+			require.NoError(t, err)
+			require.Positive(t, item.ActiveVersion)
+			version, err := r.Version(ctx, id, item.ActiveVersion)
+			require.NoError(t, err)
+			frozen, err := version.ProgramV2Manifest()
+			require.NoError(t, err)
+			require.Equal(t, binding.Resources, frozen.Entries[0].ResourceRefs)
+			plans, err := programV2Plans(repo.StreamExecution{Stream: item, Version: version}, false)
+			require.NoError(t, err)
+			require.Len(t, plans, 1)
+			runtime, err := plans[0].programWatchSource(sourceDefinition)
+			require.NoError(t, err)
+			if mode == "fixed" {
+				require.Equal(t, nodes, runtime.OPCUA.NodeIDs)
+			} else {
+				require.Equal(t, approved, runtime.WatchDiscovery.Approved)
+			}
+		})
+	}
+}
+
+func TestProgramV2SameSourceAliasesFreezeSeparateAcquisition(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.stream.manage", "uns.source", "uns.read")
+	programV2SourceFixture(t, store, 8101)
+	s := New(nil, programV2RealExecutor{}, "")
+	s.SetAsyncReady(func() bool { return true })
+
+	const ref = "opcua:ns=2;s=temp"
+	def := programV2Definition(`module.exports=api=>{
+		const fast=api.sources.use("fast"), slow=api.sources.use("slow");
+		api.stream.onMessage({id:"fast",source:fast,resourceRefs:["opcua:ns=2;s=temp"]},()=>null);
+		api.stream.onMessage({id:"slow",source:slow,resourceRefs:["opcua:ns=2;s=temp"]},()=>null);
+	};`)
+	for i, alias := range []string{"fast", "slow"} {
+		def.ProgramSources = append(def.ProgramSources, ProgramSourceBinding{
+			Alias: alias, SourceID: "8101", ConfigRevision: 1, Resources: []string{ref},
+			Acquisition: map[string]json.RawMessage{"samplingIntervalMs": json.RawMessage(strconv.Itoa(1000 * (i + 1)))},
+		})
+	}
+	raw := programV2Raw(t, def)
+	created, err := s.saveProgramV2(ctx, 0, 0, def, raw)
+	require.NoError(t, err)
+	r := repo.NewSourceStreamRepo(store)
+	item, err := r.Stream(ctx, created["id"].(int64))
+	require.NoError(t, err)
+	_, err = s.deployProgramV2(ctx, item, item.Revision, 0, def, raw)
+	require.NoError(t, err)
+	item, err = r.Stream(ctx, item.ID)
+	require.NoError(t, err)
+	version, err := r.Version(ctx, item.ID, item.PendingVersion)
+	require.NoError(t, err)
+	frozen, err := version.Sources()
+	require.NoError(t, err)
+	require.Len(t, frozen, 2)
+	require.Equal(t, "8101:fast", frozen[0].Alias)
+	require.Equal(t, "8101:slow", frozen[1].Alias)
+	plan, err := version.ProgramExecutionPlan()
+	require.NoError(t, err)
+	require.Len(t, plan.Sources, 2)
+	require.Equal(t, "fast", plan.Sources[0].SourceAlias)
+	require.Equal(t, "slow", plan.Sources[1].SourceAlias)
+
+	manifest, err := version.ProgramV2Manifest()
+	require.NoError(t, err)
+	for i, entry := range manifest.Entries {
+		p := ExecutionPlan{ExecutionRef: ExecutionRef{SourceID: 8101, SourceRevision: 1}, Definition: def, Manifest: &manifest, Entry: &entry}
+		source := opcuaSource()
+		source.OPCUA.NodeIDs = []string{"ns=2;s=temp"}
+		effective, err := p.programWatchSource(source)
+		require.NoError(t, err)
+		require.Equal(t, 1000*(i+1), effective.OPCUA.SamplingIntervalMs)
+	}
 }

@@ -377,8 +377,8 @@ func (s *Server) configureConnection(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, s.status())
 }
 
-func (s *Server) ListenAndServe() error {
-	err := s.httpServer.ListenAndServe()
+func (s *Server) Serve(listener net.Listener) error {
+	err := s.httpServer.Serve(listener)
 	if err == http.ErrServerClosed {
 		return nil
 	}
@@ -505,6 +505,10 @@ func (s *Server) writeContainerError(w http.ResponseWriter, operation string, er
 	code := "FLEET_DOCKER_UNAVAILABLE"
 	message := "Docker Engine is unavailable"
 	switch {
+	case errors.Is(err, fleetcontainer.ErrK3sUnsupported):
+		statusCode = http.StatusNotImplemented
+		code = fleetprotocol.ErrorCodeK3sRuntimeUnsupported
+		message = "K3s workload management is unavailable"
 	case errors.Is(err, fleetcontainer.ErrUnsupported):
 		statusCode = http.StatusNotImplemented
 		code = "FLEET_CONTAINER_UNSUPPORTED"

@@ -6,26 +6,10 @@ package app
 import (
 	"net/http"
 
-	"backend/internal/logic/core/app"
+	"backend/internal/handler/handlerx"
 	"backend/internal/svc"
-	"backend/internal/types"
-	"github.com/zeromicro/go-zero/rest/httpx"
 )
 
-func ContainerAppUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req types.ContainerAppSaveReq
-		if err := httpx.Parse(r, &req); err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
-			return
-		}
-
-		l := app.NewContainerAppUpdateLogic(r.Context(), svcCtx)
-		resp, err := l.ContainerAppUpdate(&req)
-		if err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
-		} else {
-			httpx.OkJsonCtx(r.Context(), w, resp)
-		}
-	}
+func ContainerAppUpdateHandler(*svc.ServiceContext) http.HandlerFunc {
+	return handlerx.CapabilityDisabled
 }

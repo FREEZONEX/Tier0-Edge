@@ -13,6 +13,24 @@ const MaxSourceCalls = 32
 const MaxSourceGrants = 64
 const MaxSourceResources = 1000
 
+// OPC UA watches can span a whole plant. Their document and exchange byte
+// budgets are independent of how many operations fit in each service call.
+func OPCUAResourceList(refs []string) bool {
+	if len(refs) == 0 {
+		return false
+	}
+	for _, ref := range refs {
+		if !strings.HasPrefix(ref, "opcua:") || len(ref) == len("opcua:") {
+			return false
+		}
+	}
+	return true
+}
+
+func ValidResourceCount(refs []string) bool {
+	return len(refs) <= MaxSourceResources || OPCUAResourceList(refs)
+}
+
 var ErrSourceDenied = errors.New("SourceStream.sourceAccessDenied")
 var ErrSourceCall = errors.New("SourceStream.sourceCallFailed")
 

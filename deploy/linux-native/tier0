@@ -1,67 +1,255 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C.UTF-8
 umask 077
-program=$(cd -- "$(dirname -- "$0")" && pwd -P)
+program=$(dirname -- "$(realpath -e -- "$0")")
 node="$program/node/node"
 if [[ ${1:-help} == help || ${1:-} == --help ]]; then
-  echo 'tier0 start|run|stop|status|logs [service]|uninstall [--yes]'
-  echo 'start: background and wait for ready; run: foreground for a service manager; stop: retain all data.'
+  echo 'tier0 menu                         Interactive controls (exit keeps services running)'
+  echo 'tier0 status                       Services, version, platform and cloud connection'
+  echo 'tier0 open                         Open the platform, or print its URL on a headless machine'
+  echo 'tier0 start|run|stop                Start in background, run in foreground, or stop services'
+  echo 'tier0 logs [service] [--follow]     Show recent logs, optionally follow new entries'
+  echo 'tier0 check-update|upgrade         Check for a package, or confirm and install an update'
+  echo 'tier0 uninstall [--yes|--purge-data]  Uninstall; keep data by default'
+  echo 'tier0 network [--listen-ip IP] [--web-port PORT]'
+  echo 'tier0 connect|connection status|disconnect'
+  echo 'tier0 restore BACKUP_DIR NEW_DATA_DIR'
+  echo 'Run management commands with sudo tier0.'
   exit 0
 fi
-[[ $EUID != 0 ]] || { echo 'Use the installing non-root user' >&2; exit 1; }
+source "$program/system.sh"
+if [[ $1 == logs ]]; then
+  service=${2:-launcher}
+  follow=()
+  if [[ $service == --follow ]]; then service=launcher; follow=(-f); fi
+  if [[ ${3:-} == --follow ]]; then follow=(-f); fi
+  [[ $# -le 3 && ( $# -lt 3 || $2 != --follow && $3 == --follow ) ]] ||
+    { echo 'Use tier0 logs [service] [--follow]' >&2; exit 2; }
+  case "$service" in
+    launcher|backend|postgres|nats|mqtt|opcua|modbus|executor|fleet|initdb|createdb) ;;
+    *) echo 'Unknown service' >&2; exit 2;;
+  esac
+fi
+if [[ $1 != run && $EUID == 0 ]]; then
+  check_root_directory "$program"
+  check_root_directory "$registration"
+  current=$(readlink -e -- "$registration/current") || die 'Tier0 Edge is not installed as a system service.'
+  check_root_directory "$current"
+  [[ $current == "$program" ]] || exec "$current/tier0" "$@"
+  if [[ $1 == start || $1 == stop || $1 == network || $1 == uninstall ]]; then
+    exec 8<"$registration"
+    flock -n 8 || die 'Another Tier0 maintenance operation is in progress'
+    [[ $(readlink -e -- "$registration/current") == "$current" ]] ||
+      die 'The installation changed. Retry the command.'
+  fi
+  case "$1" in
+    start|stop)
+      systemctl "$1" "$service_unit"
+      if [[ $1 == start ]]; then
+        root=$("$node" -p 'require(process.argv[1]).dataRoot' "$program/.installation.json")
+        wait_ready "$node" "$root"
+      fi
+      exit 0;;
+    status)
+      systemctl --no-pager status "$service_unit" || true
+      exec runuser -u "$service_user" -- "$program/tier0" status;;
+    logs)
+      if [[ $service == launcher ]]; then
+        exec journalctl -u "$service_unit" -n 200 --no-pager "${follow[@]}"
+      fi
+      exec runuser -u "$service_user" -- "$program/tier0" "$@";;
+    open|connect|connection|disconnect|check-update)
+      exec runuser -u "$service_user" -- "$program/tier0" "$@";;
+    menu|upgrade|network|restore|uninstall) ;;
+    *) die 'Unknown command; use --help';;
+  esac
+elif [[ $(id -un) != "$service_user" ]]; then
+  die 'Use sudo to manage the Tier0 Edge system service.'
+fi
 root=$("$node" -p 'require(process.argv[1]).dataRoot' "$program/.installation.json")
 offset=$("$node" -p 'require(process.argv[1]).portOffset' "$program/.installation.json")
 args=(--root "$root" --no-browser)
 if [[ $offset != -1 ]]; then args+=(--port-offset "$offset"); fi
 case "$1" in
+  menu)
+    (( EUID == 0 )) || die 'Use sudo tier0 menu.'
+    [[ -t 0 && -t 1 ]] || { echo 'Interactive menu requires a terminal; use tier0 --help for scriptable commands' >&2; exit 2; }
+    control="$registration/current/tier0"
+    while true; do
+      printf '\n'
+      "$control" status || true
+      printf '\n  1  Open platform\n  2  Start services\n  3  Stop services\n  4  Connect to Cloud (QR code)\n  5  Check for updates / upgrade\n  6  View logs\n  7  Disconnect from Cloud\n  8  Uninstall\n  0  Close menu (keep services running)\n\n'
+      read -r -p 'Choose: ' choice || exit 0
+      case "$choice" in
+        1) "$control" open || true;;
+        2) "$control" start || true;;
+        3) "$control" stop || true;;
+        4) "$control" connect || true;;
+        5) "$control" upgrade || true;;
+        6) "$control" logs || true;;
+        7)
+          read -r -p 'Disconnect from Cloud? Local data is retained. [y/N] ' answer || exit 0
+          if [[ $answer == y || $answer == Y ]]; then "$control" disconnect || true; fi;;
+        8) "$control" uninstall || true; [[ -x $control ]] || exit 0;;
+        0) exit 0;;
+        *) echo 'Choose a number from 0 to 8';;
+      esac
+      read -r -p 'Press Enter to return to the menu…' _ || exit 0
+    done;;
+  open)
+    network=$("$program/native-launcher" --network show --root "$root")
+    address=$("$node" -p 'JSON.parse(process.argv[1]).url' "$network")
+    printf 'Platform: %s\n' "$address"
+    if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v xdg-open >/dev/null 2>&1; then
+      xdg-open "$address" >/dev/null 2>&1 || echo 'Open this address in your browser.'
+    else
+      echo 'Open this address from a computer on the same network.'
+    fi;;
+  connect)
+    [[ $# == 1 || $# == 2 && $2 == --no-wait ]] || { echo 'Use tier0 connect [--no-wait]' >&2; exit 2; }
+    action=connect
+    if [[ $# == 2 ]]; then action=prepare; fi
+    exec "$program/native-launcher" --root "$root" --connection "$action";;
+  connection)
+    [[ $# == 2 && $2 == status ]] || { echo 'Use tier0 connection status' >&2; exit 2; }
+    exec "$program/native-launcher" --root "$root" --connection status;;
+  disconnect)
+    [[ $# == 1 ]] || { echo 'Use tier0 disconnect' >&2; exit 2; }
+    exec "$program/native-launcher" --root "$root" --connection disconnect;;
+  check-update)
+    exec "$program/native-launcher" --check-update "$root";;
+  network)
+    shift
+    if (($# == 0)); then
+      if (( EUID == 0 )); then
+        exec runuser -u "$service_user" -- "$program/native-launcher" --network show --root "$root"
+      fi
+      exec "$program/native-launcher" --network show --root "$root"
+    fi
+    (( EUID == 0 )) || die 'Use sudo tier0 network to change network settings.'
+    network_args=()
+    while (($#)); do
+      [[ $# -ge 2 && ( $1 == --listen-ip || $1 == --web-port ) ]] ||
+        { echo 'Use tier0 network [--listen-ip IP] [--web-port PORT]' >&2; exit 2; }
+      network_args+=("$1" "$2")
+      shift 2
+    done
+    as_service "$program/native-launcher" --network validate --root "$root" "${network_args[@]}"
+    as_service test -f "$root/state/install-state.json" || die 'Finish installing before changing network settings.'
+    running=no
+    if systemctl is-active --quiet "$service_unit"; then running=yes; fi
+    systemctl stop "$service_unit"
+    if as_service "$program/native-launcher" --network stage --root "$root" "${network_args[@]}" &&
+        systemctl start "$service_unit" && wait_ready "$node" "$root"; then
+      echo 'Network settings applied'
+      exit 0
+    fi
+    systemctl stop "$service_unit"
+    as_service "$program/native-launcher" --network discard --root "$root"
+    if [[ $running == yes ]]; then systemctl start "$service_unit"; fi
+    echo 'Network settings were not applied; the previous configuration was kept' >&2
+    exit 1;;
+  restore)
+    [[ $# == 3 ]] || { echo 'Use tier0 restore BACKUP_DIR NEW_DATA_DIR' >&2; exit 2; }
+    if (( EUID == 0 )); then
+      destination=$(realpath -ms -- "$3")
+      parent=$(dirname -- "$destination")
+      check_root_directory "$parent"
+      [[ $destination != / && ! -e $destination && ! -L $destination ]] ||
+        die 'The restore destination must be a new directory.'
+      staging=$(mktemp -d "$parent/.tier0-restore.XXXXXX")
+      trap 'if [[ -n $staging ]]; then rm -rf -- "$staging"; fi' EXIT
+      chown "$service_user:$service_user" "$staging"
+      as_service "$program/native-launcher" --restore-backup "$root" "$2" "$staging/data" >/dev/null
+      mv -T --no-clobber -- "$staging/data" "$destination"
+      [[ ! -d $staging/data ]] || die 'The restore destination already exists.'
+      printf 'Restored instance data: %s\n' "$destination"
+      exit 0
+    fi
+    exec "$program/native-launcher" --restore-backup "$root" "$2" "$3";;
+  upgrade)
+    (( EUID == 0 )) || die 'Use sudo tier0 upgrade.'
+    release=$("$program/native-launcher" --check-update "$root")
+    version=$("$node" -p 'JSON.parse(process.argv[1])?.version ?? ""' "$release")
+    [[ -n $version ]] || { echo 'No newer compatible package found'; exit 0; }
+    revision=$("$node" -p 'JSON.parse(process.argv[1]).revision' "$release")
+    source=$("$node" -p 'JSON.parse(process.argv[1]).source ?? "OSS"' "$release")
+    [[ -t 0 ]] || { echo 'Upgrade requires interactive confirmation' >&2; exit 2; }
+    read -r -p "Download Tier0 Edge v$version (revision $revision) from $source and upgrade? Services stop after download. [y/N] " answer
+    [[ $answer == y || $answer == Y ]] || exit 0
+    exec "$program/native-launcher" --install-update "$version" "$revision" "$root";;
   uninstall)
-    [[ $# == 1 || $# == 2 && $2 == --yes ]] || { echo 'Use tier0 uninstall [--yes]' >&2; exit 2; }
-    "$node" "$program/uninstall.mjs" --check "$program"
-    if [[ ${2:-} != --yes ]]; then
+    (( EUID == 0 )) || die 'Use sudo tier0 uninstall.'
+    [[ $# == 1 || $# == 2 && ( $2 == --yes || $2 == --purge-data ) ]] ||
+      { echo 'Use tier0 uninstall [--yes|--purge-data]' >&2; exit 2; }
+    as_service "$node" "$program/uninstall.mjs" --check "$program"
+    # The registration flock above serializes this with the root worker. The
+    # journal also guards the accepted-but-not-yet-running worker interval.
+    if [[ -f /etc/systemd/system/tier0-edge-upgrade.service ]]; then
+      check_root_directory /etc/systemd/system
+      cmp -s -- "$program/tier0-edge-upgrade.service" /etc/systemd/system/tier0-edge-upgrade.service ||
+        die 'Upgrade service configuration differs; preserve it and inspect before uninstalling.'
+      systemctl stop tier0-edge-upgrade.service
+    fi
+    if [[ ${2:-} == --purge-data ]]; then
+      [[ -t 0 ]] || { echo 'Deleting data requires interactive confirmation' >&2; exit 2; }
+      read -r -p "Uninstall and permanently delete instance data under $root? Logs and backups will be kept. Type DELETE: " answer
+      [[ $answer == DELETE ]] || exit 0
+    elif [[ ${2:-} != --yes ]]; then
       [[ -t 0 ]] || { echo 'Use --yes for non-interactive uninstall (data is retained)' >&2; exit 2; }
-      read -r -p 'Stop this installation and remove its program files? Data is retained. [y/N] ' answer
+      read -r -p 'Uninstall and keep data? [y/N] ' answer
       [[ $answer == y || $answer == Y ]] || exit 0
     fi
-    if [[ -d $root/state ]]; then "$0" stop; fi
-    mkdir -p "$root/state"
-    exec 9>"$root/state/supervisor.lock"
-    flock -n 9 || { echo 'Installation is running or restarting; stop/disable its service manager before uninstall' >&2; exit 1; }
-    "$node" "$program/uninstall.mjs" --remove "$program"
+    systemctl disable --now "$service_unit"
+    as_service test ! -e "$root/data/postgres/postmaster.pid" || die 'PostgreSQL is not cleanly stopped.'
+    if as_service test -f "$root/state/supervisor.lock"; then
+      as_service flock -sn "$root/state/supervisor.lock" true || die 'An Edge process is still running.'
+    fi
+    if [[ ${2:-} == --purge-data ]]; then
+      as_service bash -c 'exec 9<>"$1/state/supervisor.lock"; flock -n 9 && exec "$2" "$3" --purge-system-data "$4"' \
+        purge "$root" "$node" "$program/uninstall.mjs" "$program"
+    fi
+    unregister_tier0_commands
+    if [[ -f /usr/libexec/tier0-edge-upgrade ]]; then
+      check_root_directory /usr/libexec
+      { cmp -s -- "$program/native-launcher" /usr/libexec/tier0-edge-upgrade || cmp -s -- "$program/upgrade-helper" /usr/libexec/tier0-edge-upgrade; } ||
+        die 'Upgrade helper differs; preserve it and inspect before uninstalling.'
+      rm -f -- /usr/libexec/tier0-edge-upgrade
+    fi
+    if [[ -f /etc/sudoers.d/tier0-edge-upgrade ]]; then
+      check_root_directory /etc/sudoers.d
+      [[ $(cat /etc/sudoers.d/tier0-edge-upgrade) == 'tier0-edge ALL=(root) NOPASSWD: /usr/libexec/tier0-edge-upgrade ""' ]] ||
+        die 'Upgrade sudo policy differs; preserve it and inspect before uninstalling.'
+      rm -f -- /etc/sudoers.d/tier0-edge-upgrade
+    fi
+    rm -f -- /etc/systemd/system/tier0-edge-upgrade.service
+    rm -f -- "$registration/current" "$unit_file" "$unit_file.d/paths.conf"
+    systemctl daemon-reload
+    "$node" "$program/uninstall.mjs" --remove-system-program "$program" "${2:-}"
     exit 0;;
   run) exec "$program/native-launcher" "${args[@]}";;
-  start)
-    mkdir -p "$root/state" "$root/logs"
-    flock -n "$root/state/supervisor.lock" true || { echo 'This installation is already running'; exit 1; }
-    # Keep launcher output bounded across starts; service logs are read through the runtime API.
-    if [[ -f $root/logs/launcher.log ]]; then mv -f "$root/logs/launcher.log" "$root/logs/launcher.previous.log"; fi
-    nohup setsid "$program/native-launcher" "${args[@]}" >"$root/logs/launcher.log" 2>&1 </dev/null &
-    pid=$!
-    for ((i=0;i<240;i++)); do
-      if ! kill -0 "$pid" 2>/dev/null; then tail -n 60 "$root/logs/launcher.log"; wait "$pid"; exit 1; fi
-      phase=$("$node" -e 'try{const p=require(process.argv[1]);if(p.pid===Number(process.argv[2]))console.log(p.phase)}catch{}' "$root/state/startup-progress.json" "$pid")
-      if [[ $phase == ready ]]; then "$0" status; exit 0; fi
-      sleep 1
-    done
-    echo "Startup still pending; inspect $root/logs/launcher.log and tier0 status" >&2; exit 1;;
-  stop)
-    "$program/native-launcher" --root "$root" --stop
-    for ((i=0;i<180;i++)); do
-      if flock -n "$root/state/supervisor.lock" true; then echo 'Stopped; data retained'; exit 0; fi
-      sleep 1
-    done
-    echo 'Stop timed out; inspect service logs; no unrelated process was signaled' >&2; exit 1;;
+  start|stop) die "Use sudo systemctl $1 $service_unit.";;
   status)
+    "$node" -e 'const p=require(process.argv[1]);console.log("Tier0 Edge · v"+p.productVersion+" · rev "+(p.revision??0))' "$program/package.json"
     if [[ ! -f $root/state/startup-progress.json ]]; then
       echo 'No startup progress yet. Run tier0 start to initialize this installation.'
       exit 0
     fi
-    "$node" -e 'const p=require(process.argv[1]);console.log(p.phase+": "+p.message);for(const s of p.services)console.log(s.id+": "+s.state+" "+(s.message||""))' "$root/state/startup-progress.json"
-    if [[ ! -f $root/state/supervisor.lock ]] || (flock -n 9) 9<"$root/state/supervisor.lock"; then
-      echo 'Supervisor is not running (above is last saved progress)'
+    live=no
+    if [[ -f $root/state/supervisor.lock ]] && ! (flock -n 9) 9<"$root/state/supervisor.lock"; then live=yes; fi
+    "$node" -e 'const p=require(process.argv[1]),live=process.argv[2]==="yes",clean=s=>String(s??"").replace(/[\x00-\x1f\x7f-\x9f]/g,"");console.log("Services: "+(live?p.phase:"stopped"));if(live){for(const s of p.services)console.log("  "+clean(s.id).padEnd(14)+clean(s.state));if(p.phase==="failed")console.log(clean(p.error||p.message))}' "$root/state/startup-progress.json" "$live"
+    network=$("$program/native-launcher" --network show --root "$root")
+    "$node" -e 'const n=JSON.parse(process.argv[1]);console.log("Platform: "+n.url+(n.mode==="all"?" (all IPv4 interfaces)":""))' "$network"
+    printf 'Logs: %s\n' "$root/logs"
+    if [[ $live == yes ]]; then
+      "$program/native-launcher" --root "$root" --connection summary || echo 'Cloud: status unavailable'
+    else
+      echo 'Cloud: status unavailable while services are stopped'
     fi;;
   logs)
-    service=${2:-launcher}
-    case "$service" in launcher|backend|postgres|nats|mqtt|opcua|modbus|executor|fleet|initdb|createdb) ;; *) echo 'Unknown service' >&2; exit 2;; esac
+    [[ -f $root/logs/$service.log ]] || { echo "No $service log yet"; exit 0; }
+    if ((${#follow[@]})); then exec tail -n 200 -F -- "$root/logs/$service.log"; fi
     tail -n 200 -- "$root/logs/$service.log";;
   *) echo 'Unknown command; use --help' >&2; exit 2;;
 esac

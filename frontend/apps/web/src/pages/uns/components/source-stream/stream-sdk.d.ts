@@ -42,7 +42,7 @@ export interface TopicHandle {
   /** Buffered until successful execution; this receipt is not a committed Topic write. */
   write(data: unknown): Promise<{ stage: 'buffered'; topicId?: string; collectionId?: string }>;
 }
-export interface InternalResourceWrite {
+type RecordWrite = {
   recordId: string;
   record: Record<string, unknown>;
   /** Default replace: replaces the full record. upsert/update set only supplied top-level fields; nested objects are whole-field values. create rejects existing IDs; update rejects missing IDs. */
@@ -54,7 +54,19 @@ export interface InternalResourceWrite {
   sample?: Record<string, unknown>;
   time?: number;
   quality?: string;
-}
+};
+export type InternalResourceWrite =
+  | RecordWrite
+  | {
+      recordId: string;
+      sample: Record<string, unknown>;
+      time?: number;
+      quality?: string;
+      record?: never;
+      mode?: never;
+      unset?: never;
+      expectedRevision?: never;
+    };
 export interface RecordQueryFilter {
   field: string;
   op: 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'contains' | 'exists';
@@ -151,6 +163,15 @@ export interface RequestDeclaration extends Omit<ControlDeclaration, 'sideEffect
   timeoutMs: number;
 }
 export interface StreamAPI {
+  opcua: {
+    decodePubSubJSON(input: unknown): Array<{
+      messageId: string;
+      publisherId?: unknown;
+      writerGroupName?: unknown;
+      dataSetClassId?: unknown;
+      message: { DataSetWriterId: number; Payload: Record<string, unknown> };
+    }>;
+  };
   sources: { use(config: { id: string; resources: string[] }): SourceHandle };
   uns: {
     /** Meta records Topic or Collection; fields Topics are read-only. Numeric Meta Topic IDs require space: 'metadata'. */

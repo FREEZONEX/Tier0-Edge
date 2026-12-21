@@ -198,3 +198,16 @@ func (r *AsyncJobRepo) UpdateAsyncJobResult(ctx context.Context, jobKey string, 
 	}
 	return r.updateAsyncJob(ctx, jobKey, touchValues(map[string]any{"progress": max(0, min(progress, 99)), "result_json": body}, repoNowMilli()))
 }
+
+// ClaimStreamRound records the operator's intent before the first live read.
+// A disconnected caller retrying the same key cannot repeat a partial round.
+func (r *AsyncJobRepo) ClaimStreamRound(ctx context.Context, key string, userID int64) (AsyncJob, bool, error) {
+	job := AsyncJob{JobKey: key, JobType: "stream.runOnce", Status: AsyncJobStatusRunning, StartedTime: repoNowMilli(), RequestJSON: json.RawMessage("{}"), ResultJSON: json.RawMessage("{}")}
+	job.CreatedBy = userID
+	result := r.db.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "job_key"}}, DoNothing: true}).Create(&job)
+	if result.Error != nil || result.RowsAffected == 1 {
+		return job, result.RowsAffected == 1, result.Error
+	}
+	job, err := r.GetAsyncJob(ctx, key)
+	return job, false, err
+}

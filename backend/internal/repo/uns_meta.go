@@ -16,16 +16,20 @@ import (
 var ErrMountedReadOnly = errors.New("mounted UNS resources are read-only")
 
 type UnsMeta struct {
-	OriginNodeID string          `gorm:"column:origin_node_id" json:"originNodeId,omitempty"`
-	ID           string          `gorm:"column:id;primaryKey" json:"id"`
-	MountID      *string         `gorm:"column:mount_id" json:"mountId"`
-	Kind         string          `gorm:"-" json:"kind"`
-	StorageKind  string          `gorm:"column:kind;primaryKey" json:"-"`
-	Data         json.RawMessage `gorm:"column:data;type:jsonb" json:"data"`
-	Revision     int64           `gorm:"column:revision" json:"revision"`
-	CreatedAt    int64           `gorm:"column:created_at;autoCreateTime:milli" json:"createdAt"`
-	UpdatedAt    int64           `gorm:"column:updated_at;autoUpdateTime:milli" json:"updatedAt"`
-	DeletedAt    int64           `gorm:"column:deleted_at" json:"deletedAt"`
+	NativeOwnerApp         string          `gorm:"column:native_owner_app;->" json:"-"`
+	NativeAppAlias         string          `gorm:"column:native_app_alias;->" json:"-"`
+	NativeAppTrashRevision int64           `gorm:"column:native_app_trash_revision;->" json:"-"`
+	NativePurgeJobs        json.RawMessage `gorm:"column:native_purge_jobs;->" json:"-"`
+	OriginNodeID           string          `gorm:"column:origin_node_id" json:"originNodeId,omitempty"`
+	ID                     string          `gorm:"column:id;primaryKey" json:"id"`
+	MountID                *string         `gorm:"column:mount_id" json:"mountId"`
+	Kind                   string          `gorm:"-" json:"kind"`
+	StorageKind            string          `gorm:"column:kind;primaryKey" json:"-"`
+	Data                   json.RawMessage `gorm:"column:data;type:jsonb" json:"data"`
+	Revision               int64           `gorm:"column:revision" json:"revision"`
+	CreatedAt              int64           `gorm:"column:created_at;autoCreateTime:milli" json:"createdAt"`
+	UpdatedAt              int64           `gorm:"column:updated_at;autoUpdateTime:milli" json:"updatedAt"`
+	DeletedAt              int64           `gorm:"column:deleted_at" json:"deletedAt"`
 }
 
 func (UnsMeta) TableName() string { return "public.uns_meta" }
@@ -77,7 +81,6 @@ type UnsSample struct {
 	ProducerID   string          `gorm:"column:producer_id" json:"producerId,omitempty"`
 	CollectionID string          `gorm:"column:collection_id;primaryKey" json:"collectionId"`
 	RecordID     string          `gorm:"column:record_id;primaryKey" json:"recordId"`
-	ID           string          `gorm:"column:id;primaryKey" json:"id"`
 	Time         time.Time       `gorm:"column:time;primaryKey" json:"-"`
 	ReceivedAt   time.Time       `gorm:"column:received_at" json:"-"`
 	Data         json.RawMessage `gorm:"column:data;type:jsonb" json:"data"`
@@ -90,7 +93,10 @@ type UnsMetaRepo struct{ db *gorm.DB }
 
 func NewUnsMetaRepo(in any) *UnsMetaRepo { return &UnsMetaRepo{db: GetUnsConn(in)} }
 func (r *UnsMetaRepo) Transaction(ctx context.Context, fn func(*gorm.DB) error) error {
-	err := MetadataEventTransaction(ctx, r.db, fn)
+	return normalizeUnsMetaWriteError(MetadataEventTransaction(ctx, r.db, fn))
+}
+
+func normalizeUnsMetaWriteError(err error) error {
 	var constraint *pgconn.PgError
 	if errors.As(err, &constraint) && constraint.Code == "42501" && constraint.ConstraintName == "sync_mount_readonly" {
 		return errors.Join(ErrMountedReadOnly, err)
@@ -220,7 +226,7 @@ func (r *UnsMetaRepo) Samples(ctx context.Context, collection, record string, st
 		return nil, 0, err
 	}
 	rows := []UnsSample{}
-	err := q.Order("time DESC, id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
+	err := q.Order("time DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
 	return rows, total, err
 }
 func (r *UnsMetaRepo) Latest(ctx context.Context, collection, record string) (UnsSample, error) {
@@ -231,6 +237,41 @@ func (r *UnsMetaRepo) Latest(ctx context.Context, collection, record string) (Un
 		return UnsSample{}, ErrNotFound
 	}
 	var row UnsSample
-	err := r.db.WithContext(ctx).Where("collection_id = ? AND record_id = ?", collection, record).Order("time DESC, id DESC").Take(&row).Error
+	err := r.db.WithContext(ctx).Where("collection_id = ? AND record_id = ?", collection, record).Order("time DESC").Take(&row).Error
 	return row, err
+}
+
+// LatestByRecords uses the history index to fetch at most one sample per Record
+// in one statement. The caller builds its response in the requested order.
+func (r *UnsMetaRepo) LatestByRecords(ctx context.Context, collection string, recordIDs []string) (map[string]UnsSample, error) {
+	if err := RequireLocalCollectionRead(r.db, collection); err != nil {
+		return nil, err
+	}
+	if unsref.IsStreamRuntimeID(collection) {
+		return nil, ErrNotFound
+	}
+	ids, err := json.Marshal(recordIDs)
+	if err != nil {
+		return nil, err
+	}
+	var rows []UnsSample
+	err = r.db.WithContext(ctx).Raw(`
+		SELECT latest.*
+		FROM jsonb_array_elements_text(?::jsonb) AS requested(record_id)
+		CROSS JOIN LATERAL (
+			SELECT s.*
+			FROM public.uns_sample s
+			WHERE s.collection_id = ? AND s.record_id = requested.record_id
+			ORDER BY s.time DESC
+			LIMIT 1
+		) AS latest
+	`, string(ids), collection).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	latest := make(map[string]UnsSample, len(rows))
+	for _, row := range rows {
+		latest[row.RecordID] = row
+	}
+	return latest, nil
 }

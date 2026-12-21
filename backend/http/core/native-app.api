@@ -9,7 +9,31 @@ type (
   CollectionId string `json:"collectionId"`
   Permissions []string `json:"permissions"`
  }
+ NativeAppEnvironmentVariable {
+  Key string `json:"key"`
+  Value *string `json:"value,optional"`
+  Scope string `json:"scope"`
+  Secret bool `json:"secret,optional"`
+ }
+ NativeAppVolume {
+  HostPath string `json:"hostPath"`
+  ContainerPath string `json:"containerPath"`
+  ReadOnly bool `json:"readOnly,optional"`
+ }
+ NativeAppConfiguration {
+  AccessMode string `json:"accessMode,optional,options=path|port|subdomain"`
+  Port int `json:"port,optional"`
+  Domains []string `json:"domains,optional"`
+  Name string `json:"name"`
+  Description string `json:"description,optional"`
+  IconAssetId string `json:"iconAssetId,optional"`
+  CoverAssetId string `json:"coverAssetId,optional"`
+  NetworkAlias string `json:"networkAlias,optional"`
+  Environment []NativeAppEnvironmentVariable `json:"environment,optional"`
+  Volumes []NativeAppVolume `json:"volumes,optional"`
+ }
  NativeAppInstallReq {
+  Configuration *NativeAppConfiguration `json:"configuration,optional"`
   FileId string `json:"fileId"`
   AppId string `json:"appId,optional"`
   IdempotencyKey string `json:"idempotencyKey"`
@@ -23,6 +47,18 @@ type (
   Action string `json:"action,options=start|stop|restart|uninstall|refreshCredentials"`
  }
  NativeAppIdReq { AppId string `path:"appId"` }
+ NativeAppMediaReq {
+  AppId string `path:"appId"`
+  Kind string `path:"kind"`
+ }
+ NativeAppWorkListReq {
+  View string `form:"view,options=recent|favorite"`
+  Page int `form:"page,optional,default=1"`
+ }
+ NativeAppWorkUpdateReq {
+  AppId string `path:"appId"`
+  Action string `json:"action,options=visit|activity|remove|favorite|unfavorite"`
+ }
  NativeAppListReq {
   Archived bool `form:"archived,optional"`
   Launchable bool `form:"launchable,optional"`
@@ -30,7 +66,13 @@ type (
  NativeAppTrashReq {
   AppId string `path:"appId"`
   ExpectedRevision int64 `json:"expectedRevision"`
+  ImpactDigest string `json:"impactDigest,optional"`
   Trashed bool `json:"trashed"`
+ }
+ NativeAppPurgeReq {
+  ImpactDigest string `json:"impactDigest,optional"`
+  AppId string `path:"appId"`
+  ExpectedRevision int64 `json:"expectedRevision"`
  }
  NativeAppRoleReq {
   Key string `json:"key"`
@@ -51,6 +93,11 @@ type (
   ExpectedRoleKeys []string `json:"expectedRoleKeys"`
  }
  NativeAppJobReq { JobId string `path:"jobId"` }
+ NativeAppLaunchpadPreferencesReq {
+  Revision int64 `json:"revision"`
+  OrderedAppIds []string `json:"orderedAppIds"`
+  PinnedAppIds []string `json:"pinnedAppIds"`
+ }
 )
 
 @server(
@@ -60,30 +107,261 @@ type (
  timeout: 5m
 )
 service backend {
+ @doc(
+  summary: "NativeAppWorkUpdate"
+  description: "Update a personal visit or favorite for a managed App"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppWorkUpdate
+ put /app-runtime/apps/:appId/work (NativeAppWorkUpdateReq) returns (Envelope)
+
+ @doc(
+  summary: "NativeAppWorkList"
+  description: "Page through personal App management visits or favorites"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "view"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppWorkList
+ get /app-runtime/work (NativeAppWorkListReq) returns (Envelope)
+
+ @doc(
+  summary: "NativeAppLaunchpad"
+  description: "Current user's live Native Apps and personal root desktop preferences"
+  authType: "all"
+  resource: "launchpad.view"
+  action: "view"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppLaunchpad
+ get /app-runtime/launchpad returns (Envelope)
+ @doc(
+  summary: "NativeAppLaunchpadPreferences"
+  description: "Replace personal root ordering and pins; at most 2000 unique visible UUIDs per array; stale revision returns 409"
+  authType: "all"
+  resource: "launchpad.view"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppLaunchpadPreferences
+ put /app-runtime/launchpad/preferences (NativeAppLaunchpadPreferencesReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppLaunchpadView"
+  description: "Record this user's authorized Native App open intent with a server millisecond timestamp"
+  authType: "all"
+  resource: "launchpad.view"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppLaunchpadView
+ post /app-runtime/launchpad/apps/:appId/view (NativeAppIdReq) returns (Envelope)
+
+ @doc(
+  summary: "NativeAppOpen"
+  description: "Open an authorized App through its committed entrance and single-use session bridge"
+  authType: "all"
+  resource: "uns.app.read"
+  action: "view"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppOpen
+ get /app-runtime/apps/:appId/open (NativeAppIdReq) returns (Envelope)
+
+ @doc(
+  summary: "NativeAppPreview"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppPreview
  post /app-runtime/preview (NativeAppPreviewReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppInstall"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppInstall
  post /app-runtime/install (NativeAppInstallReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppList"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppList
  get /app-runtime/apps (NativeAppListReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppTrash"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppTrash
  post /app-runtime/apps/:appId/trash (NativeAppTrashReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppTrashImpact"
+  description: "List owned Collections and their current references before recycling an App"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "view"
+  group: "app-runtime"
+  recordLogMode: "1"
+ )
+ @handler NativeAppTrashImpact
+ get /app-runtime/apps/:appId/trash-impact (NativeAppIdReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppPurge"
+  description: "Permanently delete a trashed App and queue deletion of its owned Collections"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppPurge
+ post /app-runtime/apps/:appId/purge (NativeAppPurgeReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppRoleOptions"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppRoleOptions
  get /app-runtime/business-role-options returns (Envelope)
+ @doc(
+  summary: "NativeAppRoles"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppRoles
  get /app-runtime/business-roles returns (Envelope)
+ @doc(
+  summary: "NativeAppRoleCreate"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppRoleCreate
  post /app-runtime/business-roles/create (NativeAppRoleReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppRoleUpdate"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppRoleUpdate
  post /app-runtime/business-roles/update (NativeAppRoleReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppRoleDelete"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppRoleDelete
  post /app-runtime/business-roles/delete (NativeAppRoleDeleteReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppRoleAssignment"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppRoleAssignment
  post /app-runtime/business-role-assignments/update (NativeAppRoleAssignmentReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppAction"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppAction
  post /app-runtime/apps/:appId/actions (NativeAppActionReq) returns (Envelope)
+ @doc(
+  summary: "Read application image"
+  description: "Read the active App icon or cover after App access checks"
+  authType: "all"
+  resource: "uns.app.read"
+  action: "view"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppMediaGet
+ get /app-runtime/apps/:appId/media/:kind (NativeAppMediaReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppConfigurationGet"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppConfigurationGet
+ get /app-runtime/apps/:appId/configuration (NativeAppIdReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppLogs"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppLogs
  get /app-runtime/apps/:appId/logs (NativeAppIdReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppJob"
+  description: "Enterprise application management"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
  @handler NativeAppJob
  get /app-runtime/jobs/:jobId (NativeAppJobReq) returns (Envelope)
 }

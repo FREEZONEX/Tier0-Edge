@@ -1,11 +1,112 @@
+import { editSourceDocument } from './source-stream-view';
+import { legacyRuntimeInt64, positiveRuntimeInt64, requireRuntimeInt64, type RuntimeInt64 } from './runtime-int64.ts';
+import { v4 as uuid } from 'uuid';
+import { checkStreamPublishReadiness } from './capabilities';
 import { coreApi } from './core-adapter';
+import { editorStream, editorStreamPage, nativeProgramDocument } from './source-stream-program-codec';
 import { ApiWrapper, type AxiosWrapperRequestConfig } from '@/utils/request';
+
+export { isProgramDocument } from './source-stream-program-codec';
 const sourceDocumentApi = new ApiWrapper('/api/core/v2/uns/sources/documents');
 const sourceCheckApi = new ApiWrapper('/api/core/v2/uns/sources');
-export interface SourceCheckResult { mode: 'connection' | 'data'; health: 'healthy' | 'unhealthy'; stage: string; errorCode: string; message: string; checkedAt: number; latencyMs: number }
+const streamObservationApi = new ApiWrapper('/api/core/v2/uns/streams');
+export interface StreamObservation {
+  id: RuntimeInt64;
+  opcuaAcquisition?: OpcuaAcquisition[];
+  revision: RuntimeInt64;
+  activeVersion: RuntimeInt64;
+  window: { from: number; to: number };
+  activity?: {
+    from: number;
+    to: number;
+    lastInputAt?: number;
+    lastWriteAt?: number;
+    lastWriteWaitMs?: number;
+    minutes: { bucketStart: number; inputs: number; committedWrites: number; issueCount?: number }[];
+    incidents: {
+      bucketStart: number;
+      entryId: string;
+      status: string;
+      errorCode: string;
+      occurrences: number;
+      firstAt: number;
+      lastAt: number;
+      firstRunId: string;
+    }[];
+  };
+  diagnostics: {
+    release: string;
+    streamRevision: number;
+    state: string;
+    stage: string;
+    evidence: {
+      acquisitionFailures?: number;
+      admittedRuns: number;
+      completedRuns: number;
+      failedRuns: number;
+      pendingRuns: number;
+      unknownRuns: number;
+      droppedRuns: number;
+      commitEvidenceRuns: number;
+      zeroOutputRuns: number;
+      committedWrites: number;
+      localAcceptedRuns: number;
+    };
+    latestRun: {
+      entryId?: string;
+      diagnosticAt?: number;
+      diagnosticCode?: string;
+      id: string;
+      status: string;
+      versionId: RuntimeInt64;
+      createdAt: number;
+      error?: { code: string; stage: string; message: string; repair: string };
+    } | null;
+  };
+}
+export interface SourceCheckResult {
+  mode: 'connection' | 'data';
+  health: 'healthy' | 'unhealthy';
+  stage: string;
+  errorCode: string;
+  message: string;
+  checkedAt: number;
+  latencyMs: number;
+}
 
 export type Protocol =
-  'mqtt' | 'opcua' | 'modbus-tcp' | 'usb-hid' | 'http-api' | 'oauth2' | 'edge-sql' | 'file-read' | 'open-protocol';
+  | 'tcp'
+  | 'kafka'
+  | 'mqtt'
+  | 'opcua'
+  | 'opcda'
+  | 'modbus-tcp'
+  | 'ethercat'
+  | 'io-link'
+  | 'keyence-iv2'
+  | 'profinet-io'
+  | 'profibus-dp'
+  | 'ethernet-ip'
+  | 'mc-slmp'
+  | 'iec104'
+  | 'fins'
+  | 'ads'
+  | 'fanuc-focas'
+  | 'dlt645'
+  | 'heidenhain-lsv2'
+  | 'serial-line'
+  | 'mt-sics'
+  | 'modbus-rtu'
+  | 's7'
+  | 'knxnet-ip'
+  | 'bacnet-ip'
+  | 'snmp'
+  | 'usb-hid'
+  | 'http-api'
+  | 'oauth2'
+  | 'edge-sql'
+  | 'file-read'
+  | 'open-protocol';
 export type AccessModel = 'publish' | 'subscribe' | 'request-reply';
 export type JsonObject = Record<string, unknown>;
 export interface OPCUAServerNode extends JsonObject {
@@ -15,7 +116,78 @@ export interface OPCUAServerNode extends JsonObject {
   dataType: 'Double' | 'Int32' | 'Boolean' | 'String';
   direction: 'ingress' | 'egress' | 'bidirectional';
 }
+export interface IndustrialPoint {
+  writable?: boolean;
+  writeType?: string;
+  id: string;
+  address: string;
+  count?: number;
+}
+export interface IndustrialOptions {
+  deviceMac?: string;
+  controllerMac?: string;
+  frameIdentifier?: number;
+  masterAddress?: number;
+  slaveAddress?: number;
+  inputBytes?: number;
+  meterAddress?: string;
+  operationTimeoutMs?: number;
+  destinationUnit?: number;
+  commonAddress?: number;
+  securityName?: string;
+  framing?: 'rtu' | 'ascii';
+  unitId?: number;
+  baudRate?: number;
+  dataBits?: number;
+  stopBits?: number;
+  parity?: 'none' | 'even' | 'odd';
+  points?: IndustrialPoint[];
+  slot?: number;
+  sourceNode?: number;
+  destinationNode?: number;
+  sourceNetId?: string;
+  targetNetId?: string;
+  sourcePort?: number;
+  targetPort?: number;
+}
 export interface SourceDocument extends JsonObject {
+  connectionCheckTimeoutMs?: number;
+  fieldbusTimeoutMs?: number;
+  industrial?: IndustrialOptions;
+  kafka?: { fetchMaxWaitMs?: number; partitions: { topic: string; partition: number }[]; group?: string };
+  tcp?: {
+    framing: 'chunk' | 'delimiter' | 'fixed';
+    delimiterHex?: string;
+    includeDelimiter?: boolean;
+    fixedSize?: number;
+    maxFrameBytes: number;
+    idleTimeoutMs?: number;
+  };
+  extensions?: JsonObject & { influxdb18?: { database: string }; influxdb2?: { org: string; bucket: string } };
+  file?: {
+    connectTimeoutMs?: number;
+    resources?: { id: string; path: string; tables?: string[] }[];
+    directories?: { id: string; path: string; extensions: string[]; format: 'bytes' | 'edifact' }[];
+    caCertificate?: string;
+    sshHostKey?: string;
+  } & JsonObject;
+  openProtocol?: {
+    controllerName: string;
+    cellId: number;
+    channelId: number;
+    historyStartId?: number;
+    historyEndId?: number;
+    bufferLimit?: number;
+  };
+  sql?: {
+    queryTimeoutMs?: number;
+    insertTargets?: Record<string, { table: string; columns: string[] }>;
+    queries?: Record<string, string>;
+    query?: string;
+    wms?: JsonObject;
+    tlsMode?: string;
+    caCertificate?: string;
+  };
   sourceType?: string;
   name: string;
   description: string;
@@ -25,6 +197,7 @@ export interface SourceDocument extends JsonObject {
   runtimeLocation: 'local';
   credentialRef?: string;
   http?: {
+    responseHeaderTimeoutMs?: number;
     authentication?: 'none' | 'basic' | 'bearer' | 'custom' | 'http';
     caCertificate?: string;
     parameters?: JsonObject;
@@ -41,27 +214,80 @@ export interface SourceDocument extends JsonObject {
     };
   };
   mqtt?: {
+    asyncPublish?: boolean;
+    keepAliveSeconds?: number;
+    deviceIdentity?: boolean;
+    publishTopics?: string[];
+    payloadFormat?: 'sparkplug-b';
     clientId: string;
     qos?: number;
     topicFilters?: string[];
+    subscriptions?: Record<string, number>;
     requestTopic?: string;
     replyTopic?: string;
     replyTopicField?: string;
     correlationField?: string;
     serverSubscribeTopics?: string[];
   };
+  opcda?: {
+    clsid: string;
+    itemIds?: string[];
+    writableItemIds?: string[];
+    pollIntervalMs?: number;
+  };
   opcua?: {
     securityMode: string;
     securityPolicy: string;
     serverCertificate?: string;
     samplingIntervalMs?: number;
+    requestTimeoutMs?: number;
+    sessionTimeoutMs?: number;
+    readBatchSize?: number;
     nodeIds?: string[];
     serverNodes?: OPCUAServerNode[];
   };
   modbus?: {
     unitId: number;
+    registrationPacket?: string;
     pollIntervalMs?: number;
     ranges?: { id: string; table: string; address: number; quantity: number; unitId?: number; writable?: boolean }[];
+  };
+  s7?: {
+    rack: number;
+    slot: number;
+    pollIntervalMs?: number;
+    points?: {
+      id: string;
+      area: string;
+      dbNumber?: number;
+      start: number;
+      size: number;
+      dataType: string;
+      writable?: boolean;
+      unit?: string;
+    }[];
+  };
+  knx?: {
+    individualAddress?: string;
+    pollIntervalMs?: number;
+    points?: { id: string; groupAddress: string; dpt: string; writable?: boolean; unit?: string }[];
+  };
+  snmp?: {
+    authProtocol: 'sha256' | 'sha1';
+    pollIntervalMs?: number;
+    points?: { id: string; oid: string; unit?: string; writeType?: string }[];
+  };
+  bacnet?: {
+    deviceInstance?: number;
+    pollIntervalMs?: number;
+    points?: {
+      id: string;
+      objectType: number;
+      instance: number;
+      property: number;
+      writable?: boolean;
+      unit?: string;
+    }[];
   };
 }
 export interface NativeResource {
@@ -71,20 +297,59 @@ export interface NativeResource {
   schema?: unknown;
   metadata?: JsonObject;
 }
+export interface OpcuaReadBatch {
+  batchNumber: number;
+  total: number;
+  requested: number;
+  returned: number;
+  good: number;
+  bad: number;
+  uncertain: number;
+  unknown: number;
+  unattempted: number;
+  durationMs: number;
+  cycleDurationMs: number;
+  statusCode?: string;
+  responseHeaderObserved?: boolean;
+}
+export interface OpcuaAcquisitionObservation {
+  method: 'poll' | 'subscribe';
+  stage: string;
+  observedAt: number;
+  scope: string;
+  code?: string;
+  message?: string;
+  readBatch?: OpcuaReadBatch;
+}
+export interface OpcuaAcquisition {
+  streamId: string;
+  versionId: string;
+  sourceId: string;
+  entryId?: string;
+  configRevision: RuntimeInt64;
+  latest?: OpcuaAcquisitionObservation;
+  lastFailure?: OpcuaAcquisitionObservation;
+  batches?: OpcuaAcquisitionObservation[];
+}
 export interface Source {
+  builtin?: 'local-mqtt-broker';
+  catalogId?: string;
+  sourceType?: string;
   oauthStatus?: 'required' | 'authorized';
   credentialKeys?: string[];
   httpServer?: {
     port: number;
     state: 'stopped' | 'starting' | 'listening' | 'failed';
+    routes?: { method: string; path: string; streamId?: RuntimeInt64; streamName?: string }[];
     message?: string;
     url?: string;
   };
-  id: number;
+  id: RuntimeInt64;
   name: string;
   protocol: Protocol;
-  revision: number;
-  configRevision: number;
+  revision: RuntimeInt64;
+  configRevision: RuntimeInt64;
+  desiredState?: 'enabled' | 'disabled';
   health: 'unverified' | 'healthy' | 'unhealthy';
   healthMessage: string;
   connectionCheck?: SourceCheckResult;
@@ -96,6 +361,7 @@ export interface Source {
   createdAt: number;
   updatedAt: number;
   mqttServer?: {
+    endpoint?: string;
     topicPrefix: string;
     usernamePrefix: string;
     clientIdPrefix: string;
@@ -128,7 +394,7 @@ export interface StreamCollection {
 }
 export interface SourceDependency {
   alias: string;
-  sourceId: number;
+  sourceId: RuntimeInt64;
   readResources: string[];
 }
 export interface ProgramTrigger {
@@ -148,7 +414,7 @@ export interface StreamDocument extends JsonObject {
   metadataTarget?: MetadataTarget;
   name: string;
   description: string;
-  sourceId: number;
+  sourceId: RuntimeInt64;
   model: AccessModel;
   nativeResourceRef: string;
   nativeResourceRefs?: string[];
@@ -159,8 +425,8 @@ export interface StreamDocument extends JsonObject {
 }
 export interface SourceBinding {
   alias: string;
-  sourceId: number;
-  configRevision: number;
+  sourceId: RuntimeInt64;
+  configRevision: RuntimeInt64;
 }
 export interface ScriptStreamDocument extends JsonObject {
   name: string;
@@ -189,6 +455,16 @@ export interface MetadataTarget {
   qualityPath?: string;
 }
 export interface ProgramDocument extends JsonObject {
+  extensions?: JsonObject & {
+    structureNotifications?: {
+      sourceId: string;
+      entryId: string;
+      target?: string;
+      outputs?: string[];
+      routes?: Record<string, number>;
+      folderRoutes?: Record<string, number>;
+    };
+  };
   name: string;
   description: string;
   script: string;
@@ -203,17 +479,18 @@ export interface ProgramDocument extends JsonObject {
   sources?: {
     alias: string;
     sourceId: string;
-    configRevision: number;
+    configRevision: RuntimeInt64;
     resources?: string[];
     acquisition?: JsonObject;
   }[];
-  sourceBindings?: { sourceId: string; configRevision: number; acquisition?: JsonObject }[];
+  sourceBindings?: { sourceId: string; configRevision: RuntimeInt64; acquisition?: JsonObject }[];
 }
 export interface ProgramEntry {
   id: string;
   kind: 'interval' | 'source-event' | 'uns-event' | 'request' | 'http-request';
   intervalMs?: number;
   sourceId?: string;
+  sourceAlias?: string;
   resourceRefs?: string[];
   topicIds?: string[];
   qos?: number;
@@ -236,73 +513,57 @@ export interface ProgramEntry {
   };
 }
 export interface ProgramManifest {
-  sources: { id: string; resources: string[] }[];
+  sources: { id: string; alias?: string; resources: string[] }[];
   topics: (({ topicId: string; collectionId?: never } | { collectionId: string; topicId?: never }) & {
     access?: 'read' | 'write' | 'read-write';
     space?: 'metadata' | 'legacy';
+    location?: 'cloud';
   })[];
   entries: ProgramEntry[];
 }
 export type AnyStreamDocument = StreamDocument | ScriptStreamDocument | ProgramDocument;
 export type StreamConfiguration = AnyStreamDocument;
-export const isProgramDocument = (document: StreamConfiguration): document is ProgramDocument =>
-  typeof document.script === 'string' &&
-  Object.keys(document).every((key) =>
-    ['name', 'description', 'script', 'timeoutMs', 'extensions', 'sources', 'sourceBindings'].includes(key)
-  );
-
-// The code editor keeps its text/timeout controls locally; every request uses
-// the common public script object. Native binding declarations remain intact.
-function nativeProgramDocument(document: ProgramDocument) {
-  const { script, timeoutMs, ...fields } = document;
-  return { ...fields, script: { code: script, timeoutMs } };
-}
-function editorProgramDocument(document: AnyStreamDocument): AnyStreamDocument {
-  if (isProgramDocument(document)) return document;
-  const value = document as JsonObject;
-  const script = value.script;
-  if (
-    script &&
-    typeof script === 'object' &&
-    'code' in script &&
-    'timeoutMs' in script &&
-    typeof script.code === 'string' &&
-    typeof script.timeoutMs === 'number' &&
-    typeof value.name === 'string' &&
-    !('collection' in value) &&
-    !('program' in value)
-  ) {
-    return {
-      ...value,
-      name: value.name,
-      description: typeof value.description === 'string' ? value.description : '',
-      script: script.code,
-      timeoutMs: script.timeoutMs,
-    };
-  }
-  return document;
-}
-async function editorStream(response: Promise<Stream>): Promise<Stream> {
-  const stream = await response;
-  return stream.model === 'program'
-    ? {
-        ...stream,
-        document: editorProgramDocument(stream.document),
-        ...(stream.activeDocument ? { activeDocument: editorProgramDocument(stream.activeDocument) } : {}),
-      }
-    : stream;
-}
-
 export type LegacyStream = Omit<Stream, 'document' | 'model'> & { document: StreamDocument; model: AccessModel };
+export interface StreamRecentRun {
+  status: 'succeeded' | 'failed' | 'unknown' | 'dropped' | 'pending' | string;
+  at: number;
+  runId?: string;
+  succeeded?: number;
+  failed?: number;
+  unknown?: number;
+}
+export type DiagnosticWindow = {
+  scope: 'minute' | 'failures24h' | 'issues24h';
+  versionId: string;
+  bucket: number;
+};
+export type DiagnosticGroup = NonNullable<StreamObservation['activity']>['incidents'][number];
+export type DiagnosticGroupKey = Pick<DiagnosticGroup, 'entryId' | 'status' | 'errorCode'>;
+export interface DiagnosticReceipt {
+  id: string;
+  at: number;
+}
+export interface StreamRecentSummary {
+  windowEndBucket?: number;
+  granularity?: 'minute' | 'run';
+  failedRuns24h: number;
+  acquisitionFailures24h?: number;
+  acquisitionFailuresByReason?: Record<string, number>;
+  lastAcquisitionFailure?: 'timeout' | 'connection' | 'interrupted';
+  recentRuns: StreamRecentRun[];
+}
 export interface Stream {
+  runOnceEntryIds?: string[] | null;
+  collectionFlow?: { sourceIds: string[]; collectionIds: string[] };
   activeDocument?: AnyStreamDocument;
-  id: number;
-  sourceId: number;
+  id: RuntimeInt64;
+  sourceId: RuntimeInt64;
   name: string;
   model: AccessModel | 'script' | 'program';
-  revision: number;
-  activeVersion: number;
-  pendingVersion?: number;
+  revision: RuntimeInt64;
+  activeVersion: RuntimeInt64;
+  activeRelease?: number;
+  pendingVersion?: RuntimeInt64;
   manifest?: ProgramManifest;
   draftManifest?: ProgramManifest;
   pendingManifest?: ProgramManifest;
@@ -317,28 +578,51 @@ export interface Stream {
     | 'needs-redeploy'
     | 'source-disabled'
     | 'source-unhealthy';
-  document: StreamConfiguration;
+  recentSummary?: StreamRecentSummary;
+  /** Fleet 列表和只读摘要不包含配置；需要时通过同一 scope 的 stream(id) 读取。 */
+  document?: StreamConfiguration;
   createdAt: number;
   updatedAt: number;
 }
 export interface StreamVersion {
-  id: number;
-  streamId: number;
-  sourceRevision: number;
+  id: RuntimeInt64;
+  streamId: RuntimeInt64;
+  sourceRevision: RuntimeInt64;
   document: StreamConfiguration;
   manifest?: ProgramManifest;
   activatedAt?: number;
   createdAt: number;
 }
+export type RunCodeExcerpt = { start: number; lines: string[] };
 export interface StreamRun {
+  callExcerpt?: RunCodeExcerpt;
+  failureExcerpt?: RunCodeExcerpt;
+  diagnosticAt?: number;
+  diagnosticCode?: string;
   id: string;
-  sourceId: number;
-  streamId: number;
-  versionId: number;
+  sourceId: RuntimeInt64;
+  streamId: RuntimeInt64;
+  versionId: RuntimeInt64;
+  release?: number;
   model: AccessModel | 'script' | 'program';
   entryId?: string;
   status: string;
   summary: JsonObject;
+  error?: { code: string; stage: string; message: string; repair: string };
+  diagnostics?: {
+    sourceName?: string;
+    hostError?:
+      | {
+          code?: string;
+          stage?: string;
+          message?: string;
+          sourceId?: string;
+          operation?: string;
+          callLine?: number;
+          callColumn?: number;
+        }
+      | string;
+  };
   messageId: string;
   durationMs: number;
   createdAt: number;
@@ -346,9 +630,54 @@ export interface StreamRun {
 export interface Page<T> {
   list: T[];
   total: number;
+  failed24hTotal?: number;
 }
+export interface StreamSubscription {
+  activeVersion: string;
+  entryId: string;
+}
+export type StreamSubscriptionPage = Page<{
+  nodeId: string;
+  namespaceUri: string;
+  name: string;
+  dataType?: string;
+  unit?: string;
+}> & { activeVersion: string; available: boolean };
+
 export interface ProtocolDefinition {
+  optionsSchema?: {
+    properties?: Partial<
+      Record<
+        | 'slot'
+        | 'frameIdentifier'
+        | 'masterAddress'
+        | 'slaveAddress'
+        | 'inputBytes'
+        | 'sourceNode'
+        | 'destinationNode'
+        | 'destinationUnit'
+        | 'sourcePort'
+        | 'targetPort'
+        | 'unitId'
+        | 'commonAddress',
+        { minimum?: number; maximum?: number }
+      >
+    > & {
+      points?: {
+        items?: {
+          properties?: {
+            count?: { minimum?: number; maximum?: number };
+            writable?: unknown;
+            writeType?: { enum?: string[] };
+          };
+        };
+      };
+    };
+  };
   id: Protocol;
+  endpointSchemes?: string[];
+  credentialSchemes?: Record<string, string[]>;
+  defaultPort?: number;
   name: string;
   runtime: 'go' | 'node';
   models: AccessModel[];
@@ -370,13 +699,17 @@ export interface SourceTypeDefinition {
   operations?: { id: string; name?: string; method?: string; path?: string; readOnly?: boolean }[];
 }
 export interface SourceProtocolCatalog extends Page<ProtocolDefinition> {
+  ingress?: {
+    http: { enabled: boolean; host?: string; scheme?: string; firstPort?: number; lastPort?: number };
+    mqttBroker: string;
+  };
   sourceTypes?: SourceTypeDefinition[];
 }
 export interface SourceImpact {
-  sourceId: number;
+  sourceId: RuntimeInt64;
   count: number;
   streams: Stream[];
-  topics: { streamId: number; topicId: number }[];
+  topics: { streamId: RuntimeInt64; topicId: RuntimeInt64 }[];
   impactRevision: string;
 }
 export interface StreamTestResult {
@@ -390,7 +723,7 @@ export interface StreamTestResult {
     manifest?: ProgramManifest;
     logs: { level: string; message: string }[];
     durationMs: number;
-    checkpoint?: { revision: number; value: unknown };
+    checkpoint?: { revision: RuntimeInt64; value: unknown };
   };
   targets:
     | {
@@ -401,7 +734,7 @@ export interface StreamTestResult {
           recordId: string;
           mode: string;
           status: 'created' | 'updated' | 'unchanged' | 'error';
-          revision: number;
+          revision: RuntimeInt64;
           error?: string;
           changes: { field: string; beforeExists: boolean; afterExists: boolean; before: unknown; after: unknown }[];
         };
@@ -417,8 +750,8 @@ export type SourceFilter = {
   size?: number;
 };
 export type StreamFilter = {
-  sourceId?: number;
-  topicId?: number;
+  sourceId?: RuntimeInt64;
+  topicId?: RuntimeInt64;
   search?: string;
   model?: string;
   status?: string;
@@ -426,22 +759,100 @@ export type StreamFilter = {
   size?: number;
 };
 export type RunFilter = {
-  sourceId?: number;
-  streamId?: number;
-  topicId?: number;
+  sourceId?: RuntimeInt64;
+  streamId?: RuntimeInt64;
+  topicId?: RuntimeInt64;
   model?: string;
   status?: string;
   page?: number;
   size?: number;
 };
-type SourceMutation = { expectedRevision: number; confirmedImpactRevision?: string };
-type StreamMutation = { expectedRevision: number };
+type SourceMutation = { expectedRevision: RuntimeInt64; confirmedImpactRevision?: string };
+type StreamMutation = { expectedRevision: RuntimeInt64 };
+
+export interface SourceCertificateStatus {
+  sourceId: string;
+  revision: RuntimeInt64;
+  configRevision: RuntimeInt64;
+  securityMode?: string;
+  policy?: string;
+  clientCertificatePem?: string;
+  entries: Array<{
+    usage: 'serverTrust' | 'clientIdentity';
+    fingerprint?: string;
+    status: string;
+    issuer?: string;
+    notBefore?: number;
+    notAfter?: number;
+  }>;
+  lastCheck: { outcome: string; checkedAt: number; reason?: string };
+}
+
+type SourceCertificateCredential = {
+  kind: 'basic' | 'bearer' | 'oauth2' | 'custom';
+  username?: string;
+  secret?: string;
+  values?: Record<string, string>;
+};
+
+export const probeSourceCertificateCandidate = (
+  id: RuntimeInt64,
+  expectedRevision: RuntimeInt64,
+  credentials: SourceCertificateCredential
+) =>
+  sourceCheckApi.post('/certificates/probe-candidate', {
+    id: requireRuntimeInt64(id),
+    expectedRevision: requireRuntimeInt64(expectedRevision),
+    credentials,
+  }) as Promise<{
+    probeToken: string;
+    fingerprint: string;
+    expiresAt: number;
+  }>;
+
+export const activateSourceCertificateCandidate = (
+  id: RuntimeInt64,
+  mutation: SourceMutation,
+  credentials: SourceCertificateCredential,
+  probeToken: string
+) =>
+  sourceCheckApi.post('/certificates/activate', {
+    id: String(id),
+    ...mutation,
+    expectedRevision: requireRuntimeInt64(mutation.expectedRevision),
+    credentials,
+    probeToken,
+    idempotencyKey: uuid(),
+    dryRun: false,
+  }) as Promise<{ certificateStatus: SourceCertificateStatus }>;
+
+function legacyProgramDocument(document: ProgramDocument) {
+  const native = nativeProgramDocument(document);
+  return {
+    ...native,
+    ...(native.sources && {
+      sources: native.sources.map((binding) => ({
+        ...binding,
+        configRevision: legacyRuntimeInt64(binding.configRevision),
+      })),
+    }),
+    ...(native.sourceBindings && {
+      sourceBindings: native.sourceBindings.map((binding) => ({
+        ...binding,
+        configRevision: legacyRuntimeInt64(binding.configRevision),
+      })),
+    }),
+  };
+}
+
+const editorRun = (run: StreamRun): StreamRun => (run.status === 'completed' ? { ...run, status: 'succeeded' } : run);
 
 export const sourceStreamApi = {
   protocols: () => coreApi.get('/uns/source-protocols') as Promise<SourceProtocolCatalog>,
   sources: (params: SourceFilter = {}, signal?: AbortSignal) =>
     coreApi.get('/uns/sources', { params, signal }) as Promise<Page<Source>>,
-  source: (id: number) => coreApi.get(`/uns/sources/${id}`) as Promise<Source>,
+  source: (id: RuntimeInt64, options?: AxiosWrapperRequestConfig) =>
+    coreApi.get(`/uns/sources/${id}`, options) as Promise<Source>,
   createSource: (document: SourceDocument) =>
     coreApi.post('/uns/sources', { document, expectedRevision: 0 }) as Promise<Source>,
   createSourceDocument: async (
@@ -454,72 +865,192 @@ export const sourceStreamApi = {
           values?: Record<string, string>;
         }
       | undefined,
-    idempotencyKey: string
+    idempotencyKey: string,
+    options?: AxiosWrapperRequestConfig
   ) => {
-    const source = (await sourceDocumentApi.post('/create', {
-      document,
-      credentials,
-      idempotencyKey,
-      dryRun: false,
-    })) as Omit<Source, 'id'> & { id: string };
-    const id = Number(source.id);
-    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Source identity');
-    return { ...source, id };
+    const source = (await sourceDocumentApi.post(
+      '/create',
+      {
+        document,
+        credentials,
+        idempotencyKey,
+        dryRun: false,
+      },
+      options
+    )) as Omit<Source, 'id'> & { id: string };
+    editSourceDocument(source as unknown as Record<string, unknown>);
+    const id = positiveRuntimeInt64(source.id);
+    if (!id) throw new Error('Invalid Source identity');
+    return {
+      ...source,
+      id,
+      revision: requireRuntimeInt64(source.revision),
+      configRevision: requireRuntimeInt64(source.configRevision),
+    };
   },
-  updateSource: (id: number, document: SourceDocument, mutation: SourceMutation) =>
-    coreApi.put(`/uns/sources/${id}`, { document, ...mutation }) as Promise<Source>,
-  deleteSource: (id: number, mutation: SourceMutation) =>
-    coreApi.delete(`/uns/sources/${id}`, { data: mutation }) as Promise<{ id: number }>,
-  impact: (id: number) => coreApi.get(`/uns/sources/${id}/impact`) as Promise<SourceImpact>,
-  probe: (sourceId: number, _document?: SourceDocument, mode: 'connection' | 'data' = 'connection') =>
-    sourceCheckApi.post('/probe', { id: String(sourceId), mode, dryRun: false, timeoutMs: 10000 }) as Promise<SourceCheckResult>,
-  discover: (sourceId: number, expectedRevision: number, parentResourceRef = '') =>
-    coreApi.post(`/uns/sources/${sourceId}/discover`, { expectedRevision, parentResourceRef }) as Promise<
-      Page<NativeResource>
-    >,
+  updateSource: (
+    id: RuntimeInt64,
+    document: SourceDocument,
+    mutation: SourceMutation,
+    options?: AxiosWrapperRequestConfig
+  ) =>
+    coreApi.put(
+      `/uns/sources/${id}`,
+      { document, ...mutation, expectedRevision: legacyRuntimeInt64(mutation.expectedRevision) },
+      options
+    ) as Promise<Source>,
+  deleteSource: (id: RuntimeInt64, mutation: SourceMutation) =>
+    coreApi.delete(`/uns/sources/${id}`, {
+      data: { ...mutation, expectedRevision: legacyRuntimeInt64(mutation.expectedRevision) },
+    }) as Promise<{ id: RuntimeInt64 }>,
+  impact: (id: RuntimeInt64) => coreApi.get(`/uns/sources/${id}/impact`) as Promise<SourceImpact>,
+  probe: (
+    sourceId: RuntimeInt64,
+    _document?: SourceDocument,
+    mode: 'connection' | 'data' = 'connection',
+    options?: AxiosWrapperRequestConfig
+  ) =>
+    sourceCheckApi.post(
+      '/probe',
+      {
+        id: String(sourceId),
+        mode,
+        dryRun: false,
+        timeoutMs: 10000,
+      },
+      options
+    ) as Promise<SourceCheckResult>,
+  certificateStatus: (id: RuntimeInt64, expectedRevision: RuntimeInt64, signal?: AbortSignal) =>
+    sourceCheckApi.post(
+      '/certificates/status',
+      { id: requireRuntimeInt64(id), expectedRevision: requireRuntimeInt64(expectedRevision) },
+      { signal, _noMessage: true }
+    ) as Promise<SourceCertificateStatus>,
+  opcuaEndpoints: (endpoint: string, signal?: AbortSignal) =>
+    sourceCheckApi.post('/opcua/endpoints', { endpoint }, { signal }) as Promise<{
+      endpoint: string;
+      securityMode: 'SignAndEncrypt';
+      securityPolicy: 'Basic256Sha256';
+    }>,
+  opcdaServers: (endpoint: string, username: string, secret: string, timeoutMs = 5000, signal?: AbortSignal) =>
+    sourceCheckApi.post('/opcda/servers', { endpoint, username, secret, timeoutMs }, { signal }) as Promise<{
+      servers: { clsid: string; progId?: string; userType?: string }[];
+    }>,
+  opcdaServersForSource: (sourceId: RuntimeInt64, timeoutMs = 5000, signal?: AbortSignal) =>
+    sourceCheckApi.post('/opcda/servers', { id: requireRuntimeInt64(sourceId), timeoutMs }, { signal }) as Promise<{
+      servers: { clsid: string; progId?: string; userType?: string }[];
+    }>,
+  resourceCatalog: (sourceId: RuntimeInt64, configRevision: RuntimeInt64) =>
+    sourceCheckApi.post('/resources/catalog', {
+      id: requireRuntimeInt64(sourceId),
+      configRevision: requireRuntimeInt64(configRevision),
+    }) as Promise<{
+      resources: { resourceRef: string; name: string; modes: string[]; metadata?: JsonObject }[];
+    }>,
+  resourcePreview: (sourceId: RuntimeInt64, configRevision: RuntimeInt64, resourceRef: string) =>
+    sourceCheckApi.post('/resources/preview', {
+      id: requireRuntimeInt64(sourceId),
+      configRevision: requireRuntimeInt64(configRevision),
+      resourceRef,
+    }) as Promise<{
+      resourceRef: string;
+      configRevision: RuntimeInt64;
+      items: Record<string, unknown>[];
+    }>,
+  observation: (streamId: RuntimeInt64, signal?: AbortSignal) =>
+    streamObservationApi.post('/observation/get', { id: String(streamId) }, { signal }) as Promise<StreamObservation>,
+  browseOpcuaSelection: (sourceId: RuntimeInt64, expectedRevision: RuntimeInt64, parentResourceRef: string) =>
+    sourceCheckApi.post(
+      '/opcua/points/discover',
+      {
+        id: requireRuntimeInt64(sourceId),
+        expectedRevision: requireRuntimeInt64(expectedRevision),
+        ...(parentResourceRef && { parentResourceRef }),
+        selectionOnly: true,
+        dryRun: false,
+      },
+      { timeout: 60000 }
+    ) as Promise<Page<NativeResource>>,
+  browseOpcdaSelection: (sourceId: RuntimeInt64, expectedRevision: RuntimeInt64, parentResourceRef: string) =>
+    sourceCheckApi.post(
+      '/opcda/points/discover',
+      {
+        id: requireRuntimeInt64(sourceId),
+        expectedRevision: requireRuntimeInt64(expectedRevision),
+        parentResourceRef,
+      },
+      { timeout: 60000 }
+    ) as Promise<Page<NativeResource>>,
+  discover: (sourceId: RuntimeInt64, expectedRevision: RuntimeInt64, parentResourceRef = '', resourceRefs?: string[]) =>
+    coreApi.post(`/uns/sources/${sourceId}/discover`, {
+      expectedRevision: legacyRuntimeInt64(expectedRevision),
+      ...(resourceRefs ? { resourceRefs } : { parentResourceRef }),
+    }) as Promise<Page<NativeResource>>,
   credentials: (
-    id: number,
+    id: RuntimeInt64,
     input: SourceMutation & {
       kind: 'basic' | 'bearer' | 'oauth2' | 'custom';
       username?: string;
       secret?: string;
       values?: Record<string, string>;
-    }
-  ) => coreApi.put(`/uns/sources/${id}/credentials`, input) as Promise<Source>,
-  oauthStart: (id: number, redirectUri: string) =>
+    },
+    options?: AxiosWrapperRequestConfig
+  ) =>
+    coreApi.put(
+      `/uns/sources/${id}/credentials`,
+      { ...input, expectedRevision: legacyRuntimeInt64(input.expectedRevision) },
+      options
+    ) as Promise<Source>,
+  oauthStart: (id: RuntimeInt64, redirectUri: string) =>
     coreApi.post(`/uns/sources/${id}/oauth/start`, { redirectUri }) as Promise<{
       authorizationUrl: string;
       state: string;
     }>,
-  oauthComplete: (id: number, state: string, code: string) =>
+  oauthComplete: (id: RuntimeInt64, state: string, code: string) =>
     coreApi.post(`/uns/sources/${id}/oauth/complete`, { state, code }) as Promise<Source>,
   streams: (params: StreamFilter = {}, config?: AxiosWrapperRequestConfig | AbortSignal) => {
     const options = config && 'aborted' in config ? { signal: config } : config;
-    return (coreApi.get('/uns/streams', { ...options, params }) as Promise<Page<Stream>>).then(async (page) => ({
-      ...page,
-      list: await Promise.all(page.list.map((stream) => editorStream(Promise.resolve(stream)))),
-    }));
+    return editorStreamPage(coreApi.get('/uns/streams', { ...options, params }) as Promise<Page<Stream>>);
   },
-  stream: (id: number, config?: AxiosWrapperRequestConfig) =>
+  stream: (id: RuntimeInt64, config?: AxiosWrapperRequestConfig) =>
     editorStream(coreApi.get(`/uns/streams/${id}`, config) as Promise<Stream>),
+  streamPoints: async (
+    streamId: RuntimeInt64,
+    params: StreamSubscription & { page: number; size: number; search?: string },
+    signal: AbortSignal
+  ) => {
+    const result = (await coreApi.post(`/uns/streams/${requireRuntimeInt64(streamId)}/points/list`, params, {
+      signal,
+      _noMessage: true,
+    })) as StreamSubscriptionPage;
+    if (result.activeVersion !== params.activeVersion) throw new Error('Stale subscription page');
+    return result;
+  },
   createStream: (document: ProgramDocument) =>
     editorStream(
       coreApi.post('/uns/streams', {
-        document: nativeProgramDocument(document),
+        document: legacyProgramDocument(document),
         expectedRevision: 0,
       }) as Promise<Stream>
     ),
-  updateStream: (id: number, document: ProgramDocument, mutation: StreamMutation) =>
+  updateStream: (id: RuntimeInt64, document: ProgramDocument, mutation: StreamMutation) =>
     editorStream(
-      coreApi.put(`/uns/streams/${id}`, { document: nativeProgramDocument(document), ...mutation }) as Promise<Stream>
+      coreApi.put(`/uns/streams/${id}`, {
+        document: legacyProgramDocument(document),
+        ...mutation,
+        expectedRevision: legacyRuntimeInt64(mutation.expectedRevision),
+      }) as Promise<Stream>
     ),
-  deleteStream: (id: number, mutation: StreamMutation) =>
-    coreApi.delete(`/uns/streams/${id}`, { data: mutation }) as Promise<{ id: number }>,
-  validate: (document: ProgramDocument, expectedSourceRevision: number) =>
-    coreApi.post('/uns/streams/validate', {
-      document: nativeProgramDocument(document),
-      expectedSourceRevision,
-    }) as Promise<{
+  deleteStream: (id: RuntimeInt64, mutation: StreamMutation) =>
+    coreApi.delete(`/uns/streams/${id}`, {
+      data: { ...mutation, expectedRevision: legacyRuntimeInt64(mutation.expectedRevision) },
+    }) as Promise<{ id: RuntimeInt64 }>,
+  validate: (document: ProgramDocument, expectedSourceRevision: RuntimeInt64, options?: AxiosWrapperRequestConfig) =>
+    coreApi.post(
+      '/uns/streams/validate',
+      { document: legacyProgramDocument(document), expectedSourceRevision: legacyRuntimeInt64(expectedSourceRevision) },
+      options
+    ) as Promise<{
       valid: true;
       sideEffects: false;
       manifest?: ProgramManifest;
@@ -527,43 +1058,126 @@ export const sourceStreamApi = {
   test: (
     document: ProgramDocument,
     input: unknown,
-    expectedSourceRevision: number,
+    expectedSourceRevision: RuntimeInt64,
     phase: 'input' | 'request' | 'response' | 'fetch',
-    entryId?: string
+    entryId?: string,
+    signal?: AbortSignal
   ) =>
     coreApi.post(
       '/uns/streams/test',
-      { document: nativeProgramDocument(document), input, expectedSourceRevision, phase, entryId },
-      { timeout: 60000 }
+      {
+        document: legacyProgramDocument(document),
+        input,
+        expectedSourceRevision: legacyRuntimeInt64(expectedSourceRevision),
+        phase,
+        entryId,
+      },
+      { timeout: 60000, signal }
     ) as Promise<StreamTestResult>,
-  sample: (document: AnyStreamDocument, expectedSourceRevision: number) =>
-    coreApi.post('/uns/streams/test', { document, expectedSourceRevision, input: {}, phase: 'sample' }) as Promise<{
+  sample: (document: AnyStreamDocument, expectedSourceRevision: RuntimeInt64) =>
+    coreApi.post('/uns/streams/test', {
+      document,
+      expectedSourceRevision: legacyRuntimeInt64(expectedSourceRevision),
+      input: {},
+      phase: 'sample',
+    }) as Promise<{
       input: { resourceRef: string; data: unknown; receivedAt: number };
     }>,
-  deploy: (id: number, expectedRevision: number, expectedSourceRevision: number) =>
+  deploy: async (
+    id: RuntimeInt64,
+    expectedRevision: RuntimeInt64,
+    expectedSourceRevision: RuntimeInt64,
+    options?: AxiosWrapperRequestConfig
+  ) => {
+    await checkStreamPublishReadiness(options?._noMessage);
+    return editorStream(
+      coreApi.post(
+        `/uns/streams/${id}/deploy`,
+        {
+          expectedRevision: legacyRuntimeInt64(expectedRevision),
+          expectedSourceRevision: legacyRuntimeInt64(expectedSourceRevision),
+        },
+        options
+      ) as Promise<Stream>
+    );
+  },
+  disable: (id: RuntimeInt64, { expectedRevision }: StreamMutation & { expectedActiveVersion: RuntimeInt64 }) =>
     editorStream(
-      coreApi.post(`/uns/streams/${id}/deploy`, { expectedRevision, expectedSourceRevision }) as Promise<Stream>
-    ),
-  disable: (id: number, mutation: StreamMutation) =>
-    editorStream(coreApi.post(`/uns/streams/${id}/disable`, mutation) as Promise<Stream>),
-  versions: (id: number, page = 1) =>
-    coreApi.get(`/uns/streams/${id}/versions`, { params: { page, size: 20 } }) as Promise<Page<StreamVersion>>,
-  rollback: (id: number, versionId: number, expectedRevision: number, expectedSourceRevision: number) =>
-    editorStream(
-      coreApi.post(`/uns/streams/${id}/versions/${versionId}/activate`, {
-        expectedRevision,
-        expectedSourceRevision,
+      coreApi.post(`/uns/streams/${id}/disable`, {
+        expectedRevision: legacyRuntimeInt64(expectedRevision),
       }) as Promise<Stream>
     ),
-  invoke: (id: number, expectedActiveVersion: number, input: unknown, idempotencyKey: string, entryId?: string) =>
+  versions: (id: RuntimeInt64, page = 1) =>
+    coreApi.get(`/uns/streams/${id}/versions`, { params: { page, size: 20 } }) as Promise<Page<StreamVersion>>,
+  rollback: (
+    id: RuntimeInt64,
+    versionId: RuntimeInt64,
+    expectedRevision: RuntimeInt64,
+    expectedSourceRevision: RuntimeInt64
+  ) =>
+    editorStream(
+      coreApi.post(`/uns/streams/${id}/versions/${versionId}/activate`, {
+        expectedRevision: legacyRuntimeInt64(expectedRevision),
+        expectedSourceRevision: legacyRuntimeInt64(expectedSourceRevision),
+      }) as Promise<Stream>
+    ),
+  invoke: (
+    id: RuntimeInt64,
+    expectedActiveVersion: RuntimeInt64,
+    input: unknown,
+    idempotencyKey: string,
+    entryId?: string
+  ) =>
     coreApi.post(`/uns/streams/${id}/invoke`, {
-      expectedActiveVersion,
+      expectedActiveVersion: legacyRuntimeInt64(expectedActiveVersion),
       input,
       idempotencyKey,
       entryId,
       timeoutMs: 30000,
     }) as Promise<JsonObject>,
-  runs: (params: RunFilter = {}) => coreApi.get('/uns/stream-runs', { params }) as Promise<Page<StreamRun>>,
-  run: (id: string) => coreApi.get(`/uns/stream-runs/${encodeURIComponent(id)}`) as Promise<StreamRun>,
-  relations: (topicId: number) => coreApi.get(`/uns/topics/${topicId}/streams`) as Promise<Page<Stream>>,
+  diagnosticGroups: (
+    streamId: RuntimeInt64,
+    window: DiagnosticWindow,
+    page: number,
+    size: number,
+    signal?: AbortSignal
+  ) =>
+    streamObservationApi.post(
+      '/diagnostics/records',
+      { id: String(streamId), ...window, page, size },
+      { signal }
+    ) as Promise<Page<DiagnosticGroup>>,
+  diagnosticReceipts: (
+    streamId: RuntimeInt64,
+    window: DiagnosticWindow,
+    group: DiagnosticGroupKey,
+    page: number,
+    size: number,
+    signal?: AbortSignal
+  ) =>
+    streamObservationApi.post(
+      '/diagnostics/records',
+      { id: String(streamId), ...window, group, page, size },
+      { signal }
+    ) as Promise<Page<DiagnosticReceipt> & { group?: DiagnosticGroup | null }>,
+  runs: async (
+    { streamId, sourceId, topicId, ...params }: RunFilter = {},
+    signal?: AbortSignal
+  ): Promise<Page<StreamRun>> => {
+    const page = (await streamObservationApi.post(
+      '/runs/list',
+      {
+        ...params,
+        id: positiveRuntimeInt64(streamId),
+        sourceId: positiveRuntimeInt64(sourceId),
+        topicId: positiveRuntimeInt64(topicId),
+        status: params.status === 'succeeded' ? 'completed' : params.status,
+      },
+      { signal }
+    )) as Page<StreamRun>;
+    return { ...page, list: page.list.map(editorRun) };
+  },
+  run: async (runId: string, signal?: AbortSignal) =>
+    editorRun((await streamObservationApi.post('/runs/get', { runId }, { signal })) as StreamRun),
+  relations: (topicId: RuntimeInt64) => coreApi.get(`/uns/topics/${topicId}/streams`) as Promise<Page<Stream>>,
 };

@@ -118,6 +118,8 @@ type (
         Path string `json:"path"`
         Ref string `json:"ref"`
         ResultPath string `json:"resultPath"`
+        Format string `json:"format,optional,omitempty"`
+        JSONPath string `json:"jsonPath,optional,omitempty"`
     }
     UnsV2ApplyReq {
         IdempotencyKey string `json:"idempotencyKey"`
@@ -279,7 +281,6 @@ type (
         Items []UnsV2Change `json:"items"`
     }
     UnsV2SampleBatchItem {
-        Id string `json:"id,optional"`
         Time int64 `json:"time"`
         Quality string `json:"quality,optional"`
         Data interface{} `json:"data"`
@@ -462,6 +463,15 @@ type (
     UnsV2SourceCredentialsListReq {
         Id interface{} `json:"id,optional,omitempty"`
     }
+    UnsV2SourceOpcuaPointsDiscoverReq {
+        IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
+        DryRun interface{} `json:"dryRun,optional,omitempty"`
+        Id interface{} `json:"id,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+        ParentResourceRef interface{} `json:"parentResourceRef,optional,omitempty"`
+        SelectionOnly interface{} `json:"selectionOnly,optional,omitempty"`
+        ResourceRefs interface{} `json:"resourceRefs,optional,omitempty"`
+    }
     UnsV2SourceValidateReq {
         Document interface{} `json:"document,optional,omitempty"`
     }
@@ -621,6 +631,24 @@ type (
         Credentials interface{} `json:"credentials,optional,omitempty"`
         ConfirmedImpactRevision interface{} `json:"confirmedImpactRevision,optional,omitempty"`
     }
+    UnsV2SourceCertificateStatusReq {
+        Id interface{} `json:"id,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+    }
+    UnsV2SourceCertificateProbeCandidateReq {
+        Id interface{} `json:"id,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+        Credentials interface{} `json:"credentials,optional,omitempty"`
+    }
+    UnsV2SourceCertificateActivateReq {
+        DryRun interface{} `json:"dryRun,optional,omitempty"`
+        IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
+        Id interface{} `json:"id,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+        Credentials interface{} `json:"credentials,optional,omitempty"`
+        ProbeToken interface{} `json:"probeToken,optional,omitempty"`
+        ConfirmedImpactRevision interface{} `json:"confirmedImpactRevision,optional,omitempty"`
+    }
     UnsV2SourceNativeOAuthStartReq {
         DryRun interface{} `json:"dryRun,optional,omitempty"`
         IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
@@ -699,12 +727,24 @@ type (
     UnsV2StreamObservationGetReq {
         Id interface{} `json:"id,optional,omitempty"`
     }
+    UnsV2StreamDiagnosticRecordsReq {
+        Id interface{} `json:"id,optional,omitempty"`
+        VersionId interface{} `json:"versionId,optional,omitempty"`
+        Bucket interface{} `json:"bucket,optional,omitempty"`
+        Scope interface{} `json:"scope,optional,omitempty"`
+        Page interface{} `json:"page,optional,omitempty"`
+        Size interface{} `json:"size,optional,omitempty"`
+        Group interface{} `json:"group,optional,omitempty"`
+    }
     UnsV2StreamRunsListReq {
         Id interface{} `json:"id,optional,omitempty"`
         Page interface{} `json:"page,optional,omitempty"`
         Size interface{} `json:"size,optional,omitempty"`
         Search interface{} `json:"search,optional,omitempty"`
+        Cursor interface{} `json:"cursor,optional,omitempty"`
         Status interface{} `json:"status,optional,omitempty"`
+        EntryId interface{} `json:"entryId,optional,omitempty"`
+        RunId interface{} `json:"runId,optional,omitempty"`
         SourceId interface{} `json:"sourceId,optional,omitempty"`
         TopicId interface{} `json:"topicId,optional,omitempty"`
         Model interface{} `json:"model,optional,omitempty"`
@@ -715,6 +755,21 @@ type (
     CloudSourceDevicesListReq {
         Kind interface{} `json:"kind,optional,omitempty"`
     }
+    UnsV2SourceOpcuaEndpointsReq {
+        Endpoint interface{} `json:"endpoint,optional,omitempty"`
+    }
+    UnsV2SourceOpcdaServersReq {
+        Id interface{} `json:"id,optional,omitempty"`
+        Endpoint interface{} `json:"endpoint,optional,omitempty"`
+        Username interface{} `json:"username,optional,omitempty"`
+        Secret interface{} `json:"secret,optional,omitempty"`
+        TimeoutMs interface{} `json:"timeoutMs,optional,omitempty"`
+    }
+    UnsV2SourceOpcdaPointsDiscoverReq {
+        Id interface{} `json:"id,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+        ParentResourceRef interface{} `json:"parentResourceRef,optional,omitempty"`
+    }
     UnsV2RecordFindReq {
         CollectionId interface{} `json:"collectionId,optional,omitempty"`
         Filter interface{} `json:"filter,optional,omitempty"`
@@ -722,6 +777,7 @@ type (
         Projection interface{} `json:"projection,optional,omitempty"`
         Limit interface{} `json:"limit,optional,omitempty"`
         Cursor interface{} `json:"cursor,optional,omitempty"`
+        Count interface{} `json:"count,optional,omitempty"`
     }
     UnsV2RecordCountReq {
         CollectionId interface{} `json:"collectionId,optional,omitempty"`
@@ -733,6 +789,7 @@ type (
         Pipeline interface{} `json:"pipeline,optional,omitempty"`
         Limit interface{} `json:"limit,optional,omitempty"`
         Page interface{} `json:"page,optional,omitempty"`
+        Count interface{} `json:"count,optional,omitempty"`
     }
     UnsV2RecordExplainReq {
         CollectionId interface{} `json:"collectionId,optional,omitempty"`
@@ -740,6 +797,8 @@ type (
         Sort interface{} `json:"sort,optional,omitempty"`
         Op interface{} `json:"op,optional,omitempty"`
         Limit interface{} `json:"limit,optional,omitempty"`
+        Pipeline interface{} `json:"pipeline,optional,omitempty"`
+        Page interface{} `json:"page,optional,omitempty"`
     }
     UnsV2RecordInsertOneReq {
         CollectionId interface{} `json:"collectionId,optional,omitempty"`
@@ -878,6 +937,9 @@ type (
         Active interface{} `json:"active,optional,omitempty"`
         Actions interface{} `json:"actions,optional,omitempty"`
         ExpectedSnapshotToken interface{} `json:"expectedSnapshotToken,optional,omitempty"`
+        ExpectedCodeRevision interface{} `json:"expectedCodeRevision,optional,omitempty"`
+        ExpectedBindingDigest interface{} `json:"expectedBindingDigest,optional,omitempty"`
+        TargetRevisions interface{} `json:"targetRevisions,optional,omitempty"`
     }
     UnsV2AppStreamAccessListReq {
         AppId interface{} `json:"appId,optional,omitempty"`
@@ -885,6 +947,29 @@ type (
         Page interface{} `json:"page,optional,omitempty"`
         Size interface{} `json:"size,optional,omitempty"`
         IncludeInactive interface{} `json:"includeInactive,optional,omitempty"`
+    }
+    UnsV2EdgeConfigGetReq {
+        Section interface{} `json:"section,optional,omitempty"`
+    }
+    UnsV2EdgeConfigUpdateReq {
+        Section interface{} `json:"section,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+        Config interface{} `json:"config,optional,omitempty"`
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+        ExpectedCollectionRevision interface{} `json:"expectedCollectionRevision,optional,omitempty"`
+    }
+    UnsV2EdgeCollectionSyncValidateReq {
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+    }
+    CloudAutoIndexPinReq {
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+        IndexId interface{} `json:"indexId,optional,omitempty"`
+        Action interface{} `json:"action,optional,omitempty"`
+    }
+    CloudAutoIndexDisableReq {
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+        Fields interface{} `json:"fields,optional,omitempty"`
+        Action interface{} `json:"action,optional,omitempty"`
     }
     UnsV2SampleFindReq {
         CollectionId interface{} `json:"collectionId,optional,omitempty"`
@@ -906,6 +991,7 @@ type (
         Pipeline interface{} `json:"pipeline,optional,omitempty"`
         Limit interface{} `json:"limit,optional,omitempty"`
         Page interface{} `json:"page,optional,omitempty"`
+        ResultFormat interface{} `json:"resultFormat,optional,omitempty"`
     }
     UnsV2RecordLockReq {
         CollectionId interface{} `json:"collectionId,optional,omitempty"`
@@ -1075,11 +1161,99 @@ type (
         DryRun interface{} `json:"dryRun,optional,omitempty"`
         IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
     }
+    UnsV2MetadataRevisionsListReq {
+        Kind interface{} `json:"kind,optional,omitempty"`
+        Id interface{} `json:"id,optional,omitempty"`
+        Page interface{} `json:"page,optional,omitempty"`
+        Size interface{} `json:"size,optional,omitempty"`
+    }
+    UnsV2MetadataRevisionsDiffReq {
+        Kind interface{} `json:"kind,optional,omitempty"`
+        Id interface{} `json:"id,optional,omitempty"`
+        FromRevision interface{} `json:"fromRevision,optional,omitempty"`
+        ToRevision interface{} `json:"toRevision,optional,omitempty"`
+    }
+    UnsV2MetadataRevisionsRollbackReq {
+        Kind interface{} `json:"kind,optional,omitempty"`
+        Id interface{} `json:"id,optional,omitempty"`
+        TargetRevision interface{} `json:"targetRevision,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+        ChangeReason interface{} `json:"changeReason,optional,omitempty"`
+    }
+    UnsV2AppCollectionsEnsureReq {
+        AppId interface{} `json:"appId,optional,omitempty"`
+        DryRun interface{} `json:"dryRun,optional,omitempty"`
+        Collections interface{} `json:"collections,optional,omitempty"`
+    }
+    UnsV2AppCollectionsListReq {
+        AppId interface{} `json:"appId,optional,omitempty"`
+    }
+    UnsV2AppCollectionsSchemaReplaceReq {
+        Alias interface{} `json:"alias,optional,omitempty"`
+        RecordSchema interface{} `json:"recordSchema,optional,omitempty"`
+        Indexes interface{} `json:"indexes,optional,omitempty"`
+        Description interface{} `json:"description,optional,omitempty"`
+        ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+        DryRun interface{} `json:"dryRun,optional,omitempty"`
+    }
+    UnsV2AppCollectionAliasReq {
+        Alias interface{} `json:"alias,optional,omitempty"`
+    }
+    UnsV2EdgeNodesListReq {
+        Page interface{} `json:"page,optional,omitempty"`
+        Size interface{} `json:"size,optional,omitempty"`
+        Keyword interface{} `json:"keyword,optional,omitempty"`
+        Status interface{} `json:"status,optional,omitempty"`
+    }
+    UnsV2SourceHistoryReq {
+        Id interface{} `json:"id,optional,omitempty"`
+        BeforeRevision interface{} `json:"beforeRevision,optional,omitempty"`
+        Size interface{} `json:"size,optional,omitempty"`
+    }
+    UnsV2StreamSampleTestReq {
+        Document interface{} `json:"document,optional,omitempty"`
+        EntryId interface{} `json:"entryId,optional,omitempty"`
+        Input interface{} `json:"input,optional,omitempty"`
+    }
+    UnsV2SampleDeleteExactReq {
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+        Samples interface{} `json:"samples,optional,omitempty"`
+        DryRun interface{} `json:"dryRun,optional,omitempty"`
+        IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
+    }
+    UnsV2RecordUpdateManyAtomicReq {
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+        Filter interface{} `json:"filter,optional,omitempty"`
+        Update interface{} `json:"update,optional,omitempty"`
+        ArrayFilters interface{} `json:"arrayFilters,optional,omitempty"`
+        IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
+        DryRun interface{} `json:"dryRun,optional,omitempty"`
+    }
     UnsV2RecordQueryBatchReq {
         Queries interface{} `json:"queries,optional,omitempty"`
+        Scope interface{} `json:"scope,optional,omitempty"`
     }
     UnsV2RecordSubscribeReq {
         CollectionIds interface{} `json:"collectionIds,optional,omitempty"`
         RecordIds interface{} `json:"recordIds,optional,omitempty"`
+    }
+    UnsV2SampleSubscriptionCreateReq {
+
+    }
+    UnsV2SampleSubscriptionIDReq {
+        SubscriptionId interface{} `json:"subscriptionId,optional,omitempty"`
+    }
+    UnsV2SampleSubscriptionUpdateReq {
+        SubscriptionId interface{} `json:"subscriptionId,optional,omitempty"`
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+        RecordIds interface{} `json:"recordIds,optional,omitempty"`
+        ExpectedVersion interface{} `json:"expectedVersion,optional,omitempty"`
+    }
+    UnsV2SampleSubscribeReq {
+        SubscriptionId interface{} `json:"subscriptionId,optional,omitempty"`
+        CollectionId interface{} `json:"collectionId,optional,omitempty"`
+        RecordIds interface{} `json:"recordIds,optional,omitempty"`
+        IncludeSnapshot interface{} `json:"includeSnapshot,optional,omitempty"`
+        FreshnessMs interface{} `json:"freshnessMs,optional,omitempty"`
     }
 )

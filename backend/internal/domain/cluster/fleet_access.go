@@ -5,13 +5,13 @@ import (
 	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsv2"
 	"backend/internal/infra/privatefs"
+	"backend/internal/runtimeenv"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 )
 
 var fleetAccessMu sync.Mutex
@@ -33,11 +33,10 @@ type FleetAccessRequest struct {
 }
 
 func (s *Service) readFleetAccess() (FleetAccess, error) {
-	// Keep legacy SSH/metadata defaults; remote Control remains denied for new
-	// installations and old configuration files that omit allowControl.
 	value := FleetAccess{AllowSSH: true, AllowMetadataWrite: true}
 	raw, err := os.ReadFile(filepath.Join(s.cfg.IdentityDir, "remote-access.json"))
 	if os.IsNotExist(err) {
+		value.AllowControl = runtimeenv.IsEdge()
 		return value, nil
 	}
 	if err != nil {
@@ -45,6 +44,9 @@ func (s *Service) readFleetAccess() (FleetAccess, error) {
 	}
 	if err = json.Unmarshal(raw, &value); err != nil {
 		return FleetAccess{}, err
+	}
+	if runtimeenv.IsEdge() {
+		value.AllowSSH = true
 	}
 	return value, nil
 }
@@ -70,6 +72,9 @@ func (s *Service) SaveFleetAccess(ctx context.Context, req FleetAccessRequest) (
 		return old, &FleetRevisionConflict{CurrentRevision: old.Revision}
 	}
 	next := FleetAccess{AllowSSH: req.AllowSSH, AllowMetadataWrite: req.AllowMetadataWrite, AllowControl: old.AllowControl, Revision: old.Revision + 1}
+	if runtimeenv.IsEdge() {
+		next.AllowSSH = true
+	}
 	if req.AllowControl != nil {
 		next.AllowControl = *req.AllowControl
 	}
@@ -100,6 +105,16 @@ func (s *Service) SaveFleetAccess(ctx context.Context, req FleetAccessRequest) (
 	}
 	return next, nil
 }
+func (s *Service) CheckFleetRuntimeAccess(packet unsv2.FleetRuntimePacket) error {
+	if err := s.CheckFleetMetadataAccess(packet.Operation); err != nil {
+		return err
+	}
+	if packet.EngineerScope != nil && packet.Operation == "streamProgramInvoke" {
+		return s.CheckFleetControlAccess()
+	}
+	return nil
+}
+
 func (s *Service) CheckFleetMetadataAccess(operation string) error {
 	op, ok := unsv2.FindResourceOperation(operation)
 	if !ok {
@@ -121,47 +136,6 @@ func (s *Service) CheckFleetMetadataAccess(operation string) error {
 	}
 	return nil
 }
-func (s *Service) requireRemoteSSH(ctx context.Context, nodeID string) error {
-	raw, err := s.CallFleetNode(ctx, nodeID, "capabilities.get", "node", struct{}{})
-	if err != nil {
-		return err
-	}
-	var view struct {
-		Access *FleetAccess `json:"access"`
-	}
-	if json.Unmarshal(raw, &view) != nil || view.Access == nil || !view.Access.AllowSSH {
-		closeNodeTerminals(nodeID)
-		return ErrFleetSSHNotAllowed
-	}
-	return nil
-}
-
-// Recheck unattended SSH sessions too; a disconnected browser must not keep a
-// revoked platform session alive. Closing SSH does not prove descendants exited.
-func (s *Service) watchFleetSSHAccess(ctx context.Context, nodeID string, cancel context.CancelFunc) func() {
-	watchCtx, stop := context.WithCancel(ctx)
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-watchCtx.Done():
-				return
-			case <-ticker.C:
-				// A relayed overlay handshake can exceed three seconds. A missing
-				// authorization still closes the session; never reuse a stale grant.
-				probeCtx, done := context.WithTimeout(watchCtx, 10*time.Second)
-				err := s.requireRemoteSSH(probeCtx, nodeID)
-				done()
-				if err != nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	return stop
-}
 
 // 只用于远程新调用的准入；不影响已接收动作的执行及结果查询。
 func (s *Service) CheckFleetControlAccess() error {
@@ -170,19 +144,6 @@ func (s *Service) CheckFleetControlAccess() error {
 		return err
 	}
 	if !access.AllowControl {
-		return ErrFleetControlNotAllowed
-	}
-	return nil
-}
-func (s *Service) requireRemoteControl(ctx context.Context, nodeID string) error {
-	raw, err := s.CallFleetNode(ctx, nodeID, "capabilities.get", "node", struct{}{})
-	if err != nil {
-		return err
-	}
-	var view struct {
-		Access *FleetAccess `json:"access"`
-	}
-	if json.Unmarshal(raw, &view) != nil || view.Access == nil || !view.Access.AllowControl {
 		return ErrFleetControlNotAllowed
 	}
 	return nil

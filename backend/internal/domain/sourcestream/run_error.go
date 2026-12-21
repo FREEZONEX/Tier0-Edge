@@ -16,12 +16,16 @@ import (
 	"backend/internal/streamexec"
 )
 
-// RunError 与 Cloud 共用公开形状，只从服务端已知类别重建固定文案。
+// RunError 与 Cloud 共用公开形状，宿主诊断保留协议库的原始错误。
 type RunError struct {
+	CallLine      int    `json:"callLine,omitempty"`
+	CallColumn    int    `json:"callColumn,omitempty"`
 	Code          string `json:"code"`
 	Stage         string `json:"stage"`
 	Message       string `json:"message"`
 	Repair        string `json:"repair"`
+	Operation     string `json:"operation,omitempty"`
+	SourceID      string `json:"sourceId,omitempty"`
 	SourceRequest string `json:"sourceRequest,omitempty"`
 	Reason        string `json:"reason,omitempty"`
 	Path          string `json:"path,omitempty"`
@@ -36,6 +40,20 @@ func projectRunError(code string) *RunError {
 		stage, message, repair = "execution", "The Stream execution failed.", "Inspect the script and any observed host error. A caught host error may not be the final cause; inspect prior effects before starting another run."
 	case "RESULT_UNKNOWN":
 		stage, message, repair = "unknown", "The run outcome could not be confirmed.", "Inspect the upstream system and saved receipts before starting another run; earlier effects may have completed."
+	case "SCRIPT_EXCEPTION", "SCRIPT_REJECTION", "SCRIPT_UNHANDLED_REJECTION":
+		stage, message, repair = "execution", map[string]string{
+			"SCRIPT_EXCEPTION":           "The script threw an exception.",
+			"SCRIPT_REJECTION":           "The entry returned a rejected promise.",
+			"SCRIPT_UNHANDLED_REJECTION": "A promise rejection was left unhandled.",
+		}[code], "Inspect the failing statement in the deployed script and check the entry input."
+	case "SOURCE_READ_FAILED":
+		stage, message, repair = "source_read", "The Source read failed.", "Check the Source connection and declared resource."
+	case "NATIVE_OPERATION_FAILED":
+		stage, message, repair = "native-operation", "The device operation failed.", "Check the device response and its Source configuration."
+	case "RUNTIME_UNAVAILABLE":
+		stage, message, repair = "execution", "A required runtime service was unavailable.", "Check the Stream executor and required runtime services on this node."
+	case "EXECUTION_FORBIDDEN":
+		stage, message, repair = "execution", "The operation was denied during execution.", "Check the entry contract, declared resources and caller permissions."
 	case "SCRIPT_TIMEOUT":
 		stage, message, repair = "execution", "The Stream execution exceeded its deadline.", "Inspect host calls and script work within the configured budget. Do not replay prior external effects automatically."
 	case "SCRIPT_INVALID":
@@ -46,6 +64,8 @@ func projectRunError(code string) *RunError {
 		stage, message, repair = "uns_commit", "The stored output failed a data, binding or checkpoint constraint.", "Inspect the Collection schema, binding revision and checkpoint. Preserve the run and its output receipts; do not repeat Source calls."
 	case "SINK_COMMIT_FAILED":
 		stage, message, repair = "uns_commit", "The output commit could not be confirmed.", "Inspect storage availability and the saved output receipts. Pending output recovery must not repeat Source calls."
+	case "COLLECTION_STORAGE_REPLAY_UNVERIFIABLE":
+		stage, message, repair = "uns_commit", "A prior compacted Collection delivery cannot be verified.", "Review the original delivery before resolving this replay; do not assume the stored value matches."
 	case "SOURCE_SQL_FAILED":
 		stage, message, repair = "source_query", "The SQL Source operation failed.", "Inspect the connection, configured query and database diagnostics before deciding whether to retry. No retry safety is implied."
 	case "SOURCE_SQL_INVALID":
@@ -104,6 +124,8 @@ func projectRunError(code string) *RunError {
 		stage, message, repair = "validate_binding", "The Source call was not permitted by its contract.", "Check declared resources, supported options and the caller permissions. Do not expand authorization automatically."
 	case "EDGE_SOURCE_REFERENCE_REJECTED":
 		stage, message, repair = "validate_binding", "The Source reference is inactive or changed.", "Refresh the Source configuration and redeploy the Stream. Earlier calls may have completed."
+	case "STREAM_DEPENDENCY_DELETED":
+		stage, message, repair = "validate_binding", "A Collection, Topic or Source bound to this Stream was deleted or archived.", "Restore the dependency if needed, then deploy or enable the Stream manually. This run will not retry; inspect prior external effects before starting another run."
 	default:
 		if len(code) > len("SOURCE_HTTP_") && code[:len("SOURCE_HTTP_")] == "SOURCE_HTTP_" {
 			n, err := strconv.Atoi(code[len("SOURCE_HTTP_"):])
@@ -115,7 +137,11 @@ func projectRunError(code string) *RunError {
 	if stage == "" {
 		return nil
 	}
-	return &RunError{Code: code, Stage: stage, Message: message, Repair: repair}
+	diagnostic := &RunError{Code: code, Stage: stage, Message: message, Repair: repair}
+	if code == "STREAM_DEPENDENCY_DELETED" {
+		diagnostic.Reason = "streamDependencyDeleted"
+	}
+	return diagnostic
 }
 
 // SourceReadDiagnosticCode 供认证后的接口出口按已知类别重建诊断，不信任外部文案。
@@ -201,8 +227,9 @@ func SourceReadDiagnostic(err error) *RunError {
 }
 
 type programHostDiagnostics struct {
-	mu   sync.Mutex
-	code string
+	mu                sync.Mutex
+	hostError         *RunError
+	dependencyDeleted bool
 }
 
 // 宿主错误只表示运行中观察到的失败；脚本可以捕获它，不能据此替换最终执行结果。
@@ -215,43 +242,84 @@ func (d *programHostDiagnostics) wrap(host streamexec.ProgramHost) streamexec.Pr
 			}
 			if json.Unmarshal(data, &response) == nil {
 				if diagnostic := projectRunError("SOURCE_HTTP_" + strconv.Itoa(response.Status)); diagnostic != nil {
-					d.mu.Lock()
-					if d.code == "" {
-						d.code = diagnostic.Code
-					}
-					d.mu.Unlock()
+					d.observe(call, diagnostic)
 				}
 			}
 		}
+		if err == nil && call.Kind == "source.read" && strings.HasPrefix(call.ResourceRef, "opcua:") {
+			var response struct {
+				Good          *bool  `json:"good"`
+				StatusCode    string `json:"statusCode"`
+				StatusMessage string `json:"statusMessage"`
+			}
+			if json.Unmarshal(data, &response) == nil && response.Good != nil && !*response.Good && response.StatusCode != "" {
+				if response.StatusMessage == "" {
+					response.StatusMessage = response.StatusCode
+				}
+				d.observe(call, &RunError{Code: response.StatusCode, Stage: "source_read", Message: response.StatusMessage})
+			}
+		}
 		if err != nil {
+			dependencyDeleted := errors.Is(err, repo.ErrStreamDependencyDeleted)
+			if dependencyDeleted {
+				d.markDependencyDeleted()
+			}
 			diagnostic := projectRunError("HOST_CALL_FAILED")
-			if len(call.Kind) >= 7 && call.Kind[:7] == "source." {
+			if dependencyDeleted {
+				diagnostic = projectRunError("STREAM_DEPENDENCY_DELETED")
+			} else if len(call.Kind) >= 7 && call.Kind[:7] == "source." {
 				switch {
 				case errors.Is(err, ErrEdgeReferenceRejected), errors.Is(err, errInactivePlan), errors.Is(err, repo.ErrConflict):
 					diagnostic = projectRunError("EDGE_SOURCE_REFERENCE_REJECTED")
 				case errors.Is(err, ErrForbidden), errors.Is(err, streamexec.ErrSourceDenied):
 					diagnostic = projectRunError("SOURCE_CALL_FORBIDDEN")
 				default:
-					if source := SourceReadDiagnostic(err); source != nil {
-						diagnostic = source
+					detail := NativeErrorInfo(err)
+					stage := "source_operation"
+					if call.Kind == "source.read" {
+						stage = "source_read"
 					}
+					code := detail.Code
+					if code == "" {
+						code = "SOURCE_ERROR"
+					}
+					diagnostic = &RunError{Code: code, Stage: stage, Message: detail.Message}
 				}
 			}
-			if diagnostic != nil {
-				d.mu.Lock()
-				if d.code == "" {
-					d.code = diagnostic.Code
-				}
-				d.mu.Unlock()
-			}
+			d.observe(call, diagnostic)
 		}
 		return data, err
 	}
 }
 
+func (d *programHostDiagnostics) markDependencyDeleted() {
+	d.mu.Lock()
+	d.dependencyDeleted = true
+	d.mu.Unlock()
+}
+
+func (d *programHostDiagnostics) dependencyWasDeleted() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.dependencyDeleted
+}
+
+func (d *programHostDiagnostics) observe(call streamexec.ProgramCall, diagnostic *RunError) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.hostError == nil {
+		diagnostic.Operation = call.Kind
+		diagnostic.CallLine, diagnostic.CallColumn = call.Line, call.Column
+		if id, err := strconv.ParseInt(call.SourceID, 10, 64); err == nil && id > 0 && strconv.FormatInt(id, 10) == call.SourceID {
+			diagnostic.SourceID = call.SourceID
+		}
+		d.hostError = diagnostic
+	}
+}
+
 type observedProgramFailure struct {
 	error
-	hostCode string
+	hostError *RunError
 }
 
 func (e observedProgramFailure) Unwrap() error { return e.error }
@@ -261,11 +329,42 @@ func (d *programHostDiagnostics) failure(err error) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return observedProgramFailure{err, d.code}
+	return observedProgramFailure{err, d.hostError}
+}
+
+func storedHostDiagnostic(summary map[string]any) *RunError {
+	if raw, ok := summary["hostError"]; ok {
+		encoded, err := json.Marshal(raw)
+		var diagnostic RunError
+		if err == nil && json.Unmarshal(encoded, &diagnostic) == nil && diagnostic.Code != "" && diagnostic.Stage != "" && diagnostic.Message != "" {
+			return &diagnostic
+		}
+	}
+	code, _ := summary["hostErrorCode"].(string)
+	if diagnostic := projectRunError(code); diagnostic != nil {
+		diagnostic.Repair += " This host failure was observed during the run and may have been caught by the script; it is not proof of the final cause."
+		return diagnostic
+	}
+	return nil
+}
+
+// Keep final execution failures distinct from host errors observed earlier in the same run.
+func recordExecutionFailure(summary map[string]any, cause error) {
+	summary["error"] = "SourceStream.executionFailed"
+	summary["errorCode"] = executionFailureCode(cause)
+	if f := streamexec.ScriptFailureOf(cause); f != nil {
+		summary["scriptFailure"] = f
+	}
+	var observed observedProgramFailure
+	if errors.As(cause, &observed) && observed.hostError != nil {
+		summary["hostError"] = observed.hostError
+	}
 }
 
 func executionFailureCode(err error) string {
 	switch {
+	case errors.Is(err, repo.ErrStreamDependencyDeleted):
+		return "STREAM_DEPENDENCY_DELETED"
 	case errors.Is(err, ErrUnknownResult):
 		return "RESULT_UNKNOWN"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, streamexec.ErrTimeout):
@@ -274,7 +373,31 @@ func executionFailureCode(err error) string {
 		return "SCRIPT_INVALID"
 	case errors.Is(err, streamexec.ErrOutput):
 		return "OUTPUT_INVALID_output"
+	case errors.Is(err, streamexec.ErrSourceReadTimeout):
+		return "SOURCE_READ_TIMEOUT"
+	case errors.Is(err, streamexec.ErrSourceRead), errors.Is(err, streamexec.ErrSourceCall):
+		return "SOURCE_READ_FAILED"
+	case errors.Is(err, streamexec.ErrSourceAccess):
+		return "SOURCE_CALL_FORBIDDEN"
+	case errors.Is(err, ErrUnavailable):
+		return "RUNTIME_UNAVAILABLE"
+	case errors.Is(err, ErrForbidden), errors.Is(err, streamexec.ErrSourceDenied):
+		return "EXECUTION_FORBIDDEN"
 	default:
+		if f := streamexec.ScriptFailureOf(err); f != nil {
+			switch f.Kind {
+			case "exception":
+				return "SCRIPT_EXCEPTION"
+			case "rejection":
+				return "SCRIPT_REJECTION"
+			case "unhandledRejection":
+				return "SCRIPT_UNHANDLED_REJECTION"
+			}
+		}
+		var v *ValidationError
+		if errors.As(err, &v) && (v.Field == "outputs" || v.Field == "output") {
+			return "OUTPUT_INVALID_output"
+		}
 		return "EXECUTION_FAILED"
 	}
 }
@@ -285,7 +408,11 @@ func recordCommitError(summary map[string]any, err error) {
 		return
 	}
 	code := "SINK_COMMIT_FAILED"
-	if errors.Is(err, unsmeta.ErrSchema) || errors.Is(err, unsmeta.ErrData) || errors.Is(err, unsmeta.ErrInvalid) || errors.Is(err, repo.ErrInvalidArgument) || errors.Is(err, repo.ErrConflict) {
+	if errors.Is(err, repo.ErrStreamDependencyDeleted) {
+		code = "STREAM_DEPENDENCY_DELETED"
+	} else if errors.Is(err, unsmeta.ErrCollectionStorageReplayUnverifiable) {
+		code = "COLLECTION_STORAGE_REPLAY_UNVERIFIABLE"
+	} else if errors.Is(err, unsmeta.ErrSchema) || errors.Is(err, unsmeta.ErrData) || errors.Is(err, unsmeta.ErrInvalid) || errors.Is(err, repo.ErrInvalidArgument) || errors.Is(err, repo.ErrConflict) {
 		code = "COMPUTED_CONSTRAINT_FAILED"
 	}
 	summary["errorCode"] = code
@@ -308,5 +435,5 @@ func publicRunError(status string, summary map[string]any) *RunError {
 	return projectRunError("EXECUTION_FAILED")
 }
 
-// SQL 驱动正文可能含参数和连接信息，进入领域前只保留固定类别及取消信号。
+// SQL 错误保留驱动诊断与取消信号。
 func safeSQLReadError(ctx context.Context, err error) error { return edgesql.SafeError(ctx, err) }

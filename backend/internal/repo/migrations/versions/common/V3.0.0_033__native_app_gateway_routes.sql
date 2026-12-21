@@ -1,0 +1,10 @@
+ALTER TABLE app_gateway_routes ADD COLUMN IF NOT EXISTS owner_kind VARCHAR(20) NOT NULL DEFAULT 'project';
+ALTER TABLE app_gateway_routes DROP CONSTRAINT IF EXISTS app_gateway_routes_app_id_key;
+ALTER TABLE app_gateway_routes DROP CONSTRAINT IF EXISTS app_gateway_routes_port_key;
+DROP INDEX IF EXISTS idx_app_gateway_routes_app_id;
+DROP INDEX IF EXISTS idx_app_gateway_routes_port;
+CREATE INDEX IF NOT EXISTS idx_app_gateway_routes_app_id ON app_gateway_routes(app_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gateway_routes_project_app ON app_gateway_routes(app_id) WHERE owner_kind='project';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gateway_routes_native_port ON app_gateway_routes(app_id) WHERE owner_kind='native' AND access_mode='port';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gateway_routes_port ON app_gateway_routes(port) WHERE port>0;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_app_gateway_routes_domain_folded ON app_gateway_routes(lower(domain)) WHERE domain<>'';

@@ -1,82 +1,99 @@
 # Tier0 Edge
 
-此候选源码包含新版 UNS 的 Namespace、Collection、Record、Sample、Source/Stream、Web 工作区和 OpenAPI v2，以及 Windows AMD64、macOS ARM64、Ubuntu 24.04 AMD64 的原生安装包构建链。
+`main` 提供 Tier0 Edge 3.0.1 源码，包含新版 UNS 的 Namespace、Collection、Record、Sample、Source/Stream、Web 工作区、OpenAPI v2 和原生安装包构建脚本。旧版代码在 `edge2.0` 分支。
+
+旧版 UNS 的目录、Flow 和历史数据需要单独转换和核对。验证新版前请备份数据，使用独立的安装和数据目录。参见 [UNS 数据模型](doc/uns-data-model.md) 和 [原生包卸载与数据保留](doc/native-uninstall.md)。
+
+## 源码范围和远程连接
+
+本仓库包含本地采集、告警和 Fleet 节点客户端。Fleet 中心管理、企业应用部署和 Launchpad 在 Edge 上不可用。共享 API 契约保留了部分兼容路由，Edge 会拒绝对应的管理请求。
+
+连接 Fleet 前请核实目标站点和令牌来源。Edge 首次初始化时允许远程控制和元数据写入，连接页保存时会将这两项和 SSH 授权标志设为开启。远程请求仍需通过会话和操作权限校验。可查看[连接页](frontend/apps/web/src/pages/fleet-management/FleetCenterConnection.tsx)、[本地授权逻辑](backend/internal/domain/cluster/fleet_access.go)和[通道说明](backend/internal/fleetlink/README.md)。
+
+## Docker 部署
+
+[Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。
+
+```bash
+bash deploy/docker/build.sh
+export TIER0_EDGE_REPOSITORY=tier0-edge-local
+docker compose up -d --no-build --pull never --wait --wait-timeout 200
+```
+
+默认访问 <http://127.0.0.1:18080>，新装管理员账号为 `tier0`。在可信终端运行 `docker compose exec edge cat /var/lib/postgresql/data/edge/state/LOGIN.txt` 查看本次安装生成的初始密码，首次登录后请修改。命名卷 `edge-data` 保存数据库及节点身份。通过 Fleet 新同步的账号如需本地密码登录，请由管理员设置密码。新构建默认连接 AWS 生产站点 <https://studio.tier0.app>，参见 [授权和切换站点](deploy/docker/README.md#授权和切换站点)。
 
 ## 从源码构建
 
-准备 Git、Go 1.25.3、Node.js 22.20 或以上及 pnpm 10.13.1。依赖从公开 Go 与 npm registry 解析。构建时保留 Git checkout，包清单会记录当前提交。
+准备 Git、Go 1.26.x、Node.js 22.20 或以上及 pnpm 10.13.1。下面的命令从仓库根目录执行。保留 Git 检出目录，打包时会记录当前提交。Go 模块使用仓库内的 `third_party`，其余依赖从公开 Go 和 npm 源获取。单独运行后端时，请通过安全配置提供独立的 `JWT_SECRET` 和 `ADMIN_INITIAL_PASSWORD`，不要提交到仓库。手动配置 MQTT 服务时请显式提供 `MQTT_BACKEND_PASSWORD`、`EMQX_API_KEY` 和 `EMQX_API_SECRET`。Docker 和原生包会自动配置。
 
 ```bash
-cd frontend
-pnpm install --frozen-lockfile
-pnpm build:web
-cd ..
-cd backend
-go build -mod=readonly -tags ts_omit_useproxy ./...
-cd ..
+export GOTOOLCHAIN=go1.26.12
+(cd frontend && pnpm install --frozen-lockfile --ignore-scripts && pnpm build:web)
+(cd backend && go build -mod=readonly -tags ts_omit_useproxy ./...)
 ```
 
 ## 构建原生一键包
 
-从仓库根目录运行。缓存可以复用，输出使用新的绝对路径。Linux AMD64 构建机也可以交叉封装 Windows AMD64 和 macOS ARM64 候选包。平台、依赖组件与产品身份可通过 `package.mjs --plan` 查询。
-
-| 平台 | 准备缓存 | 构建参数 |
-| --- | --- | --- |
-| Windows AMD64 | `pwsh -File scripts/deploy/fetch-windows-native.ps1 -CacheRoot CACHE` | `--platform windows/amd64 --pnpm PNPM_ROOT` |
-| macOS ARM64 | `bash scripts/deploy/fetch-macos-native.sh CACHE` | `--platform darwin/arm64` |
-| Ubuntu 24.04 AMD64 | `bash scripts/deploy/fetch-linux-native.sh CACHE` | `--platform linux/amd64` |
+先构建 Web，再选择一个目标平台执行对应步骤。以下示例使用 Bash，`WORK` 指向仓库外的临时目录。依赖缓存按平台和架构分开，输出目录每次用新路径。可先运行以下命令查看五个目标的版本、组件和站点配置。默认站点为 `aws-prod`。可在打包时加 `--site-profile ali-prod` 切换到阿里云生产站点。
 
 ```bash
+WORK=$(mktemp -d)
+for platform in linux/amd64 linux/arm64 windows/amd64 darwin/arm64 darwin/amd64; do
+  node scripts/deploy/package.mjs --edition edge --deployment native --platform "$platform" --plan
+done
+```
+
+### Linux AMD64 和 ARM64
+
+在与目标架构相同的 Ubuntu 24.04 主机上准备 PostgreSQL 和 TimescaleDB 编译依赖。运行 `bash scripts/deploy/fetch-linux-native.sh --help` 查看工具清单。ARM64 主机将下面的 `arch` 设为 `arm64`。
+
+```bash
+arch=amd64
+bash scripts/deploy/fetch-linux-native.sh "$WORK/linux-cache" "$arch"
+bash scripts/deploy/build-linux-native-binaries.sh "$arch" "$WORK/bin"
 node scripts/deploy/package.mjs --edition edge --deployment native \
-  --platform linux/amd64 --cache CACHE --output NEW_OUTPUT
+  --platform "linux/$arch" --cache "$WORK/linux-cache" --binaries "$WORK/bin" --output "$WORK/linux"
+bash "$WORK/linux/Tier0-Edge-linux-$arch.run" --check
 ```
 
-- Windows 需要 PowerShell 7、7-Zip、MinGW-w64 GCC 和启用实时防护的 Microsoft Defender。先构建 Web。用 `npm install --prefix TOOLS pnpm@10.13.1` 准备随包分发的 pnpm，再将 `TOOLS/node_modules/pnpm` 作为 `--pnpm` 参数。封装生成安装程序和校验文件。
-- macOS 需要 Xcode 工具链和 Python 3。封装生成自用 DMG，正式签名和公证由发布方完成。
-- Ubuntu 需要本地编译 PostgreSQL 和 TimescaleDB 的系统工具及开发库。依赖和操作见 [Linux 安装说明](deploy/linux-native/README.md)。封装生成自包含 tar.gz，解包后运行 `payload/install.sh`。
-- [Windows 安装说明](deploy/windows-native/README.txt) · [macOS 安装说明](deploy/macos-native/README.txt)
+单独运行 `build-linux-native-binaries.sh` 可生成 backend、stream-executor、source-runtime、fleet-agent 和 native-launcher。省略预编译步骤和 `--binaries` 时，打包脚本会自动编译。使用自定义站点时，预编译前也要设置同名的 `TIER0_NATIVE_SITE_PROFILE`。安装步骤见 [Linux 安装说明](deploy/linux-native/README.md)。
 
-## 数据兼容
+### Windows x64
 
-本候选用于新版 UNS 新装和同系列原生包构建验证。旧版开源 UNS 的目录、Flow 和历史数据需要单独转换和核对。请使用独立的安装和数据目录验收。数据模型见 [UNS 模型](doc/uns-data-model.md)。
-
-### 在 Linux 上封装 Windows x64 候选包
-
-在 Linux AMD64 上准备 PowerShell 7、7-Zip、MinGW-w64 和 Wine x64。Wine 用于核验包内 Windows 二进制的身份与版本。先按上文构建 Web，再准备 Windows 依赖缓存和 pnpm 10.13.1。
+准备 PowerShell 7、7-Zip 和 MinGW-w64（含 windres）。Windows 上构建需要启用 Microsoft Defender 实时防护。Linux x64 主机额外需要 Wine x64，必要时用 `TIER0_WINDOWS_WINE` 指定可执行文件。
 
 ```bash
-(cd runtime/source-opcua && npm ci --omit=dev --bin-links=false)
 (cd runtime/mqtt-native && npm ci --omit=dev --bin-links=false)
-pwsh -NoProfile -File scripts/deploy/fetch-windows-native.ps1 -CacheRoot CACHE
-node scripts/deploy/package.mjs --edition edge --platform windows/amd64 \
-  --deployment native --cache CACHE --pnpm PNPM_ROOT --output NEW_OUTPUT
+pwsh -NoProfile -File scripts/deploy/fetch-windows-native.ps1 -CacheRoot "$WORK/win-cache"
+node scripts/deploy/package.mjs --edition edge --deployment native \
+  --platform windows/amd64 --cache "$WORK/win-cache" --output "$WORK/windows"
 ```
 
-Wine 若未注册为 `wine` 命令，可通过 `TIER0_WINDOWS_WINE` 指定其可执行文件。交叉封装输出在 `NEW_OUTPUT/candidate/`。在 Windows 上使用 `scripts/deploy/test-windows-native-defender.ps1 -ScanPath` 分别扫描载荷和 EXE，并验证安装启动。
+Windows 本机构建的安装程序位于输出目录的 `release/`，Linux 交叉构建的 EXE 位于 `candidate/`。交叉构建后在 Windows 上用 `scripts/deploy/test-windows-native-defender.ps1 -ScanPath` 分别扫描载荷和安装程序，并验证安装启动。参见 [Windows 安装说明](deploy/windows-native/README.txt)。
 
-### 在 Linux 上封装 Apple Silicon DMG
+### macOS Apple Silicon 和 Intel
 
-准备 Go、Node.js、7-Zip、`rcodesign` 和带 macOS SDK 的 Swift、Clang 交叉工具链。默认命令为 `arm64-apple-macos-swiftc` 和 `arm64-apple-macos-clang`，可通过 `TIER0_MACOS_SWIFTC` 和 `TIER0_MACOS_CLANG` 指定。也可配置 `TIER0_MACOS_SDK`、`TIER0_MACOS_SWIFT_ROOT`、`TIER0_MACOS_SWIFT_RESOURCE` 和 `TIER0_MACOS_LD64` 直接使用 Linux Swift 工具链。
+在 Mac 上准备 Xcode 工具链和 Python 3。Apple Silicon 使用 `arm64`，Intel 使用 `amd64`。
 
 ```bash
-bash scripts/deploy/prepare-macos-cross-cache.sh CACHE
-node scripts/deploy/package.mjs --edition edge --platform darwin/arm64 \
-  --deployment native --cache CACHE --output NEW_OUTPUT
+arch=arm64
+bash scripts/deploy/fetch-macos-native.sh "$WORK/mac-cache"
+node scripts/deploy/package.mjs --edition edge --deployment native \
+  --platform "darwin/$arch" --cache "$WORK/mac-cache" --output "$WORK/mac"
 ```
 
-缓存脚本支持传入 SHA-256 匹配的参考 DMG。交叉封装沿用参考包的 PostgreSQL、TimescaleDB 和 Finder 素材，使用当前源码编译 Tier0 组件。将生成的 DMG 复制到 Apple Silicon，运行 `bash scripts/deploy/verify-macos-cross-dmg.sh DMG` 校验载荷和签名。
-
-### 同步开源打包脚本
-
-从企业源码的已审核提交同步原生打包脚本。默认检查差异，显式指定 `--write` 才在干净的候选 checkout 写入。脚本只处理列出的打包入口，业务源码与依赖升级需要单独审查。
+Linux x64 交叉构建需要 7-Zip、`rcodesign` 和带 macOS SDK 的 Swift、Clang 交叉工具链。通过 `TIER0_MACOS_SWIFTC` 和 `TIER0_MACOS_CLANG` 指定目标编译器，或配置 `TIER0_MACOS_SDK`、`TIER0_MACOS_SWIFT_ROOT`、`TIER0_MACOS_SWIFT_RESOURCE` 和 `TIER0_MACOS_LD64`。将上面的缓存准备步骤替换为对应架构的命令，再运行相同的打包命令。
 
 ```bash
-node scripts/deploy/sync-edge-packagers.mjs /path/to/upstream REF --check
-node scripts/deploy/sync-edge-packagers.mjs /path/to/upstream REF --write
+# Apple Silicon 使用脚本内固定校验值的参考 DMG
+bash scripts/deploy/prepare-macos-cross-cache.sh "$WORK/mac-cache"
+
+# Intel 需要预先将可信参考包的 SHA-256 写入环境变量 TIER0_MACOS_REFERENCE_SHA256
+# bash scripts/deploy/prepare-macos-cross-cache.sh "$WORK/mac-cache" /path/to/Tier0-Edge-v3.0.0-macOS-amd64.dmg amd64
 ```
 
-### 候选来源
+交叉构建沿用参考包的 PostgreSQL、TimescaleDB 和 Finder 素材，使用当前源码编译 Tier0 组件。将 DMG 和 SHA256SUMS 一同复制到对应架构的 Mac，运行 `bash scripts/deploy/verify-macos-cross-dmg.sh DMG` 校验。正式签名和公证由发布方完成。参见 [macOS 安装说明](deploy/macos-native/README.txt)。
 
-新版 UNS 基线 `ae30778be17941f2e001b71952fcdf8ff99341d7`，包含 Linux 交叉封装 Windows 安装包、原生卸载及保留数据重装支持。
+## 维护打包脚本
 
-Mac 打包链同步自企业基线 `a2a5eb720d3f7398cf86e9b7dc28626eb07cfd90`。
+维护者可用 `node scripts/deploy/sync-edge-packagers.mjs /path/to/upstream REF --check` 比对指定提交的打包文件。显式指定 `--write` 才会写入干净的检出目录。该工具仅同步列出的打包文件，业务源码和依赖变更需单独审核。

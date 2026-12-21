@@ -16,6 +16,9 @@ type RuntimeRequest struct {
 	OperationID string `json:"operationId,omitempty"`
 	Verb        string `json:"verb,omitempty"`
 	Tail        int    `json:"tail,omitempty"`
+	Since       int64  `json:"since,omitempty"`
+	Timestamps  *bool  `json:"timestamps,omitempty"`
+	LimitBytes  int    `json:"limitBytes,omitempty"`
 }
 type RuntimeItem struct {
 	InstallationID string   `json:"installationId,omitempty"`

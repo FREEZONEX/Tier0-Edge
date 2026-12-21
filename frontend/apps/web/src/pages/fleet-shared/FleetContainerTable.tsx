@@ -15,17 +15,24 @@ const CONTAINER_STATE_OPTIONS = [
   { value: 'stopped', labelKey: 'fleet.runtime.stateStopped' },
   { value: 'unknown', labelKey: 'fleet.runtime.stateUnknown' },
 ] as const;
-const CONTAINER_STATES = CONTAINER_STATE_OPTIONS.map(({ value }) => value);
+const SERVICE_STATE_OPTIONS = [
+  ...CONTAINER_STATE_OPTIONS,
+  { value: 'starting', labelKey: 'fleet.runtime.starting' },
+  { value: 'dead', labelKey: 'common.failed' },
+] as const;
 
 const normalizeText = (value?: string) =>
   String(value || '')
     .trim()
     .toLocaleLowerCase();
 
-const normalizeState = (value?: string) => {
+const normalizeState = (value: string | undefined, options: readonly { value: string }[]) => {
   const state = normalizeText(value);
-  return CONTAINER_STATES.includes(state as (typeof CONTAINER_STATES)[number]) ? state : 'unknown';
+  return options.some((option) => option.value === state) ? state : 'unknown';
 };
+
+export const fleetServiceStateLabel = (value: string) =>
+  SERVICE_STATE_OPTIONS.find((state) => state.value === value)?.labelKey ?? 'fleet.runtime.stateUnknown';
 
 const containerDisplayName = (container: FleetContainerSummary) =>
   container.displayName || container.serviceName || container.containerID;
@@ -36,7 +43,11 @@ export const fleetContainerSorters = {
   image: (left: FleetContainerSummary, right: FleetContainerSummary) =>
     String(left.image || '').localeCompare(String(right.image || '')),
   state: (left: FleetContainerSummary, right: FleetContainerSummary) =>
-    normalizeState(left.state).localeCompare(normalizeState(right.state)),
+    normalizeState(left.state, CONTAINER_STATE_OPTIONS).localeCompare(
+      normalizeState(right.state, CONTAINER_STATE_OPTIONS)
+    ),
+  serviceState: (left: FleetContainerSummary, right: FleetContainerSummary) =>
+    normalizeState(left.state, SERVICE_STATE_OPTIONS).localeCompare(normalizeState(right.state, SERVICE_STATE_OPTIONS)),
   startedAt: (left: FleetContainerSummary, right: FleetContainerSummary) =>
     Number(left.startedAt || 0) - Number(right.startedAt || 0),
   restartCount: (left: FleetContainerSummary, right: FleetContainerSummary) =>
@@ -48,6 +59,8 @@ type FleetContainerTableProps = {
   containers?: FleetContainerSummary[];
   emptyText: ReactNode;
   scrollX?: number;
+  serviceMode?: boolean;
+  toolbarAction?: ReactNode;
 };
 
 export const FleetContainerTable = ({
@@ -55,6 +68,8 @@ export const FleetContainerTable = ({
   containers = [],
   emptyText,
   scrollX = 920,
+  serviceMode = false,
+  toolbarAction,
 }: FleetContainerTableProps) => {
   const formatMessage = useTranslate();
   const [keyword, setKeyword] = useState('');
@@ -62,14 +77,19 @@ export const FleetContainerTable = ({
   const [deployment, setDeployment] = useState('current');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
-  const searchPlaceholder = formatMessage('fleet.runtime.searchPlaceholder', undefined, formatMessage('common.search'));
-  const stateFilterLabel = formatMessage('fleet.runtime.stateFilter', undefined, formatMessage('common.status'));
+  const stateOptions = serviceMode ? SERVICE_STATE_OPTIONS : CONTAINER_STATE_OPTIONS;
+  const searchPlaceholder = serviceMode
+    ? formatMessage('common.search')
+    : formatMessage('fleet.runtime.searchPlaceholder', undefined, formatMessage('common.search'));
+  const stateFilterLabel = serviceMode
+    ? formatMessage('common.status')
+    : formatMessage('fleet.runtime.stateFilter', undefined, formatMessage('common.status'));
 
   const filteredContainers = useMemo(() => {
     const normalizedKeyword = normalizeText(keyword);
     return containers.filter((container) => {
-      if ((deployment === 'history') !== !!container.supersededBy) return false;
-      if (state && normalizeState(container.state) !== state) {
+      if ((!serviceMode && deployment === 'history') !== !!container.supersededBy) return false;
+      if (state && normalizeState(container.state, stateOptions) !== state) {
         return false;
       }
       if (!normalizedKeyword) {
@@ -85,7 +105,7 @@ export const FleetContainerTable = ({
         container.composeService,
       ].some((value) => normalizeText(value).includes(normalizedKeyword));
     });
-  }, [containers, keyword, state, deployment]);
+  }, [containers, keyword, state, deployment, serviceMode, stateOptions]);
 
   const lastPage = Math.max(1, Math.ceil(filteredContainers.length / pageSize));
   const currentPage = Math.min(page, lastPage);
@@ -99,25 +119,27 @@ export const FleetContainerTable = ({
   return (
     <div className={styles.containerList}>
       <div className={styles.toolbar}>
-        <Select
-          className={styles.deploymentFilter}
-          aria-label={formatMessage('fleet.runtime.deployment')}
-          value={deployment}
-          options={[
-            {
-              value: 'current',
-              label: `${formatMessage('fleet.runtime.currentDeployment')} (${containers.filter((item) => !item.supersededBy).length})`,
-            },
-            {
-              value: 'history',
-              label: `${formatMessage('fleet.runtime.historyDeployment')} (${containers.filter((item) => item.supersededBy).length})`,
-            },
-          ]}
-          onChange={(value) => {
-            setDeployment(value);
-            setPage(1);
-          }}
-        />
+        {!serviceMode && (
+          <Select
+            className={styles.deploymentFilter}
+            aria-label={formatMessage('fleet.runtime.deployment')}
+            value={deployment}
+            options={[
+              {
+                value: 'current',
+                label: `${formatMessage('fleet.runtime.currentDeployment')} (${containers.filter((item) => !item.supersededBy).length})`,
+              },
+              {
+                value: 'history',
+                label: `${formatMessage('fleet.runtime.historyDeployment')} (${containers.filter((item) => item.supersededBy).length})`,
+              },
+            ]}
+            onChange={(value) => {
+              setDeployment(value);
+              setPage(1);
+            }}
+          />
+        )}
         <Input.Search
           allowClear
           className={styles.search}
@@ -135,7 +157,7 @@ export const FleetContainerTable = ({
           value={state}
           options={[
             { value: '', label: formatMessage('common.all') },
-            ...CONTAINER_STATE_OPTIONS.map(({ value, labelKey }) => ({
+            ...stateOptions.map(({ value, labelKey }) => ({
               value,
               label: formatMessage(labelKey),
             })),
@@ -145,6 +167,7 @@ export const FleetContainerTable = ({
             setPage(1);
           }}
         />
+        {toolbarAction && <div className={styles['toolbar-action']}>{toolbarAction}</div>}
       </div>
       <ProTable
         rowKey="containerID"

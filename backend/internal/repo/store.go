@@ -9,6 +9,7 @@ import (
 
 	"backend/internal/config"
 
+	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -22,6 +23,7 @@ var ErrNotFound = gorm.ErrRecordNotFound
 
 var ErrInvalidArgument = errors.New("invalid argument")
 var ErrConflict = errors.New("conflict")
+var ErrStreamDependencyDeleted = errors.New("STREAM_DEPENDENCY_DELETED")
 
 var ErrDuplicate = errors.New("common.duplicateResource")
 var ErrUserAccountDuplicate = errors.New("UserManagement.accountDuplicate")
@@ -49,7 +51,7 @@ func Open(ctx context.Context, c config.DatabaseConf) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	commonDB, err := openPostgres(ctx, c.UnsDbUrl)
+	commonDB, err := openPostgres(ctx, c.UnsDbUrl, c.MaxOpenConns)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +61,7 @@ func Open(ctx context.Context, c config.DatabaseConf) (*Store, error) {
 	}
 	unsDB := commonDB
 	if strings.TrimSpace(unsDSN) != strings.TrimSpace(c.UnsDbUrl) {
-		unsDB, err = openPostgres(ctx, unsDSN)
+		unsDB, err = openPostgres(ctx, unsDSN, c.MaxOpenConns)
 		if err != nil {
 			closeDB(commonDB)
 			return nil, err
@@ -138,8 +140,31 @@ func WithUnsTransaction(ctx context.Context, tx *gorm.DB) context.Context {
 		if pending, ok := tx.Statement.Context.Value(resourceNotificationsKey{}).(*resourceNotifications); ok {
 			ctx = context.WithValue(ctx, resourceNotificationsKey{}, pending)
 		}
+		if pinned, ok := tx.Statement.Context.Value(sampleConnectionKey{}).(sampleConnection); ok && pinned.tx == tx.Statement.ConnPool {
+			ctx = context.WithValue(ctx, sampleConnectionKey{}, pinned)
+		}
 	}
 	return context.WithValue(ctx, unsTransactionKey{}, tx)
+}
+
+// DetachUns returns a context for UNS work that outlives the request: no
+// deadline, cancellation or request values. A connection pool bound to ctx (a
+// test fixture or a dedicated process) is kept; an open transaction never is,
+// since it ends before the work runs. Otherwise the package pool is bound now,
+// so work that outlives its Store fails on that closed pool instead of finding
+// no pool or a later Store's pool.
+func DetachUns(ctx context.Context) context.Context {
+	db := unsConn
+	if bound, ok := ctx.Value(unsTransactionKey{}).(*gorm.DB); ok && bound != nil && bound.Statement != nil {
+		if _, inTransaction := bound.Statement.ConnPool.(gorm.TxCommitter); !inTransaction {
+			db = bound
+		}
+	}
+	out := context.Background()
+	if db == nil {
+		return out
+	}
+	return context.WithValue(out, unsTransactionKey{}, db.Session(&gorm.Session{NewDB: true, Context: out}))
 }
 
 func (s *Store) CommonDB() *gorm.DB {
@@ -196,8 +221,13 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
-	if err := s.preflightMigrations(ctx); err != nil {
+	hasUnknown, err := s.preflightMigrations(ctx)
+	if err != nil {
 		return err
+	}
+	if hasUnknown {
+		logx.WithContext(ctx).Info("Migration ledger contains entries from another release; using the existing schema without startup migrations or maintenance")
+		return nil
 	}
 	sqlBytes, err := migrationFS.ReadFile("migrations/schema.sql")
 	if err != nil {
@@ -232,6 +262,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	if err := s.runVersionedMigrations(ctx, "sink", s.UnsDB(), "migrations/versions/sink"); err != nil {
 		return err
+	}
+	// Migrations backfill the dependency projection. Recheck retained deleted
+	// dependencies on startup so upgrades never revive a stale active Stream.
+	if err := BackfillProgramStreamDependencies(ctx, s.UnsDB()); err != nil {
+		return fmt.Errorf("backfill active Program Stream dependencies: %w", err)
 	}
 	// The baseline also creates Fleet runtime tables. On a fresh database the
 	// ACL helper only exists after V3.0.0_016; converge permissions afterwards.

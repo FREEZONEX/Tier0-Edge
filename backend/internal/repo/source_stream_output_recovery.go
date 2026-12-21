@@ -25,6 +25,7 @@ const (
 	ProgramRecoveryInvalid        = "invalidFrozenOutput"
 	ProgramRecoveryConflict       = "outputConflict"
 	ProgramRecoveryCallerIdentity = "callerIdentityUnavailable"
+	ProgramRecoveryReplayUnknown  = "collectionReplayUnverifiable"
 )
 
 type ProgramOutputRecoveryClaim struct {
@@ -61,6 +62,8 @@ func annotateProgramOutputRecovery(tx *gorm.DB, id, state string, attempt int, r
 	fields := map[string]any{"state": state, "attempts": attempt, "reason": reason}
 	if reason == ProgramRecoveryCallerIdentity {
 		fields["repair"] = "Automatic recovery stopped because the original caller cannot be verified. Inspect the original receipt and external effects before explicitly submitting a new business intent; never automatically change its idempotency key."
+	} else if reason == ProgramRecoveryReplayUnknown {
+		fields["repair"] = "Automatic recovery stopped because an older compacted Collection delivery cannot be verified. Inspect the original delivery before resolving the replay."
 	}
 	data, _ := json.Marshal(fields)
 	return tx.Model(&StreamRun{}).Where("id=? AND model='program'", id).
@@ -161,7 +164,7 @@ func (r *SourceStreamRepo) LoadProgramOutputRecovery(ctx context.Context, claim 
 // A stale failure is only a stale observation. It cannot reschedule another
 // claim or overwrite a success committed by the original caller.
 func (r *SourceStreamRepo) FailProgramOutputRecovery(ctx context.Context, claim ProgramOutputRecoveryClaim, permanent bool, reason string) (bool, error) {
-	if !validProgramOutputClaim(claim) || (reason != ProgramRecoveryUnavailable && reason != ProgramRecoveryInvalid && reason != ProgramRecoveryConflict && reason != ProgramRecoveryCallerIdentity) {
+	if !validProgramOutputClaim(claim) || (reason != ProgramRecoveryUnavailable && reason != ProgramRecoveryInvalid && reason != ProgramRecoveryConflict && reason != ProgramRecoveryCallerIdentity && reason != ProgramRecoveryReplayUnknown) {
 		return false, ErrInvalidArgument
 	}
 	accepted := false

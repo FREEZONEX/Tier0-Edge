@@ -80,7 +80,7 @@ func (s *Service) runScript(ctx context.Context, stream repo.Stream, version rep
 	status := "succeeded"
 	if executionErr != nil {
 		status = "failed"
-		summary["error"] = "SourceStream.executionFailed"
+		recordExecutionFailure(summary, executionErr)
 	} else if result.Drop {
 		status = "dropped"
 	} else if output, e := json.Marshal(result.Data); e == nil {

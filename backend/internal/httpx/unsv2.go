@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"backend/internal/domain/notify/openapiresp"
 	"backend/internal/domain/unsv2"
 	"github.com/google/uuid"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -135,15 +136,15 @@ func WriteUnsV2Error(w http.ResponseWriter, ctx context.Context, err error) {
 		switch code {
 		case "UNAUTHENTICATED":
 			status = 401
-		case "FORBIDDEN":
+		case "FORBIDDEN", "EDGE_METADATA_READ_ONLY", "STREAM_OUTPUT_NODE_DENIED", "STREAM_OUTPUT_TARGET_DENIED":
 			status = 403
 		case "NOT_FOUND":
 			status = 404
-		case "VERSION_CONFLICT", "IDEMPOTENCY_CONFLICT", "DUPLICATE", "REFERENCED", "ORIGIN_CONFLICT", "CONDITION_FAILED", "DUPLICATE_KEY", "LOCK_CONFLICT":
+		case "VERSION_CONFLICT", "IDEMPOTENCY_CONFLICT", "DUPLICATE", "REFERENCED", "ORIGIN_CONFLICT", "CONDITION_FAILED", "DUPLICATE_KEY", "LOCK_CONFLICT", "STREAM_OUTPUT_EVENT_CONFLICT", "STREAM_OUTPUT_RECORD_CONFLICT", "STREAM_OUTPUT_CONFLICT", "STREAM_OUTPUT_TARGET_UNAVAILABLE":
 			status = 409
 		case "REQUEST_TOO_LARGE", "RESPONSE_TOO_LARGE":
 			status = 413
-		case "TEMPORARILY_UNAVAILABLE", "APP_NOT_READY":
+		case "TEMPORARILY_UNAVAILABLE", "DEPENDENCY_UNAVAILABLE", "APP_NOT_READY", "CLOUD_OUTPUT_UNAVAILABLE", "STREAM_OUTPUT_UNAVAILABLE":
 			status = 503
 		case "QUERY_TIMEOUT":
 			status = 504
@@ -155,11 +156,20 @@ func WriteUnsV2Error(w http.ResponseWriter, ctx context.Context, err error) {
 		if f.OpID != "" || f.Path != "" {
 			details = append(details, map[string]any{"opId": f.OpID, "path": f.Path})
 		}
+		details = append(details, f.Details...)
 	} else {
 		logx.WithContext(ctx).Errorf("UNS v2 request failed: %v", err)
 	}
 	errorBody := map[string]any{"code": code, "retryable": retryable, "details": details}
 	errorBody["retryAdvice"] = unsv2.AdviceForFault(f)
+	execution := unsv2.PublicFaultExecution(f)
+	if metadata, ok := ctx.Value(unsV2Context{}).(requestMetadata); ok && execution == "unknown" {
+		if operation, found := unsv2.FindResourceOperation(metadata.Operation); found && operation.Mutation == "" {
+			execution = "rolledBack"
+		}
+	}
+	errorBody["execution"] = execution
+	errorBody["retry"] = unsv2.PublicFaultRetry(f)
 	if f != nil {
 		if f.RolledBack {
 			errorBody["rolledBack"] = true
@@ -196,8 +206,18 @@ func WriteUnsV2Error(w http.ResponseWriter, ctx context.Context, err error) {
 	gozerohttpx.WriteJson(w, status, map[string]any{"code": status, "msg": message, "requestId": UnsV2RequestID(ctx), "data": data, "error": errorBody})
 }
 func WriteUnsV2AuthError(w http.ResponseWriter, r *http.Request, code string) bool {
+	if r.URL.Path == "/openapi/v2/auth/whoami" {
+		status, message := http.StatusInternalServerError, "api key verification unavailable"
+		switch code {
+		case "UNAUTHENTICATED":
+			status, message = http.StatusUnauthorized, "invalid credential"
+		case "FORBIDDEN":
+			status, message = http.StatusForbidden, "permission denied"
+		}
+		return WriteWhoamiError(w, r, status, code, message)
+	}
 	if IsCapabilityDiscovery(r) {
-		status, publicCode, message := http.StatusServiceUnavailable, "DISCOVERY_UNAVAILABLE", "Capability publication is unavailable"
+		status, publicCode, message := http.StatusInternalServerError, "INTERNAL_ERROR", "Capability assessment failed"
 		switch code {
 		case "UNAUTHENTICATED":
 			status, publicCode, message = http.StatusUnauthorized, code, "An authenticated identity is required"
@@ -210,6 +230,44 @@ func WriteUnsV2AuthError(w http.ResponseWriter, r *http.Request, code string) bo
 		return false
 	}
 	PrepareUnsV2(r)
+	if openapiresp.IsV2Route(r.URL.Path) {
+		status, publicCode, message := http.StatusInternalServerError, "INTERNAL_ERROR", "internal error"
+		switch code {
+		case "UNAUTHENTICATED":
+			status, publicCode, message = http.StatusUnauthorized, "INVALID_CREDENTIAL", "invalid credential"
+		case "FORBIDDEN":
+			status, publicCode, message = http.StatusForbidden, "NOTIFICATION_NOT_ALLOWED", "notification capability not allowed for this API key"
+		}
+		gozerohttpx.WriteJson(w, status, map[string]any{
+			"errorCode": publicCode, "message": message, "code": status, "msg": message,
+			"requestId": UnsV2RequestID(r.Context()), "data": nil,
+			"error": map[string]any{"code": code, "retryable": false, "details": []any{}},
+		})
+		return true
+	}
 	WriteUnsV2Error(w, r.Context(), &unsv2.Fault{Code: code, Message: strings.ToLower(code)})
+	return true
+}
+
+// WriteWhoamiError 保留 Enterprise 兼容字段，并补充跨版本身份查询的共同错误模型。
+func WriteWhoamiError(w http.ResponseWriter, r *http.Request, status int, code, message string) bool {
+	if r.URL.Path != "/openapi/v2/auth/whoami" {
+		return false
+	}
+	PrepareUnsV2(r)
+	canRetry := status >= 500
+	advice := unsv2.RetryAdvice{RecommendedAction: "correctRequestBeforeRetry"}
+	if canRetry {
+		advice.RecommendedAction, advice.CanRetrySameRequest = "retryAfterServiceRecovery", true
+	} else if status == 401 || status == 403 {
+		advice.RecommendedAction = "restoreAuthorizationBeforeRetry"
+	}
+	errorBody := map[string]any{
+		"code": code, "reason": message, "details": []map[string]any{},
+		"execution": "notStarted", "retry": map[string]any{"safe": canRetry},
+		"retryable": canRetry, "retryAdvice": advice,
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	gozerohttpx.WriteJson(w, status, map[string]any{"code": status, "msg": message, "requestId": UnsV2RequestID(r.Context()), "data": nil, "error": errorBody})
 	return true
 }

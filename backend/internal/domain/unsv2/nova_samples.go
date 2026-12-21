@@ -31,16 +31,21 @@ type novaSampleRequest struct {
 	Sort         []RecordOrder                `json:"sort,omitempty"`
 	Projection   json.RawMessage              `json:"projection,omitempty"`
 	Pipeline     []map[string]json.RawMessage `json:"pipeline,omitempty"`
+	ResultFormat string                       `json:"resultFormat,omitempty"`
 	Cursor       string                       `json:"cursor,omitempty"`
 	Page         *PipelinePage                `json:"page,omitempty"`
 }
 
 func (s *Service) novaSampleOperation(ctx context.Context, action string, raw []byte) (any, error) {
+	if action == "sample.deleteExact" {
+		return s.deleteExactSamples(ctx, raw)
+	}
 	var r novaSampleRequest
 	if err := Decode(raw, &r); err != nil {
 		return nil, err
 	}
 	queryAction := action == "sample.find" || action == "sample.aggregate"
+	latestAction := action == "sample.latest"
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
@@ -52,7 +57,7 @@ func (s *Service) novaSampleOperation(ctx context.Context, action string, raw []
 			allowed[key] = true
 		}
 	case "sample.aggregate":
-		for _, key := range []string{"from", "to", "pipeline", "limit", "page"} {
+		for _, key := range []string{"from", "to", "pipeline", "limit", "page", "resultFormat"} {
 			allowed[key] = true
 		}
 	case "sample.delete":
@@ -73,10 +78,17 @@ func (s *Service) novaSampleOperation(ctx context.Context, action string, raw []
 	if !unsmeta.ValidID(r.CollectionID) {
 		return nil, invalid("collectionId", "valid Collection ID required")
 	}
-	if len(r.RecordIDs) > MaxQueries || len(r.RecordIDs) == 0 && (!queryAction || fields["recordIds"] != nil) {
+	if fields["resultFormat"] != nil && r.ResultFormat != "rows" && r.ResultFormat != "series" {
+		return nil, invalid("resultFormat", "expected rows or series")
+	}
+	if latestAction || r.ResultFormat == "series" {
+		if len(r.RecordIDs) == 0 {
+			return nil, invalid("recordIds", "at least one Record ID required")
+		}
+	} else if len(r.RecordIDs) > MaxQueries || len(r.RecordIDs) == 0 && (!queryAction || fields["recordIds"] != nil) {
 		return nil, invalid("recordIds", "1 to 20 unique Record IDs required when supplied")
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(r.RecordIDs))
 	for _, id := range r.RecordIDs {
 		if !unsmeta.ValidID(id) || seen[id] {
 			return nil, invalid("recordIds", "valid unique Record IDs required")
@@ -115,26 +127,44 @@ func (s *Service) novaSampleOperation(ctx context.Context, action string, raw []
 		}
 		return s.sampleRead(ctx, action, r)
 	}
+	if latestAction {
+		if !doc.SamplePolicy.StoreHistory() {
+			var current map[string]SampleDocument
+			if doc.SamplePolicy.PublishRealtime() {
+				current, err = s.latestRealtimeSamples(ctx, r.CollectionID, r.RecordIDs)
+				if err != nil {
+					return nil, err
+				}
+			}
+			values := make([]map[string]any, 0, len(r.RecordIDs))
+			for _, id := range r.RecordIDs {
+				var sample any
+				if row, ok := current[id]; ok {
+					sample = row
+				}
+				values = append(values, map[string]any{"recordId": id, "sample": sample})
+			}
+			return map[string]any{"series": values}, nil
+		}
+		rows, err := repo.NewUnsMetaRepo(ctx).LatestByRecords(ctx, r.CollectionID, r.RecordIDs)
+		if err != nil && !errors.Is(err, repo.ErrNotFound) {
+			return nil, err
+		}
+		values := make([]map[string]any, 0, len(r.RecordIDs))
+		for _, id := range r.RecordIDs {
+			var sample any
+			if row, ok := rows[id]; ok {
+				sample = novaSampleView(row)
+			}
+			values = append(values, map[string]any{"recordId": id, "sample": sample})
+		}
+		return map[string]any{"series": values}, nil
+	}
 	if r.Limit == 0 {
 		r.Limit = min(200, 2000/len(r.RecordIDs))
 	}
 	if r.Limit < 1 || r.Limit > 200 {
 		return nil, invalid("limit", "limit must be 1 to 200")
-	}
-	if action == "sample.latest" {
-		values := make([]map[string]any, 0, len(r.RecordIDs))
-		for _, id := range r.RecordIDs {
-			row, err := repo.NewUnsMetaRepo(ctx).Latest(ctx, r.CollectionID, id)
-			if errors.Is(err, repo.ErrNotFound) {
-				values = append(values, map[string]any{"recordId": id, "sample": nil})
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			values = append(values, map[string]any{"recordId": id, "sample": novaSampleView(row)})
-		}
-		return map[string]any{"series": values}, nil
 	}
 	if fields["from"] == nil || fields["to"] == nil || string(fields["from"]) == "null" || string(fields["to"]) == "null" || r.From < 0 || r.To <= r.From || r.To > 253402300799999 {
 		return nil, invalid("from/to", "explicit [from,to) Unix millisecond range required")
@@ -173,7 +203,7 @@ func (s *Service) novaSampleOperation(ctx context.Context, action string, raw []
 		return map[string]any{"deletedCount": deleted, "dryRun": r.DryRun}, classify(err)
 	}
 	if r.Bucket != "" {
-		return s.novaSampleBuckets(ctx, r, doc.SampleSchema)
+		return s.novaSampleBuckets(ctx, r, doc)
 	}
 	queries := make([]DataQuery, 0, len(r.RecordIDs))
 	for _, id := range r.RecordIDs {
@@ -182,7 +212,7 @@ func (s *Service) novaSampleOperation(ctx context.Context, action string, raw []
 			filter["_meta.quality"] = map[string]any{"$in": r.Quality}
 		}
 		match, _ := json.Marshal(filter)
-		sort, _ := json.Marshal([]RecordOrder{{Field: "_meta.time", Direction: "desc"}, {Field: "_id", Direction: "desc"}})
+		sort, _ := json.Marshal([]RecordOrder{{Field: "_meta.time", Direction: "desc"}})
 		queries = append(queries, DataQuery{QueryID: id, CollectionID: r.CollectionID, RecordID: id, Pipeline: []map[string]json.RawMessage{{"$match": match}, {"$sort": sort}}, Page: &PipelinePage{Size: r.Limit, Mode: "cursor", Cursor: r.Cursors[id]}})
 	}
 	out, err := s.DataQuery(ctx, "samples", DataQueries{Queries: queries})
@@ -233,7 +263,7 @@ func (s *Service) sampleRead(ctx context.Context, action string, r novaSampleReq
 				return nil, invalid("projection", err.Error())
 			}
 			if projection != nil {
-				schema, err := pipelineSchema(ctx, "samples", r.CollectionID)
+				schema, err := pipelineSchema(ctx, "samples", r.CollectionID, r.RecordIDs...)
 				if err != nil {
 					return nil, err
 				}
@@ -270,6 +300,12 @@ func (s *Service) sampleRead(ctx context.Context, action string, r novaSampleReq
 		}
 	}
 	q := DataQuery{QueryID: "samples", CollectionID: r.CollectionID, Pipeline: stages, Page: page, sampleScope: &sampleQueryScope{RecordIDs: r.RecordIDs, From: r.From, To: r.To}}
+	if r.ResultFormat == "series" {
+		if err := validateSampleSeries(q); err != nil {
+			return nil, err
+		}
+		q.sampleSeries = true
+	}
 	if projection != nil {
 		q.projection = projection.String()
 	}
@@ -283,7 +319,7 @@ func (s *Service) sampleRead(ctx context.Context, action string, r novaSampleReq
 		for i, item := range items {
 			doc := item.(map[string]any)
 			projected := projection.Apply(doc)
-			projected["_id"], projected["_meta"] = doc["_id"], doc["_meta"]
+			projected["_meta"] = doc["_meta"]
 			items[i] = projected
 		}
 	}
@@ -300,6 +336,93 @@ func (s *Service) sampleRead(ctx context.Context, action string, r novaSampleReq
 	delete(result, "queryId")
 	delete(result, "resultMode")
 	return result, nil
+}
+
+func validateSampleSeries(q DataQuery) error {
+	if q.Page != nil && (q.Page.Mode == "cursor" || q.Page.Cursor != "") {
+		return invalid("page", "series uses offset pagination by requested Record ID")
+	}
+	grouped := false
+	for _, stage := range q.Pipeline {
+		if len(stage) != 1 {
+			return invalid("pipeline", "each stage must have one operator")
+		}
+		if stage["$match"] != nil || stage["$sort"] != nil {
+			continue
+		}
+		if raw := stage["$group"]; raw != nil && !grouped {
+			var group struct {
+				ID map[string]json.RawMessage `json:"_id"`
+			}
+			var recordField string
+			if json.Unmarshal(raw, &group) == nil && json.Unmarshal(group.ID["recordId"], &recordField) == nil && recordField == "$_meta.recordId" {
+				grouped = true
+				continue
+			}
+		}
+		return invalid("pipeline", "series uses one $group with _id.recordId set to $_meta.recordId, optional $match, and optional $sort")
+	}
+	if !grouped {
+		return invalid("pipeline", "series requires $group with _id.recordId set to $_meta.recordId")
+	}
+	return nil
+}
+
+func sampleSeriesResult(tx *gorm.DB, p pipelinePlan, ids []string, size, offset, total int, bytes *int) (map[string]any, error) {
+	type series struct {
+		RecordID string            `json:"recordId"`
+		Items    []json.RawMessage `json:"items"`
+	}
+	items := make([]series, len(ids))
+	positions := make(map[string]int, len(ids))
+	for i, id := range ids {
+		positions[id] = i
+		items[i] = series{RecordID: id, Items: []json.RawMessage{}}
+	}
+	if len(ids) > 0 {
+		rows, err := tx.Raw("SELECT p.doc FROM ("+p.sql+") p ORDER BY p.ord", p.args...).Rows()
+		if err != nil {
+			return nil, pipelineRuntimeError(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				return nil, err
+			}
+			*bytes += len(raw)
+			if *bytes > MaxQueryResponseBytes {
+				return nil, problem("RESPONSE_TOO_LARGE", "query exceeds 8 MiB; reduce the time range or page size")
+			}
+			var item struct {
+				ID struct {
+					RecordID string `json:"recordId"`
+				} `json:"_id"`
+			}
+			if err := json.Unmarshal(raw, &item); err != nil {
+				return nil, err
+			}
+			position, ok := positions[item.ID.RecordID]
+			if !ok {
+				return nil, problem("INTERNAL_ERROR", "aggregate result is missing its scoped Record ID")
+			}
+			items[position].Items = append(items[position].Items, raw)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, pipelineRuntimeError(err)
+		}
+	}
+	hasMore := offset+size < total
+	var nextPage any
+	if hasMore {
+		if offset+size > 1000000 {
+			return nil, invalid("page", "query exceeds maximum pageable offset; narrow the recordIds selection")
+		}
+		nextPage = pipelineOffsetNext(offset, size)
+	}
+	return map[string]any{"items": items, "pageInfo": map[string]any{
+		"mode": "offset", "hasMore": hasMore, "nextPage": nextPage, "nextCursor": nil, "snapshotScope": "thisRequestOnly",
+	}}, nil
 }
 
 // 查询语言保留扁平业务字段；仅在公开查询响应处恢复采样资源结构。
@@ -324,21 +447,22 @@ func sampleQueryView(document map[string]any) (SampleDocument, error) {
 			data[key] = value
 		}
 	}
-	value := map[string]any{"id": document["_id"], "collectionId": metadata["collectionId"], "recordId": metadata["recordId"], "time": metadata["time"], "receivedAt": metadata["receivedAt"], "quality": metadata["quality"], "data": data, "sourceId": metadata["sourceId"], "streamId": metadata["streamId"], "bindingId": metadata["bindingId"]}
+	value := map[string]any{"collectionId": metadata["collectionId"], "recordId": metadata["recordId"], "time": metadata["time"], "receivedAt": metadata["receivedAt"], "quality": metadata["quality"], "data": data, "sourceId": metadata["sourceId"], "streamId": metadata["streamId"], "bindingId": metadata["bindingId"]}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return SampleDocument{}, err
 	}
 	var result SampleDocument
 	err = json.Unmarshal(raw, &result)
+	result.ID = unsmeta.SampleID(result.Time)
 	return result, err
 }
 
 func novaSampleView(row repo.UnsSample) SampleDocument {
-	return SampleDocument{ID: row.ID, CollectionID: row.CollectionID, RecordID: row.RecordID, Time: row.Time.UnixMilli(), ReceivedAt: row.ReceivedAt.UnixMilli(), Quality: row.Quality, Data: row.Data, SourceID: row.SourceID, StreamID: row.StreamID, BindingID: row.BindingID}
+	return SampleDocument{ID: unsmeta.SampleID(row.Time.UnixMilli()), CollectionID: row.CollectionID, RecordID: row.RecordID, Time: row.Time.UnixMilli(), ReceivedAt: row.ReceivedAt.UnixMilli(), Quality: row.Quality, Data: row.Data, SourceID: row.SourceID, StreamID: row.StreamID, BindingID: row.BindingID}
 }
 
-func (s *Service) novaSampleBuckets(ctx context.Context, r novaSampleRequest, schema *unsmeta.Schema) (any, error) {
+func (s *Service) novaSampleBuckets(ctx context.Context, r novaSampleRequest, doc unsmeta.Document) (any, error) {
 	if len(r.Cursors) > 0 {
 		return nil, invalid("cursors", "bucket queries do not accept raw Sample cursors")
 	}
@@ -349,42 +473,48 @@ func (s *Service) novaSampleBuckets(ctx context.Context, r novaSampleRequest, sc
 	if len(r.Fields) < 1 || len(r.Fields) > 8 {
 		return nil, invalid("fields", "bucket queries require 1 to 8 declared numeric Sample fields")
 	}
-	columns := []string{}
-	pairs := []string{}
-	seen := map[string]bool{}
-	compiler := pipelineCompiler{ctx: ctx}
-	fullSchema, err := pipelineSchema(ctx, "samples", r.CollectionID)
-	if err != nil {
-		return nil, err
-	}
-	for i, field := range r.Fields {
-		if seen[field] {
-			return nil, invalid("fields", "duplicate bucket field")
-		}
-		seen[field] = true
-		parts, err := unsmeta.ParseFieldPath(field)
-		if err != nil {
-			return nil, invalid("fields", "invalid field path")
-		}
-		declared, ok := unsmeta.SchemaField(schema, parts)
-		if !ok || declared.Type != "integer" && declared.Type != "number" {
-			return nil, invalid("fields", "fields must name declared numeric business data")
-		}
-		expr, err := compiler.field("base:b", field, fullSchema)
-		if err != nil {
-			return nil, err
-		}
-		name := "v" + strconv.Itoa(i)
-		columns = append(columns, pipelineScalar(expr)+" AS "+name)
-		stats := []string{"'avg',avg(" + name + ")", "'min',min(" + name + ")", "'max',max(" + name + ")", "'count',count(" + name + ")", "'sum',sum(" + name + ")", "'first',max(" + name + ") FILTER(WHERE first_rank=1)", "'last',max(" + name + ") FILTER(WHERE last_rank=1)"}
-		pairs = append(pairs, pipelineLiteral(field)+",jsonb_build_object("+strings.Join(stats, ",")+")")
-	}
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	series := []map[string]any{}
 	err = repo.GetUnsConn(ctx).WithContext(bounded).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL statement_timeout='15000ms'").Error; err != nil {
 			return err
+		}
+		columns := []string{}
+		pairs := []string{}
+		seen := map[string]bool{}
+		qctx := repo.WithUnsTransaction(bounded, tx)
+		compiler := pipelineCompiler{ctx: qctx}
+		schema, err := querySampleSchema(qctx, doc, r.CollectionID, r.RecordIDs)
+		if err != nil {
+			return err
+		}
+		doc.SampleSchema = schema
+		fullSchema, err := pipelineDocumentSchema("samples", doc)
+		if err != nil {
+			return err
+		}
+		for i, field := range r.Fields {
+			if seen[field] {
+				return invalid("fields", "duplicate bucket field")
+			}
+			seen[field] = true
+			parts, err := unsmeta.ParseFieldPath(field)
+			if err != nil {
+				return invalid("fields", "invalid field path")
+			}
+			declared, ok := unsmeta.SchemaField(schema, parts)
+			if !ok || declared.Type != "integer" && declared.Type != "number" {
+				return invalid("fields", "fields must name declared numeric business data")
+			}
+			expr, err := compiler.field("base:b", field, fullSchema)
+			if err != nil {
+				return err
+			}
+			name := "v" + strconv.Itoa(i)
+			columns = append(columns, pipelineScalar(expr)+" AS "+name)
+			stats := []string{"'avg',avg(" + name + ")", "'min',min(" + name + ")", "'max',max(" + name + ")", "'count',count(" + name + ")", "'sum',sum(" + name + ")", "'first',max(" + name + ") FILTER(WHERE first_rank=1)", "'last',max(" + name + ") FILTER(WHERE last_rank=1)"}
+			pairs = append(pairs, pipelineLiteral(field)+",jsonb_build_object("+strings.Join(stats, ",")+")")
 		}
 		for _, record := range r.RecordIDs {
 			quality := ""
@@ -393,7 +523,7 @@ func (s *Service) novaSampleBuckets(ctx context.Context, r novaSampleRequest, sc
 				quality = " AND b.quality IN ?"
 				args = append(args, r.Quality)
 			}
-			query := "WITH points AS (SELECT (floor(extract(epoch FROM b.time)*1000/?)*?)::bigint AS bucket,b.time,b.id," + strings.Join(columns, ",") + " FROM public.uns_sample b WHERE b.collection_id=? AND b.record_id=? AND b.time>=? AND b.time<?" + quality + "), ranked AS (SELECT *,row_number() OVER(PARTITION BY bucket ORDER BY time,id) AS first_rank,row_number() OVER(PARTITION BY bucket ORDER BY time DESC,id DESC) AS last_rank FROM points) SELECT bucket AS time,jsonb_build_object(" + strings.Join(pairs, ",") + ") AS data FROM ranked GROUP BY bucket ORDER BY bucket LIMIT ?"
+			query := "WITH points AS (SELECT (floor(extract(epoch FROM b.time)*1000/?)*?)::bigint AS bucket,b.time," + strings.Join(columns, ",") + " FROM public.uns_sample b WHERE b.collection_id=? AND b.record_id=? AND b.time>=? AND b.time<?" + quality + "), ranked AS (SELECT *,row_number() OVER(PARTITION BY bucket ORDER BY time) AS first_rank,row_number() OVER(PARTITION BY bucket ORDER BY time DESC) AS last_rank FROM points) SELECT bucket AS time,jsonb_build_object(" + strings.Join(pairs, ",") + ") AS data FROM ranked GROUP BY bucket ORDER BY bucket LIMIT ?"
 			args = append(args, r.Limit+1)
 			var rows []struct {
 				Time int64

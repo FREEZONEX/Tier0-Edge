@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -20,7 +21,7 @@ import (
 
 type ModbusDriver struct{ pool *sourceConnectionPool }
 
-var ErrTransportDisconnected = errors.New("SourceStream.transportDisconnected")
+var ErrTransportDisconnected = sourcestream.ErrSourceTransportDisconnected
 
 type modbusTransportFailure struct{}
 
@@ -46,9 +47,12 @@ func safeModbusError(err error) error {
 		return err
 	}
 	if modbusDisconnected(err) || errors.Is(err, ErrTransportDisconnected) {
-		return modbusTransportFailure{}
+		return sourcestream.WithNativeError(errors.Join(modbusTransportFailure{}, err), sourcestream.NativeErrorInfo(err))
 	}
-	return ErrProtocol
+	if errors.Is(err, modbus.ErrIllegalFunction) || errors.Is(err, modbus.ErrIllegalDataAddress) || errors.Is(err, modbus.ErrIllegalDataValue) {
+		return sourcestream.WithNativeError(errors.Join(ErrProtocol, sourcestream.ErrSourcePointRejected, err), sourcestream.NativeErrorInfo(err))
+	}
+	return sourcestream.WithNativeError(errors.Join(ErrProtocol, err), sourcestream.NativeErrorInfo(err))
 }
 
 func (d ModbusDriver) withConnectionPool(pool *sourceConnectionPool) Driver { d.pool = pool; return d }
@@ -134,7 +138,7 @@ func (d ModbusDriver) withClientOperation(ctx context.Context, id int64, def sou
 				if reconnectErr != nil {
 					err = reconnectErr
 					if ctx.Err() == nil && !errors.Is(err, sourcestream.ErrUnavailable) {
-						err = modbusTransportFailure{}
+						err = sourcestream.WithNativeError(errors.Join(modbusTransportFailure{}, err), sourcestream.NativeErrorInfo(err))
 					}
 				} else {
 					output, err = action(next.(*modbus.ModbusClient))
@@ -157,19 +161,36 @@ func modbusConnection(ctx context.Context, def sourcestream.RuntimeSource) (*mod
 	if def.Modbus == nil {
 		return nil, ErrProtocol
 	}
-	timeout := 5 * time.Second
+	timeout := def.FieldbusTimeout(5 * time.Second)
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, time.Until(deadline))
 	}
 	if timeout <= 0 {
 		return nil, ctx.Err()
 	}
-	client, err := modbus.NewClient(&modbus.ClientConfiguration{URL: def.Endpoint, Timeout: timeout, Logger: log.New(io.Discard, "", 0)})
+	config := &modbus.ClientConfiguration{URL: def.Endpoint, Timeout: timeout, Logger: log.New(io.Discard, "", 0)}
+	if expected := def.Modbus.RegistrationPacket; expected != "" {
+		deadline := time.Now().Add(timeout)
+		config.OnTCPConnect = func(conn net.Conn) error {
+			if err := conn.SetReadDeadline(deadline); err != nil {
+				return err
+			}
+			packet := make([]byte, len(expected))
+			if _, err := io.ReadFull(conn, packet); err != nil {
+				return fmt.Errorf("reading Modbus gateway registration packet: %w", err)
+			}
+			if string(packet) != expected {
+				return errors.New("Modbus gateway registration packet mismatch")
+			}
+			return conn.SetReadDeadline(time.Time{})
+		}
+	}
+	client, err := modbus.NewClient(config)
 	if err != nil {
-		return nil, ErrProtocol
+		return nil, safeModbusError(err)
 	}
 	if err = client.SetUnitId(uint8(def.Modbus.UnitID)); err != nil {
-		return nil, ErrProtocol
+		return nil, safeModbusError(err)
 	}
 	opened := make(chan error, 1)
 	go func() { opened <- client.Open() }()
@@ -328,14 +349,40 @@ func (d ModbusDriver) Invoke(ctx context.Context, id int64, def sourcestream.Sou
 			return nil, ErrProtocol
 		}
 		if writeErr != nil {
-			return nil, sourcestream.ErrUnknownResult
+			return nil, sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnknownResult, writeErr), sourcestream.NativeErrorInfo(writeErr))
 		}
 		return map[string]any{"receipt": "operation-accepted", "deviceExecuted": false}, nil
 	})
 	if err != nil && attempted.Load() {
-		return nil, sourcestream.ErrUnknownResult
+		return nil, sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnknownResult, err), sourcestream.NativeErrorInfo(err))
 	}
 	return result, err
+}
+
+// Combine only consecutive ranges in configuration order. No gaps, unit
+// changes or table boundaries can introduce an unrequested device read.
+func modbusReadLengths(ranges []sourcestream.ModbusRange, fallback int) []int {
+	lengths := make([]int, len(ranges))
+	for i := 0; i < len(ranges); {
+		first := ranges[i]
+		limit := 125
+		if first.Table == "coil" || first.Table == "discrete-input" {
+			limit = 2000
+		}
+		size := first.Quantity
+		n := 1
+		for ; i+n < len(ranges); n++ {
+			r := ranges[i+n]
+			if r.Table != first.Table || r.EffectiveUnitID(fallback) != first.EffectiveUnitID(fallback) ||
+				r.Address != first.Address+size || size+r.Quantity > limit {
+				break
+			}
+			size += r.Quantity
+		}
+		lengths[i] = n
+		i += n
+	}
+	return lengths
 }
 
 func (d ModbusDriver) Watch(ctx context.Context, id int64, def sourcestream.SourceDefinition, credential sourcestream.Credential, emit func(Input) error) error {
@@ -362,22 +409,71 @@ func (d ModbusDriver) Watch(ctx context.Context, id int64, def sourcestream.Sour
 	}
 	ticker := time.NewTicker(time.Duration(def.Modbus.PollIntervalMs) * time.Millisecond)
 	defer ticker.Stop()
+	ranges := def.Modbus.Ranges
+	lengths := modbusReadLengths(ranges, def.Modbus.UnitID)
 	firstPoll := true
 	for {
-		for _, resource := range def.Modbus.Ranges {
+		for i := 0; i < len(ranges); {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			values, err := d.withClientOperation(ctx, id, def, credential, entry, true, nil, func(client *modbus.ModbusClient) (any, error) { return readRange(client, resource, def.Modbus.UnitID) })
+			n := lengths[i]
+			group := ranges[i : i+n]
+			request := group[0]
+			last := group[n-1]
+			request.Quantity = last.Address + last.Quantity - request.Address
+			// A valid exception frame leaves the transport usable. Signal the
+			// split inside the operation so the pool won't retire the pinned client.
+			type splitRange struct{}
+			values, err := d.withClientOperation(ctx, id, def, credential, entry, true, nil, func(client *modbus.ModbusClient) (any, error) {
+				values, err := readRange(client, request, def.Modbus.UnitID)
+				if n > 1 && (errors.Is(err, modbus.ErrIllegalDataAddress) || errors.Is(err, modbus.ErrIllegalDataValue)) {
+					return splitRange{}, nil
+				}
+				return values, err
+			})
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				return err
 			}
-			if err = emit(Input{ResourceRef: "modbus:" + resource.ID, Data: map[string]any{"values": values, "unitId": resource.EffectiveUnitID(def.Modbus.UnitID), "table": resource.Table, "address": resource.Address}, ReceivedAt: time.Now().UnixMilli()}); err != nil {
-				return err
+			if _, split := values.(splitRange); split {
+				for j := range group {
+					lengths[i+j] = 1
+				}
+				continue
 			}
+			received := time.Now().UnixMilli()
+			for _, resource := range group {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				offset := resource.Address - request.Address
+				end := offset + resource.Quantity
+				var part any
+				switch v := values.(type) {
+				case []uint16:
+					if len(v) != request.Quantity {
+						return ErrProtocol
+					}
+					part = v[offset:end:end]
+				case []bool:
+					if len(v) != request.Quantity {
+						return ErrProtocol
+					}
+					part = v[offset:end:end]
+				default:
+					return ErrProtocol
+				}
+				if err = emit(Input{ResourceRef: "modbus:" + resource.ID, Data: map[string]any{"values": part, "unitId": resource.EffectiveUnitID(def.Modbus.UnitID), "table": resource.Table, "address": resource.Address}, ReceivedAt: received}); err != nil {
+					return err
+				}
+			}
+			i += n
+		}
+		if def.WatchOnce {
+			return nil
 		}
 		if firstPoll {
 			// A TCP handshake alone does not prove that every selected range

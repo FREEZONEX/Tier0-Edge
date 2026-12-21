@@ -1,7 +1,6 @@
 package sourcestream_test
 
-// Actual executor server/children + independent PostgreSQL + UNS transaction
-// sink. This tests public domain wiring, not a simulated JavaScript result.
+// 覆盖真实 executor 服务/子进程、独立 PostgreSQL 与 UNS 事务提交的公开域链路。
 import (
 	"context"
 	"encoding/json"
@@ -18,6 +17,7 @@ import (
 
 	"backend/internal/config"
 	"backend/internal/contextx"
+	"backend/internal/domain/auth"
 	"backend/internal/domain/dataingest"
 	domain "backend/internal/domain/sourcestream"
 	"backend/internal/infra/streamexecutor"
@@ -25,7 +25,6 @@ import (
 	"backend/internal/testkit"
 
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func actualProgramService(t *testing.T) (*domain.Service, *repo.Store, *dataingest.Service, context.Context) {
@@ -37,15 +36,23 @@ func actualProgramService(t *testing.T) (*domain.Service, *repo.Store, *datainge
 
 func actualUnstartedProgramService(t *testing.T) (*domain.Service, *repo.Store, *dataingest.Service, context.Context) {
 	t.Helper()
+	return actualUnstartedProgramServiceWithRuntime(t, nil)
+}
+
+func actualUnstartedProgramServiceWithRuntime(t *testing.T, sourceRuntime domain.ProtocolRuntime) (*domain.Service, *repo.Store, *dataingest.Service, context.Context) {
+	t.Helper()
 	store, dsn := testkit.NewTestDB(t)
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "executor")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
+	binary := os.Getenv("TEST_STREAM_EXECUTOR_BINARY")
+	if binary == "" {
+		binary = filepath.Join(t.TempDir(), "executor")
+		if runtime.GOOS == "windows" {
+			binary += ".exe"
+		}
+		out, err := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor").CombinedOutput()
+		require.NoError(t, err, string(out))
 	}
-	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor").CombinedOutput()
-	require.NoError(t, err, string(out))
-	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{
+	require.True(t, filepath.IsAbs(binary), "prebuilt executor path must be absolute")
+	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{
 		"uns.read": {}, "uns.write": {}, "uns.source": {}, "uns.stream.manage": {}, "uns.stream.execute": {},
 	}})
 	serverCtx, cancel := context.WithCancel(context.Background())
@@ -64,7 +71,15 @@ func actualUnstartedProgramService(t *testing.T) (*domain.Service, *repo.Store, 
 	t.Cleanup(sink.Close)
 	require.NoError(t, sink.EnsureStreamStorage(ctx))
 	captureProgramEvents(t, store, sink)
-	s := domain.New(nil, client, "")
+	s := domain.New(sourceRuntime, client, "")
+	authority := auth.New(ctx, "source-stream-executor-test")
+	s.SetProgramAuthorityResolver(func(check context.Context, ref repo.ProgramAuthorityRef) (contextx.Subject, error) {
+		current, err := authority.ResolveProgramAuthority(check, ref)
+		if auth.IsUnauthorized(err) {
+			return contextx.Subject{}, domain.ErrForbidden
+		}
+		return current, err
+	})
 	t.Cleanup(s.Close)
 	s.SetAsyncReady(func() bool { return true })
 	s.SetProgramUNS(func(ctx context.Context, id int64) (json.RawMessage, error) {
@@ -129,11 +144,6 @@ func programEventMessages(t *testing.T, store *repo.Store) []json.RawMessage {
 func actualProgramOutboxCount(t *testing.T, store *repo.Store, expected int64) {
 	t.Helper()
 	require.Len(t, programEventMessages(t, store), int(expected), "direct post-commit notifications")
-	for _, table := range []string{"public.stream_event_outbox", "public.uns_metadata_event_outbox"} {
-		var count int64
-		require.NoError(t, store.UnsDB().Table(table).Count(&count).Error)
-		require.Zero(t, count, "no persistent notification queue")
-	}
 }
 
 // 正式子进程已返回结果，但结果Task保存失败：不得留下处理中或重跑脚本。
@@ -148,19 +158,23 @@ func TestProgramV2ActualProcessTaskPersistenceFailureClosesAdmission(t *testing.
 	require.NoError(t, err)
 	view, err = s.Deploy(ctx, view["id"].(int64), view["revision"].(int64), 0, 0)
 	require.NoError(t, err)
-	const callback = "test:reject-program-result"
-	attempts := 0
-	require.NoError(t, store.UnsDB().Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Schema != nil && tx.Statement.Schema.Table == "public.uns_stream_task" {
-			attempts++
-			tx.AddError(errors.New("test result persistence unavailable"))
-		}
-	}))
-	t.Cleanup(func() { _ = store.UnsDB().Callback().Create().Remove(callback) })
+	storedVersion, err := repo.NewSourceStreamRepo(ctx).Version(ctx, view["id"].(int64), view["activeVersion"].(int64))
+	require.NoError(t, err)
+	require.Positive(t, storedVersion.ActivatedAt)
+	require.NoError(t, s.CheckRequestGrantRelease(ctx, storedVersion, "run"), "published request release must pass its live release fence before fault injection")
+	require.NoError(t, store.UnsDB().Exec(`CREATE SEQUENCE public.result_freeze_attempts;
+ CREATE FUNCTION public.reject_program_result() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM nextval('public.result_freeze_attempts'); RAISE EXCEPTION 'test result persistence unavailable'; END $$;
+ CREATE TRIGGER reject_program_result BEFORE INSERT ON public.uns_stream_task FOR EACH ROW EXECUTE FUNCTION public.reject_program_result()`).Error)
+	freezeAttempts := func() int64 {
+		var attempts int64
+		require.NoError(t, store.UnsDB().Raw("SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM public.result_freeze_attempts").Scan(&attempts).Error)
+		return attempts
+	}
 	id, version := view["id"].(int64), view["activeVersion"].(int64)
 	_, err = s.InvokeEntry(ctx, id, version, "run", "result-write-failed", nil, 3000)
 	require.Error(t, err)
-	require.Equal(t, 1, attempts, "failure is injected only after actual script execution")
+	require.EqualValues(t, 1, freezeAttempts(), "failure is injected only after actual script execution: %v", err)
 	runs, total, err := repo.NewSourceStreamRepo(store).Runs(ctx, repo.StreamRunFilter{StreamID: id})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
@@ -168,7 +182,7 @@ func TestProgramV2ActualProcessTaskPersistenceFailureClosesAdmission(t *testing.
 	require.Contains(t, runs[0].Summary, "output-not-persisted")
 	_, err = s.InvokeEntry(ctx, id, version, "run", "result-write-failed", nil, 3000)
 	require.ErrorIs(t, err, domain.ErrUnknownResult)
-	require.Equal(t, 1, attempts, "replay must not execute and prepare another result")
+	require.EqualValues(t, 1, freezeAttempts(), "replay must not execute and prepare another result")
 	actualProgramOutboxCount(t, store, 0)
 }
 
@@ -207,7 +221,7 @@ func TestProgramV2ActualProcessSyncReplayAndDraftIsolation(t *testing.T) {
 	actualProgramOutboxCount(t, store, 2)
 	_, err = s.InvokeEntry(ctx, id, version, "echo", "stable-key", map[string]any{"value": 99}, 3000)
 	require.ErrorIs(t, err, repo.ErrConflict)
-	doc["script"] = `module.exports=function(api){api.stream.onRequest({id:"echo"},()=>99);};`
+	doc["script"] = map[string]any{"code": `module.exports=function(api){api.stream.onRequest({id:"echo"},()=>99);};`, "timeoutMs": 3000}
 	view, err = s.SaveStream(ctx, id, view["revision"].(int64), doc)
 	require.NoError(t, err)
 	require.Equal(t, version, view["activeVersion"])
@@ -334,5 +348,44 @@ func TestProgramV2RecordedFailureNeverReexecutesOrBecomesUnknown(t *testing.T) {
 			require.Zero(t, tasks)
 			actualProgramOutboxCount(t, store, 0)
 		})
+	}
+}
+
+func TestProgramV2CloudOutputDurableInvocation(t *testing.T) {
+	s, store, _, ctx := actualProgramService(t)
+	s.SetCloudOutputDescriber(func(context.Context, string) (repo.ProgramCloudTarget, error) {
+		return repo.ProgramCloudTarget{CenterID: "cloud-1", NodeID: "edge-1", CollectionID: "orders"}, nil
+	})
+	def := domain.StreamDefinition{Model: domain.ProgramAccess, Name: "Cloud output", Script: domain.ScriptDefinition{TimeoutMs: 1000, Code: `module.exports=api=>{const output=api.uns.use({collectionId:'orders',access:'write',location:'cloud'});api.stream.onRequest({id:'run',request:{code:'cloud.output',name:'Cloud output',contractVersion:'1',inputSchema:{},outputSchema:{},sideEffect:'write',idempotency:'required',timeoutMs:3000}},async()=>{await output.write({recordId:'r',mode:'upsert',record:{value:1}});await api.stream.checkpoint.set({cursor:1});return {};});};`}}
+	view, err := s.SaveStream(ctx, 0, 0, def)
+	require.NoError(t, err)
+	id := view["id"].(int64)
+	_, err = s.Deploy(ctx, id, view["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	r := repo.NewSourceStreamRepo(store)
+	stream, err := r.Stream(ctx, id)
+	require.NoError(t, err)
+	version, err := r.Version(ctx, id, stream.ActiveVersion)
+	require.NoError(t, err)
+	require.Equal(t, "enabled", stream.Status)
+	response, err := s.InvokeEntry(ctx, stream.ID, version.ID, "run", "original", nil, 5000)
+	require.NoError(t, err, "%+v", errors.Unwrap(err))
+	runID := response["run"].(map[string]any)["id"].(string)
+	rows, err := repo.ProgramCloudOutputs(ctx, store, runID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	_, err = s.InvokeEntry(ctx, stream.ID, version.ID, "run", "original", nil, 5000)
+	require.NoError(t, err)
+	rows, err = repo.ProgramCloudOutputs(ctx, store, runID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	for _, code := range []string{"STREAM_OUTPUT_SCHEMA_MISMATCH", "STREAM_OUTPUT_NODE_DENIED", "STREAM_OUTPUT_TARGET_DENIED"} {
+		require.NoError(t, repo.NewStorageOutboxRepo(store).MarkOutboxRetry(ctx, rows[0].EventID, 6, 0, code))
+		view, err = s.Run(ctx, runID)
+		require.NoError(t, err)
+		target := view["summary"].(map[string]any)["targets"].([]any)[0].(map[string]any)
+		require.Equal(t, "deliveryFailed", target["status"])
+		require.Equal(t, code, target["errorCode"])
+		require.Equal(t, false, target["centerCommitted"])
 	}
 }

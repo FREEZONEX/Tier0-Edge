@@ -8,6 +8,7 @@ import (
 	"backend/internal/contextx"
 	"backend/internal/domain/unsv2"
 	"backend/internal/mcpaccess"
+	"backend/internal/repo"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -19,13 +20,16 @@ func scopedBatchAllowed(ctx context.Context, operation string) bool {
 	if _, exists := findOperation(catalog(), operation); !exists {
 		return false
 	}
-	if !permitted(ctx, "uns.read") {
+	if !permitted(ctx, "uns.read", "uns.write") {
 		return false
 	}
 	subject, _ := contextx.SubjectFrom(ctx)
+	if subject.APIKeyUsageType == repo.APIKeyUsageAppData || subject.APIKeyAppID != "" {
+		return false
+	}
 	switch unsv2.BatchScope(operation) {
 	case "records", "samples":
-		return mcpaccess.Has(subject, "uns.write")
+		return !subject.MCPRestricted || mcpaccess.Has(subject, "uns.write")
 	}
 	return false
 }

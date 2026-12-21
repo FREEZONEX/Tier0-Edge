@@ -84,17 +84,62 @@
 }
 
 .tier0-login__title {
-  margin: 0 0 10px;
-  color: #111;
-  font-size: 28px;
-  font-weight: 400;
-  line-height: 36.4px;
-  letter-spacing: 0;
+  margin: 0 0 16px;
+  color: #050b14;
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 38px;
+  letter-spacing: 0.16px;
 }
 
 .tier0-login__warning {
-  margin-bottom: 20px;
-  border-radius: 6px;
+  margin-bottom: 16px;
+  padding: 9px 16px;
+  border-radius: 3px;
+  font-size: 14px;
+  line-height: 22px;
+
+  &.ant-alert-warning {
+    background: #fffbe6;
+    border-color: #ffe58f;
+
+    .ant-alert-icon {
+      color: #faad14;
+    }
+
+    .ant-alert-message,
+    .ant-alert-description {
+      color: rgb(0 0 0 / 85%);
+    }
+  }
+
+  &.ant-alert-info {
+    background: #e6f4ff;
+    border-color: #91caff;
+
+    .ant-alert-icon {
+      color: #1677ff;
+    }
+
+    .ant-alert-message,
+    .ant-alert-description {
+      color: rgb(0 0 0 / 85%);
+    }
+  }
+
+  &.ant-alert-error {
+    background: #fff1f0;
+    border-color: #ffccc7;
+
+    .ant-alert-icon {
+      color: #ff4d4f;
+    }
+
+    .ant-alert-message,
+    .ant-alert-description {
+      color: rgb(0 0 0 / 85%);
+    }
+  }
 }
 
 .tier0-login__form {
@@ -186,7 +231,7 @@
   }
 }
 
-.tier0-login__microsoft-button {
+.tier0-login__external-button {
   display: flex;
   height: 42px;
   align-items: center;
@@ -202,31 +247,6 @@
   &:focus {
     border-color: #111 !important;
     color: #111 !important;
-  }
-}
-
-.tier0-login__microsoft-mark {
-  display: grid;
-  width: 18px;
-  height: 18px;
-  flex: none;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 2px;
-
-  i:nth-child(1) {
-    background: #f25022;
-  }
-
-  i:nth-child(2) {
-    background: #7fba00;
-  }
-
-  i:nth-child(3) {
-    background: #00a4ef;
-  }
-
-  i:nth-child(4) {
-    background: #ffb900;
   }
 }
 

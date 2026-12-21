@@ -28,6 +28,70 @@ type protocolFixture struct {
 	resources               []domain.NativeResource
 }
 
+// 新建时和详情页使用同一健康检查；保留可操作的状态码，不持久化设备返回的原文。
+func TestOPCUAConnectionCheckDiagnostics(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := programContext()
+	runtime := &protocolFixture{}
+	service := domain.New(runtime, nil, "")
+	defer service.Close()
+	created, err := service.CreateSource(ctx, domain.SourceDefinition{
+		Name: "OPC UA diagnostics", Protocol: domain.OPCUA, RuntimeLocation: "local", Endpoint: "opc.tcp://fixture:4840",
+		OPCUA: &domain.OPCUAOptions{SecurityMode: "None", SecurityPolicy: "None", SamplingIntervalMs: 1000},
+	}, 0)
+	require.NoError(t, err)
+	id := created["id"].(int64)
+	for _, tc := range []struct {
+		name, status, stage, code, wantText string
+		cause                               error
+	}{
+		{"access denied", "BadUserAccessDenied", "authentication", "SOURCE_AUTH_FAILED", "BadUserAccessDenied", domain.ErrDeviceSession},
+		{"certificate trust", "BadCertificateUntrusted", "connect", "SOURCE_CERTIFICATE_INVALID", "BadCertificateUntrusted", domain.ErrDeviceConnect},
+		{"device rejects client certificate", "BadCertificateUntrusted", "connect", "SOURCE_OPCUA_CLIENT_CERT_UNTRUSTED", "device's OPC UA trust list", errors.Join(domain.ErrDeviceConnect, domain.ErrOPCUAClientCertificateUntrusted)},
+		{"unsupported policy", "BadSecurityPolicyRejected", "connect", "SOURCE_SECURITY_NEGOTIATION_FAILED", "BadSecurityPolicyRejected", domain.ErrDeviceConnect},
+		{"connection refused", "ECONNREFUSED", "connect", "SOURCE_CONNECTION_REFUSED", "ECONNREFUSED", domain.ErrDeviceConnect},
+		{"unreachable", "EHOSTUNREACH", "connect", "SOURCE_NETWORK_UNREACHABLE", "EHOSTUNREACH", domain.ErrDeviceConnect},
+		{"reset", "ECONNRESET", "connect", "SOURCE_CONNECTION_RESET", "ECONNRESET", domain.ErrDeviceConnect},
+		{"DNS", "ENOTFOUND", "dns", "SOURCE_DNS_FAILED", "ENOTFOUND", domain.ErrDeviceConnect},
+		{"server timeout", "BadTimeout", "session", "SOURCE_TIMEOUT", "BadTimeout", domain.ErrDeviceSession},
+		{"unknown status", "BadPrivateSecret", "session", "SOURCE_DEVICE_SESSION_FAILED", "session", domain.ErrDeviceSession},
+		{"no status", "", "connect", "SOURCE_DEVICE_CONNECT_FAILED", "endpoint", domain.ErrDeviceConnect},
+		{"adapter unavailable", "", "runtime", "SOURCE_RUNTIME_UNAVAILABLE", "adapter service", domain.ErrUnavailable},
+		{"dispatched request timed out", "", "protocol", "SOURCE_TIMEOUT", "reachability", errors.Join(domain.ErrUnavailable, context.DeadlineExceeded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.probeError = domain.WithNativeError(tc.cause, &domain.NativeErrorDetail{Code: tc.status, Message: "private upstream message with password"})
+			result, err := service.CheckSource(ctx, id, sourcehealth.Connection, 1000)
+			require.NoError(t, err)
+			require.Equal(t, "unhealthy", result.Health)
+			require.Equal(t, tc.stage, result.Stage)
+			require.Equal(t, tc.code, result.ErrorCode)
+			require.Contains(t, result.Message, tc.wantText)
+			require.NotContains(t, result.Message, "private upstream")
+			require.NotContains(t, result.Message, "BadPrivateSecret")
+			stored, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, result, *stored.ConnectionCheck)
+		})
+	}
+	t.Run("Fleet preflight identifies an untrusted certificate", func(t *testing.T) {
+		runtime.probeError = domain.WithNativeError(domain.ErrDeviceConnect, &domain.NativeErrorDetail{
+			Code: "BadCertificateUntrusted", Message: "private upstream message with password",
+		})
+		result, err := service.CheckSource(domain.WithFreshSourceProbe(ctx), id, sourcehealth.Connection, 1000)
+		require.NoError(t, err)
+		require.Equal(t, "unhealthy", result.Health)
+		require.Equal(t, "tls", result.Stage)
+		require.Equal(t, "SOURCE_CERT_UNTRUSTED", result.ErrorCode)
+		require.NotContains(t, result.Message, "private upstream")
+	})
+	runtime.probeError = nil
+	result, err := service.CheckSource(ctx, id, sourcehealth.Connection, 1000)
+	require.NoError(t, err)
+	require.Equal(t, "healthy", result.Health)
+	require.Empty(t, result.ErrorCode)
+}
+
 func TestSourceHealthChecksSeparateDataAndSchedule(t *testing.T) {
 	testkit.NewTestDB(t)
 	ctx := programContext()

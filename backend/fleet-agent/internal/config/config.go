@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"backend/internal/fleetprotocol"
+	"backend/internal/runtimeenv"
 
 	"github.com/google/uuid"
 )
@@ -60,13 +61,18 @@ type HASyncConfig struct {
 }
 
 type Config struct {
+	AgentVersion             string
+	IdentityDir              string
 	UserspaceNetworkDir      string
 	UserspaceSOCKSAddress    string
+	UserspaceSOCKSAuth       bool
+	BackendIngressHost       string
 	NetworkMode              string
 	BackendIngressPort       int
 	SSHManifestFile          string
 	SSHUserspaceForward      bool
 	TokenNetworkBootstrapURL string
+	FleetBootstrapURL        string
 	NetworkBootstrapURL      string
 	NetworkCAFile            string
 	TailscaleBinary          string
@@ -75,6 +81,10 @@ type Config struct {
 	WindowsManagedNetwork    bool
 	NetworkOperator          string
 	HTTPAddr                 string
+	LocalSocket              string
+	LocalProtocol            string
+	TLSCertFile              string
+	TLSKeyFile               string
 	DataDir                  string
 	CenterURL                string
 	FleetNodeID              string
@@ -135,8 +145,11 @@ func Load(ctx context.Context, loader PersistentLoader) (Config, error) {
 	}
 
 	cfg := Config{
+		IdentityDir:           strings.TrimSpace(os.Getenv("FLEET_IDENTITY_DIR")),
 		UserspaceNetworkDir:   strings.TrimSpace(os.Getenv("FLEET_USERSPACE_NETWORK_DIR")),
 		UserspaceSOCKSAddress: strings.TrimSpace(os.Getenv("FLEET_NETWORK_SOCKS_ADDRESS")),
+		UserspaceSOCKSAuth:    envBool("FLEET_NETWORK_SOCKS_AUTH", false),
+		BackendIngressHost:    envOrDefault("FLEET_BACKEND_INGRESS_HOST", "127.0.0.1"),
 		SSHManifestFile:       strings.TrimSpace(os.Getenv("FLEET_SSH_MANIFEST_FILE")),
 		SSHUserspaceForward:   envBool("FLEET_SSH_USERSPACE_FORWARD", false),
 		BackendIngressPort:    envInt("FLEET_BACKEND_INGRESS_PORT", 0),
@@ -148,6 +161,10 @@ func Load(ctx context.Context, loader PersistentLoader) (Config, error) {
 		WindowsManagedNetwork: envBool("FLEET_WINDOWS_MANAGED_NETWORK", false),
 		NetworkOperator:       strings.TrimSpace(os.Getenv("FLEET_AGENT_RUN_USER")),
 		HTTPAddr:              envOrDefault("FLEET_AGENT_HTTP_ADDR", DefaultHTTPAddr),
+		LocalSocket:           strings.TrimSpace(os.Getenv("FLEET_AGENT_LOCAL_SOCKET")),
+		LocalProtocol:         envOrDefault("FLEET_AGENT_LOCAL_PROTOCOL", "https"),
+		TLSCertFile:           strings.TrimSpace(os.Getenv("FLEET_AGENT_TLS_CERT_FILE")),
+		TLSKeyFile:            strings.TrimSpace(os.Getenv("FLEET_AGENT_TLS_KEY_FILE")),
 		DataDir:               dataDir,
 		AccessToken:           strings.TrimSpace(persisted.AccessToken),
 		DesiredConnected:      desiredConnected,
@@ -196,7 +213,51 @@ func Load(ctx context.Context, loader PersistentLoader) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.validateLocalListener(); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// The configure subcommand applies persisted identity independently of the local listener.
+func (c Config) validateLocalListener() error {
+	if !runtimeenv.IsK3s() {
+		if c.LocalSocket != "" {
+			return errors.New("FLEET_AGENT_LOCAL_SOCKET is no longer supported")
+		}
+		return nil
+	}
+	if !runtimeenv.SupportsK3sInstallation() {
+		return errors.New("unsupported K3s Fleet Agent target")
+	}
+	if len(c.LocalTokenHash) != sha256.Size {
+		return errors.New("K3s requires local Fleet Agent authentication")
+	}
+	if c.HA.Enabled {
+		return errors.New("Fleet HA is unavailable for K3s installations")
+	}
+	if c.LocalSocket != "" || strings.TrimSpace(os.Getenv("FLEET_AGENT_HTTP_ADDR")) == "" {
+		return errors.New("K3s requires a private Fleet Agent listener address")
+	}
+	switch c.LocalProtocol {
+	case "https":
+		if !filepath.IsAbs(c.TLSCertFile) || !filepath.IsAbs(c.TLSKeyFile) {
+			return errors.New("K3s Fleet Agent HTTPS requires absolute certificate and key paths")
+		}
+	case "http":
+		if c.TLSCertFile != "" || c.TLSKeyFile != "" {
+			return errors.New("remove Fleet Agent TLS paths for private HTTP")
+		}
+	default:
+		return errors.New("invalid FLEET_AGENT_LOCAL_PROTOCOL")
+	}
+	if _, _, err := net.SplitHostPort(c.HTTPAddr); err != nil {
+		return errors.New("invalid Fleet Agent address")
+	}
+	if len(strings.TrimSpace(os.Getenv("FLEET_AGENT_LOCAL_TOKEN"))) < 32 {
+		return errors.New("K3s requires a Fleet Agent local token of at least 32 characters")
+	}
+	return nil
 }
 
 func (c Config) Validate() error {
@@ -206,7 +267,15 @@ func (c Config) Validate() error {
 		}
 		host, _, err := net.SplitHostPort(c.UserspaceSOCKSAddress)
 		ip := net.ParseIP(host)
-		if err != nil || ip == nil || !ip.IsLoopback() {
+		if err != nil || host == "" {
+			return errors.New("FLEET_NETWORK_SOCKS_ADDRESS_INVALID")
+		}
+		if c.UserspaceSOCKSAuth {
+			localHost, _, localErr := net.SplitHostPort(c.HTTPAddr)
+			if localErr != nil || host != localHost || len(c.LocalTokenHash) != sha256.Size || net.ParseIP(c.BackendIngressHost) == nil {
+				return errors.New("FLEET_NETWORK_SOCKS_ADDRESS_INVALID")
+			}
+		} else if ip == nil || !ip.IsLoopback() {
 			return errors.New("FLEET_NETWORK_SOCKS_ADDRESS_INVALID")
 		}
 	}
@@ -218,7 +287,7 @@ func (c Config) Validate() error {
 		if c.FleetNodeID != "" || c.MQTTAuthID != "" || len(c.MQTTBrokers) != 0 || c.MQTTClientID != "" || c.MQTTUsername != "" || c.MQTTPassword != "" {
 			return errors.New("Fleet connection identity requires FLEET_ACCESS_TOKEN")
 		}
-	} else if c.FleetNodeID == "" || c.MQTTAuthID == "" || len(c.MQTTBrokers) == 0 || c.MQTTClientID == "" || c.MQTTUsername == "" || c.MQTTPassword == "" {
+	} else if !c.CenterConfigured() || c.MQTTClientID == "" || c.MQTTUsername == "" || c.MQTTPassword == "" {
 		return errors.New("FLEET_ACCESS_TOKEN does not contain a complete Fleet connection")
 	}
 
@@ -321,7 +390,8 @@ func (c HASyncConfig) validate() error {
 }
 
 func (c Config) CenterConfigured() bool {
-	return c.AccessToken != "" && c.FleetNodeID != "" && c.MQTTAuthID != "" && len(c.MQTTBrokers) > 0
+	return c.AccessToken != "" && c.FleetNodeID != "" && c.MQTTAuthID != "" &&
+		(c.FleetBootstrapURL != "" || c.TokenNetworkBootstrapURL != "" || len(c.MQTTBrokers) > 0)
 }
 
 func ApplyConnectionToken(cfg *Config) error {
@@ -331,6 +401,7 @@ func ApplyConnectionToken(cfg *Config) error {
 	cfg.NetworkMode = ""
 	cfg.CenterURL = ""
 	cfg.TokenNetworkBootstrapURL = ""
+	cfg.FleetBootstrapURL = ""
 	cfg.FleetNodeID = ""
 	cfg.MQTTAuthID = ""
 	cfg.MQTTBrokers = nil
@@ -348,6 +419,10 @@ func ApplyConnectionToken(cfg *Config) error {
 	cfg.NetworkMode = parsed.NetworkMode
 	cfg.CenterURL = parsed.HTTPBaseURL
 	cfg.TokenNetworkBootstrapURL = parsed.NetworkBootstrapURL
+	cfg.FleetBootstrapURL = parsed.FleetBootstrapURL
+	if parsed.FleetBootstrapURL != "" {
+		cfg.CenterURL = parsed.FleetBootstrapURL
+	}
 	cfg.FleetNodeID = parsed.NodeID
 	cfg.MQTTAuthID = parsed.AuthID
 	cfg.MQTTBrokers = parsed.BrokerURLs()

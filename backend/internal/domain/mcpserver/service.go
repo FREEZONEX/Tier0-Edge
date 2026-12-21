@@ -18,6 +18,7 @@ import (
 	"backend/internal/domain/unsv2"
 	"backend/internal/httpx"
 	"backend/internal/mcpaccess"
+	"backend/internal/permission"
 	"backend/internal/repo"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -102,7 +103,7 @@ func (s *Service) Info(ctx context.Context) map[string]any {
 		"contractVersion": unsv2.Catalog()["contractVersion"], "readOnly": !mcpaccess.CanWrite(subject), "consentedScopes": subject.MCPScopes, "supportedScopes": mcpaccess.Scopes(),
 		"authentication": []string{"OAuth", "X-API-Key", "Authorization: Bearer API Key"}, "defaultAuthentication": "oauth", "oauth": oauth,
 		"requiredScopes": []string{"uns.read"}, "optionalScopes": []string{"uns.source", "uns.stream", "uns.app.read"}, "availableScopes": available,
-		"documentation": "bundled", "limits": map[string]any{"maxDataResultBytes": maxResultBytes, "contractDelivery": "deduplicated schemas; automatic pagedJson beyond 96 KiB", "contractPageCharacters": 12000, "maxContractPageCharacters": 24000}, "skills": s.skillNavigation(), "toolCount": 4, "tools": []string{"docs", "search", "execute", "whoami"},
+		"documentation": "bundled", "limits": map[string]any{"maxDataResultBytes": maxResultBytes, "contractDelivery": "deduplicated schemas; automatic pagedJson beyond 96 KiB", "contractPageCharacters": 12000, "maxContractPageCharacters": 24000}, "skills": s.skillNavigation(), "toolCount": 5, "tools": []string{"docs", "search", "execute", "whoami", sampleSubscribeToolName},
 		"serverTime": time.Now().UnixMilli(), "keyTypes": []string{"personal", "service"}, "unsCapabilities": unsv2.Catalog()["capabilities"],
 	}
 }
@@ -150,7 +151,7 @@ func permitted(ctx context.Context, keys ...string) bool {
 		return false
 	}
 	for _, key := range keys {
-		if !contextx.HasResource(subject, key) {
+		if !permission.AllowsResource(subject, key) {
 			return false
 		}
 	}
@@ -238,6 +239,7 @@ func (s *Service) buildServer(r *http.Request) *mcp.Server {
 		}
 		s.addResourceTools(server, subject)
 		s.addAITools(server, subject)
+		s.addStreamRequestTools(server, subject)
 		s.addCodeTools(server, subject)
 		return server
 	}
@@ -275,6 +277,7 @@ func (s *Service) buildServer(r *http.Request) *mcp.Server {
 	s.addMutationTools(server, subject)
 	s.addResourceTools(server, subject)
 	s.addAITools(server, subject)
+	s.addStreamRequestTools(server, subject)
 	s.addCodeTools(server, subject)
 	return server
 }

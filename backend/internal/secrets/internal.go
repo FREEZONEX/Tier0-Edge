@@ -5,16 +5,7 @@ import (
 	"strings"
 )
 
-const (
-	legacyMQTTBackendPassword    = "T0BackendMqtt_8nV4qZ7pK2rY6mL"
-	legacyMQTTSourceflowPassword = "T0SourceflowMqtt_6pR9xN2kQ8vT4zC"
-	legacyMQTTEventflowPassword  = "T0EventflowMqtt_4mK7qV2nY9pL6xR"
-	legacyEMQXAPIKey             = "emqx-admin"
-	legacyEMQXAPISecret          = "T0EmqxApi_7Yq2N9vL4Pz8Hc6M"
-)
-
-// InternalMQTTPassword centralizes the transitional fallback for legacy
-// deployments whose .env.runtime has not been backfilled yet.
+// Broker credentials must be supplied by the installation.
 func InternalMQTTPassword(username string) string {
 	// Stream deployments no longer run legacy Node-RED services. Do not keep
 	// their broker identities usable after retiring the corresponding routes.
@@ -24,11 +15,11 @@ func InternalMQTTPassword(username string) string {
 	}
 	switch strings.TrimSpace(username) {
 	case "backend":
-		return envOrFallback("MQTT_BACKEND_PASSWORD", legacyMQTTBackendPassword)
+		return InternalToken("MQTT_BACKEND_PASSWORD")
 	case "sourceflow":
-		return envOrFallback("MQTT_SOURCEFLOW_PASSWORD", legacyMQTTSourceflowPassword)
+		return InternalToken("MQTT_SOURCEFLOW_PASSWORD")
 	case "eventflow":
-		return envOrFallback("MQTT_EVENTFLOW_PASSWORD", legacyMQTTEventflowPassword)
+		return InternalToken("MQTT_EVENTFLOW_PASSWORD")
 	default:
 		return ""
 	}
@@ -40,17 +31,10 @@ func AllowInternalMQTTUser(username, password string) bool {
 }
 
 func EMQXAPIKey() (string, string) {
-	return envOrFallback("EMQX_API_KEY", legacyEMQXAPIKey),
-		envOrFallback("EMQX_API_SECRET", legacyEMQXAPISecret)
+	return InternalToken("EMQX_API_KEY"),
+		InternalToken("EMQX_API_SECRET")
 }
 
 func InternalToken(key string) string {
 	return strings.TrimSpace(os.Getenv(key))
-}
-
-func envOrFallback(key, fallback string) string {
-	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-		return value
-	}
-	return fallback
 }

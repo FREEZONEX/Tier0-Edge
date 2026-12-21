@@ -1,0 +1,44 @@
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+  color: var(--ui-text-color);
+  font-size: 13px;
+}
+
+.muted {
+  color: var(--ui-description-card-color);
+  font-size: 13px;
+}
+
+.error {
+  color: var(--ui-error-color, #da1e28);
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.actions {
+  flex-wrap: wrap;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.status {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ui-line-color);
+}
+
+.statusHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--ui-text-color);
+}

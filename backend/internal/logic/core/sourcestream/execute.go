@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"backend/internal/contextx"
@@ -28,6 +29,12 @@ func execute(ctx context.Context, service *svc.ServiceContext, action string, re
 	s := service.App.SourceStream
 	var data any
 	var err error
+	if strings.HasPrefix(action, "Stream") || action == "SourceDetail" || action == "SourceImpact" || action == "SourceDelete" || action == "SourceUpdate" || action == "SourceCredentialSave" {
+		ctx, err = repo.BindStreamVisibility(ctx, repo.FleetEngineerLocalNode)
+		if err != nil {
+			return nil, apiError(err)
+		}
+	}
 	switch req := request.(type) {
 	case *types.OperationResourceListReq:
 		data, err = s.OperationResources(ctx, req.Search, req.Status, req.Page, req.Size)
@@ -48,7 +55,7 @@ func execute(ctx context.Context, service *svc.ServiceContext, action string, re
 			err = repo.ErrInvalidArgument
 			break
 		}
-		data = domain.Protocols()
+		data = s.Protocols()
 	case *types.SourceHIDPreviewReq:
 		data, err = s.PreviewHID(ctx, req.Endpoint, req.TimeoutMs)
 	case *types.SourceValidateReq:
@@ -77,7 +84,7 @@ func execute(ctx context.Context, service *svc.ServiceContext, action string, re
 			err = repo.ErrInvalidArgument
 			break
 		}
-		data, err = s.Discover(ctx, req.SourceId, req.ExpectedRevision, req.ParentResourceRef)
+		data, err = s.Discover(ctx, req.SourceId, req.ExpectedRevision, req.ParentResourceRef, req.ResourceRefs...)
 	case *types.SourceOAuthStartReq:
 		data, err = s.OAuthStart(ctx, req.SourceId, req.RedirectUri)
 	case *types.SourceOAuthCompleteReq:
@@ -111,11 +118,24 @@ func execute(ctx context.Context, service *svc.ServiceContext, action string, re
 	case *types.StreamVersionListReq:
 		data, err = s.Versions(ctx, req.StreamId, req.Page, req.Size)
 	case *types.StreamInvokeReq:
-		data, err = s.InvokeEntry(ctx, req.StreamId, req.ExpectedActiveVersion, req.EntryId, req.IdempotencyKey, req.Input, req.TimeoutMs)
+		data, err = s.RunEntry(ctx, req.StreamId, req.ExpectedActiveVersion, req.EntryId, req.IdempotencyKey, req.Input, req.TimeoutMs)
 	case *types.StreamRunListReq:
 		data, err = s.Runs(ctx, repo.StreamRunFilter{SourceID: req.SourceId, StreamID: req.StreamId, TopicID: req.TopicId, Model: req.Model, Status: req.Status, Page: req.Page, Size: req.Size})
 	case *types.StreamRunIDReq:
-		data, err = s.Run(ctx, req.RunId)
+		data, err = s.RunDetail(ctx, req.RunId)
+	case *types.StreamTraceReadReq:
+		// The opaque cursor travels in a POST body; polling this read-only view
+		// must not append an audit row containing the cursor on every page.
+		if service.App.Audit != nil {
+			service.App.Audit.Suppress(ctx)
+		}
+		data, err = s.ReadTrace(ctx, req.StreamId, req.Cursor)
+	case *types.StreamPointListReq:
+		// Paging a read-only subscription list should not log every search term.
+		if service.App.Audit != nil {
+			service.App.Audit.Suppress(ctx)
+		}
+		data, err = s.ListDiscoveryPoints(ctx, req.StreamId, req.ActiveVersion, req.EntryId, req.Page, req.Size, req.Search)
 	case *types.StreamTopicRelationsReq:
 		subject, ok := contextx.SubjectFrom(ctx)
 		if !ok || !contextx.HasResource(subject, "uns.read") {
@@ -128,12 +148,21 @@ func execute(ctx context.Context, service *svc.ServiceContext, action string, re
 	}
 	if err != nil {
 		switch request.(type) {
+		case *types.SourceDiscoverReq:
+			return nil, discoveryAPIError(err)
 		case *types.OperationResourceListReq, *types.OperationResourceDetailReq, *types.OperationResourceInvokeReq, *types.OperationResourceInvocationReq:
 			return nil, controlAPIError(err)
 		}
 		return nil, apiError(err)
 	}
 	return &types.SourceStreamEnvelope{Code: 200, Msg: "success", Data: data}, nil
+}
+
+func discoveryAPIError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return respx.NewHTTPError(http.StatusGatewayTimeout, "SourceStream.discoveryTimeout")
+	}
+	return apiError(err)
 }
 
 func controlAPIError(err error) error {
@@ -174,9 +203,13 @@ func controlAPIError(err error) error {
 }
 
 func apiError(err error) error {
+	var unhealthy *repo.SourceNotHealthyError
+	if errors.As(err, &unhealthy) {
+		return respx.WrapHTTPErrorWithData(http.StatusUnprocessableEntity, unhealthy.Error(), err, map[string]any{"errorCode": "STREAM_SOURCE_NOT_HEALTHY", "sourceId": strconv.FormatInt(unhealthy.ID, 10)})
+	}
 	var invalid *domain.ValidationError
 	if errors.As(err, &invalid) {
-		return respx.WrapHTTPError(http.StatusBadRequest, "SourceStream.invalidConfiguration", err)
+		return respx.WrapHTTPErrorWithData(http.StatusBadRequest, "SourceStream.invalidConfiguration", err, invalid)
 	}
 	switch {
 	case errors.Is(err, domain.ErrControlInvalidInput):

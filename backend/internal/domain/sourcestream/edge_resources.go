@@ -136,6 +136,19 @@ func (s *Service) EdgeResourceCatalog(ctx context.Context, id, revision int64) (
 	return map[string]any{"id": strconv.FormatInt(id, 10), "configRevision": row.ConfigRevision, "protocol": def.Protocol, "sourceType": def.SourceType, "resources": declaredResources(def, row)}, nil
 }
 
+// VisitDeclaredSourceSchemas inspects the local catalog without contacting the
+// Source. Callers must enforce authorization for the Source before visiting.
+func VisitDeclaredSourceSchemas(ctx context.Context, id, revision int64, visit func(ref string, outputSchema map[string]any)) error {
+	row, def, err := edgeResourceSource(ctx, id, revision)
+	if err != nil {
+		return err
+	}
+	for _, resource := range declaredResources(def, row) {
+		visit(resource.ResourceRef, resource.OutputSchema)
+	}
+	return nil
+}
+
 type EdgeResourceReadParams struct {
 	ItemID string `json:"itemId,omitempty"`
 	EdgePlexSAPFilters
@@ -218,7 +231,7 @@ func (s *Service) EdgeResourceRead(ctx context.Context, id, revision int64, ref 
 			limit = *params.Limit
 		}
 		return s.businessPage(ctx, row, def, ref, "", limit, 0, timeoutMs, params.CreatedDateTimeBegin, params.CreatedDateTimeEnd, params.ItemID, true)
-	case def.Protocol == MQTT || def.Protocol == OPCUA:
+	case def.Protocol == MQTT || def.Protocol == OPCUA || def.Protocol == SNMP:
 		if params.CreatedDateTimeBegin != "" || params.CreatedDateTimeEnd != "" || (params.Limit != nil && *params.Limit != 1) {
 			return nil, invalid("params", "unsupported")
 		}

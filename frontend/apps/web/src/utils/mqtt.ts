@@ -1,6 +1,7 @@
 import type { SystemInfoProps } from '@/stores/types';
 
 export const resolveMqttWebsocketUrl = (systemInfo?: SystemInfoProps): string => {
+  if (systemInfo?.managedMqttEnabled === false) return '';
   if (systemInfo?.mqttWebsocketUrl) return systemInfo.mqttWebsocketUrl;
   const secure = window.location.protocol === 'https:';
   const port = secure
@@ -10,6 +11,7 @@ export const resolveMqttWebsocketUrl = (systemInfo?: SystemInfoProps): string =>
 };
 
 export const resolveMqttWebsocketPort = (url: string): string => {
+  if (!url) return '';
   const endpoint = new URL(url);
   return endpoint.port || (endpoint.protocol === 'wss:' ? '443' : '80');
 };

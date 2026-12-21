@@ -22,13 +22,17 @@ func execute(ctx context.Context, service *svc.ServiceContext, request any) (*ty
 		operation = "catalog"
 	}
 	_, isQuery := request.(*types.UnsV2QueryReq)
-	if _, ok := unsv2.FindResourceOperation(operation); ok || unsv2.BatchScope(operation) != "" || operation == "apply" || operation == "transactionExecute" || operation == "transactionValidate" || operation == "recordAggregate" || operation == "recordQueryValidate" || operation == "recordSearch" || isQuery || operation == "records" || operation == "samples" {
+	if _, ok := unsv2.FindResourceOperation(operation); ok || unsv2.BatchScope(operation) != "" || operation == "apply" || operation == "transactionExecute" || operation == "transactionValidate" || operation == "recordAggregate" || operation == "recordQueryValidate" || operation == "recordSearch" || isQuery || operation == "records" || operation == "samples" || operation == "sampleSubscriptionCreate" || operation == "sampleSubscriptionGet" || operation == "sampleSubscriptionRegister" || operation == "sampleSubscriptionUnregister" || operation == "sampleSubscriptionDelete" {
 		if original := httpx.UnsV2RawRequest(ctx); original != nil {
 			raw = original
 		}
 	}
-	adapter := fleetapi.Service{Cluster: service.App.Cluster, Uns: service.App.UnsV2, SourceStream: service.App.SourceStream}
-	data, err := adapter.ExecuteNative(ctx, httpx.UnsV2FleetNode(ctx), operation, raw)
+	nodeID := httpx.UnsV2FleetNode(ctx)
+	if nodeID == "" && (operation == "recordAggregatePipeline" || operation == "recordQueryBatch") {
+		ctx = unsv2.WithRecordJSONResponse(ctx)
+	}
+	adapter := fleetapi.Service{Cluster: service.App.Cluster, Uns: service.App.UnsV2, SourceStream: service.App.SourceStream, Audit: service.App.Audit}
+	data, err := adapter.ExecuteNative(ctx, nodeID, operation, raw)
 	if err != nil {
 		return nil, err
 	}

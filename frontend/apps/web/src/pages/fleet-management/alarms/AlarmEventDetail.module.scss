@@ -1,0 +1,143 @@
+.event {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  color: var(--ui-text-color);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+
+  header,
+  .reading,
+  .actions,
+  .status,
+  .reading span,
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  header,
+  .reading,
+  .actions {
+    flex-wrap: wrap;
+  }
+
+  h3,
+  dl,
+  dd {
+    margin: 0;
+  }
+
+  h3 {
+    flex: 1 1 140px;
+    font-size: 16px;
+    line-height: 1.4;
+    font-weight: 600;
+  }
+
+  dt,
+  .actions span,
+  .status {
+    color: var(--ui-description-card-color);
+    font-size: 12px;
+  }
+
+  .status::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    background: var(--ui-success-color);
+  }
+
+  .status[data-open='true']::before {
+    background: var(--ui-error-color);
+  }
+
+  .reading {
+    gap: 12px;
+
+    strong {
+      font-size: 26px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+
+    svg {
+      color: var(--ui-error-color);
+    }
+  }
+
+  .times {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+
+    dd {
+      margin-top: 4px;
+    }
+  }
+
+  footer {
+    border-top: 1px solid var(--ui-border-color);
+    padding-top: 10px;
+  }
+
+  .actions {
+    float: inline-end;
+    gap: 4px;
+  }
+
+  button,
+  summary {
+    width: fit-content;
+    padding: 4px 8px;
+    min-height: 30px;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    border: 0;
+    border-radius: 3px;
+
+    &:hover {
+      background: var(--ui-fill-tertiary);
+    }
+
+    &:focus-visible {
+      outline: 2px solid currentcolor;
+    }
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  summary {
+    padding-inline-start: 0;
+    list-style: none;
+    color: var(--ui-description-card-color);
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  details[open] summary svg {
+    transform: rotate(90deg);
+  }
+
+  .fields {
+    clear: both;
+    padding-top: 12px;
+
+    div {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+      gap: 12px;
+      padding-block: 6px;
+      border-top: 1px solid var(--ui-border-color);
+    }
+  }
+}

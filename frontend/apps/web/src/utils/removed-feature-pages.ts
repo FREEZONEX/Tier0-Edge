@@ -1,6 +1,11 @@
 // Retired components must also remain hidden in saved menus and recent entries.
 const removedPageRoots = new Set([
+  'cluster',
   'project',
+  'app',
+  'launchpad',
+  'mini-app',
+  'audit-log',
   'anchor',
   'vision',
   'agent-svc',
@@ -21,11 +26,18 @@ export const isRemovedFeaturePath = (path?: string) => {
   const value = String(path || '').trim();
   if (!value.startsWith('/') || value.startsWith('//')) return false;
   const root = value.split(/[?#]/, 1)[0].split('/')[1]?.toLowerCase();
-  return removedPageRoots.has(root);
+  return (
+    removedPageRoots.has(root) || /^\/(?:uns\/apps|api\/core\/app-runtime|settings\/audit-log)(?:[/?#]|$)/i.test(value)
+  );
 };
 
 const removedPageResources = new Set([
+  'app',
+  'cluster.edge.manage',
   'project.view',
+  'uns.app.read',
+  'launchpad.view',
+  'system.audit.log',
   'anchor.model',
   'anchor.scene',
   'vision.camera.page',

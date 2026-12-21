@@ -40,8 +40,8 @@ func (s *Service) RequestGrantPlan(ctx context.Context, code string) (repo.Opera
 	return def, version, policy, digest, err
 }
 
-func (s *Service) CheckRequestGrantPublisher(ctx context.Context, version repo.StreamVersion, entryID string) error {
-	return s.checkRequestPublisher(ctx, version, entryID)
+func (s *Service) CheckRequestGrantRelease(ctx context.Context, version repo.StreamVersion, entryID string) error {
+	return s.checkRequestRelease(ctx, version, entryID)
 }
 
 func (s *Service) checkAppRequestGrant(ctx context.Context, version repo.StreamVersion, entryID string, actions ...string) error {
@@ -131,11 +131,15 @@ func (s *Service) checkAppRequestCall(ctx context.Context, version repo.StreamVe
 		if target.Kind == "data" && target.Reference == call.UNSReference().Key() && "uns."+target.Action == call.Kind {
 			return nil
 		}
-		if target.Kind == "source" && strconv.FormatInt(target.SourceID, 10) == call.SourceID {
-			if target.ResourceRef == call.ResourceRef && "source."+target.Action == call.Kind {
-				return nil
+		if target.Kind == "source" && strconv.FormatInt(target.SourceID, 10) == call.SourceID && target.SourceAlias == call.SourceAlias {
+			if target.ResourceRef == "http:request" {
+				if call.ResourceRef == "" && slices.Contains([]string{"source.request", "source.parameters", "source.secrets"}, call.Kind) &&
+					(target.Action == "invoke" || target.Action == "read" && streamexec.ReadOnlyProgramCall(call)) {
+					return nil
+				}
+				continue
 			}
-			if target.ResourceRef == "http:request" && target.Action == "invoke" && slices.Contains([]string{"source.request", "source.parameters", "source.secrets"}, call.Kind) {
+			if target.ResourceRef == call.ResourceRef && "source."+target.Action == call.Kind {
 				return nil
 			}
 		}
@@ -152,10 +156,14 @@ var errRequestRecoveryIdentity = errors.New("request caller identity unavailable
 // Persist identities, never permissions or credentials, for frozen-output
 // recovery. Background recovery must not silently become the publisher.
 type appRequestIdentity struct {
-	AppID    string `json:"appId"`
-	KeyID    int64  `json:"keyId"`
-	UserID   int64  `json:"userId"`
-	AuthType string `json:"authType"`
+	EntryKind requestEntryKind `json:"entryKind,omitempty"`
+	AppID     string           `json:"appId"`
+	KeyID     int64            `json:"keyId"`
+	KeyType   string           `json:"keyType,omitempty"`
+	UserID    int64            `json:"userId"`
+	AuthType  string           `json:"authType"`
+	GrantID   string           `json:"grantId,omitempty"`
+	Scopes    []string         `json:"scopes,omitempty"`
 }
 
 func (s *Service) restoreAppRequestSubject(ctx context.Context, summary string) (context.Context, error) {
@@ -168,7 +176,22 @@ func (s *Service) restoreAppRequestSubject(ctx context.Context, summary string) 
 		return ctx, errRequestRecoveryIdentity
 	}
 	var identity appRequestIdentity
-	if json.Unmarshal(raw, &identity) != nil || identity.KeyID < 0 || identity.UserID <= 0 {
+	if json.Unmarshal(raw, &identity) != nil || identity.KeyID < 0 || identity.UserID < 0 {
+		return ctx, errRequestRecoveryIdentity
+	}
+	switch identity.EntryKind {
+	case requestEntryRequest:
+		ctx = streamRequestContext(ctx)
+	case requestEntryControl, requestEntryStream:
+	default:
+		return ctx, errRequestRecoveryIdentity
+	}
+	ctx = requestCallerContext(ctx, identity.EntryKind)
+	prior := contextx.Subject{UserID: identity.UserID, APIKeyID: identity.KeyID, KeyType: identity.KeyType, APIKeyAppID: identity.AppID, AuthType: identity.AuthType, MCPGrantID: identity.GrantID, MCPScopes: append([]string(nil), identity.Scopes...), MCPRestricted: identity.AuthType == "mcpOAuth"}
+	if identity.AppID != "" {
+		prior.APIKeyUsageType = repo.APIKeyUsageAppData
+	}
+	if !contextx.HasIdentity(prior) {
 		return ctx, errRequestRecoveryIdentity
 	}
 	if identity.AppID == "" {
@@ -176,19 +199,27 @@ func (s *Service) restoreAppRequestSubject(ctx context.Context, summary string) 
 			return ctx, ErrUnavailable
 		}
 		ref := repo.ProgramAuthorityRef{Kind: "user", ID: identity.UserID}
-		if identity.KeyID > 0 {
+		if identity.AuthType == "mcpOAuth" {
+			if identity.GrantID == "" || identity.UserID <= 0 || identity.KeyID != 0 || len(identity.Scopes) == 0 {
+				return ctx, errRequestRecoveryIdentity
+			}
+			ref = repo.ProgramAuthorityRef{Kind: "mcp_oauth", ID: identity.UserID, GrantID: identity.GrantID, Scopes: append([]string(nil), identity.Scopes...)}
+		} else if identity.KeyID > 0 {
 			if identity.AuthType != "apiKey" {
 				return ctx, errRequestRecoveryIdentity
 			}
 			ref = repo.ProgramAuthorityRef{Kind: "api_key", ID: identity.KeyID}
-		} else if identity.AuthType != "session" {
+		} else if identity.AuthType != "session" || identity.UserID <= 0 {
 			return ctx, errRequestRecoveryIdentity
 		}
 		current, err := s.programAuthority(ctx, ref)
 		if err != nil {
 			return ctx, err
 		}
-		if current.UserID != identity.UserID || current.APIKeyID != identity.KeyID || current.AuthType != identity.AuthType || current.APIKeyAppID != "" || current.APIKeyUsageType == repo.APIKeyUsageAppData {
+		if !contextx.HasIdentity(current) || current.MCPRestricted != prior.MCPRestricted || current.MCPGrantID != identity.GrantID ||
+			current.APIKeyID != identity.KeyID || current.AuthType != identity.AuthType || current.UserID != identity.UserID ||
+			identity.KeyType != "" && current.KeyType != identity.KeyType ||
+			current.APIKeyAppID != "" || current.APIKeyUsageType == repo.APIKeyUsageAppData || current.KeyType == "app" {
 			return ctx, ErrForbidden
 		}
 		return contextx.WithSubject(ctx, current), nil
@@ -196,12 +227,13 @@ func (s *Service) restoreAppRequestSubject(ctx context.Context, summary string) 
 	if identity.KeyID <= 0 || identity.AuthType != "apiKey" || s.requestSubject == nil {
 		return ctx, errRequestRecoveryIdentity
 	}
-	prior := contextx.Subject{UserID: identity.UserID, APIKeyID: identity.KeyID, APIKeyAppID: identity.AppID, APIKeyUsageType: repo.APIKeyUsageAppData, AuthType: "apiKey"}
 	current, err := s.requestSubject(ctx, prior)
 	if err != nil {
 		return ctx, err
 	}
-	if current.APIKeyID != identity.KeyID || current.APIKeyAppID != identity.AppID || current.APIKeyUsageType != repo.APIKeyUsageAppData {
+	if !contextx.HasIdentity(current) || current.MCPRestricted || current.AuthType != "apiKey" ||
+		current.APIKeyID != identity.KeyID || current.UserID != identity.UserID || current.APIKeyAppID != identity.AppID || current.APIKeyUsageType != repo.APIKeyUsageAppData ||
+		identity.KeyType != "" && current.KeyType != identity.KeyType {
 		return ctx, ErrForbidden
 	}
 	return contextx.WithSubject(ctx, current), nil

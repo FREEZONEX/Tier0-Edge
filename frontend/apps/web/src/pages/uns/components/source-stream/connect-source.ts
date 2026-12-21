@@ -1,3 +1,4 @@
+import { type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import type { ConnectBasis, ConnectStreamCard } from './connect-model';
 
 export const SOURCE_CARD_HEIGHT = 124;
@@ -30,7 +31,7 @@ export function sourceCardLayout(count: number, expanded: boolean, readable: boo
   return { height: SOURCE_CARD_HEIGHT + bodyHeight, bodyHeight };
 }
 
-export function sourceGroupLayoutKey(sourceIds: readonly number[], heights: readonly number[], collapsed: boolean) {
+export function sourceGroupLayoutKey(sourceIds: readonly RuntimeInt64[], heights: readonly number[], collapsed: boolean) {
   // Equal dimensions do not imply equal handles after filtering or reordering Sources.
   return JSON.stringify([collapsed, sourceIds, heights]);
 }

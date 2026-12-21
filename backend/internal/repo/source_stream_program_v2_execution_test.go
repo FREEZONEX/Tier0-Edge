@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,66 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestStreamObservationVersionAndCommitEvidence(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	r, ctx := repo.NewSourceStreamRepo(store), context.Background()
+	manifest, doc := v2RequestManifest(), `{"script":"run"}`
+	stream, err := r.SaveProgramV2(ctx, repo.Stream{Name: "observation", Model: "program", Document: doc}, 0, manifest)
+	require.NoError(t, err)
+	stream, version, err := r.StageProgramV2(ctx, stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{})
+	require.NoError(t, err)
+	_, err = r.ActivateStagedProgramV2(ctx, stream.ID, stream.Revision, version.ID)
+	require.NoError(t, err)
+	now := time.Now()
+	for i, sample := range []struct{ status, summary string }{
+		{"succeeded", `{"phase":"uns-commit","targets":[{"status":"succeeded"}]}`},
+		{"succeeded", `{"phase":"uns-commit","targets":[]}`},
+		{"succeeded", `{"phase":"uns-commit","targets":[{"status":"pendingUpload"}],"commitScope":"localAcceptance"}`},
+		{"succeeded", `{}`},
+		{"partial-failure", `{"phase":"uns-commit","targets":[{"status":"pending"}]}`},
+		{"result-unknown", `{}`},
+		{"unknown", `{"phase":"interrupted"}`},
+	} {
+		require.NoError(t, r.CreateRun(ctx, repo.StreamRun{ID: fmt.Sprintf("observation-%d", i), StreamID: stream.ID, VersionID: version.ID, Model: "program", Status: sample.status, Summary: sample.summary, CreatedAt: now.UnixMilli() - int64(10-i)}))
+	}
+	require.NoError(t, r.CreateRun(ctx, repo.StreamRun{ID: "old-release", StreamID: stream.ID, VersionID: version.ID + 1, Model: "program", Status: "succeeded", Summary: `{}`, CreatedAt: now.UnixMilli() - 1}))
+	require.NoError(t, r.CreateRun(ctx, repo.StreamRun{ID: "old-window", StreamID: stream.ID, VersionID: version.ID, Model: "program", Status: "succeeded", Summary: `{}`, CreatedAt: now.Add(-25 * time.Hour).UnixMilli()}))
+	observed, err := r.ObserveStream(ctx, stream.ID, time.Now().Add(time.Millisecond))
+	require.NoError(t, err)
+	require.EqualValues(t, 7, observed.Evidence.AdmittedRuns)
+	require.EqualValues(t, 4, observed.Evidence.CompletedRuns)
+	require.EqualValues(t, 2, observed.Evidence.CommitEvidenceRuns)
+	require.EqualValues(t, 1, observed.Evidence.CommittedWrites)
+	require.EqualValues(t, 1, observed.Evidence.ZeroOutputRuns)
+	require.EqualValues(t, 1, observed.Evidence.LocalAcceptedRuns)
+	require.EqualValues(t, 1, observed.Evidence.FailedRuns)
+	require.EqualValues(t, 2, observed.Evidence.UnknownRuns)
+	require.Equal(t, "observation-6", observed.Latest.ID)
+	// Minute activity uses the time the platform accepted a Run, including
+	// a newly inserted Run carrying an earlier event timestamp.
+	var inputs, writes, failures, unknown int64
+	for _, minute := range observed.Activity.Minutes {
+		inputs += minute.Inputs
+		writes += minute.CommittedWrites
+	}
+	for _, group := range observed.Activity.Incidents {
+		require.NotEmpty(t, group.FirstRunID)
+		require.LessOrEqual(t, group.FirstAt, group.LastAt)
+		switch group.Status {
+		case "partial-failure":
+			failures += group.Occurrences
+		case "unknown":
+			unknown += group.Occurrences
+		}
+	}
+	require.EqualValues(t, 8, inputs)
+	require.EqualValues(t, 1, writes)
+	require.EqualValues(t, 1, failures)
+	require.EqualValues(t, 2, unknown)
+	require.Positive(t, observed.Activity.LastInputAt)
+	require.Positive(t, observed.Activity.LastWriteAt)
+}
 
 func TestProgramV2FirstTaskReturnsFrozenDatabaseOutput(t *testing.T) {
 	for _, tc := range []struct{ name, output string }{

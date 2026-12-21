@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"backend/internal/repo"
+	"backend/internal/streamexec"
 )
 
 // A retained draft or release may no longer satisfy the current execution
@@ -35,9 +36,16 @@ func (s *Service) programV2ExecutionView(ctx context.Context, item repo.Stream) 
 	state, deployment := item.Status, item.Status
 	r := repo.NewSourceStreamRepo(ctx)
 	if item.ActiveVersion > 0 {
-		release, err := r.ReleaseNumber(ctx, item.ID, item.ActiveVersion)
-		if err != nil {
-			return nil, err
+		var release int64
+		var found bool
+		if releases, ok := ctx.Value(programReleaseNumbersKey{}).(map[repo.ProgramReleaseTarget]int64); ok {
+			release, found = releases[repo.ProgramReleaseTarget{StreamID: item.ID, VersionID: item.ActiveVersion}]
+		}
+		if !found {
+			release, err = r.ReleaseNumber(ctx, item.ID, item.ActiveVersion)
+			if err != nil {
+				return nil, err
+			}
 		}
 		view["activeRelease"] = release
 		version, err := r.Version(ctx, item.ID, item.ActiveVersion)
@@ -49,6 +57,9 @@ func (s *Service) programV2ExecutionView(ctx context.Context, item repo.Stream) 
 			return nil, err
 		}
 		view["manifest"] = manifest
+		if bindings, err := version.ProgramV2Bindings(); err == nil {
+			view["collectionFlow"] = publishedCollectionFlow(manifest.Sources, bindings)
+		}
 		snapshots, err := version.Sources()
 		if err != nil {
 			return nil, err
@@ -58,29 +69,51 @@ func (s *Service) programV2ExecutionView(ctx context.Context, item repo.Stream) 
 		if err != nil {
 			return nil, err
 		}
-		if item.Status == "enabled" {
+		if len(plans) > 0 {
+			view["activeDocument"] = plans[0].Definition
+		}
+		enabled := item.Status == "enabled"
+		if enabled {
 			state, deployment = "ready", "active"
-			for _, snapshot := range snapshots {
-				source, err := r.Source(ctx, snapshot.SourceID)
-				if repo.IsSourceStreamMissing(err) {
+		}
+		var runnable []string
+		for _, p := range plans {
+			if p.Entry.Kind == "request" || p.Entry.Kind == "interval" {
+				runnable = append(runnable, p.EntryID)
+			}
+		}
+		for _, snapshot := range snapshots {
+			source, err := r.Source(ctx, snapshot.SourceID)
+			if repo.IsSourceStreamMissing(err) {
+				if enabled {
 					state = "needs-redeploy"
-					break
 				}
-				if err != nil {
-					return nil, err
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			var def SourceDefinition
+			if json.Unmarshal([]byte(source.Document), &def) == nil {
+				for _, p := range plans {
+					if p.SourceID == source.ID && p.isPollingSource(def) {
+						runnable = append(runnable, p.EntryID)
+					}
 				}
-				if source.ConfigRevision != snapshot.ConfigRevision {
+			}
+			if enabled && state != "needs-redeploy" {
+				switch {
+				case source.ConfigRevision != snapshot.ConfigRevision:
 					state = "needs-redeploy"
-					break
-				}
-				if source.DesiredState == "disabled" {
+				case source.DesiredState == "disabled":
 					state = "source-disabled"
-					break
-				}
-				if source.Health != "healthy" {
+				case source.Health != "healthy" && state == "ready":
 					state = "source-unhealthy"
 				}
 			}
+		}
+		view["runOnceEntryIds"] = runnable
+		if enabled {
 			entryStates := []map[string]any{}
 			if state == "ready" && !s.ProgramExecutionReady() {
 				state = "starting"
@@ -95,7 +128,7 @@ func (s *Service) programV2ExecutionView(ctx context.Context, item repo.Stream) 
 					observed = "starting"
 				}
 				if observed == "ready" && entry.Kind == "http-request" {
-					frozen := byID[entry.SourceID]
+					frozen := byID[entry.SourceKey()]
 					observed = "starting"
 					if s.httpServers.View(frozen.SourceID, 0)["state"] == "listening" {
 						observed = "ready"
@@ -164,7 +197,26 @@ func (s *Service) ValidationView(ctx context.Context, input any, sourceRevision 
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"valid": true, "issues": []any{}, "manifest": manifest, "document": input, "sideEffects": false}, nil
+	// Resolve records Topics on the same installation that compiled the
+	// program. Publish only their local writable Collection identities.
+	writableTopics := streamexec.ProgramManifest{}
+	for _, topic := range manifest.Topics {
+		if topic.TopicID != "" && topic.Location == "" && topic.Canonical() && topic.Writable() {
+			writableTopics.Topics = append(writableTopics.Topics, topic)
+		}
+	}
+	bindings, err := repo.FreezeProgramV2Bindings(ctx, writableTopics)
+	if err != nil {
+		return nil, err
+	}
+	collections := make(map[string]string, len(bindings))
+	for _, binding := range bindings {
+		collections[binding.Reference.TopicID] = binding.CollectionID
+	}
+	return map[string]any{
+		"valid": true, "issues": []any{}, "manifest": manifest, "document": input, "sideEffects": false,
+		"writableLocalTopicCollections": collections,
+	}, nil
 }
 
 func programVersionView(item repo.StreamVersion) (map[string]any, error) {
@@ -186,4 +238,20 @@ func programVersionView(item repo.StreamVersion) (map[string]any, error) {
 		view["manifest"] = manifest
 	}
 	return view, nil
+}
+
+// publishedCollectionFlow uses frozen output bindings, including record-view Topics.
+func publishedCollectionFlow(sources []streamexec.ProgramSource, bindings []repo.ProgramUNSBinding) map[string][]string {
+	inputs, outputs := []string{}, []string{}
+	seen := map[string]bool{}
+	for _, source := range sources {
+		inputs = append(inputs, source.ID)
+	}
+	for _, b := range bindings {
+		if b.CollectionID != "" && b.Reference.Location == "" && b.Reference.Writable() && !seen[b.CollectionID] {
+			outputs = append(outputs, b.CollectionID)
+			seen[b.CollectionID] = true
+		}
+	}
+	return map[string][]string{"sourceIds": inputs, "collectionIds": outputs}
 }

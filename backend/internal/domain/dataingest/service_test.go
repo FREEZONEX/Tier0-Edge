@@ -142,15 +142,17 @@ func TestService_StartCloseBehavior(t *testing.T) {
 	s.Close()
 }
 
-func TestService_StartEnabledNoMQTTFails(t *testing.T) {
-	// Enabled=true 但 broker 不可达：Start 应返回错误并复位 started
+func TestService_StartLegacyMQTTWithoutBrokerFails(t *testing.T) {
+	// 显式启用旧 MQTT 订阅且 broker 不可达时，Start 返回错误并复位 started。
 	_, dsn := testkit.NewTestDB(t)
-	s, err := New(context.Background(), config.DataIngestConf{Enabled: true, MqttBrokers: "tcp://127.0.0.1:1"}, dsn)
+	s, err := New(context.Background(), config.DataIngestConf{Enabled: true, MqttEnabled: true, MqttBrokers: "tcp://127.0.0.1:1"}, dsn)
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	attemptedAt := time.Now()
 	err = s.Start(ctx)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "connect")
+	require.GreaterOrEqual(t, time.Since(attemptedAt), 30*time.Second)
 	assert.False(t, s.started.Load())
 	s.Close()
 }
@@ -359,18 +361,18 @@ func TestWriteOpenAPIValue_NonType2NodeNoop(t *testing.T) {
 func TestPublishOpenAPIWrite_Behavior(t *testing.T) {
 	s := &Service{}
 	// 空 topic
-	err := s.publishOpenAPIWrite("//", 0, false, []byte("x"))
+	err := s.publishOpenAPIWrite(context.Background(), "//", 0, false, []byte("x"))
 	require.Error(t, err)
 	assert.Equal(t, "mqtt topic is empty", err.Error())
 	// 无 client 无 override
-	err = s.publishOpenAPIWrite("a/b", 0, false, []byte("x"))
+	err = s.publishOpenAPIWrite(context.Background(), "a/b", 0, false, []byte("x"))
 	require.Error(t, err)
 	assert.Equal(t, "mqtt client is not initialized", err.Error())
 	// override 优先
 	s.publishOverride = func(topic string, qos byte, retain bool, payload []byte) error {
 		return errors.New("override error")
 	}
-	err = s.publishOpenAPIWrite("a/b", 0, false, []byte("x"))
+	err = s.publishOpenAPIWrite(context.Background(), "a/b", 0, false, []byte("x"))
 	require.Error(t, err)
 	assert.Equal(t, "override error", err.Error())
 }
@@ -450,7 +452,7 @@ func TestConsume_SaveToDBDisabledNoQueue(t *testing.T) {
 func TestService_ConsumeFlushWritesToSink(t *testing.T) {
 	// flushLoop 停止路径：Close 时把队列中记录落库
 	store, dsn := testkit.NewTestDB(t)
-	s, err := New(context.Background(), config.DataIngestConf{Enabled: false, QueueSize: 16, BatchSize: 100, FlushIntervalMs: 60000}, dsn)
+	s, err := New(context.Background(), config.DataIngestConf{Enabled: true, QueueSize: 16, BatchSize: 100, FlushIntervalMs: 60000}, dsn)
 	require.NoError(t, err)
 	node := repo.UnsNode{
 		ID:               703,

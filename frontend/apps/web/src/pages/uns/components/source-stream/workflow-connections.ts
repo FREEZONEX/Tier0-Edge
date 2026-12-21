@@ -1,12 +1,18 @@
 import type { Source } from '@/apis/core-api/source-stream';
 import { sourceInsertionModes } from './program-document';
-import { workflowSource, type ProgramWorkflow, type WorkflowConnection } from './program-workflow';
+import { workflowSource, type ProgramWorkflow, type WorkflowConnection, type WorkflowValue } from './program-workflow';
 
 export const isHTTPConnection = (source: Source) =>
   !source.document.sourceType && ['http-api', 'oauth2'].includes(source.protocol) && source.document.role !== 'server';
 
-export function connectionFromSource(source: Source, alias: string, resource = ''): WorkflowConnection | undefined {
-  const mode = sourceInsertionModes(source, resource)[0];
+export function connectionFromSource(
+  source: Source,
+  alias: string,
+  resource = '',
+  preferred?: WorkflowConnection['mode']
+): WorkflowConnection | undefined {
+  const choices = sourceInsertionModes(source, resource);
+  const mode = preferred && choices.includes(preferred) ? preferred : choices[0];
   if (!mode || mode === 'http-server') return;
   return { ...workflowSource(source, resource), alias, mode };
 }
@@ -14,7 +20,9 @@ export function connectionFromSource(source: Source, alias: string, resource = '
 export function workflowUsedSources(workflow: ProgramWorkflow) {
   const sources = [
     ...(workflow.trigger.kind === 'source-event' && workflow.trigger.source ? [workflow.trigger.source] : []),
-    ...workflow.actions.flatMap((action) => (action.kind === 'source' && action.source ? [action.source] : [])),
+    ...workflow.actions.flatMap((action) =>
+      (action.kind === 'source' || action.kind === 'device-write') && action.source ? [action.source] : []
+    ),
   ];
   return [...new Map(sources.map((source) => [source.id + '/' + source.resource, source])).values()];
 }
@@ -49,7 +57,8 @@ export function workflowTestCalls(workflow: ProgramWorkflow) {
             source: step.source,
             operation: step.operation,
             optional: false,
-            safeFetch: step.operation === 'request' && ['GET', 'HEAD'].includes(step.method),
+            safeFetch:
+              step.operation === 'request' ? ['GET', 'HEAD'].includes(step.method) : step.source.previewSQL === true,
           },
         ]
       : []
@@ -69,4 +78,28 @@ export function workflowTestCalls(workflow: ProgramWorkflow) {
     }
   }
   return calls;
+}
+
+export function testUsesTriggerInput(workflow: ProgramWorkflow) {
+  if (!workflow.actions.length || workflow.actions[0].kind === 'filter') return true;
+  const fromTrigger = (value?: WorkflowValue) => value?.kind === 'field' && value.step === 'trigger';
+  return workflow.actions.some((step) => {
+    switch (step.kind) {
+      case 'source':
+      case 'script':
+        return fromTrigger(step.input);
+      case 'map':
+        return step.fields.some((field) => fromTrigger(field.value));
+      case 'filter':
+        return fromTrigger(step.left) || (step.operator !== 'exists' && fromTrigger(step.right));
+      case 'write':
+        if (step.each) return fromTrigger(step.each.records);
+        return (
+          [step.recordId, step.sample, step.time, step.quality].some(fromTrigger) ||
+          (step.fields ? step.fields.some((field) => fromTrigger(field.value)) : fromTrigger(step.record))
+        );
+      case 'device-write':
+        return fromTrigger(step.payload) || fromTrigger(step.topic);
+    }
+  });
 }

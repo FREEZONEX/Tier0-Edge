@@ -11,7 +11,9 @@ export const ButtonPermission = {
   'Control.write': 'Control.write',
   'Control.automate': 'Control.automate',
   'Control.manage': 'Control.manage',
-  'AuditLog.export': 'AuditLog.export',
+  'IdentityProvider.manage': 'IdentityProvider.manage',
+  'Connector.manage': 'connectorManage',
+  'Connector.send': 'connectorSend',
   // Home
   'Home.import': 'Home.import',
   'Home.export': 'Home.export',
@@ -37,8 +39,6 @@ export const ButtonPermission = {
   'uns.sourceCredentials': 'Namespace.sourceCredentials',
   'uns.streams': 'Namespace.streams',
   'uns.streamManage': 'Namespace.streamManage',
-  'uns.appManage': 'Namespace.appManage',
-  'uns.appCredentials': 'Namespace.appCredentials',
   'uns.streamDeploy': 'Namespace.streamDeploy',
   'uns.streamExecute': 'Namespace.streamExecute',
   // 数据连接 - nodered
@@ -112,19 +112,13 @@ export const ButtonPermission = {
   'RoutingManagement.test': 'RoutingManagement.test',
   // MQTT Auth
   'MqttAuth.add': 'MqttAuth.add',
+  'MqttAuth.disconnect': 'MqttAuth.disconnect',
   'MqttAuth.reset': 'MqttAuth.reset',
   'MqttAuth.enable': 'MqttAuth.enable',
   'MqttAuth.disable': 'MqttAuth.disable',
   'MqttAuth.delete': 'MqttAuth.delete',
   // Fleet Management
   'FleetConnection.configure': 'FleetConnection.configure',
-  'FleetNode.ssh': 'FleetNode.ssh',
-  'FleetNode.add': 'FleetNode.add',
-  'FleetNode.reissueToken': 'FleetNode.reissueToken',
-  'FleetNode.edit': 'FleetNode.edit',
-  'FleetNode.delete': 'FleetNode.delete',
-  'FleetNode.restore': 'FleetNode.restore',
-  'FleetNode.accounts': 'FleetNode.accounts',
   'FleetRuntime.view': 'FleetRuntime.view',
   'FleetRuntime.connect': 'FleetRuntime.connect',
   'FleetContainer.logs': 'FleetContainer.logs',
@@ -152,6 +146,7 @@ export const ButtonPermission = {
   'OpenData.aiConfigEdit': 'OpenData.aiConfigEdit',
   'OpenData.aiConfigDelete': 'OpenData.aiConfigDelete',
   'OpenData.aiTrustedHostsManage': 'OpenData.aiTrustedHostsManage',
+  'OpenData.openLineageManage': 'OpenData.openLineageManage',
   // 项目
   'Project.add': 'Project.add',
   'Project.edit': 'Project.edit',
@@ -159,11 +154,4 @@ export const ButtonPermission = {
   'Project.start': 'Project.start',
   'Project.stop': 'Project.stop',
   // app管理
-  'AppManagement.install': 'AppManagement.install',
-  'AppManagement.unInstall': 'AppManagement.unInstall',
-  'AppManagement.configUpdate': 'AppManagement.config_update',
-  'AppManagement.pause': 'AppManagement.pause',
-  'AppManagement.start': 'AppManagement.start',
-  'AppManagement.upload': 'AppManagement.upload',
-  'AppManagement.delete': 'AppManagement.delete',
 };

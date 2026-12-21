@@ -453,7 +453,7 @@ func (r *IAMRepo) UpdateUser(ctx context.Context, input UserUpdate) (map[string]
 			return err
 		}
 		if !input.HasRole {
-			return touchFleetAssignmentsForCenterUser(ctx, tx, input.UserID, input.ActorID, now)
+			return nil
 		}
 		if input.RoleID <= 0 {
 			return ErrInvalidArgument
@@ -485,10 +485,7 @@ func (r *IAMRepo) UpdateUser(ctx context.Context, input UserUpdate) (map[string]
 		workspaceUser.UpdatedBy = input.ActorID
 		workspaceUser.CreatedTime = ts
 		workspaceUser.UpdatedTime = ts
-		if err := tx.Create(&workspaceUser).Error; err != nil {
-			return err
-		}
-		return touchFleetAssignmentsForCenterUser(ctx, tx, input.UserID, input.ActorID, now)
+		return tx.Create(&workspaceUser).Error
 	})
 	if err != nil {
 		return nil, normalizeDBError(err)
@@ -569,9 +566,6 @@ func (r *IAMRepo) BatchUpdateUsers(ctx context.Context, input UserBatchUpdate) e
 				if err := tx.Create(&workspaceUser).Error; err != nil {
 					return err
 				}
-				if err := touchFleetAssignmentsForCenterUser(ctx, tx, userID, input.ActorID, nowMilli); err != nil {
-					return err
-				}
 			}
 		}
 
@@ -612,9 +606,6 @@ func (r *IAMRepo) DeleteUser(ctx context.Context, userID, actorID int64) error {
 		}
 		if strings.EqualFold(strings.TrimSpace(current.UserName), "tier0") {
 			return ErrSystemReadonly
-		}
-		if err := unassignDeletedFleetCenterUser(ctx, tx, userID, actorID, now); err != nil {
-			return err
 		}
 		// Transfer owned projects to the system owner (tier0) before deleting the user.
 		var owner sysUserInfo
@@ -920,6 +911,9 @@ func (r *IAMRepo) DeleteRole(ctx context.Context, roleID, userID int64) error {
 		}
 		if err := tx.Model(&sysRoleInfo{}).Where("id = ? AND deleted_time = 0", roleID).
 			Updates(softDeleteNoDelByValues(userID, now)).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("role_id = ?", roleID).Delete(&iamStreamAssignment{}).Error; err != nil {
 			return err
 		}
 		var rows []sysRoleResource
@@ -1621,7 +1615,7 @@ func normalizeMenuResourceRow(row *sysResourceInfo) {
 var menuResourceOverrides = map[string]menuResourceOverride{
 	"uns":                  {parentID: 0, name: "UNS", typeValue: 1, icon: "menu.tag.uns", sort: 10, urlType: 1, openType: 0},
 	"home.page":            {parentID: 0, name: "Home", typeValue: 2, routePath: "/home", icon: "Home", sort: 5, urlType: 1, openType: 0},
-	"uns.page":             {parentID: 198, name: "Namespace", typeValue: 2, routePath: "/uns", icon: "Namespace", sort: 10, urlType: 1, openType: 0},
+	"uns.page":             {parentID: 198, name: "Data", typeValue: 2, routePath: "/uns", icon: "Namespace", sort: 10, urlType: 1, openType: 0},
 	"flow.collection.page": {parentID: 198, name: "Source Flow", typeValue: 2, routePath: "/collection-flow", icon: "SourceFlow", sort: 20, urlType: 1, openType: 0},
 	"flow.event.page":      {parentID: 198, name: "Event Flow", typeValue: 2, routePath: "/event-flow", icon: "EventFlow", sort: 30, urlType: 1, openType: 0},
 	"app":                  {parentID: 0, name: "App", typeValue: 1, icon: "menu.tag.appspace", sort: 20, urlType: 1, openType: 0},

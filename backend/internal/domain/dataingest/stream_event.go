@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"time"
 
+	"backend/internal/infra/loglimit"
 	"backend/internal/repo"
 	"github.com/google/uuid"
-	"github.com/zeromicro/go-zero/core/logx"
+)
+
+var (
+	streamCacheUpdateLog  = loglimit.New("dataingest.stream_cache_update")
+	streamNotificationLog = loglimit.New("dataingest.stream_notification")
 )
 
 type StreamEvent struct {
@@ -143,7 +148,7 @@ func (s *Service) notifyCommittedStreamEvent(ctx context.Context, node repo.UnsN
 	// Cache/websocket notifications happen only after the sink committed.
 	if len(records) > 0 {
 		if err := s.writeLatestCache(ctx, records); err != nil {
-			logx.WithContext(ctx).Errorf("stream latest cache update failed topic=%d", node.ID)
+			streamCacheUpdateLog.Errorf(ctx, "stream latest cache update failed topic=%d", node.ID)
 		}
 		publishPayloadRecords(records)
 		if s.qualityObserver != nil {
@@ -170,6 +175,6 @@ func (s *Service) publishCommittedResourceEvent(ctx context.Context, item Stream
 	publish := s.resourceEventPublisher
 	s.mu.Unlock()
 	if publish == nil || publish(ctx, item.Subject, item.ReceiptID, item.Event) != nil {
-		logx.WithContext(ctx).Errorf("UNS Topic notification failed after commit: event=%s; no database retry", item.ReceiptID)
+		streamNotificationLog.Errorf(ctx, "UNS Topic notification failed after commit: event=%s; no database retry", item.ReceiptID)
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 const (
@@ -24,40 +26,42 @@ var (
 )
 
 func OpenapiV1SwaggerUIHandler() http.HandlerFunc {
-	return swaggerUIHandler(openapiV1Prefix, "Tier0 Enterprise OpenAPI")
+	return http.RedirectHandler("/openapi/v2/swagger", http.StatusFound).ServeHTTP
 }
 
-func swaggerUIHandler(prefix, title string) http.HandlerFunc {
-	tagsSorter := "'alpha'"
-	versionStyle := ""
-	if prefix == "/openapi/v2" {
-		// The v2 contract provides its own topic and category order.
-		tagsSorter = "undefined"
-		versionStyle = ".swagger-ui .info .title small:not(.version-stamp) { display: none; }"
-	}
+func OpenapiV2SwaggerUIHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(strings.NewReplacer("{{title}}", title, "{{prefix}}", prefix, "{{tagsSorter}}", tagsSorter, "{{versionStyle}}", versionStyle).Replace(`<!doctype html>
+		_, _ = w.Write([]byte(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{title}}</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+  <title>Tier0 Enterprise OpenAPI v2</title>
+  <link rel="stylesheet" href="/openapi/v2/swagger-ui/swagger-ui.css" integrity="sha384-KX9Rx9vM1AmUNAn07bPAiZhFD4C8jdNgG6f5MRNvR+EfAxs2PmMFtUUazui7ryZQ">
   <style>
     html, body, #swagger-ui { height: 100%; margin: 0; }
     body { background: #fff; }
     .swagger-ui .topbar { display: none; }
-    {{versionStyle}}
+    .swagger-ui .info .title small:not(.version-stamp) { display: none; }
     .swagger-ui .api-topic { margin: 28px 0 36px; }
     .swagger-ui .api-topic > h2 { margin: 0 0 8px; font-size: 24px; }
     .swagger-ui .api-topic > p { margin: 0 0 16px; color: #555; font-size: 14px; }
     .swagger-ui .api-topic > div { padding-left: 16px; border-left: 3px solid #e5e7eb; }
+    .language-control { max-width: 1460px; box-sizing: border-box; margin: 0 auto; padding: 16px 20px 0; display: flex; justify-content: flex-end; align-items: center; gap: 8px; font: 14px sans-serif; }
+    .language-control select { padding: 6px 10px; border: 1px solid #aaa; border-radius: 4px; background: #fff; color: #333; }
   </style>
 </head>
 <body>
+  <div class="language-control">
+    <label id="language-label" for="documentation-language">Documentation language</label>
+    <select id="documentation-language" aria-labelledby="language-label">
+      <option value="en">English</option>
+      <option value="zh">中文</option>
+    </select>
+  </div>
   <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script src="/openapi/v2/swagger-ui/swagger-ui-bundle.js" integrity="sha384-cxafBeQ+zYROeFafGFxtFbnp1ICqeS9mG7+f0WWSHzhnrUvwg9Za5CCw6wgrHA7K"></script>
   <script>
     // Keep Swagger's operation components, authorization and Try it out intact.
     // Only partition the tag list according to the contract's topic metadata.
@@ -83,14 +87,26 @@ func swaggerUIHandler(prefix, title string) http.HandlerFunc {
       }}};
     }
     window.addEventListener('load', function () {
+      var languageValue = (new URLSearchParams(window.location.search).get('lang') || '').trim().toLowerCase();
+      var language = languageValue === 'zh' || languageValue === 'zh-cn' ? 'zh' : 'en';
+      document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+      document.getElementById('language-label').textContent = language === 'zh' ? '文档语言' : 'Documentation language';
+      var languageSelect = document.getElementById('documentation-language');
+      languageSelect.value = language;
+      languageSelect.addEventListener('change', function () {
+        var next = new URL(window.location.href);
+        next.searchParams.set('lang', languageSelect.value);
+        next.hash = '';
+        window.location.assign(next.href);
+      });
       window.ui = SwaggerUIBundle({
-        url: '{{prefix}}/swagger.json',
+        url: '/openapi/v2/swagger.json?lang=' + language,
         dom_id: '#swagger-ui',
         deepLinking: true,
         filter: true,
         docExpansion: 'none',
-        tagsSorter: {{tagsSorter}},
-        plugins: '{{prefix}}' === '/openapi/v2' ? [TopicGroupsPlugin] : [],
+        validatorUrl: null,
+        plugins: [TopicGroupsPlugin],
         defaultModelsExpandDepth: -1,
         persistAuthorization: true,
         displayRequestDuration: true
@@ -98,7 +114,7 @@ func swaggerUIHandler(prefix, title string) http.HandlerFunc {
     });
   </script>
 </body>
-</html>`)))
+</html>`))
 	}
 }
 
@@ -106,7 +122,8 @@ func OpenapiV1SwaggerJSONHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, err := openapiV1NormalizedSwaggerJSON()
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			logx.WithContext(r.Context()).Errorf("load openapi v1 swagger.json failed: %v", err)
+			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -229,6 +246,7 @@ func normalizeOpenAPIV1Paths(raw any) map[string]any {
 func isOpenAPIV1DocPath(path string) bool {
 	return path == "/info" ||
 		strings.HasPrefix(path, "/notifications") ||
+		strings.HasPrefix(path, "/connectors/") ||
 		strings.HasPrefix(path, "/assets") ||
 		strings.HasPrefix(path, "/auth/") ||
 		strings.HasPrefix(path, "/flow/") ||

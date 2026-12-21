@@ -1,3 +1,4 @@
+import { hasRuntimeID } from '../../../../apis/core-api/runtime-int64.ts';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -78,7 +79,7 @@ export default function ScriptStreamDetail({
   const [raw, setRaw] = useState(initial);
   const [mode, setMode] = useState<'code' | 'json'>('code');
   const [picker, setPicker] = useState(false);
-  const [sourceNames, setSourceNames] = useState<Record<number, string>>({});
+  const [sourceNames, setSourceNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [input, setInput] = useState('{}');
@@ -102,7 +103,7 @@ export default function ScriptStreamDetail({
           'alias' in binding &&
           typeof binding.alias === 'string' &&
           'sourceId' in binding &&
-          typeof binding.sourceId === 'number'
+          hasRuntimeID(binding.sourceId)
       )
     )
       doc = value;
@@ -129,7 +130,7 @@ export default function ScriptStreamDetail({
       setSourceNames({});
       return;
     }
-    Promise.all(sourceIds.split(',').map((id) => sourceStreamApi.source(Number(id))))
+    Promise.all(sourceIds.split(',').map((id) => sourceStreamApi.source(id)))
       .then((items) => {
         if (alive) setSourceNames(Object.fromEntries(items.map((source) => [source.id, source.name])));
       })
@@ -222,13 +223,14 @@ export default function ScriptStreamDetail({
     });
     setPicker(false);
   };
+  const openEditor = () => route.go({ view: 'stream', streamId: stream?.id, edit: 'stream' });
   const menu: MenuProps['items'] = [
     ...(canEdit
       ? [
           {
             key: 'edit',
             label: t('SourceStream.configureStream'),
-            onClick: () => route.go({ view: 'stream', streamId: stream?.id, edit: 'stream' }),
+            onClick: openEditor,
           },
         ]
       : []),
@@ -255,7 +257,12 @@ export default function ScriptStreamDetail({
             disabled: stream.status !== 'enabled' || busy,
             onClick: () =>
               void perform(async () => {
-                await onChanged(await sourceStreamApi.disable(stream.id, { expectedRevision: stream.revision }));
+                await onChanged(
+                  await sourceStreamApi.disable(stream.id, {
+                    expectedRevision: stream.revision,
+                    expectedActiveVersion: stream.activeVersion,
+                  })
+                );
               }),
           },
         ]
@@ -573,8 +580,14 @@ export default function ScriptStreamDetail({
             },
             {
               key: 'runs',
-              label: t('SourceStream.runs'),
-              children: <RunsPanel key={runRefresh} streamId={stream.id} />,
+              label: t('SourceStream.monitoring'),
+              children: (
+                <RunsPanel
+                  key={runRefresh}
+                  streamId={stream.id}
+                  onEditStream={canEdit && !busy ? openEditor : undefined}
+                />
+              ),
             },
           ]}
         />

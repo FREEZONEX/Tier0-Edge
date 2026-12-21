@@ -150,7 +150,7 @@ const SampleHistory: FC<SampleHistoryProps> = ({ collectionId, recordId, refresh
               <div className={styles['sample-timeline']} aria-label={t('history')}>
                 {samples.list.map((sample) => (
                   <button
-                    key={sample.id}
+                    key={sample.time}
                     onClick={() => setSelected(sample)}
                     title={`${displayTime(sample.time)} · ${sample.quality}`}
                     aria-label={`${t('sampleDetail')} ${displayTime(sample.time)}`}

@@ -29,7 +29,7 @@ type queryCursor struct {
 	Version  int    `json:"v"`
 	Scope    string `json:"scope"`
 	AsOf     int64  `json:"asOf"`
-	ID       string `json:"id"`
+	ID       string `json:"id,omitempty"`
 	RecordID string `json:"recordId,omitempty"`
 	Time     string `json:"time,omitempty"`
 }
@@ -53,21 +53,27 @@ func readQueryCursor(operation string, q Query) (queryCursor, error) {
 	}{operation, shape})
 	sum := sha256.Sum256(raw)
 	scope := hex.EncodeToString(sum[:])
-	c := queryCursor{Version: 1, Scope: scope, AsOf: q.AsOf}
+	version := 1
+	if operation == "samples" {
+		version = 2
+	}
+	c := queryCursor{Version: version, Scope: scope, AsOf: q.AsOf}
 	if q.Cursor != "" {
 		if len(q.Cursor) > 2048 {
 			return c, invalid("cursor", "cursor exceeds its size limit")
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
 		var decoded queryCursor
-		if err != nil || Decode(raw, &decoded) != nil || decoded.Version != 1 || decoded.Scope != scope || decoded.AsOf <= 0 || !unsmeta.ValidID(decoded.ID) || (q.AsOf != 0 && q.AsOf != decoded.AsOf) {
+		if err != nil || Decode(raw, &decoded) != nil || decoded.Version != version || decoded.Scope != scope || decoded.AsOf <= 0 || (q.AsOf != 0 && q.AsOf != decoded.AsOf) {
 			return c, invalid("cursor", "invalid cursor or query/boundary changed; restart the traversal")
 		}
 		c = decoded
 		if operation == "samples" {
-			if _, err := time.Parse(time.RFC3339Nano, c.Time); err != nil || !unsmeta.ValidID(c.RecordID) {
+			if _, err := time.Parse(time.RFC3339Nano, c.Time); err != nil || c.ID != "" || !unsmeta.ValidID(c.RecordID) {
 				return c, invalid("cursor", "invalid Sample cursor identity")
 			}
+		} else if !unsmeta.ValidID(c.ID) {
+			return c, invalid("cursor", "invalid Record cursor identity")
 		}
 	}
 	now := time.Now().UnixMilli()
@@ -149,10 +155,10 @@ func sampleCursorQuery(query *gorm.DB, q Query, size int) (map[string]any, error
 	}
 	if q.Cursor != "" {
 		at, _ := time.Parse(time.RFC3339Nano, c.Time)
-		query = query.Where("(time < ? OR (time = ? AND id < ?) OR (time = ? AND id = ? AND record_id > ?))", at, at, c.ID, at, c.ID, c.RecordID)
+		query = query.Where("(time < ? OR (time = ? AND record_id > ?))", at, at, c.RecordID)
 	}
 	rows := []repo.UnsSample{}
-	if err := query.Order("time DESC,id DESC,record_id ASC").Limit(size + 1).Find(&rows).Error; err != nil {
+	if err := query.Order("time DESC,record_id ASC").Limit(size + 1).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	more := len(rows) > size
@@ -165,7 +171,7 @@ func sampleCursorQuery(query *gorm.DB, q Query, size int) (map[string]any, error
 	}
 	if len(rows) > 0 {
 		last := rows[len(rows)-1]
-		c.ID, c.RecordID, c.Time = last.ID, last.RecordID, last.Time.UTC().Format(time.RFC3339Nano)
+		c.RecordID, c.Time = last.RecordID, last.Time.UTC().Format(time.RFC3339Nano)
 	}
 	return cursorPage(list, total, size, more, q, c), nil
 }

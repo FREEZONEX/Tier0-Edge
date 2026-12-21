@@ -1,6 +1,8 @@
 // sync_log_test.go 覆盖同步日志（sync_log.go）：
 // DB 路径：ListSyncLogs 分页参数归一化与记录查询、recordMetadataSyncLog
-//          成功/失败记录落库（Cause 非空 → failed 状态）。
+//
+//	成功/失败记录落库（Cause 非空 → failed 状态）。
+//
 // 纯函数：marshalLogJSON 空值与非法值兜底。
 package cluster
 

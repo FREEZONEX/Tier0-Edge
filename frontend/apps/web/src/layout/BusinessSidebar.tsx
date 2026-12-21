@@ -1,12 +1,12 @@
 import { useState } from 'react';
+import { Grid } from 'antd';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { MenuLucideIcon } from '@/components/lucide-icon';
 import { useMenuNavigate, useTranslate } from '@/hooks';
 import LogoImg from '@/layout/custom-menu-header/components/LogoImg.tsx';
 import { isHiddenSidebarMenuResourceKey } from '@/apis/core-api/core-adapter';
-import { ButtonPermission } from '@/common-types/button-permission';
-import { hasPermission } from '@/utils/auth';
 import { useBaseStore } from '@/stores/base';
+import { useMqttAccess } from '@/pages/mqtt-auth/mqtt-permission';
 import { useFleetConnectionAccess } from '@/pages/fleet-management/fleet-permission';
 import type { ResourceProps } from '@/stores/types';
 import { ThemeType, useThemeStore } from '@/stores/theme-store.ts';
@@ -23,19 +23,12 @@ const sidebarGroups = [
     key: 'uns',
     titleKey: 'sidebar.unifiedNamespace',
     match: (item: ResourceProps) =>
-      ['uns.connect.ui', 'uns.page', 'uns.collections.page', 'mqtt.auth.manage'].includes(
+      ['uns.connect.page', 'uns.page', 'uns.collections.page', 'mqtt.auth.manage'].includes(
         String(item.resourceKey || '')
       ) ||
       ['/uns', '/connect', '/collections', '/uns/data-quality-alarms', '/edge-connection'].includes(
         String(item.url || '')
       ),
-  },
-  {
-    key: 'app',
-    titleKey: 'sidebar.app',
-    match: (item: ResourceProps) =>
-      ['uns.app.read', 'launchpad.view'].includes(String(item.resourceKey || '')) ||
-      ['/app', '/launchpad'].includes(String(item.url || '')),
   },
   {
     key: 'anchor',
@@ -81,59 +74,52 @@ const hiddenBusinessResourceKeys = new Set([
   'apikey.manage',
   'oauth.client.manage',
   'system.menu.config',
-  'system.audit.log',
 ]);
 
-const BusinessSidebar = () => {
+const BusinessSidebar = ({ onSelect }: { onSelect?: () => void }) => {
   const navigate = useNavigate();
-  const { allowed: edgeAllowed } = useFleetConnectionAccess();
+  const { allowed: nodesAllowed } = useFleetConnectionAccess();
+  const mqttAllowed = useMqttAccess();
+  const edgeAllowed = nodesAllowed || mqttAllowed;
   const location = useLocation();
-  const [collapsed, setCollapsed] = useState(false);
+  const compact = Grid.useBreakpoint().md === false;
+  const desktopSidebar = useState(false);
+  const compactSidebar = useState(true);
+  const [collapsed, setCollapsed] = compact && !onSelect ? compactSidebar : desktopSidebar;
   const { menuTree, currentMenuInfo } = useBaseStore((state) => ({
     menuTree: state.menuTree,
     currentMenuInfo: state.currentMenuInfo,
   }));
   const theme = useThemeStore((state) => state.theme);
   const formatMessage = useTranslate();
-  useBaseStore((state) => state.buttonList);
-  useBaseStore((state) => state.currentUserInfo);
   const handleNavigate = useMenuNavigate();
   const menuLabel = (showName?: string) => formatMessage(showName || '', undefined, showName || '');
-  const edgeMenu = flattenMenuItems(menuTree).find((item) => item.url === '/edge-connection');
   const menuItems = flattenMenuItems(menuTree)
     .map((item) => ({ ...item }))
     .filter(
       (item) =>
         !hiddenBusinessResourceKeys.has(String(item.resourceKey || '')) &&
-        item.url !== '/edge-connection' &&
+        (item.url !== '/edge-connection' || edgeAllowed) &&
         item.url !== '/uns/topology' &&
         item.resourceKey !== 'uns.topology.ui' &&
         !isHiddenSidebarMenuResourceKey(item.resourceKey)
     );
-  // 复用已有 UNS 页面权限；派生视图不创建新的后端授权资源。
-  const namespace = menuItems.find((item) => item.resourceKey === 'uns.page' || item.url === '/uns');
-  if (namespace) namespace.showName = 'UnsMeta.namespace';
-  const connectBase = namespace || (edgeAllowed ? edgeMenu : undefined);
-  if (connectBase) {
-    if (
-      edgeAllowed ||
-      hasPermission(ButtonPermission['uns.sources']) ||
-      hasPermission(ButtonPermission['uns.streams'])
-    ) {
-      const connect: ResourceProps = {
-        ...connectBase,
-        id: `${connectBase.id}:connect`,
-        code: 'connect',
-        resourceKey: 'uns.connect.ui',
-        url: '/connect',
-        showName: 'UnsConnect.connect',
-        icon: undefined,
-        children: [],
-        isFrontend: true,
-        urlType: 1,
-      };
-      menuItems.splice(namespace ? menuItems.indexOf(namespace) : 0, 0, connect);
-    }
+  const edgeMenu = menuItems.find((item) => item.url === '/edge-connection');
+  if (edgeMenu) edgeMenu.showName = 'menu.mqttAuth';
+  else if (edgeAllowed) {
+    // 仅有 Fleet 权限的用户也需要独立入口，不依赖 MQTT 凭据菜单权限。
+    menuItems.push({
+      id: 'fleet-connection',
+      code: 'menu.mqttAuth',
+      resourceKey: 'fleet.connection.manage',
+      type: 2,
+      sort: 50,
+      url: '/edge-connection',
+      showName: 'menu.mqttAuth',
+      isFrontend: true,
+      urlType: 1,
+      openType: 0,
+    });
   }
   const groupedItems = sidebarGroups.map((group) => ({
     ...group,
@@ -143,11 +129,13 @@ const BusinessSidebar = () => {
   const otherItems = menuItems.filter((item) => !groupedKeys.has(menuIdentity(item)));
 
   const isSelected = (item: ResourceProps) =>
-    location.pathname === '/connect'
-      ? item.url === '/connect'
-      : location.pathname === '/uns'
-        ? item.url === '/uns'
-        : currentMenuInfo?.code === item.code || item.children?.some((child) => child.code === currentMenuInfo?.code);
+    location.pathname === '/edge-connection' || location.pathname.startsWith('/edge-connection/')
+      ? item.url === '/edge-connection'
+      : location.pathname === '/connect'
+        ? item.url === '/connect'
+        : location.pathname === '/uns'
+          ? item.url === '/uns'
+          : currentMenuInfo?.code === item.code || item.children?.some((child) => child.code === currentMenuInfo?.code);
 
   const renderMenuEntry = (item: ResourceProps) => {
     return (
@@ -156,7 +144,10 @@ const BusinessSidebar = () => {
         key={item.code}
         className={isSelected(item) ? `${styles['menu-item']} ${styles.active}` : styles['menu-item']}
         title={menuLabel(item.showName)}
-        onClick={() => handleNavigate(item)}
+        onClick={() => {
+          handleNavigate(item);
+          onSelect?.();
+        }}
       >
         <MenuLucideIcon item={item} size={18} className={styles['menu-icon']} />
         <span>{menuLabel(item.showName)}</span>
@@ -177,7 +168,15 @@ const BusinessSidebar = () => {
   };
 
   return (
-    <aside className={collapsed ? `${styles['business-sidebar']} ${styles.collapsed}` : styles['business-sidebar']}>
+    <aside
+      className={
+        onSelect
+          ? styles['drawer-sidebar']
+          : collapsed
+            ? `${styles['business-sidebar']} ${styles.collapsed}`
+            : styles['business-sidebar']
+      }
+    >
       <div className={styles['sidebar-logo']}>
         <LogoImg
           isDark={theme === ThemeType.Dark}
@@ -186,18 +185,21 @@ const BusinessSidebar = () => {
           }}
           width={collapsed ? 28 : undefined}
         />
-        <button
-          type="button"
-          className={styles['collapse-trigger']}
-          onClick={() => setCollapsed((value) => !value)}
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        >
-          {collapsed ? (
-            <PanelLeftOpen size={16} strokeWidth={1.75} aria-hidden />
-          ) : (
-            <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden />
-          )}
-        </button>
+        {!onSelect && (
+          <button
+            type="button"
+            className={styles['collapse-trigger']}
+            onClick={() => setCollapsed((value) => !value)}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? (
+              <PanelLeftOpen size={16} strokeWidth={1.75} aria-hidden />
+            ) : (
+              <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden />
+            )}
+          </button>
+        )}
       </div>
       <nav className={styles['business-menu']}>
         {groupedItems.map(renderGroup)}

@@ -7,6 +7,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEmptyProgramManifestDecoding(t *testing.T) {
+	for _, raw := range []string{
+		`{"sources":null,"topics":null,"entries":null}`,
+		`{ "sources": null, "topics": null, "entries": null }`,
+		`{"entries":null,"topics":null,"sources":null}`,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			manifest := ProgramManifest{Sources: []ProgramSource{{ID: "old"}}, Topics: []ProgramTopic{{TopicID: "old"}}, Entries: []ProgramEntry{{ID: "old"}}}
+			require.NoError(t, json.Unmarshal([]byte(raw), &manifest))
+			require.Equal(t, ProgramManifest{}, manifest)
+		})
+	}
+	var manifest ProgramManifest
+	require.Error(t, json.Unmarshal([]byte(`{"sources":null,"topics":null,"entries":null,"extra":true}`), &manifest))
+}
+
 func TestSingleModelManifestRejectsUnknownFields(t *testing.T) {
 	for _, raw := range []string{
 		`{"sdkVersion":"tier0-stream/v2","sources":[],"topics":[],"entries":[]}`,

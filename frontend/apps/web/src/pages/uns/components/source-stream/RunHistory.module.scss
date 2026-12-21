@@ -1,0 +1,33 @@
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.status,
+.search {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.status {
+  width: 180px;
+}
+
+.search {
+  width: 240px;
+}
+
+// ProTable 默认隐藏横向溢出；明细表保持可读列宽，分页仍在可视宽度内。
+.table:global(.pro-table) :global(.ant-table-content) {
+  overflow-x: auto !important;
+
+  > table {
+    min-width: 720px;
+  }
+}
+
+.timestamp {
+  white-space: nowrap;
+}

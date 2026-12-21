@@ -9,7 +9,6 @@ const kindPermissions = {
   directory: 'uns.read',
   source: 'uns.source',
   stream: 'uns.stream',
-  app: 'uns.app.read',
 } as const;
 
 export function readableMetadataKinds(resourceKeys: readonly string[] = []) {
@@ -27,7 +26,6 @@ const scalarFields: Record<string, string[]> = {
   source_state: ['health', 'configRevision', 'activeVersion', 'checkedAt', 'lastDataAt'],
   source_plan: ['sourceId', 'streamId', 'status', 'version'],
   source_version: ['sourceId', 'streamId', 'status', 'version', 'publishedAt'],
-  app: ['status'],
 };
 
 // 进入表格状态前投影，避免把连接配置、脚本、扩展或运行数据交给 JSON 展开器。
@@ -41,7 +39,7 @@ export function metadataRowForDisplay(row: MetadataRow): MetadataRow {
     }
     // Collection / Topic 的字段定义是用户需要检查的数据契约。
     const contracts =
-      row.kind === 'collection' ? ['recordSchema', 'sampleSchema'] : row.kind === 'topic' ? ['fields'] : [];
+      row.kind === 'collection' ? ['recordSchema', 'sampleSchema'] : row.kind === 'topic' ? ['fields', 'columns'] : [];
     for (const field of contracts) {
       if (row.data?.[field] !== undefined) data[field] = row.data[field];
     }

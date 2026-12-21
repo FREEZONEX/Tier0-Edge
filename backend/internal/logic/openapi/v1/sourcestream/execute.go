@@ -10,6 +10,12 @@ import (
 )
 
 func execute(ctx context.Context, service *svc.ServiceContext, action string, request any) (*types.SourceStreamEnvelope, error) {
+	resp, err := dispatch(ctx, service, action, request)
+	recordSourceStreamAudit(ctx, service, action, request, resp)
+	return resp, err
+}
+
+func dispatch(ctx context.Context, service *svc.ServiceContext, action string, request any) (*types.SourceStreamEnvelope, error) {
 	switch req := request.(type) {
 	case *types.OpenapiSourceListReq:
 		value := types.SourceListReq(*req)

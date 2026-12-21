@@ -22,3 +22,190 @@
     padding: 16px;
   }
 }
+
+.mqtt-content {
+  container: mqtt-access / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 16px;
+}
+
+.broker {
+  display: grid;
+  border: 1px solid var(--ui-table-tr-color);
+  border-radius: 6px;
+  padding: 8px 0;
+  margin: 0;
+
+  > div {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 4px;
+    min-width: 0;
+    padding: 8px 16px;
+  }
+  dt {
+    color: var(--ui-description-card-color);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  dd {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 500;
+
+    > :global(.ant-typography) {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font: inherit;
+
+      > span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      :global(.ant-typography-copy) {
+        flex: none;
+        margin: 0;
+        font-size: 16px;
+      }
+    }
+  }
+}
+
+@container mqtt-access (min-width: 512px) {
+  .broker {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    min-height: 114px;
+
+    > div + div {
+      border-inline-start: 1px solid var(--ui-table-tr-color);
+    }
+  }
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  :global(.ant-select) {
+    min-width: 112px;
+  }
+}
+.search {
+  width: 288px;
+  max-width: 100%;
+}
+.identity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  > div {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+}
+.identity-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ui-description-card-color);
+}
+
+.connection-table {
+  :global(.ant-table-container) {
+    border: 1px solid var(--ui-table-tr-color);
+    border-radius: 3px;
+  }
+  :global(.ant-table-thead > tr > th) {
+    font-weight: 400;
+  }
+}
+.identity-row {
+  min-width: 0;
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.identity-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  :global(.ant-typography-copy) {
+    flex-shrink: 0;
+    color: var(--ui-description-card-color);
+  }
+}
+.identity-text {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+  > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  > span:last-child {
+    display: flex;
+    min-width: 0;
+    justify-content: flex-end;
+    overflow: hidden;
+    > span {
+      flex-shrink: 0;
+    }
+  }
+}
+
+.suffix-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+
+  label {
+    cursor: pointer;
+  }
+}
+
+.credential-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.credential-row {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (width <= 480px) {
+  .credential-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+
+    label {
+      grid-column: 1 / -1;
+    }
+  }
+}

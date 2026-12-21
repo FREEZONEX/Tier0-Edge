@@ -1,16 +1,17 @@
 .guide {
   display: flex;
   justify-content: center;
-  padding: 36px 24px;
+  container-type: inline-size;
+  padding: 20px 0;
   color: var(--ui-text-color);
 }
 .inner {
   width: 100%;
-  max-width: 620px;
+  max-width: 480px;
   display: flex;
   align-items: center;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
 }
 .heroIcon,
 .icon {
@@ -21,18 +22,18 @@
   flex-shrink: 0;
 }
 .heroIcon {
-  width: 60px;
-  height: 60px;
-}
-.icon {
   width: 42px;
   height: 42px;
+}
+.icon {
+  width: 32px;
+  height: 32px;
 }
 .heading {
   text-align: center;
   h2 {
-    margin: 0 0 12px;
-    font-size: 22px;
+    margin: 0 0 6px;
+    font-size: 18px;
     font-weight: 600;
   }
   p {
@@ -44,13 +45,14 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 24px;
+  gap: 4px 12px;
+  font-size: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
   li {
     display: flex;
-    gap: 8px;
+    gap: 5px;
     align-items: center;
   }
   span {
@@ -59,11 +61,6 @@
     border-radius: 4px;
   }
 }
-.inner > h3 {
-  width: 100%;
-  font-size: 16px;
-  margin: 8px 0 0;
-}
 .cards {
   width: 100%;
   border: 1px solid var(--ui-line-color);
@@ -71,9 +68,9 @@
 }
 .row {
   display: flex;
-  gap: 14px;
+  gap: 10px;
   align-items: center;
-  padding: 18px;
+  padding: 12px;
   & + & {
     border-top: 1px solid var(--ui-line-color);
   }
@@ -85,19 +82,18 @@
     font-weight: 500;
   }
   p {
-    margin: 6px 0 0;
-    font-size: 13px;
+    margin: 3px 0 0;
+    font-size: 12px;
     color: var(--ui-description-card-color);
   }
 }
-@media (max-width: 1000px) {
-  .guide {
-    padding: 24px 0;
-  }
+@container (max-width: 320px) {
   .row {
-    flex-wrap: wrap;
-  }
-  .row > :global(.ant-btn) {
-    margin-left: 56px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    > :global(.ant-btn) {
+      grid-column: 2;
+      justify-self: start;
+    }
   }
 }

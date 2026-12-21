@@ -9,14 +9,12 @@ const TYPE_CLASS_MAP: Record<string, string> = {
 };
 
 const DefinitionTypeTag: FC<{ type?: string }> = ({ type }) => {
-  const normalized = String(type || '')
-    .trim()
-    .toUpperCase();
-  const kind = TYPE_CLASS_MAP[normalized] || 'default';
+  const label = type?.trim();
+  const kind = TYPE_CLASS_MAP[label?.toUpperCase() || ''] || 'default';
 
   return (
     <Tag bordered={false} className={classNames(styles.typePill, styles[`typePill--${kind}`])}>
-      {normalized || '-'}
+      {label || '-'}
     </Tag>
   );
 };

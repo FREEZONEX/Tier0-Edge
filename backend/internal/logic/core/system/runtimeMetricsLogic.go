@@ -46,7 +46,7 @@ func NewRuntimeMetricsLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Ru
 }
 
 func (l *RuntimeMetricsLogic) RuntimeMetrics() (resp *types.Envelope, err error) {
-	if runtimeenv.IsNative() {
+	if runtimeenv.IsNative() || runtimeenv.IsK3s() {
 		host, err := l.svcCtx.App.Cluster.CurrentHost(l.ctx)
 		if err != nil {
 			return nil, err
@@ -55,11 +55,13 @@ func (l *RuntimeMetricsLogic) RuntimeMetrics() (resp *types.Envelope, err error)
 			"cpu": map[string]any{
 				"usagePercent": host.CPU.UsagePercent, "logicalCores": host.LogicalCPU,
 				"available": host.CPU.Available, "scope": "host", "source": "fleet-agent",
+				"errorCode": host.CPU.ErrorCode,
 			},
 			"memory": map[string]any{
 				"usagePercent": percent(host.Memory.UsedBytes, host.Memory.TotalBytes),
 				"usedBytes":    host.Memory.UsedBytes, "totalBytes": host.Memory.TotalBytes,
 				"available": host.Memory.Available, "scope": "host", "source": "fleet-agent",
+				"errorCode": host.Memory.ErrorCode,
 			},
 			"collectedAt": time.Now().UnixMilli(),
 		}
@@ -69,6 +71,7 @@ func (l *RuntimeMetricsLogic) RuntimeMetrics() (resp *types.Envelope, err error)
 				"usagePercent": percent(disk.UsedBytes, disk.TotalBytes),
 				"usedBytes":    disk.UsedBytes, "totalBytes": disk.TotalBytes,
 				"available": disk.Available, "path": disk.MountPoint,
+				"errorCode": disk.ErrorCode,
 			}
 		}
 		return respx.Envelope(metrics), nil

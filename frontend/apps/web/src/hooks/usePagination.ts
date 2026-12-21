@@ -1,6 +1,7 @@
 import { isArray } from 'lodash-es';
 import { type Key, useCallback, useEffect, useRef, useState } from 'react';
 interface UsePaginationParams {
+  enabled?: boolean;
   initPageSize?: number; // 每页大小，默认为10
   initPageSizes?: number[];
   initPage?: number; // 初始页码，默认为1
@@ -25,6 +26,7 @@ interface UsePaginationParams {
 }
 
 const usePagination = <T>({
+  enabled = true,
   initPageSize = 20,
   initPage = 1,
   initPageSizes: _initPageSizes = [10, 20, 30, 50, 100],
@@ -71,9 +73,11 @@ const usePagination = <T>({
   }, []);
 
   const getData = (needLoading = true, { clearSelect }: { clearSelect?: boolean } = {}) => {
+    if (!enabled) return;
     clearTime();
     cancelRequest(); // 取消之前的请求
-    abortControllerRef.current = new AbortController(); // 创建新的 AbortController
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     if (needLoading) {
       setLoading(true);
     }
@@ -86,11 +90,11 @@ const usePagination = <T>({
         pageNo: paramsData.pageNo,
       },
       {
-        signal: abortControllerRef.current.signal, // 传递 signal
+        signal: controller.signal,
       }
     )
       .then((data: any) => {
-        if (abortControllerRef.current?.signal.aborted) {
+        if (controller.signal.aborted) {
           return; // 如果请求被中止，则不处理响应
         }
         // 根据appendData参数决定是追加数据还是覆盖数据
@@ -120,6 +124,10 @@ const usePagination = <T>({
         }
       })
       .finally(() => {
+        if (controller.signal.aborted) {
+          if (needLoading && !abortControllerRef.current) setLoading(false);
+          return;
+        }
         if (clearSelect) {
           setSelectedRows([]);
           setSelectedRowKeys([]);
@@ -134,6 +142,7 @@ const usePagination = <T>({
   };
 
   useEffect(() => {
+    if (!enabled) return;
     if (firstUpdate.current) {
       firstUpdate.current = false;
       if (autoRefresh && !firstNotGetData) {
@@ -149,7 +158,7 @@ const usePagination = <T>({
       cancelRequest(); // 组件卸载时取消请求
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paramsData, autoRefresh, refreshInterval]);
+  }, [enabled, paramsData, autoRefresh, refreshInterval]);
 
   const onPageChange = useCallback((page: number | { page: number; pageSize: number }) => {
     clearTime();

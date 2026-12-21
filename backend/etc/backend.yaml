@@ -22,7 +22,9 @@ Log:
   Level: info
   Compress: true
   KeepDays: 14
-  Rotation: daily
+  Rotation: size
+  MaxSize: 256
+  MaxBackups: 10
 
 Database:
   UnsDbUrl: ${UNS_DB_URL}
@@ -35,26 +37,18 @@ Security:
   JwtSecret: ${JWT_SECRET}
   InitialAdminPassword: ${ADMIN_INITIAL_PASSWORD}
   PluginAPIKey: ${TIER0_API_KEY}
-ExternalLogin:
-  Enabled: false
-MicrosoftSSO:
-  Enabled: false
-  TenantID: ${MICROSOFT_SSO_TENANT_ID}
-  ClientID: ${MICROSOFT_SSO_CLIENT_ID}
-  ClientSecret: ${MICROSOFT_SSO_CLIENT_SECRET}
-  RedirectURL: ${MICROSOFT_SSO_REDIRECT_URL}
 Gateway:
   WebDir: ${WEB_DIR}
   LocalFrontendDev: false
   FrontendDevUrl: ${FRONTEND_DEV_PROXY_URL}
   TrustProxyHeaders: false
+  HSTSDisabled: false
   LaunchpadPort: ${LAUNCHPAD_PORT}
   LaunchpadDomain: ${LAUNCHPAD_DOMAIN}
   SourceFlowUrl: ${SOURCEFLOW_URL}
   EventFlowUrl: ${EVENTFLOW_URL}
   MarimoUrl: ${MARIMO_URL}
   EmqxUrl: ${EMQX_URL}
-  UnsAgentUrl: ${UNS_AGENT_URL}
   MqttWsUpstreamUrl: ${MQTT_WS_UPSTREAM_URL}
 Storage:
   FileRoot: ${FILESTORE_LOCAL_ROOT}
@@ -105,14 +99,9 @@ Video:
   ZLMRTSPPort: ${ZLM_RTSP_PORT}
   ZLMStreamPort: ${ZLM_STREAM_PORT}
   ZLMRTCPort: ${ZLM_RTC_PORT}
-AIGateway:
-  CredentialKey: ${AI_GATEWAY_CREDENTIAL_KEY}
-  NotebookToken: ${AI_GATEWAY_NOTEBOOK_TOKEN}
-  UNSAgentToken: ${AI_GATEWAY_UNS_AGENT_TOKEN}
-  AllowedHosts: ${AI_GATEWAY_ALLOWED_HOSTS}
-  AllowedPrivateHosts: ${AI_GATEWAY_ALLOWED_PRIVATE_HOSTS}
 FleetAgent:
   LocalURL: ${FLEET_AGENT_LOCAL_URL}
+  LocalSocket: ${FLEET_AGENT_LOCAL_SOCKET}
   LocalToken: ${FLEET_AGENT_LOCAL_TOKEN}
 
 AppGateway:
@@ -120,7 +109,7 @@ AppGateway:
   SkipAuth: false
   CertPath: ${APP_GATEWAY_CERT_PATH}
   KeyPath: ${APP_GATEWAY_KEY_PATH}
-  DefaultAccessMode: ${APP_GATEWAY_ACCESS_MODE:-port}
+  DefaultAccessMode: ${APP_GATEWAY_ACCESS_MODE}
   SubdomainSuffix: ${APP_GATEWAY_DOMAIN_SUFFIX}
   Scheme: ${APP_GATEWAY_SCHEME}
   ListenerScheme: ${APP_GATEWAY_LISTENER_SCHEME}

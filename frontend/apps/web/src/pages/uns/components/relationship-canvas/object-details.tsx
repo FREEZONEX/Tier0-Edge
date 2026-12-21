@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { Button, Pagination, Tooltip } from 'antd';
 import { Close } from '@carbon/icons-react';
 import { useTranslate } from '@/hooks';
+import { schemaFieldType } from '../metadata/schema-field-model';
 import { RowIcon } from './group-node';
 import NamespaceDetails from './namespace-details';
-import AppEntry from './app-entry';
 import type { GraphRow, Relation } from './model';
 import styles from './index.module.scss';
 
@@ -36,7 +36,6 @@ export default function ObjectDetails({ row, relations, rowMap, onClose, onSelec
         <Button type="text" icon={<Close size={18} />} aria-label={t('UnsGraph.close')} onClick={onClose} />
       </header>
       <div className={styles['details-body']}>
-        {row.kind === 'app' && row.meta && <AppEntry key={row.key} app={row.meta} />}
         <section className={styles['detail-section']}>
           <Button size="small" onClick={onMakeCore}>
             {t('UnsGraph.makeCore')}
@@ -74,7 +73,7 @@ export default function ObjectDetails({ row, relations, rowMap, onClose, onSelec
                   {Object.entries(schema.properties || {}).map(([name, definition]) => (
                     <div key={name}>
                       <dt>{name}</dt>
-                      <dd>{definition.type || '—'}</dd>
+                      <dd>{schemaFieldType(definition) || '—'}</dd>
                     </div>
                   ))}
                 </dl>

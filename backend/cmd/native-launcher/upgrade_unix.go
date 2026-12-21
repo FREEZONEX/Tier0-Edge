@@ -3,6 +3,7 @@
 package main
 
 import (
+	"backend/internal/nativeupgrade"
 	"backend/internal/runtimeenv"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,10 +64,11 @@ type nativeRelease struct {
 	Distribution   runtimeenv.Distribution `json:"distribution"`
 	PackageVersion string                  `json:"packageVersion"`
 	ProductVersion string                  `json:"productVersion"`
+	Revision       uint32                  `json:"revision"`
 	SourceRevision string                  `json:"sourceRevision"`
+	SiteProfile    string                  `json:"siteProfile"`
 	PostgresMajor  string                  `json:"postgresMajor"`
 	DataFormat     int                     `json:"dataFormat"`
-	UpgradeFrom    []string                `json:"supportedUpgradeFrom"`
 	CreatedAt      time.Time               `json:"createdAt"`
 }
 
@@ -87,6 +88,111 @@ type nativeInstallState struct {
 	nativeRelease
 	CompletedAt string `json:"completedAt"`
 	Backup      string `json:"backup,omitempty"`
+}
+
+func handleUnixRestore() bool {
+	if len(os.Args) < 2 || os.Args[1] != "--restore-backup" {
+		return false
+	}
+	if len(os.Args) != 5 || os.Geteuid() == 0 {
+		fmt.Fprintln(os.Stderr, "Usage: native-launcher --restore-backup DATA_DIR BACKUP_DIR NEW_DATA_DIR (as the installing user)")
+		os.Exit(2)
+	}
+	if err := restoreNativeBackup(os.Args[2], os.Args[3], os.Args[4]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return true
+}
+
+func restoreNativeBackup(root, backup, destination string) error {
+	for _, path := range []string{root, backup, destination} {
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+			return errors.New("backup and data directories must be absolute paths")
+		}
+	}
+	realBackup, err := filepath.EvalSymlinks(backup)
+	if err != nil || realBackup != backup || filepath.Dir(backup) != filepath.Join(root, "backups") {
+		return errors.New("select a backup from this instance")
+	}
+	if strings.HasPrefix(destination, root+"/") {
+		return errors.New("restore to a new data directory outside this instance")
+	}
+	raw, err := os.ReadFile(filepath.Join(backup, "backup.json"))
+	if err != nil {
+		return err
+	}
+	var snapshot struct {
+		Complete bool               `json:"complete"`
+		From     nativeInstallState `json:"from"`
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil || !snapshot.Complete || snapshot.From.Distribution.Identity != runtimeenv.Identity() {
+		return errors.New("backup is incomplete or belongs to a different product or platform")
+	}
+	pg, err := os.ReadFile(filepath.Join(backup, "data", "postgres", "PG_VERSION"))
+	if err != nil || strings.TrimSpace(string(pg)) != snapshot.From.PostgresMajor {
+		return errors.New("backup does not contain the expected PostgreSQL cluster")
+	}
+	if _, err := os.Lstat(filepath.Join(backup, "data", "postgres", "postmaster.pid")); !os.IsNotExist(err) {
+		return errors.New("backup was not made with PostgreSQL stopped")
+	}
+	raw, err = os.ReadFile(filepath.Join(backup, "state", "install-state.json"))
+	if err != nil {
+		return err
+	}
+	var saved nativeInstallState
+	if err := json.Unmarshal(raw, &saved); err != nil || saved.SourceRevision != snapshot.From.SourceRevision ||
+		saved.Revision != snapshot.From.Revision || saved.ProductVersion != snapshot.From.ProductVersion {
+		return errors.New("backup does not match its recorded installed version")
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(destination))
+	if err != nil {
+		return err
+	}
+	if parent != filepath.Dir(destination) {
+		return errors.New("restore destination must use its resolved path")
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		return errors.New("restore destination already exists or cannot be checked")
+	}
+	staging, err := os.MkdirTemp(parent, ".tier0-restore-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	for _, name := range []string{"data", "state", "backend"} {
+		if err := copyDataTree(filepath.Join(backup, name), filepath.Join(staging, name), backup); err != nil {
+			return fmt.Errorf("could not restore %s: %w", name, err)
+		}
+	}
+	if err := publishRestoredData(staging, destination); err != nil {
+		return err
+	}
+	fmt.Printf("Restored v%s (revision %d) data to %s. Start the matching program with --root %q.\n",
+		snapshot.From.ProductVersion, snapshot.From.Revision, destination, destination)
+	return nil
+}
+
+var errNativeRevisionInstalled = errors.New("this package revision is already installed")
+
+func checkNativeUpgradeVersion(old nativeInstallState, release nativeRelease) error {
+	oldVersion := runtimeenv.NormalizeUnpublishedVersion(old.ProductVersion, old.SourceRevision)
+	if oldVersion == "" {
+		oldVersion = old.PackageVersion
+	}
+	comparison, err := runtimeenv.CompareNativeVersions(oldVersion, old.Revision, release.ProductVersion, release.Revision)
+	if err != nil || comparison > 0 {
+		return errors.New("version or revision downgrade refused; restore a compatible backup")
+	}
+	if comparison == 0 {
+		if old.SourceRevision != release.SourceRevision {
+			return errors.New("same package version has a different source revision")
+		}
+		if old.SiteProfile == release.SiteProfile {
+			return errNativeRevisionInstalled
+		}
+	}
+	return nil
 }
 
 func directoryBytes(root string) (uint64, error) {
@@ -179,6 +285,9 @@ func copyDataTree(source, target, allowedRoot string) error {
 	})
 }
 func prepareInstallation(root, programRoot string) (func() error, func(error), error) {
+	if finish, fail, handled, err := prepareProgramOnlyInstallation(root, programRoot); handled {
+		return finish, fail, err
+	}
 	noop := func(error) {}
 	fail := func(e error) (func() error, func(error), error) { return nil, noop, e }
 	root = filepath.Clean(root)
@@ -206,22 +315,9 @@ func prepareInstallation(root, programRoot string) (func() error, func(error), e
 	} else if !os.IsNotExist(e) {
 		return fail(e)
 	}
-	for _, original := range []string{"18080", "15432", "14222", "11883", "18083", "19732", "19443", "19733"} {
-		p := servicePort(original)
-		host := "127.0.0.1"
-		if original == "18080" {
-			host = nativeHTTPListenHost
-		}
-		l, e := net.Listen("tcp", net.JoinHostPort(host, p))
-		if e != nil {
-			return fail(fmt.Errorf("service port %s occupied; stop the running instance before initialization or migration", p))
-		}
-		l.Close()
-	}
-	if _, e = os.Stat(filepath.Join(root, "data", "postgres", "postmaster.pid")); e == nil {
-		return fail(errors.New("PostgreSQL has a postmaster.pid; stop the database cleanly and inspect stale PID evidence before upgrade"))
-	} else if !os.IsNotExist(e) {
-		return fail(e)
+	_, pidFileErr := os.Lstat(filepath.Join(root, "data", "postgres", "postmaster.pid"))
+	if pidFileErr != nil && !os.IsNotExist(pidFileErr) {
+		return fail(pidFileErr)
 	}
 	var old nativeInstallState
 	raw, e = os.ReadFile(stateFile)
@@ -237,7 +333,7 @@ func prepareInstallation(root, programRoot string) (func() error, func(error), e
 			return fail(errors.New("product conversion requires an explicit migration"))
 		}
 		// The only pre-unified macOS packages were immutable Edge ARM64 native builds.
-		if old.Distribution.Edition == "" && (runtime.GOOS != "darwin" || runtimeenv.Edition() != "edge" || (old.PackageVersion != "0.1.0" && old.PackageVersion != "0.1.1" && old.PackageVersion != "0.1.2")) {
+		if old.Distribution.Edition == "" && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || runtimeenv.Edition() != "edge" || (old.PackageVersion != "0.1.0" && old.PackageVersion != "0.1.1" && old.PackageVersion != "0.1.2")) {
 			return fail(errors.New("legacy product identity cannot be established"))
 		}
 		if old.DataFormat != release.DataFormat || old.PostgresMajor != release.PostgresMajor {
@@ -250,39 +346,29 @@ func prepareInstallation(root, programRoot string) (func() error, func(error), e
 		if strings.TrimSpace(string(pg)) != release.PostgresMajor {
 			return fail(errors.New("PG_VERSION does not match bundled PostgreSQL; refusing to start old data"))
 		}
-		if old.PackageVersion == release.PackageVersion {
+		if old.PackageVersion == release.PackageVersion && old.Revision == release.Revision {
 			if old.SourceRevision != release.SourceRevision {
 				return fail(errors.New("same package version has a different source revision; use a new supported package version"))
 			}
-			return func() error { return nil }, noop, nil
-		}
-		oldVersion := runtimeenv.NormalizeUnpublishedVersion(old.ProductVersion, old.SourceRevision)
-		if oldVersion == "" {
-			oldVersion = old.PackageVersion
-		}
-		comparison, versionErr := runtimeenv.CompareProductVersions(oldVersion, release.ProductVersion)
-		if versionErr != nil || comparison > 0 || (!old.CreatedAt.IsZero() && release.CreatedAt.Before(old.CreatedAt)) {
-			return fail(errors.New("business version downgrade or older build refused; restore a compatible backup"))
-		}
-		supported := oldVersion == release.ProductVersion || (strings.Split(oldVersion, "-r")[0] == "3.0.0" && strings.Split(release.ProductVersion, "-r")[0] == "3.0.0")
-		for _, v := range release.UpgradeFrom {
-			if oldVersion == v {
-				supported = true
+			if old.SiteProfile == release.SiteProfile {
+				// PostgreSQL checks its own lock file and performs crash recovery when Linux boots.
+				if pidFileErr == nil && runtime.GOOS != "linux" {
+					return fail(errors.New("PostgreSQL has a postmaster.pid; stop it cleanly before startup"))
+				}
+				return func() error { return nil }, noop, nil
 			}
 		}
-		if !supported {
-			return fail(fmt.Errorf("upgrade %s -> %s unsupported; downgrade requires backup restore", old.PackageVersion, release.PackageVersion))
-		}
-	} else {
-		entries, e := os.ReadDir(root)
-		if e != nil {
+		if e = checkNativeUpgradeVersion(old, release); e != nil {
 			return fail(e)
 		}
-		for _, entry := range entries {
-			if entry.Name() != "state" && entry.Name() != "logs" {
-				return fail(errors.New("unrecognized nonempty data directory; refusing adoption or overwrite"))
-			}
-		}
+	} else if e = validateFreshDataRoot(root); e != nil {
+		return fail(e)
+	}
+	if pidFileErr == nil {
+		return fail(errors.New("PostgreSQL has a postmaster.pid; stop it cleanly before initialization or upgrade"))
+	}
+	if !fresh && runtimeenv.IsEdge() {
+		return prepareLegacyMacSwap(root, programRoot, stateFile, old, release)
 	}
 	var size uint64
 	for _, name := range []string{"data", "state", "backend"} {
@@ -345,4 +431,116 @@ func prepareInstallation(root, programRoot string) (func() error, func(error), e
 			attempt["error"] = err.Error()
 			_ = writeJSONAtomic(pending, attempt)
 		}, nil
+}
+
+// Older Mac clients validate the DMG, stop the installation, then exchange the
+// app bundle before they launch the new program. They leave the previous app
+// beside the installed bundle and cannot write a modern upgrade journal.
+func prepareLegacyMacSwap(root, program, stateFile string, old nativeInstallState, release nativeRelease) (func() error, func(error), error) {
+	noop := func(error) {}
+	approvalRequired := errors.New("UPGRADE_APPROVAL_REQUIRED: use the program-only update entry; data snapshots are not part of Edge upgrades")
+	if runtime.GOOS != "darwin" || old.SiteProfile != release.SiteProfile ||
+		old.Distribution.Identity != release.Distribution.Identity ||
+		old.Distribution.DataCompatibility != release.Distribution.DataCompatibility ||
+		runtimeenv.ValidateDistribution(release.Distribution) != nil {
+		return nil, noop, approvalRequired
+	}
+	if _, err := platformReadUpgradeTransaction(root); !os.IsNotExist(err) {
+		return nil, noop, approvalRequired
+	}
+	app := filepath.Clean(filepath.Join(program, "..", "..", ".."))
+	runtimePath := filepath.Join("Contents", "Resources", "runtime")
+	if filepath.Join(app, runtimePath) != program || !strings.HasSuffix(app, ".app") ||
+		strings.HasPrefix(app, "/Volumes/") || strings.Contains(app, "/AppTranslocation/") {
+		return nil, noop, approvalRequired
+	}
+	if resolved, err := filepath.EvalSymlinks(program); err != nil || resolved != program {
+		return nil, noop, approvalRequired
+	}
+	if nativeupgrade.CheckProgramInventory(program) != nil ||
+		updateCommand("/usr/bin/codesign", "--verify", "--deep", "--strict", app) != nil {
+		return nil, noop, approvalRequired
+	}
+	parent := filepath.Dir(app)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil, noop, err
+	}
+	previous := ""
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), ".tier0-upgrade-")
+		if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" || !entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+			continue
+		}
+		// New.app is the old bundle if the legacy renaming step was interrupted
+		// after the exchange but before recording it as Previous.app.
+		for _, name := range []string{"Previous.app", "New.app"} {
+			bundle := filepath.Join(parent, entry.Name(), name)
+			oldProgram := filepath.Join(bundle, runtimePath)
+			if resolved, err := filepath.EvalSymlinks(oldProgram); err != nil || resolved != oldProgram {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(oldProgram, "package.json"))
+			var manifest nativeRelease
+			if err != nil || json.Unmarshal(raw, &manifest) != nil || manifest != old.nativeRelease ||
+				updateCommand("/usr/bin/codesign", "--verify", "--deep", "--strict", bundle) != nil ||
+				nativeupgrade.CheckProgramInventory(oldProgram) != nil ||
+				verifyProgram(oldProgram, raw) != nil {
+				continue
+			}
+			if previous != "" {
+				return nil, noop, approvalRequired
+			}
+			previous = bundle
+		}
+	}
+	if previous == "" {
+		return nil, noop, approvalRequired
+	}
+	return func() error {
+		state := nativeInstallState{nativeRelease: release, CompletedAt: time.Now().UTC().Format(time.RFC3339)}
+		return writeJSONAtomic(stateFile, state)
+	}, noop, nil
+}
+
+func validateFreshDataRoot(root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		switch name {
+		case "state", "logs", ".maintenance.lock":
+			continue
+		case "backups":
+			if runtime.GOOS == "linux" && entry.IsDir() {
+				continue
+			}
+		case "backend", ".local":
+			// Older Linux uninstallers leave empty application directories after purging.
+			if runtime.GOOS == "linux" && entry.IsDir() && emptyDirectoryTree(filepath.Join(root, name)) {
+				continue
+			}
+		}
+		return fmt.Errorf("unrecognized nonempty data directory; refusing adoption or overwrite: %s", name)
+	}
+	return nil
+}
+
+func emptyDirectoryTree(root string) bool {
+	err := filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return errors.New("directory contains files or links")
+		}
+		return nil
+	})
+	return err == nil
 }

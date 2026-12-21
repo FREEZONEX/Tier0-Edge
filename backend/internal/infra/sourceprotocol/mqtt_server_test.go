@@ -15,6 +15,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMQTTServerConnectionPrefixesSubscriptionMap(t *testing.T) {
+	def := sourcestream.SourceDefinition{Name: "managed test", Protocol: sourcestream.MQTT, Role: sourcestream.ServerRole, Endpoint: "mqtt://managed", RuntimeLocation: "local", CredentialRef: "device-ref",
+		MQTT: &sourcestream.MQTTOptions{ClientID: "collector", QoS: 1, TopicFilters: []string{"telemetry/+", "alarms/#"}, Subscriptions: map[string]byte{"telemetry/+": 1, "alarms/#": 2}}}
+	credential := sourcestream.Credential{Kind: "basic", Username: "device", Secret: "test-only"}
+	driver := MQTTServerDriver{Endpoint: "mqtt://broker:1883", Credential: sourcestream.Credential{Kind: "basic", Username: "bridge", Secret: "test-only"}}
+	resolved, err := driver.connection(9911, def, credential)
+	require.NoError(t, err)
+	prefix := sourcestream.MQTTServerPrefix(9911, def.CredentialRef)
+	require.Equal(t, map[string]byte{prefix + "telemetry/+": 1, prefix + "alarms/#": 2}, resolved.MQTT.Subscriptions)
+	require.Equal(t, map[string]byte{"telemetry/+": 1, "alarms/#": 2}, def.MQTT.Subscriptions)
+	require.Equal(t, []string{"telemetry/+", "alarms/#"}, def.MQTT.TopicFilters)
+
+	options := *def.MQTT
+	options.Subscriptions = nil
+	def.MQTT = &options
+	resolved, err = driver.connection(9911, def, credential)
+	require.NoError(t, err)
+	require.Nil(t, resolved.MQTT.Subscriptions)
+	require.Equal(t, []string{prefix + "telemetry/+", prefix + "alarms/#"}, resolved.MQTT.TopicFilters)
+}
+
 func TestRealMQTTServerResourcesAndBidirectionalTraffic(t *testing.T) {
 	clientDef, broker, device := mqttRecoveryFixture(t)
 	def := sourcestream.SourceDefinition{Name: "managed test", Protocol: sourcestream.MQTT, Role: sourcestream.ServerRole, Endpoint: "mqtt://managed", RuntimeLocation: "local", CredentialRef: clientDef.MQTT.ClientID,
@@ -49,6 +70,7 @@ func TestRealMQTTServerResourcesAndBidirectionalTraffic(t *testing.T) {
 			t.Fatalf("unexpected resource %s", resource.ID)
 		}
 	}
+	def.MQTT.Subscriptions = map[string]byte{"telemetry/+": 1}
 	mqttToken(t, device.Publish(prefix+"telemetry/temperature", 1, true, `{"value":42}`))
 	watchCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -62,6 +84,22 @@ func TestRealMQTTServerResourcesAndBidirectionalTraffic(t *testing.T) {
 		require.EqualValues(t, 42, input.Data.(map[string]any)["value"])
 	case <-ctx.Done():
 		t.Fatal("managed Source did not receive device input")
+	}
+	mqttToken(t, device.Publish(prefix+"telemetry/temperature", 1, false, `{"value":43}`))
+	select {
+	case input := <-inputs:
+		require.Equal(t, "mqtt:telemetry/temperature", input.ResourceRef)
+		require.EqualValues(t, 43, input.Data.(map[string]any)["value"])
+	case <-ctx.Done():
+		t.Fatal("managed Source did not receive live device input")
+	}
+	mqttToken(t, device.Publish("telemetry/temperature", 1, false, `{"value":99}`))
+	select {
+	case input := <-inputs:
+		t.Fatalf("unprefixed topic was delivered: %+v", input)
+	case err := <-done:
+		t.Fatalf("watch stopped after unprefixed publication: %v", err)
+	case <-time.After(200 * time.Millisecond):
 	}
 	mqttStopWatch(t, stop, done)
 	commands := make(chan map[string]any, 1)

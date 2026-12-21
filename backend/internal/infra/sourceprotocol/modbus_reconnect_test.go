@@ -97,6 +97,13 @@ func startDisconnectProxy(t *testing.T, upstream, mode string) (string, *atomic.
 				defer client.Close()
 				defer func() { mutex.Lock(); delete(live, client); mutex.Unlock() }()
 				_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+				if mode == "registration" {
+					for _, part := range []string{"TAS", "TEK"} {
+						if _, err := io.WriteString(client, part); err != nil {
+							return
+						}
+					}
+				}
 				request, err := readModbusTestFrame(client)
 				if err != nil || mode == "disconnect" {
 					return
@@ -142,6 +149,38 @@ func startDisconnectProxy(t *testing.T, upstream, mode string) (string, *atomic.
 		workers.Wait()
 	})
 	return "tcp://" + listener.Addr().String(), connections
+}
+
+func TestModbusRegistrationOnEveryConnection(t *testing.T) {
+	upstream, fixture := startReconnectModbus(t, time.Second)
+	endpoint, connections := startDisconnectProxy(t, upstream, "registration")
+	driver := ModbusDriver{pool: newSourceConnectionPool()}
+	defer driver.Close()
+	def := reconnectDefinition(endpoint)
+	def.Modbus.RegistrationPacket = "TASTEK"
+	read := func() (any, error) {
+		return driver.Invoke(context.Background(), 71, def, sourcestream.Credential{}, "modbus:point", map[string]any{"operation": "read"})
+	}
+	for i := 0; i < 2; i++ {
+		value, err := read()
+		require.NoError(t, err)
+		require.Equal(t, []uint16{37}, value.(map[string]any)["values"])
+	}
+	require.EqualValues(t, 2, connections.Load(), "the proxy closes after each reply")
+	def.Modbus.RegistrationPacket = "WRONG!"
+	_, err := read()
+	require.ErrorContains(t, err, "registration packet mismatch")
+
+	// A standard server waits for an FC03 request. With a packet configured,
+	// the handshake must time out without sending one.
+	def.Endpoint = upstream
+	def.FieldbusTimeoutMs = 100
+	readsBefore := fixture.reads.Load()
+	_, err = read()
+	var netErr net.Error
+	require.ErrorAs(t, err, &netErr)
+	require.True(t, netErr.Timeout())
+	require.Equal(t, readsBefore, fixture.reads.Load())
 }
 
 func TestRealModbusIdleFirstReadReconnectsWithinSourceLease(t *testing.T) {

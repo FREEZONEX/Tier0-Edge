@@ -1,6 +1,7 @@
 package sourcestream
 
 import (
+	"backend/internal/repo"
 	"backend/internal/testkit"
 	"context"
 	"crypto/ecdsa"
@@ -86,6 +87,29 @@ func TestSourceTLSReferencesMutualTLSAndRotation(t *testing.T) {
 	response, err = client.Get(server.URL)
 	require.NoError(t, err)
 	response.Body.Close()
+
+	// A previously accepted identity can expire between successful checks.
+	sourceRepo := repo.NewSourceStreamRepo(ctx)
+	slot, err := sourceRepo.Credential(ctx, id, refs.ClientIdentityRef)
+	require.NoError(t, err)
+	slot.Ciphertext, err = s.cipher.Seal(id, material(true))
+	require.NoError(t, err)
+	require.NoError(t, sourceRepo.SaveCredential(ctx, slot))
+	result, err := s.CheckSource(ctx, id, "connection", 1000)
+	require.NoError(t, err)
+	require.Equal(t, "tls", result.Stage)
+	require.Equal(t, "SOURCE_CERTIFICATE_INVALID", result.ErrorCode)
+	require.Contains(t, result.Message, "expired")
+	current, err := sourceRepo.Source(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, result, *current.ConnectionCheck)
+
+	slot.Ciphertext = []byte("unreadable credential")
+	require.NoError(t, sourceRepo.SaveCredential(ctx, slot))
+	result, err = s.CheckSource(ctx, id, "connection", 1000)
+	require.NoError(t, err)
+	require.Equal(t, "authentication", result.Stage)
+	require.Equal(t, "SOURCE_AUTH_FAILED", result.ErrorCode)
 }
 
 func TestSourceTLSReferencesResolveOwnedCiphertext(t *testing.T) {

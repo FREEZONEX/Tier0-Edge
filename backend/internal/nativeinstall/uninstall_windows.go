@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,15 +19,21 @@ import (
 )
 
 const RetainedMarker = ".tier0-uninstalled"
+const uninstallRegistryPath = `Software\Microsoft\Windows\CurrentVersion\Uninstall`
+const registrationPrefix = "Tier0Native-"
 
 func registrationPath(root string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(root))))
-	return `Software\Microsoft\Windows\CurrentVersion\Uninstall\Tier0Native-` + hex.EncodeToString(sum[:12])
+	return uninstallRegistryPath + `\` + registrationPrefix + hex.EncodeToString(sum[:12])
 }
 
 // Register is called only for the final installation, never an upgrade stage.
 func Register(root string) error {
-	raw, err := os.ReadFile(filepath.Join(root, "package.json"))
+	if err := CheckRoot(root); err != nil {
+		return err
+	}
+	program := ProgramDir(root)
+	raw, err := os.ReadFile(filepath.Join(program, "package.json"))
 	if err != nil {
 		return err
 	}
@@ -37,7 +44,7 @@ func Register(root string) error {
 	if err = json.Unmarshal(raw, &m); err != nil {
 		return err
 	}
-	identity, err := runtimeenv.ReadArtifactIdentity(filepath.Join(root, "Uninstall.exe"))
+	identity, err := runtimeenv.ReadArtifactIdentity(filepath.Join(program, "Uninstall.exe"))
 	if err != nil {
 		return err
 	}
@@ -50,9 +57,9 @@ func Register(root string) error {
 	}
 	defer key.Close()
 	for name, value := range map[string]string{
-		"DisplayName": runtimeenv.ProductName(), "DisplayVersion": m.PackageVersion, "Publisher": "Tier0",
-		"InstallLocation": root, "DisplayIcon": filepath.Join(root, "tier0.ico"),
-		"UninstallString": `"` + filepath.Join(root, "Uninstall.exe") + `"`,
+		"DisplayName": runtimeenv.ProductName(), "DisplayVersion": "v" + m.PackageVersion, "Publisher": "Tier0",
+		"InstallLocation": root, "DisplayIcon": filepath.Join(program, "tier0.ico"),
+		"UninstallString": `"` + filepath.Join(program, "Uninstall.exe") + `"`,
 	} {
 		if err = key.SetStringValue(name, value); err != nil {
 			return err
@@ -61,17 +68,46 @@ func Register(root string) error {
 	if err = key.SetDWordValue("NoModify", 1); err != nil {
 		return err
 	}
-	return key.SetDWordValue("NoRepair", 1)
-}
-
-// An update recovery may restore a package that predates the uninstaller.
-func RestoreRegistration(root string) error {
-	if _, err := os.Stat(filepath.Join(root, "Uninstall.exe")); os.IsNotExist(err) {
-		return unregister(root)
-	} else if err != nil {
+	if err = key.SetDWordValue("NoRepair", 1); err != nil {
 		return err
 	}
-	return Register(root)
+	if err = EnsureShortcuts(root); err != nil {
+		log.Printf("Windows launch shortcuts: %v", err)
+	}
+	return nil
+}
+
+func RegisteredRoots() ([]string, error) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, uninstallRegistryPath, registry.ENUMERATE_SUB_KEYS)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer key.Close()
+	names, err := key.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil, err
+	}
+	var roots []string
+	for _, name := range names {
+		if !strings.HasPrefix(name, registrationPrefix) {
+			continue
+		}
+		path := uninstallRegistryPath + `\` + name
+		entry, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		root, _, err := entry.GetStringValue("InstallLocation")
+		entry.Close()
+		if err == nil && strings.EqualFold(path, registrationPath(root)) && CheckRoot(root) == nil {
+			roots = append(roots, root)
+		}
+	}
+	sort.Strings(roots)
+	return roots, nil
 }
 
 func unregister(root string) error {
@@ -151,43 +187,51 @@ func uninstallFiles(root string) ([]string, error) {
 }
 
 func UninstallPreflight(root string) error {
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root || filepath.Dir(root) == root {
-		return errors.New("卸载需要完整的本机安装目录")
-	}
-	if home, err := os.UserHomeDir(); err == nil && strings.EqualFold(home, root) {
-		return errors.New("不能卸载用户主目录")
-	}
-	if err := SafePath(root); err != nil {
+	if err := programUpgradeActive(root); err != nil {
 		return err
 	}
+	if err := CheckRoot(root); err != nil {
+		return err
+	}
+	program := ProgramDir(root)
 	for _, name := range []string{"package.json", "FILES.txt", "Uninstall.exe"} {
-		if err := SafePath(filepath.Join(root, name)); err != nil {
+		if err := SafePath(filepath.Join(program, name)); err != nil {
 			return err
 		}
 	}
-	journal := filepath.Join(filepath.Dir(root), "."+filepath.Base(root)+".tier0-update.json")
-	if _, err := os.Lstat(journal); !os.IsNotExist(err) {
+	if _, err := os.Lstat(UpdateJournal(root)); !os.IsNotExist(err) {
 		return errors.New("请先恢复未完成的更新，再卸载")
 	}
-	distribution, err := runtimeenv.ReadDistribution(root)
+	distribution, err := runtimeenv.ReadDistribution(program)
 	if err != nil {
 		return err
 	}
 	if err = runtimeenv.ValidateDistribution(distribution); err != nil {
 		return err
 	}
-	identity, err := runtimeenv.ReadArtifactIdentity(filepath.Join(root, "Uninstall.exe"))
+	identity, err := runtimeenv.ReadArtifactIdentity(filepath.Join(program, "Uninstall.exe"))
 	if err != nil {
 		return err
 	}
 	if identity != runtimeenv.Identity() {
 		return errors.New("卸载程序与本安装身份不匹配")
 	}
-	_, err = uninstallFiles(root)
+	_, err = uninstallFiles(program)
 	return err
 }
 
 func Uninstall(root string) error {
+	return UninstallWithOptions(root, false)
+}
+
+func UninstallWithOptions(root string, purge bool) error {
+	return UninstallWithProgress(root, purge, false, nil)
+}
+
+func UninstallWithProgress(root string, purge, allowPrompt bool, report func(int)) error {
+	if report == nil {
+		report = func(int) {}
+	}
 	unlock, err := Lock(root)
 	if err != nil {
 		return err
@@ -196,29 +240,93 @@ func Uninstall(root string) error {
 	if err = UninstallPreflight(root); err != nil {
 		return err
 	}
-	files, err := uninstallFiles(root)
+	program, instance := ProgramDir(root), InstanceDir(root)
+	files, err := uninstallFiles(program)
 	if err != nil {
 		return err
 	}
-	// Stop owns the marker and checks the installation mutex, executable paths
-	// and PostgreSQL shutdown. Leave the marker on failure to prevent restart.
-	if err = Stop(root); err != nil {
+	report(120)
+	if _, err := os.Stat(runtimeenv.WindowsNetworkPath(instance)); err == nil {
+		network, err := runtimeenv.ReadWindowsNetwork(instance)
+		if err != nil {
+			return err
+		}
+		if network.Firewall {
+			next := network
+			next.Firewall = false
+			if err = ApplyNetworkFirewall(root, network, next, 0, allowPrompt); err != nil {
+				return err
+			}
+			if err = SaveNetwork(instance, next); err != nil {
+				return err
+			}
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err = removeProgramFiles(root, files); err != nil {
+	if _, err = os.Stat(instance); err == nil {
+		if err = Stop(root); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	} else if _, startErr := os.Lstat(filepath.Join(program, "Start.exe")); !os.IsNotExist(startErr) {
+		return errors.New("运行数据目录缺失，无法确认服务已停止")
+	}
+	report(320)
+	if !purge {
+		raw, err := os.ReadFile(filepath.Join(program, "package.json"))
+		if err != nil {
+			return err
+		}
+		marker := filepath.Join(DataDir(root), RetainedMarker)
+		if err = SafePath(marker); err != nil {
+			return err
+		}
+		if err = os.WriteFile(marker, raw, 0600); err != nil {
+			return err
+		}
+	}
+	if err = removeProgramFiles(program, files); err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(root, RetainedMarker), []byte("Program removed; data, state, logs and package identity retained.\n"), 0600); err != nil {
-		return err
+	if runtimeenv.IsEdge() {
+		if err = removeProgramBootstrap(root); err != nil {
+			return err
+		}
+	}
+	report(760)
+	if purge {
+		owned, err := os.OpenRoot(root)
+		if err != nil {
+			return err
+		}
+		defer owned.Close()
+		if err = owned.RemoveAll("data"); err != nil {
+			return err
+		}
 	}
 	if err = unregister(root); err != nil {
 		return err
 	}
+	if err = RemoveShortcuts(root); err != nil {
+		log.Printf("Remove Windows launch shortcuts: %v", err)
+	}
+	report(900)
 	// RemoveMarker must succeed before deleting the retry entry point.
 	if err = RemoveMarker(root); err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(root, "Uninstall.exe"))
+	if err = os.Remove(filepath.Join(program, "Uninstall.exe")); err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Join(program, "FILES.txt"))
+	_ = os.Remove(filepath.Join(program, "package.json"))
+	_ = os.Remove(program)
+	if purge {
+		_ = os.Remove(filepath.Join(root, layoutMarker))
+	}
+	return nil
 }
 
 func removeProgramFiles(root string, files []string) error {

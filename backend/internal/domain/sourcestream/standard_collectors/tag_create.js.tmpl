@@ -1,0 +1,16 @@
+// Tier0 workflow v1. Edit in Steps; modifying this script switches to custom code.
+module.exports = function(api) {
+  const action = {{action}};
+  const pointRefs = {{resources}};
+  const source = api.sources.use({id: {{source}}, resources: pointRefs});
+  const target = {{output}};
+  api.stream.onMessage({id: "trigger", source, resourceRefs: pointRefs}, async context => {
+    const record = context.input;
+    const id = context.runId || (context.dryRun === true && 'preview');
+    if (typeof id !== 'string' || !id) throw new Error('Missing execution ID for record creation');
+    if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('record must be an object');
+    const row = {recordId: 'flow-' + id + '-0-0', record, mode: 'create'};
+    await target.write(row);
+    return context.dryRun ? {steps: [{id: 'trigger', input: record, output: record}, {id: action, input: row, output: row, stopped: false}], result: row} : row;
+  });
+};

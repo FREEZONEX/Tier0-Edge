@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"backend/internal/repo"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func (s *Service) Records(ctx context.Context, id, search string, page, size int) (map[string]any, error) {
@@ -45,9 +45,15 @@ func (s *Service) SaveRecord(ctx context.Context, collectionID, id string, revis
 				return err
 			}
 		}
-		_, doc, err := writableCollection(ctx, tx, collectionID)
+		doc, err := writableRecordDocument(ctx, tx, collectionID)
 		if err != nil {
 			return err
+		}
+		if doc.RecordSchema == nil {
+			return ErrData
+		}
+		if path, reason := doc.RecordSchema.Explain(value); reason != "" {
+			return &SchemaMismatchError{Path: path, Reason: reason}
 		}
 		if object, ok := value.(map[string]any); ok {
 			if _, reserved := object["_id"]; reserved {
@@ -57,8 +63,13 @@ func (s *Service) SaveRecord(ctx context.Context, collectionID, id string, revis
 				return ErrData
 			}
 		}
-		if doc.RecordSchema == nil || !doc.RecordSchema.accepts(value) {
-			return ErrData
+		// Both direct delivery and collector backfill must be ordered under
+		// the same Record lock, including when creating the first revision.
+		identity := repo.UnsRecordLock{CollectionID: collectionID, RecordID: id}
+		if scope == nil || !scope.locked[identity] {
+			if err := repo.LockUnsRecords(tx, identity); err != nil {
+				return err
+			}
 		}
 		deliveryState := ""
 		if object, ok := value.(map[string]any); ok {
@@ -67,16 +78,13 @@ func (s *Service) SaveRecord(ctx context.Context, collectionID, id string, revis
 				return e
 			}
 			if only {
+				if _, err := doc.EffectiveSampleSchema(object); err != nil {
+					return err
+				}
 				saved = remote
 				return nil
 			}
 			deliveryState = remote.DeliveryState
-		}
-		identity := repo.UnsRecordLock{CollectionID: collectionID, RecordID: id}
-		if scope == nil || !scope.locked[identity] {
-			if err := repo.LockUnsRecords(tx, identity); err != nil {
-				return err
-			}
 		}
 		old, err := recordForWrite(tx, collectionID, id)
 		if err != nil && !errors.Is(err, repo.ErrNotFound) {
@@ -90,6 +98,11 @@ func (s *Service) SaveRecord(ctx context.Context, collectionID, id string, revis
 		}
 		if (err == nil && ((!old.DeletedAt.Valid && old.Revision != revision) || (old.DeletedAt.Valid && revision != 0))) || (err != nil && revision != 0) {
 			return repo.ErrConflict
+		}
+		if doc.SampleSchemaMode == RecordSampleSchemaMode {
+			if err := doc.validateRecordSamples(tx, old, value.(map[string]any), nil, "", false); err != nil {
+				return err
+			}
 		}
 		if old.SourceID != nil {
 			return ErrReferenced
@@ -186,6 +199,9 @@ func (s *Service) DeleteRecord(ctx context.Context, collectionID, id string, rev
 		if err := tx.Model(&row).Updates(map[string]any{"deleted_at": now, "revision": revision, "updated_at": now.UnixMilli(), "lock_token_hash": nil, "lock_principal": nil, "lock_label": nil, "lock_expires_at": nil, "lock_since": nil}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("collection_id=? AND record_id=?", collectionID, id).Delete(&repo.UnsSample{}).Error; err != nil {
+			return err
+		}
 		row.Revision = revision
 		row.UpdatedAt = now.UnixMilli()
 		return repo.EnqueueMetadataResourceEvents(ctx, tx, repo.MetadataResourceEvent{MessageID: programOutputID("delete", int(row.Revision), collectionID, id), CollectionID: collectionID, RecordID: id, ReceivedAt: row.UpdatedAt, Change: "delete"})
@@ -193,15 +209,34 @@ func (s *Service) DeleteRecord(ctx context.Context, collectionID, id string, rev
 }
 
 type SampleInput struct {
-	ID       string         `json:"id"`
 	RecordID string         `json:"recordId"`
 	Time     int64          `json:"time"`
 	Quality  string         `json:"quality"`
 	Data     map[string]any `json:"data"`
 }
 
+const sampleInsertBatchSize = 500
+
+func sampleRow(collectionID string, sample SampleInput, receivedAt time.Time) repo.UnsSample {
+	return repo.UnsSample{CollectionID: collectionID, RecordID: sample.RecordID,
+		Time: time.UnixMilli(sample.Time).UTC(), ReceivedAt: receivedAt, Quality: sample.Quality, Data: mustJSON(sample.Data)}
+}
+
+func sampleEvent(collectionID string, sample SampleInput, receivedAt time.Time) repo.MetadataResourceEvent {
+	return repo.MetadataResourceEvent{
+		MessageID:    programOutputID("sample:"+strconv.FormatInt(sample.Time, 10), 0, collectionID, sample.RecordID),
+		CollectionID: collectionID, RecordID: sample.RecordID, ReceivedAt: receivedAt.UnixMilli(),
+		Data: IngestValue{RecordID: sample.RecordID, Sample: sample.Data, Time: sample.Time, Quality: sample.Quality}, Change: "sample",
+	}
+}
+
+// SampleID is the Sample's identifier within its Record. Enterprise stores one
+// Sample per (Collection, Record, time), so the ID is the business time in Unix
+// milliseconds; it fills the `id` that Cloud returns for every Sample.
+func SampleID(timeMillis int64) string { return strconv.FormatInt(timeMillis, 10) }
+
 func sampleView(row repo.UnsSample) map[string]any {
-	return map[string]any{"id": row.ID, "collectionId": row.CollectionID, "recordId": row.RecordID, "time": row.Time.UnixMilli(), "receivedAt": row.ReceivedAt.UnixMilli(), "quality": row.Quality, "data": row.Data}
+	return map[string]any{"id": SampleID(row.Time.UnixMilli()), "collectionId": row.CollectionID, "recordId": row.RecordID, "time": row.Time.UnixMilli(), "receivedAt": row.ReceivedAt.UnixMilli(), "quality": row.Quality, "data": row.Data}
 }
 func (s *Service) Samples(ctx context.Context, collectionID, recordID string, start, end int64, page, size int) (map[string]any, error) {
 	if !ValidID(collectionID) || !ValidID(recordID) || start < 0 || end < 0 || (end > 0 && start > end) {
@@ -231,20 +266,51 @@ func (s *Service) Samples(ctx context.Context, collectionID, recordID string, st
 // not configure, start, or impersonate a Source/Stream protocol worker.
 func (s *Service) AppendSamples(ctx context.Context, collectionID string, input any) (map[string]any, error) {
 	var samples []SampleInput
-	if !ValidID(collectionID) || Parse(input, &samples) != nil || len(samples) == 0 || len(samples) > 500 {
+	if Parse(input, &samples) != nil || len(samples) > sampleInsertBatchSize {
+		return nil, ErrInvalid
+	}
+	return s.appendSamples(ctx, collectionID, samples, nil)
+}
+
+// AppendFleetSamples returns only keys created by this authenticated Fleet batch.
+func (s *Service) AppendFleetSamples(ctx context.Context, collectionID string, samples []SampleInput) (map[repo.SampleKey]struct{}, error) {
+	if len(samples) > repo.MaxCollectionStorageSampleBatch {
+		return nil, ErrInvalid
+	}
+	keys := make(map[repo.SampleKey]struct{}, len(samples))
+	if _, err := s.appendSamples(ctx, collectionID, samples, keys); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+func (s *Service) appendSamples(ctx context.Context, collectionID string, samples []SampleInput, insertedKeys map[repo.SampleKey]struct{}) (map[string]any, error) {
+	if !ValidID(collectionID) || len(samples) == 0 {
 		return nil, ErrInvalid
 	}
 	inserted := 0
-	err := repo.NewUnsMetaRepo(ctx).Transaction(ctx, func(tx *gorm.DB) error {
+	historyDisabled := false
+	storageMode := ""
+	err := repo.NewUnsMetaRepo(ctx).SampleWriteTransaction(ctx, func(tx *gorm.DB) error {
 		if err := lockMetadata(tx, true); err != nil {
 			return err
 		}
-		_, doc, err := writableCollection(ctx, tx, collectionID)
+		doc, _, handled, err := cachedWritableLocalSampleCollection(ctx, tx, collectionID)
 		if err != nil {
 			return err
 		}
+		if !handled {
+			_, doc, err = writableCollection(ctx, tx, collectionID)
+			if err != nil {
+				return err
+			}
+		}
 		if doc.SampleSchema == nil {
 			return ErrSchema
+		}
+		historyDisabled = !doc.SamplePolicy.StoreHistory()
+		if historyDisabled && insertedKeys != nil {
+			return ErrSampleHistoryDisabled
 		}
 		times := make([]time.Time, 0, len(samples))
 		for _, sample := range samples {
@@ -253,8 +319,14 @@ func (s *Service) AppendSamples(ctx context.Context, collectionID string, input 
 			}
 			times = append(times, time.UnixMilli(sample.Time))
 		}
-		if err := repo.PrepareUnsSampleWrites(tx, times...); err != nil {
-			return err
+		prepareWrites := repo.PrepareUnsSampleWrites
+		if insertedKeys != nil {
+			prepareWrites = repo.PrepareFleetSampleWrites
+		}
+		if !historyDisabled {
+			if err := prepareWrites(tx, times...); err != nil {
+				return err
+			}
 		}
 		locks := make([]repo.UnsRecordLock, 0, len(samples))
 		for _, sample := range samples {
@@ -263,59 +335,42 @@ func (s *Service) AppendSamples(ctx context.Context, collectionID string, input 
 		if err := repo.LockUnsRecords(tx, locks...); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		for _, sample := range samples {
-			if !ValidID(sample.ID) || !ValidID(sample.RecordID) || sample.Time <= 0 || sample.Time > 253402300799999 || len(sample.Quality) > 64 || !doc.SampleSchema.accepts(sample.Data) {
-				return ErrData
-			}
-			only, err := RouteCollectionWrite(ctx, tx, collectionID, "sample/"+sample.RecordID+"/"+sample.ID, "sample", IngestValue{RecordID: sample.RecordID, Sample: sample.Data, Time: sample.Time, Quality: sample.Quality})
+		if err := validateCollectionSamples(doc, samples); err != nil {
+			return err
+		}
+		parents, policy, handled, err := cachedLocalSampleParents(ctx, tx, collectionID, doc, samples, insertedKeys)
+		if err != nil {
+			return err
+		}
+		if !handled {
+			policy, err = repo.CollectionStorage(tx, collectionID)
 			if err != nil {
 				return err
 			}
-			if only {
-				continue
+		}
+		storageMode = policy.Mode
+		if historyDisabled && policy.Mode != "local" {
+			return repo.ErrStorageOperation
+		}
+		if policy.Mode != "local" {
+			if policy.Mode == "center" {
+				return routeCollectionSamples(ctx, tx, policy, samples)
 			}
-			if _, err := repo.NewUnsMetaRepo(tx).Record(ctx, collectionID, sample.RecordID); err != nil {
+			if err := authorizeCollectionStorageWrite(tx, policy); err != nil {
 				return err
-			}
-			row := repo.UnsSample{CollectionID: collectionID, RecordID: sample.RecordID, ID: sample.ID, Time: time.UnixMilli(sample.Time).UTC(), ReceivedAt: now, Quality: sample.Quality, Data: mustJSON(sample.Data)}
-			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 1 {
-				if err := repo.EnqueueMetadataResourceEvents(ctx, tx, repo.MetadataResourceEvent{
-					MessageID: programOutputID("sample:"+sample.ID, 0, collectionID, sample.RecordID), CollectionID: collectionID, RecordID: sample.RecordID,
-					ReceivedAt: now.UnixMilli(), Data: IngestValue{RecordID: sample.RecordID, Sample: sample.Data, Time: sample.Time, Quality: sample.Quality}, Change: "sample",
-				}); err != nil {
-					return err
-				}
-				inserted++
-				continue
-			}
-			var existing repo.UnsSample
-			if err := tx.Where("collection_id = ? AND record_id = ? AND id = ?", collectionID, sample.RecordID, sample.ID).Take(&existing).Error; err != nil {
-				return err
-			}
-			var data any
-			if err := decodeNumbers(existing.Data, &data); err != nil {
-				return err
-			}
-			if existing.Time.UnixMilli() != sample.Time || existing.Quality != sample.Quality || !equalJSONValues(data, sample.Data) {
-				return repo.ErrConflict
 			}
 		}
-		return nil
+		inserted, err = s.writeCollectionSampleRowsWithParents(ctx, tx, collectionID, doc, samples, policy, insertedKeys, parents)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	policy, err := repo.CollectionStorage(ctx, collectionID)
-	if err != nil {
-		return nil, err
-	}
-	if policy.Mode != "local" {
+	if storageMode != "local" {
 		return map[string]any{"inserted": inserted, "accepted": len(samples), "deliveryState": "pendingUpload", "centerCommitted": 0}, nil
+	}
+	if historyDisabled {
+		return map[string]any{"inserted": 0, "replayed": 0, "accepted": len(samples), "historyStored": false}, nil
 	}
 	return map[string]any{"inserted": inserted, "replayed": len(samples) - inserted}, nil
 }
@@ -329,4 +384,19 @@ func enqueueRecordEvent(ctx context.Context, tx *gorm.DB, row repo.UnsRecord) er
 		MessageID: programOutputID("record", int(row.Revision), row.CollectionID, row.ID), CollectionID: row.CollectionID, RecordID: row.ID,
 		ReceivedAt: row.UpdatedAt, Data: IngestValue{RecordID: row.ID, Record: value, Time: row.UpdatedAt}, Change: "record",
 	})
+}
+
+func sampleEventsForInsert(rows []repo.UnsSample, events []repo.MetadataResourceEvent, keys map[repo.SampleKey]bool) []repo.MetadataResourceEvent {
+	if keys == nil {
+		return events
+	}
+	created := events[:0]
+	for i, row := range rows {
+		key := row.Key()
+		if keys[key] {
+			created = append(created, events[i])
+			delete(keys, key)
+		}
+	}
+	return created
 }

@@ -78,7 +78,7 @@ func sourceHTTPClient() *http.Client {
 		}
 		ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if e != nil || len(ips) == 0 {
-			return nil, ErrHTTPRequest
+			return nil, WithNativeError(errors.Join(ErrHTTPRequest, e), NativeErrorInfo(e))
 		}
 		if scope, ok := ctx.Value(oauthTokenDialScopeKey{}).(*oauthTokenDialScope); ok {
 			if !scope.check(host, port, ips) {

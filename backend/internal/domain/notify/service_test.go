@@ -214,6 +214,27 @@ func TestListUserMessages_Filters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Renamed App", ToNotificationEntry(*detail).SourceName)
 	assert.False(t, ToNotificationEntry(*detail).TargetAvailable)
+
+	// 存在原生安装时，来源列优先显示安装名称；中英文平台名称也应支持部分匹配。
+	const nativeName = `Native Console\Line_25%`
+	require.NoError(t, db.Exec(`INSERT INTO native_app_installation (app_id, name, created_at, updated_at)
+		VALUES ('runtime-app', ?, 1, 1)`, nativeName).Error)
+	for _, tc := range []struct{ keyword, title, sourceName string }{
+		{" console ", "Alpha", nativeName},
+		{nativeName, "Alpha", nativeName},
+		{"%", "Alpha", nativeName},
+		{"_", "Alpha", nativeName},
+		{"平台", "Beta", "Platform"},
+		{"平", "Beta", "Platform"},
+		{"pLaTf", "Beta", "Platform"},
+	} {
+		rows, count, _, err := svc.ListMessageHistory(ctx, repo.MessageHistoryFilter{Keyword: tc.keyword})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), count)
+		require.Len(t, rows, 1)
+		assert.Equal(t, tc.title, rows[0].Title)
+		assert.Equal(t, tc.sourceName, rows[0].SourceName)
+	}
 }
 
 // 新旧应用凭证共存时使用相同来源；旧 Key 无需重新签发，类似命名的普通 Key 不得冒充应用。

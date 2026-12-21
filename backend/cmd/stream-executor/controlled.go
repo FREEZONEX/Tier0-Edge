@@ -11,8 +11,12 @@ import (
 	"backend/internal/streamexec"
 )
 
-// HTTP/1 全双工只用于私有 Unix socket；每次请求独占子进程和有界能力清单。
+// HTTP/1 全双工用于私有 Unix socket 或 K3s HTTPS；每次请求独占执行槽和有界能力清单。
 func controlledHandler(executable string, capacity chan struct{}) http.HandlerFunc {
+	return controlledHandlerWithPool(executable, capacity, newProgramChildPool(executable))
+}
+
+func controlledHandlerWithPool(executable string, capacity chan struct{}, pool *programChildPool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case capacity <- struct{}{}:
@@ -35,7 +39,7 @@ func controlledHandler(executable string, capacity chan struct{}) http.HandlerFu
 			rejectExecution(w, "invalid execution request", http.StatusBadRequest)
 			return
 		}
-		deadline := time.Now().Add(time.Duration(timeout)*time.Millisecond + time.Second)
+		deadline := time.Now().Add(time.Duration(timeout)*time.Millisecond + streamexec.ExecutorFinalizationGrace)
 		if controller.SetReadDeadline(deadline) != nil || controller.SetWriteDeadline(deadline) != nil {
 			rejectExecution(w, "deadline unavailable", http.StatusServiceUnavailable)
 			return
@@ -51,15 +55,38 @@ func controlledHandler(executable string, capacity chan struct{}) http.HandlerFu
 			if err := controller.Flush(); err != nil {
 				return streamexec.Exchange{}, err
 			}
+			if call.Kind == "program-log" {
+				return streamexec.Exchange{}, nil
+			}
 			reply, err := reader.Read()
 			if err != nil || !matchingControlledReply(call, reply) {
 				return streamexec.Exchange{}, streamexec.ErrSourceCall
 			}
 			return reply, nil
 		}
-		result := runControlledExchange(ctx, executable, message, host)
-		if streamexec.WriteExchange(w, result) != nil || controller.Flush() != nil {
-			return
+		terminalWritten := false
+		result, finalizationErr := pool.exchangeWithTerminal(ctx, message, host, func() {
+			_ = controller.SetReadDeadline(time.Now())
+			_ = controller.SetWriteDeadline(time.Now())
+			_ = r.Body.Close()
+		}, func(result streamexec.Exchange) error {
+			terminalWritten = true
+			if err := streamexec.WriteExchange(w, result); err != nil {
+				return err
+			}
+			return controller.Flush()
+		})
+		if terminalWritten {
+			if finalizationErr != nil {
+				// A corrupt/missing ready frame invalidates even a previously
+				// streamed result. Abort without a successful HTTP EOF so the
+				// client cannot accept it or reuse this connection/slot.
+				panic(http.ErrAbortHandler)
+			}
+		} else {
+			if streamexec.WriteExchange(w, result) != nil || controller.Flush() != nil {
+				return
+			}
 		}
 		// 客户端收到终帧后结束请求；在原读取截止时间内消费 EOF，完成双向收尾。
 		// 避免未消费 Body 的 keep-alive 收尾与下一次请求读取发生竞争。
@@ -121,7 +148,8 @@ func runControlledExchange(ctx context.Context, executable string, initial strea
 	}
 	command := exec.CommandContext(ctx, executable, "-controlled-child")
 	command.Env = []string{"GOMEMLIMIT=96MiB", "GOMAXPROCS=1"}
-	command.Stderr = io.Discard
+	// nil connects stderr directly to the null device without a copying pipe.
+	command.Stderr = nil
 	command.WaitDelay = time.Second
 	input, err := command.StdinPipe()
 	if err != nil {
@@ -150,6 +178,7 @@ func runControlledExchange(ctx context.Context, executable string, initial strea
 	reader := streamexec.NewExchangeReader(io.LimitReader(output, limit+1))
 	calls := 0
 	seen := make(map[int]bool)
+	var logs streamexec.ProgramLogBuffer
 	for {
 		message, err := reader.Read()
 		if err != nil {
@@ -173,6 +202,16 @@ func runControlledExchange(ctx context.Context, executable string, initial strea
 				return failure(streamexec.ErrExecution)
 			}
 			return message
+		}
+		if message.Kind == "program-log" {
+			if !program || !initial.ProgramRequest.CaptureLogs || initial.ProgramRequest.CheckOnly ||
+				host == nil || !logs.Append(*message.ProgramLog) {
+				return failure(streamexec.ErrOutput)
+			}
+			if _, err := host(message); err != nil {
+				return failure(streamexec.ErrOutput)
+			}
+			continue
 		}
 		calls++
 		if program {

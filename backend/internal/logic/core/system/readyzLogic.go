@@ -28,8 +28,19 @@ func NewReadyzLogic(ctx context.Context, svcCtx *svc.ServiceContext) *ReadyzLogi
 }
 
 func (l *ReadyzLogic) Readyz() (resp *types.Envelope, err error) {
-	if err := l.svcCtx.App.Ready(l.ctx); err != nil {
+	details, err := l.svcCtx.App.Readiness(l.ctx)
+	if err != nil {
 		return nil, respx.NewHTTPError(503, err.Error())
 	}
-	return respx.Envelope(l.svcCtx.App.Readiness(l.ctx)), nil
+	return respx.Envelope(details), nil
+}
+
+// PodReadyz is selected by the Kubernetes probe header. Other deployment
+// profiles retain their complete dependency checks in App.PodReadiness.
+func (l *ReadyzLogic) PodReadyz() (resp *types.Envelope, err error) {
+	details, err := l.svcCtx.App.PodReadiness(l.ctx)
+	if err != nil {
+		return nil, respx.NewHTTPError(503, err.Error())
+	}
+	return respx.Envelope(details), nil
 }

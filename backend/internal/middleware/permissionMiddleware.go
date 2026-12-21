@@ -10,6 +10,8 @@ import (
 	"backend/internal/contextx"
 	apphttpx "backend/internal/httpx"
 	"backend/internal/permission"
+
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type PermissionMiddleware struct {
@@ -33,7 +35,8 @@ func (m *PermissionMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
 		if isAdminOnlyInfrastructureAPI(r.URL.Path) {
 			isAdmin, err := m.evaluator.IsAdmin(r.Context(), subject)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				logx.WithContext(r.Context()).Errorf("permission admin check failed path=%s: %v", r.URL.Path, err)
+				http.Error(w, "internal server error", http.StatusInternalServerError)
 				return
 			}
 			if !isAdmin {
@@ -50,7 +53,8 @@ func (m *PermissionMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
 			if apphttpx.WriteStreamRequestAuthError(w, r, "INTERNAL_ERROR") || apphttpx.WriteUnsV2AuthError(w, r, "INTERNAL_ERROR") {
 				return
 			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			logx.WithContext(r.Context()).Errorf("permission check failed method=%s path=%s: %v", r.Method, r.URL.Path, err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
 		if !allowed {
@@ -92,8 +96,7 @@ func isClusterSelfServiceAPI(method, path string) bool {
 		return method == http.MethodPost
 	case "/api/core/cluster/nodes",
 		"/api/core/cluster/scopes",
-		"/api/core/cluster/outbox",
-		"/api/core/cluster/sync-logs":
+		"/api/core/cluster/outbox":
 		return method == http.MethodGet
 	default:
 		return false

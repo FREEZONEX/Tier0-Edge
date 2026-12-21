@@ -1,6 +1,7 @@
 import { coreApi } from './core-adapter';
+import type { FleetManagementLink } from './fleet-acquisition';
 
-export interface FleetConnectionState {
+export interface FleetConnectionState extends FleetManagementLink {
   tokenConfigured?: boolean;
   switch?: {
     state: 'network' | 'registration' | 'verification' | 'ready' | 'cancelled';
@@ -57,14 +58,6 @@ export interface FleetRemoteAccess {
   allowControl: boolean;
   revision: number;
 }
-export const getFleetRemoteAccess = async (nodeId: string): Promise<FleetRemoteAccess> => {
-  const result: { access: FleetRemoteAccess } = await coreApi.post(
-    '/v2/fleet/nodes/capabilities/get',
-    { nodeId },
-    { _noMessage: true }
-  );
-  return result.access;
-};
 export const saveFleetRemoteAccess = (value: {
   allowControl?: boolean;
   allowSSH: boolean;
@@ -81,4 +74,9 @@ export const saveFleetCollectionScope = (value: {
   mode: 'all' | 'selected';
   collectionIds: string[];
   expectedRevision: number;
-}): Promise<FleetCollectionScope> => coreApi.post('/v2/fleet/connection/collections/save', value, { _noMessage: true });
+}): Promise<FleetCollectionScope> =>
+  coreApi.post(
+    '/v2/fleet/connection/collections/save',
+    { ...value, collectionIds: value.mode === 'selected' ? value.collectionIds : [] },
+    { _noMessage: true }
+  );

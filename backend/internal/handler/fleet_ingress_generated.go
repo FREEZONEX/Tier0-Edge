@@ -15,6 +15,16 @@ func RegisterFleetIngressHandlers(server *rest.Server, serverCtx *svc.ServiceCon
 		[]rest.Route{
 			{
 				Method:  http.MethodPost,
+				Path:    "/alarms/rules/get",
+				Handler: nodefleetexecution.FleetNodeAlarmsRulesGetHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/alarms/rules/put",
+				Handler: nodefleetexecution.FleetNodeAlarmsRulesPutHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
 				Path:    "/capabilities/get",
 				Handler: nodefleetexecution.FleetNodeCapabilitiesGetHandler(serverCtx),
 			},
@@ -23,7 +33,6 @@ func RegisterFleetIngressHandlers(server *rest.Server, serverCtx *svc.ServiceCon
 				Path:    "/collections/catalog",
 				Handler: nodefleetexecution.FleetNodeCollectionsCatalogHandler(serverCtx),
 			},
-
 			{
 				Method:  http.MethodPost,
 				Path:    "/infrastructure/detail",
@@ -61,17 +70,6 @@ func RegisterFleetIngressHandlers(server *rest.Server, serverCtx *svc.ServiceCon
 			},
 			{
 				Method:  http.MethodPost,
-				Path:    "/storage/save",
-				Handler: nodefleetexecution.FleetNodeStorageSaveHandler(serverCtx),
-			},
-			{
-				Method:  http.MethodPost,
-				Path:    "/storage/target",
-				Handler: nodefleetexecution.FleetNodeStorageTargetHandler(serverCtx),
-			},
-
-			{
-				Method:  http.MethodPost,
 				Path:    "/users/apply",
 				Handler: nodefleetexecution.FleetNodeUsersApplyHandler(serverCtx),
 			},
@@ -91,6 +89,18 @@ func RegisterFleetIngressHandlers(server *rest.Server, serverCtx *svc.ServiceCon
 		rest.WithPrefix("/api/node/v1/fleet/execution"),
 		rest.WithTimeout(130000*time.Millisecond),
 		rest.WithMaxBytes(1048576),
+	)
+	server.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodPost,
+				Path:    "/storage/target",
+				Handler: nodefleetexecution.FleetNodeStorageTargetHandler(serverCtx),
+			},
+		},
+		rest.WithPrefix("/api/node/v1/fleet/execution"),
+		rest.WithTimeout(30000*time.Millisecond),
+		rest.WithMaxBytes(8388608),
 	)
 	server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{serverCtx.FleetAuth}, []rest.Route{
 		{Method: http.MethodPost, Path: "/controls/discover", Handler: operationresource.OperationResourceListHandler(serverCtx)},

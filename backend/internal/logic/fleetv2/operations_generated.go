@@ -3,16 +3,18 @@ package fleetv2
 
 func OperationName(handler string) string {
 	return map[string]string{"FleetV2ConnectionCollectionsSave": "connectionCollectionsSave",
-		"FleetV2ConnectionAccessGet":   "connectionAccessGet",
-		"FleetV2ConnectionAccessSave":  "connectionAccessSave",
-		"FleetV2LocalStorageGet":       "localStorageGet",
-		"FleetV2LocalStorageSave":      "localStorageSave",
-		"FleetV2CollectionSyncCatalog": "collectionSyncCatalog",
-		"FleetV2ControlGrantsCatalog":  "controlGrantsCatalog",
-		"FleetV2ControlGrantsGet":      "controlGrantsGet",
-		"FleetV2ControlGrantsSave":     "controlGrantsSave",
-		"FleetV2CurrentGet":            "currentGet",
-		"FleetV2ConnectionUsers":       "connectionUsers",
-		"FleetV2ConnectionConfigure":   "connectionConfigure",
-	}[handler]
+		"FleetV2ConnectionAccessGet":    "connectionAccessGet",
+		"FleetV2ConnectionAccessSave":   "connectionAccessSave",
+		"FleetV2AlarmsLocalRulesGet":    "alarmsLocalRulesGet",
+		"FleetV2AlarmsLocalRulesPut":    "alarmsLocalRulesPut",
+		"FleetV2AlarmsLocalRecordsList": "alarmsLocalRecordsList",
+		"FleetV2AlarmsLocalRecordsAck":  "alarmsLocalRecordsAck",
+		"FleetV2LocalStorageGet":        "localStorageGet",
+		"FleetV2CollectionSyncCatalog":  "collectionSyncCatalog",
+		"FleetV2ControlGrantsCatalog":   "controlGrantsCatalog",
+		"FleetV2ControlGrantsGet":       "controlGrantsGet",
+		"FleetV2ControlGrantsSave":      "controlGrantsSave",
+		"FleetV2CurrentGet":             "currentGet",
+		"FleetV2ConnectionUsers":        "connectionUsers",
+		"FleetV2ConnectionConfigure":    "connectionConfigure"}[handler]
 }

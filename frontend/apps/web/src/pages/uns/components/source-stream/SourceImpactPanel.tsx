@@ -1,3 +1,4 @@
+import { type RuntimeInt64, sameRuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
 import { useEffect, useState, type FC } from 'react';
 import { Alert, Empty, Spin } from 'antd';
@@ -8,7 +9,7 @@ import TopicLinks from './TopicLinks';
 import { useIntegrationRoute } from './IntegrationTabs';
 import styles from './index.module.scss';
 
-const SourceImpactPanel: FC<{ sourceId: number }> = ({ sourceId }) => {
+const SourceImpactPanel: FC<{ sourceId: RuntimeInt64 }> = ({ sourceId }) => {
   const sourceStreamApi = useSourceStreamApi();
   const t = useTranslate();
   const { go } = useIntegrationRoute();
@@ -45,7 +46,7 @@ const SourceImpactPanel: FC<{ sourceId: number }> = ({ sourceId }) => {
                     {stream.name}
                   </ComButton>
                   <TopicLinks
-                    ids={data.topics.filter((item) => item.streamId === stream.id).map((item) => item.topicId)}
+                    ids={data.topics.filter((item) => sameRuntimeInt64(item.streamId, stream.id)).map((item) => item.topicId)}
                   />
                 </div>
               ))}

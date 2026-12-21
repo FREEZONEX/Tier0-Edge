@@ -24,6 +24,13 @@ func WithSourceRevision(ctx context.Context, revision int64) context.Context {
 	return context.WithValue(ctx, sourceRevisionKey{}, revision)
 }
 
+func connectionConfigRevision(ctx context.Context) int64 {
+	if revision, _ := ctx.Value(sourceRevisionKey{}).(int64); revision != 0 {
+		return revision
+	}
+	return sourcestream.WatchConfigRevision(ctx)
+}
+
 func sourceConnectionKey(ctx context.Context, id int64, def sourcestream.SourceDefinition, credential sourcestream.Credential) (string, error) {
 	def.Name, def.Description = "", ""
 	if def.ConnectionRole() == sourcestream.ClientRole {
@@ -31,7 +38,7 @@ func sourceConnectionKey(ctx context.Context, id int64, def sourcestream.SourceD
 		// connection identities; each operation still validates its own scope.
 		if def.MQTT != nil {
 			options := *def.MQTT
-			options.TopicFilters, options.ServerSubscribeTopics = nil, nil
+			options.TopicFilters, options.ServerSubscribeTopics, options.PublishTopics = nil, nil, nil
 			options.RequestTopic, options.ReplyTopic, options.ReplyTopicField, options.CorrelationField = "", "", "", ""
 			options.QoS = 0
 			options.Subscriptions = nil
@@ -45,6 +52,12 @@ func sourceConnectionKey(ctx context.Context, id int64, def sourcestream.SourceD
 			options.SamplingIntervalMs = 0
 			def.OPCUA = &options
 		}
+		if def.SNMP != nil {
+			options := *def.SNMP
+			options.Points = nil
+			options.PollIntervalMs = 0
+			def.SNMP = &options
+		}
 		if def.Modbus != nil {
 			options := *def.Modbus
 			options.Ranges = nil
@@ -52,10 +65,7 @@ func sourceConnectionKey(ctx context.Context, id int64, def sourcestream.SourceD
 			def.Modbus = &options
 		}
 	}
-	revision, _ := ctx.Value(sourceRevisionKey{}).(int64)
-	if revision == 0 {
-		revision = sourcestream.WatchConfigRevision(ctx)
-	}
+	revision := connectionConfigRevision(ctx)
 	raw, err := json.Marshal(struct {
 		Revision   int64
 		Definition sourcestream.SourceDefinition
@@ -79,6 +89,7 @@ type sourceConnection struct {
 	closeValue  func()
 	timer       *time.Timer
 	closed      bool
+	temporary   bool
 	idleVersion uint64
 	watchers    int
 }
@@ -130,7 +141,9 @@ func (pool *sourceConnectionPool) entry(ctx context.Context, id int64, def sourc
 	if pool.closed {
 		return nil, sourcestream.ErrUnavailable
 	}
-	if id <= 0 {
+	// Keep the real Source ID for ReleaseSource, even for a one-shot scan.
+	temporary := id <= 0 || (def.Protocol == sourcestream.MQTT && def.MQTT != nil && def.MQTT.Ephemeral)
+	if temporary {
 		pool.probeID++
 		owner = fmt.Sprintf("%s:probe-%d", owner, pool.probeID)
 	}
@@ -146,10 +159,8 @@ func (pool *sourceConnectionPool) entry(ctx context.Context, id int64, def sourc
 		return nil, sourcestream.ErrUnavailable
 	}
 	life, cancel := context.WithCancel(context.Background())
-	entry = &sourceConnection{id: id, key: key, ctx: life, cancel: cancel, gate: make(chan struct{}, 1)}
+	entry = &sourceConnection{id: id, temporary: temporary, key: key, ctx: life, cancel: cancel, gate: make(chan struct{}, 1)}
 	entry.gate <- struct{}{}
-	// Unsaved probes count toward the bound, but get unique temporary leases
-	// and are retired after the operation rather than shared under ID zero.
 	pool.entries[owner] = entry
 	return entry, nil
 }
@@ -300,6 +311,10 @@ func sourceOperationError(ctx context.Context, entry *sourceConnection) error {
 
 func (pool *sourceConnectionPool) withEntry(ctx context.Context, entry *sourceConnection,
 	connect func(context.Context) (any, func(), error), action func(context.Context, any) (any, error)) (any, error) {
+	// A cancelled scan can exit before acquiring the gate or installing its client.
+	if entry.temporary {
+		defer pool.retire(entry)
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -346,7 +361,10 @@ func (pool *sourceConnectionPool) withEntry(ctx context.Context, entry *sourceCo
 		pool.retire(entry)
 		return nil, lifecycleErr
 	}
-	if err != nil || entry.id <= 0 {
+	if entry.temporary {
+		return result, err
+	}
+	if err != nil {
 		pool.retire(entry)
 	} else {
 		entry.mu.Lock()

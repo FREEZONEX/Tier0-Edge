@@ -6,9 +6,15 @@ import (
 	"sync"
 	"time"
 
+	"backend/internal/infra/loglimit"
 	"backend/internal/repo"
 	"github.com/google/uuid"
-	"github.com/zeromicro/go-zero/core/logx"
+)
+
+var (
+	executionOwnerLog      = loglimit.New("source_stream.execution_owner")
+	executionRetirementLog = loglimit.New("source_stream.execution_retirement")
+	executionOwnerScanLog  = loglimit.New("source_stream.execution_owner_scan")
 )
 
 const programOwnerHeartbeat = 2 * time.Second
@@ -70,12 +76,13 @@ func (s *Service) StartProgramExecutions(ctx context.Context) error {
 		return err
 	}
 	l.started, l.epoch, l.cancel = true, epoch, cancel
-	l.wg.Add(5)
+	l.wg.Add(6)
 	go func() { defer l.wg.Done(); s.runProgramOwnerHeartbeat(runCtx) }()
 	go func() { defer l.wg.Done(); s.runExecutionEvidence(runCtx) }()
 	go func() { defer l.wg.Done(); s.runProgramRetirement(runCtx) }()
 	go func() { defer l.wg.Done(); s.runProgramOutputRecovery(runCtx) }()
 	go func() { defer l.wg.Done(); s.runSourceHealth(runCtx) }()
+	go func() { defer l.wg.Done(); s.runDiagnosticRetention(runCtx) }()
 	return nil
 }
 
@@ -168,7 +175,7 @@ func (s *Service) runProgramOwnerHeartbeat(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			logx.WithContext(ctx).Error("Stream execution owner unavailable; admissions remain closed")
+			executionOwnerLog.Errorf(ctx, "Stream execution owner unavailable; admissions remain closed")
 			continue
 		}
 		l.mu.Lock()
@@ -201,11 +208,11 @@ func (s *Service) runProgramRetirement(ctx context.Context) {
 				_, err := repo.NewSourceStreamRepo(stepCtx).RetireUnpreparedProgramExecutionOwner(stepCtx, id, programRetirementBatch)
 				cancel()
 				if err != nil && ctx.Err() == nil {
-					logx.WithContext(ctx).Errorf("Stream unprepared retirement failed for owner %s", id)
+					executionRetirementLog.Errorf(ctx, "Stream unprepared retirement failed for owner %s", id)
 				}
 			}
 		} else if ctx.Err() == nil {
-			logx.WithContext(ctx).Error("Stream execution owner scan failed")
+			executionOwnerScanLog.Errorf(ctx, "Stream execution owner scan failed")
 		}
 		select {
 		case <-ctx.Done():

@@ -1,18 +1,20 @@
 package main
 
 import (
+	"backend/internal/nativedesktop"
+	"backend/internal/nativeinstall"
 	"backend/internal/nativeui"
+	"backend/internal/nativeupgrade"
 	"backend/internal/runtimeenv"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,9 +22,54 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func launchTray(root string, noBrowser bool, background bool, readOnly bool) error {
+const trayHealthFailureThreshold = 3
+
+type trayServiceStatus struct {
+	progress            nativeui.Progress
+	startupComplete     bool
+	consecutiveFailures int
+	lastObservedAt      int64
+}
+
+func (s *trayServiceStatus) observe(p nativeui.Progress) {
+	if p.PID != s.progress.PID {
+		*s = trayServiceStatus{}
+	}
+	newSample := p.UpdatedAt != s.lastObservedAt
+	s.lastObservedAt = p.UpdatedAt
+	if s.startupComplete && trayServicesFailed(p) {
+		// The observer tray can read the same snapshot on multiple UI ticks.
+		if newSample {
+			s.consecutiveFailures = min(s.consecutiveFailures+1, trayHealthFailureThreshold)
+		}
+		if s.consecutiveFailures < trayHealthFailureThreshold {
+			return
+		}
+	} else {
+		s.consecutiveFailures = 0
+	}
+	s.startupComplete = s.startupComplete || p.Phase == "ready"
+	s.progress = p
+}
+
+func trayServicesFailed(p nativeui.Progress) bool {
+	if p.Phase == "ready" {
+		for _, service := range p.Services {
+			if service.State == "failed" {
+				return true
+			}
+		}
+	}
+	return p.Phase == "failed"
+}
+
+func launchTray(root string, noBrowser bool, background bool, readOnly bool, offerCloud bool) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	program, instance := nativeinstall.ProgramDir(root), nativeinstall.InstanceDir(root)
+	logsDir := filepath.Join(instance, "logs")
+	language := managerLanguage()
+	t := func(key string) string { return nativeui.Text(language, key) }
 	sum := sha256.Sum256([]byte(strings.ToLower(root)))
 	id := hex.EncodeToString(sum[:6])
 	if readOnly {
@@ -44,10 +91,10 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool) err
 	defer windows.CloseHandle(mutex)
 	log := os.Stderr
 	if !readOnly {
-		if err = os.MkdirAll(filepath.Join(root, "logs"), 0700); err != nil {
+		if err = os.MkdirAll(logsDir, 0700); err != nil {
 			return err
 		}
-		log, err = os.OpenFile(filepath.Join(root, "logs", "launcher.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		log, err = os.OpenFile(filepath.Join(logsDir, "launcher.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
@@ -55,84 +102,52 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool) err
 		os.Stdout = log
 		os.Stderr = log
 	}
-	window, err := nativeui.NewWindow(runtimeenv.ProductName()+" · 服务管理", className, filepath.Join(root, "tier0.ico"), 980, 700)
+	window, err := nativeui.NewWindow(runtimeenv.ProductName(), className, filepath.Join(program, "tier0.ico"), 520, 104)
 	if err != nil {
 		return err
 	}
-	window.ManagerTheme()
-	window.ManagerLabel("", 0, 0, 240, 640, 15, false, nativeui.Ink, nativeui.Surface)
-	window.ManagerIcon(24, 28, 32)
-	window.ManagerLabel(runtimeenv.ProductName(), 68, 30, 165, 30, 21, true, nativeui.Ink, nativeui.Surface)
-	window.ManagerLabel("本机服务", 24, 100, 190, 25, 14, false, nativeui.Muted, nativeui.Surface)
-	selected := "backend"
-	serviceButtons := map[string]nativeui.Control{}
-	serviceIDs := []string{"backend", "postgres", "nats", "mqtt", "opcua", "modbus", "executor", "fleet", "apps"}
-	for i, id := range serviceIDs {
-		serviceButtons[id] = window.ManagerButton(id, 200+i, 14, 139+i*44, 212, 38, false)
-	}
-	version := window.ManagerLabel("", 24, 601, 190, 24, 13, false, nativeui.Muted, nativeui.Surface)
-	title := window.ManagerLabel("正在启动…", 276, 34, 430, 40, 28, true, nativeui.Ink, nativeui.White)
-	description := window.ManagerLabel("", 276, 81, 430, 25, 15, false, nativeui.Muted, nativeui.White)
-	openButton := window.ManagerButton("打开平台", 1, 810, 38, 140, 40, true)
-	statusLabel := window.ManagerLabel("", 276, 123, 650, 30, 15, true, nativeui.Green, nativeui.White)
-	endpoint := window.ManagerLabel("", 276, 165, 650, 27, 15, false, nativeui.Ink, nativeui.White)
-	address := window.ManagerLabel("", 276, 204, 500, 27, 15, false, nativeui.Muted, nativeui.White)
-	window.ManagerButton("复制地址", 8, 824, 198, 126, 34, false)
-	message := window.ManagerLabel("", 276, 242, 674, 48, 14, false, nativeui.Muted, nativeui.White)
-	window.ManagerLabel("最近日志", 276, 303, 300, 30, 20, true, nativeui.Ink, nativeui.White)
-	window.ManagerButton("打开日志文件", 9, 806, 300, 144, 34, false)
-	details := window.TextArea("", 100, 276, 345, 674, 212)
-	window.Style(details, 13, false, nativeui.Ink, nativeui.Surface, "Consolas")
-	window.ManagerButton("数据目录", 10, 276, 581, 118, 34, false)
-	window.ManagerButton("日志文件夹", 5, 406, 581, 118, 34, false)
-	window.ManagerLabel("关闭窗口后继续在后台运行", 276, 649, 320, 24, 13, false, nativeui.Muted, nativeui.White)
-	summary := window.ManagerLabel("正在启动", 24, 648, 230, 26, 14, true, nativeui.Green, nativeui.White)
-	startButton := window.ManagerButton("启动全部服务", 3, 626, 641, 142, 38, false)
-	stopButton := window.ManagerButton("停止全部服务", 4, 780, 641, 142, 38, false)
-	window.ManagerButton("…", 11, 932, 641, 32, 38, false)
-	var current nativeui.ManagerSnapshot
 	var lastRefresh time.Time
 	var mu sync.Mutex
-	state := nativeui.NewProgress()
+	serviceStatus := trayServiceStatus{progress: nativeui.NewProgress()}
+	current := nativeui.ManagerStatus(instance, program, runtimeenv.ProductName(), serviceStatus.progress, language)
 	running := false
 	var cancel context.CancelFunc
 	var runDone chan struct{}
 	exiting := false
-	manualShow := false
-	lastPhase := ""
-	var readyAt time.Time
-	silent := background
-	notify := func(p nativeui.Progress) { mu.Lock(); state = p; mu.Unlock(); window.Wake() }
-	start := func(show bool) {
+	restartPending := false
+	showStartupFailure := false
+	lastTip := ""
+	notify := func(p nativeui.Progress) {
+		mu.Lock()
+		serviceStatus.observe(p)
+		mu.Unlock()
+		window.Wake()
+	}
+	start := func(showFailure bool) {
 		mu.Lock()
 		if running {
 			mu.Unlock()
 			return
 		}
 		running = true
-		state = nativeui.NewProgress()
+		serviceStatus = trayServiceStatus{progress: nativeui.NewProgress()}
 		ctx, c := context.WithCancel(context.Background())
 		cancel = c
 		done := make(chan struct{})
 		runDone = done
 		mu.Unlock()
-		manualShow = false
-		silent = !show
-		readyAt = time.Time{}
-		if show {
-			window.Show()
-		}
+		showStartupFailure = showFailure
 		go func() {
 			defer close(done)
-			err := runManaged(ctx, root, noBrowser, notify)
+			err := runManaged(ctx, root, noBrowser || desktopEdge(), notify)
 			if err != nil && !errors.Is(err, context.Canceled) {
 				fmt.Fprintln(log, "Supervisor failed:", err)
 			}
 			mu.Lock()
 			if err != nil && !errors.Is(err, context.Canceled) {
-				state.Phase = "failed"
-				state.Error = err.Error()
-				state.Message = "启动失败，请查看日志后重试"
+				serviceStatus.progress.Phase = "failed"
+				serviceStatus.progress.Error = err.Error()
+				serviceStatus.progress.Message = "启动失败，请查看日志后重试"
 			}
 			running = false
 			cancel = nil
@@ -159,236 +174,593 @@ func launchTray(root string, noBrowser bool, background bool, readOnly bool) err
 		mu.Lock()
 		c := cancel
 		if running && c != nil {
-			state.Phase = "stopping"
-			state.Message = "正在停止服务并关闭数据库，请稍候…"
+			serviceStatus.progress.Phase = "stopping"
+			serviceStatus.progress.Message = "正在停止服务并关闭数据库，请稍候…"
 			c()
 		}
 		mu.Unlock()
 		window.Wake()
 	}
-	openPlatform := func() {
-		if err := nativeui.Open(installationURL(root)); err != nil {
-			nativeui.Error(runtimeenv.ProductName(), err.Error())
-		}
+	type updateCheckAction uint8
+	const (
+		checkInBackground updateCheckAction = iota
+		checkForConfirmation
+	)
+	type updateResult struct {
+		release *nativeupgrade.Release
+		err     error
+		action  updateCheckAction
+		apply   bool
 	}
-	command := func(command int) {
-		if readOnly && (command == 3 || command == 4) {
+	updates := make(chan updateResult, 1)
+	updateBusy := false
+	updateApplying := false
+	updateConfirming := false
+	queuedUpdateCheck := checkInBackground
+	canUpdate := !readOnly && runtimeenv.Edition() == "edge"
+	canOpenPlatform := func() bool {
+		return current.Phase == "ready" && current.URL != "" && (!desktopEdge() || desktopBackendReady(current.Progress))
+	}
+	type desktopResult struct {
+		action     string
+		result     nativedesktop.Result
+		err        error
+		silent     bool
+		generation uint64
+	}
+	desktopResults := make(chan desktopResult, 1)
+	desktopBusy := false
+	statusBusy := false
+	var desktopGeneration uint64
+	cloud := nativedesktop.Result{Phase: "unknown"}
+	cloudStatusUnavailable := false
+	var lastCloudStatus time.Time
+	requestDesktop := func(action string, silent bool) {
+		backendReady := canOpenPlatform()
+		if desktopBusy || action != "status" && !backendReady {
 			return
 		}
-		if readOnly && command == 6 {
-			window.Destroy()
-			return
+		if action == "status" {
+			if statusBusy {
+				return
+			}
+			statusBusy = true
+		} else {
+			desktopBusy = true
+			desktopGeneration++
 		}
-		switch command {
-		case 1:
-			openPlatform()
-		case 2:
-			manualShow = true
-			silent = false
-			window.Show()
-		case 3:
-			start(true)
-		case 4:
-			stop()
-		case 5:
-			if err := nativeui.Open(filepath.Join(root, "logs")); err != nil {
+		generation := desktopGeneration
+		go func() {
+			var result nativedesktop.Result
+			var err error
+			if action == "status" {
+				result, err = nativedesktop.RequestTrayStatus(context.Background(), instance, program, backendReady)
+			} else {
+				result, err = nativedesktop.Request(context.Background(), instance, action)
+			}
+			desktopResults <- desktopResult{action, result, err, silent, generation}
+			window.Wake()
+		}()
+	}
+	openPlatform := func() {
+		if canOpenPlatform() {
+			if desktopEdge() {
+				requestDesktop("platform", false)
+				return
+			}
+			if err := nativeui.Open(current.URL); err != nil {
 				nativeui.Error(runtimeenv.ProductName(), err.Error())
 			}
-		case 6:
-			if window.Ask("退出 "+runtimeenv.ProductName(), "退出将停止本套 Tier0 和 App，数据会保留。确定退出？") {
-				exiting = true
-				stop()
-				window.Show()
-				window.Wake()
-			}
-		case 7:
-			window.Hide()
-		case 8:
-			if !nativeui.CopyText(window.Handle, current.URL) {
-				nativeui.Error("复制地址", "剪贴板暂时不可用，请重试")
-			}
-		case 9:
-			if current.LogFile != "" {
-				if e := nativeui.Open(current.LogFile); e != nil {
-					nativeui.Error("日志", e.Error())
-				}
-			}
-		case 10:
-			if e := nativeui.Open(root); e != nil {
-				nativeui.Error("数据目录", e.Error())
-			}
-		}
-		if command >= 200 && command < 200+len(serviceIDs) {
-			selected = serviceIDs[command-200]
-			lastRefresh = time.Time{}
-			window.Wake()
 		}
 	}
-	window.OnCommand = func(id int) {
-		if id == 11 {
-			quitLabel := "退出并停止服务"
-			if readOnly {
-				quitLabel = "关闭状态窗口"
-			}
-			command(window.Popup([]nativeui.MenuItem{{ID: 7, Text: "隐藏到托盘"}, {ID: 6, Text: quitLabel}}))
+	lastCheck := time.Time{}
+	var available *nativeupgrade.Release
+	updateText := func(en, zh string) string {
+		if language == "zh-CN" {
+			return zh
+		}
+		return en
+	}
+	checkUpdate := func(action updateCheckAction) {
+		if !canUpdate || updateApplying || updateConfirming || exiting {
 			return
+		}
+		if updateBusy {
+			if action != checkInBackground {
+				queuedUpdateCheck = action
+			}
+			return
+		}
+		updateBusy = true
+		lastCheck = time.Now()
+		go func() {
+			release, err := nativeupgrade.Latest(context.Background())
+			updates <- updateResult{release: release, err: err, action: action}
+			window.Wake()
+		}()
+	}
+	const (
+		openPlatformID  = 1
+		startServicesID = 3
+		stopServicesID  = 4
+		quitID          = 6
+		checkUpdateID   = 14
+		uninstallID     = 17
+		connectCloudID  = 18
+		openLogsID      = 20
+		settingsID      = 21
+		restartID       = 22
+	)
+	cloudTarget := func() (action, nodeURL string) {
+		if cloudStatusUnavailable {
+			return "", cloud.FleetNodeURL
+		}
+		switch cloud.Phase {
+		case "reauthorize":
+			return nativedesktop.DeviceReauthorize, ""
+		case "unconfigured", "waiting":
+			return nativedesktop.DeviceStart, ""
+		case "failed":
+			if !cloud.Configured {
+				return nativedesktop.DeviceStart, ""
+			}
+		case "connected", "connecting", "reconnecting":
+			if cloud.Phase == "connecting" && !cloud.Configured {
+				return nativedesktop.DeviceStart, ""
+			}
+			return "", cloud.FleetNodeURL
+		}
+		return "", ""
+	}
+	iconPath := filepath.Join(program, "tier0.ico")
+	var flyout *nativeui.Window
+	var legacy *nativeui.TrayCard
+	var compact *nativeui.EdgeTray
+	if desktopEdge() {
+		compact, err = nativeui.NewEdgeTray(runtimeenv.ProductName(), className+"-flyout", iconPath, language,
+			nativeui.EdgeTrayActions{Open: openPlatformID, Restart: restartID, Settings: settingsID, Connect: connectCloudID, Update: checkUpdateID, Quit: quitID})
+		if err == nil {
+			flyout = compact.Window
+		}
+	} else {
+		legacy, err = nativeui.NewTrayCard(runtimeenv.ProductName(), className+"-flyout", iconPath,
+			t("open_platform"), t("tray_open_logs"), t("tray_quit"), t("uninstall"), nativeui.TrayActions{
+				Open: openPlatformID, Services: stopServicesID, Update: checkUpdateID, Logs: openLogsID,
+				Cloud: connectCloudID, Quit: quitID, Uninstall: uninstallID,
+			})
+		if err == nil {
+			flyout = legacy.Window
+		}
+	}
+	if err != nil {
+		if flyout != nil {
+			flyout.Destroy()
+		}
+		window.Destroy()
+		return err
+	}
+	defer func() {
+		if compact != nil {
+			compact.Destroy()
+		} else {
+			flyout.Destroy()
+		}
+	}()
+	if readOnly {
+		flyout.OnDeactivate = nil
+	}
+	needsRestart := func(p nativeui.Progress) bool {
+		return p.Phase == "stopped" || trayServicesFailed(p)
+	}
+	command := func(id int) {
+		if exiting || updateApplying || updateConfirming {
+			return
+		}
+		switch id {
+		case openLogsID:
+			if err := nativeui.Open(logsDir); err != nil {
+				nativeui.Error(runtimeenv.ProductName(), err.Error())
+			}
+		case connectCloudID:
+			action, nodeURL := cloudTarget()
+			if nodeURL != "" {
+				if err := nativeui.Open(nodeURL); err != nil {
+					nativeui.Error(runtimeenv.ProductName(), err.Error())
+				}
+				return
+			}
+			if !readOnly && action != "" {
+				requestDesktop(action, false)
+			}
+		case restartID:
+			if readOnly || restartPending || desktopBusy || !needsRestart(current.Progress) {
+				return
+			}
+			mu.Lock()
+			active := running
+			mu.Unlock()
+			if active {
+				restartPending = true
+				stop()
+			} else {
+				start(true)
+			}
+		case openPlatformID:
+			openPlatform()
+		case checkUpdateID:
+			checkUpdate(checkForConfirmation)
+		case startServicesID:
+			if !readOnly {
+				start(true)
+			}
+		case stopServicesID:
+			if !readOnly {
+				stop()
+			}
+		case quitID:
+			if readOnly {
+				window.Destroy()
+				return
+			}
+			exiting = true
+			restartPending = false
+			stop()
+			window.Wake()
+		case uninstallID:
+			if readOnly {
+				return
+			}
+			cmd := exec.Command(filepath.Join(program, "Uninstall.exe"))
+			cmd.Dir = program
+			if err := cmd.Start(); err != nil {
+				nativeui.Error(t("uninstall"), err.Error())
+			} else {
+				_ = cmd.Process.Release()
+			}
+		}
+	}
+
+	flyout.OnCommand = func(id int) {
+		if compact != nil && id == settingsID {
+			compact.ShowSettings()
+			return
+		}
+		if compact != nil {
+			compact.Hide()
+		}
+		flyout.Hide()
+		if id == stopServicesID {
+			mu.Lock()
+			active := running
+			mu.Unlock()
+			if !active {
+				id = startServicesID
+			}
 		}
 		command(id)
 	}
-	window.OnActivate = func() { command(2) }
-	window.OnClose = window.Hide
-	menu := func() {
-		mu.Lock()
-		active := running
-		phase := state.Phase
-		mu.Unlock()
-		quitLabel := "退出并停止服务"
-		if readOnly {
-			quitLabel = "关闭状态窗口"
-			phase = current.Phase
+	edgeState := func() nativeui.EdgeTrayState {
+		busy := exiting || updateApplying || updateConfirming
+		presentation := nativeui.EdgeTrayState{
+			Status: nativeui.StateLabel(current.Phase, language), Color: nativeui.Muted,
+			CanOpen: canOpenPlatform() && !desktopBusy && !busy && !restartPending, CanQuit: !busy,
+			Cloud: t("tray_cloud_" + cloud.Phase), CloudColor: nativeui.Muted,
+			Connection: t("settings_connect_cloud"), Workspace: cloud.WorkspaceName,
+			Version:  fmt.Sprintf("v%s · rev %d", strings.TrimPrefix(current.Version, "v"), current.Revision),
+			Checking: updateBusy, CanUpdate: canUpdate && !busy && !updateBusy && !restartPending,
 		}
-		command(window.Popup([]nativeui.MenuItem{{ID: 1, Text: "打开 " + runtimeenv.ProductName(), Disabled: phase != "ready"}, {ID: 2, Text: "服务状态"}, {Separator: true}, {ID: 3, Text: "启动服务", Disabled: readOnly || active || exiting}, {ID: 4, Text: "停止服务", Disabled: readOnly || !active || phase == "stopping"}, {ID: 5, Text: "打开日志文件夹"}, {Separator: true}, {ID: 6, Text: quitLabel}}))
+		action, nodeURL := cloudTarget()
+		presentation.CanConnect = !readOnly && !desktopBusy && !busy && (nodeURL != "" || action != "" && canOpenPlatform())
+		presentation.CloudConnected = cloud.Phase == "connected" && !cloudStatusUnavailable
+		presentation.CloudBound = cloud.Phase != "reauthorize" && (cloud.Configured || cloud.Phase == "connected")
+		switch {
+		case presentation.CloudBound:
+			presentation.Connection = t("settings_cloud")
+			presentation.Cloud = t("settings_not_connected")
+			if presentation.CloudConnected {
+				presentation.Cloud, presentation.CloudColor = t("tray_connected"), nativeui.TrayGreen
+			} else if cloudStatusUnavailable {
+				presentation.Cloud = t("tray_cloud_unknown")
+			} else if cloud.Phase == "failed" || cloud.Reason == "FLEET_CLOUD_UNAVAILABLE" {
+				presentation.CloudColor = nativeui.TrayAmber
+			}
+			if name := strings.TrimSpace(cloud.NodeName); name != "" {
+				presentation.Cloud = name
+			}
+		case cloud.Phase == "failed" || cloud.Phase == "reauthorize":
+			presentation.CloudColor = nativeui.TrayAmber
+			if cloud.Phase == "reauthorize" {
+				presentation.Cloud = t("settings_connect_cloud")
+			}
+		case cloudStatusUnavailable || cloud.Phase == "" || cloud.Phase == "unknown":
+			presentation.Cloud = t("tray_cloud_unknown")
+		default:
+			presentation.Cloud = t("settings_connect_cloud")
+		}
+		switch {
+		case restartPending:
+			presentation.Status = t("state_stopping")
+		case needsRestart(current.Progress):
+			presentation.Status, presentation.Color = t("tray_service_fault"), nativeui.TrayAmber
+			presentation.ShowRestart, presentation.CanRestart = !readOnly, !busy && !desktopBusy
+		case current.Phase == "ready":
+			presentation.Status, presentation.Color = t("tray_healthy"), nativeui.TrayGreen
+		}
+		return presentation
 	}
-	window.OnContextMenu = menu
+	refreshFlyout := func() {
+		mu.Lock()
+		active, phase := running, serviceStatus.progress.Phase
+		mu.Unlock()
+		busy := exiting || updateApplying || updateConfirming
+		if compact != nil {
+			compact.Render(edgeState())
+			return
+		}
+		cloudAction, nodeURL := cloudTarget()
+		card := nativeui.TrayCardState{
+			LocalTitle: t("tray_local"), CloudTitle: t("tray_cloud"),
+			Version:       fmt.Sprintf("v%s · rev %d", strings.TrimPrefix(current.Version, "v"), current.Revision),
+			Service:       t("tray_service_" + current.Phase),
+			ServiceColor:  nativeui.ServiceColor(current.Phase),
+			Cloud:         t("tray_cloud_" + cloud.Phase),
+			CloudColor:    nativeui.Muted,
+			NoticeColor:   nativeui.Muted,
+			ServiceAction: t("start_services"), ServiceIcon: nativeui.TrayIconStart,
+			UpdateAction: t("tray_update"),
+			CanOpen:      canOpenPlatform() && !desktopBusy && !busy,
+			CanControl:   !readOnly && !busy && phase != "stopping",
+			CanUpdate:    canUpdate && !busy,
+			CanUninstall: !readOnly && !busy,
+		}
+		if desktopEdge() && !readOnly && canOpenPlatform() {
+			switch {
+			case nodeURL != "":
+				card.CloudAction = t("tray_open_fleet")
+			case cloudAction != "":
+				card.CloudAction = t("tray_open_auth")
+			}
+			card.CanOpenCloud = card.CloudAction != "" && !desktopBusy && !busy
+		}
+		if card.Service == "tray_service_"+current.Phase {
+			card.Service = t("state_" + current.Phase)
+		}
+		if card.Cloud == "tray_cloud_"+cloud.Phase || !canOpenPlatform() {
+			card.Cloud = t("tray_cloud_unknown")
+		}
+		if current.Phase == "ready" {
+			card.Service = t("tray_running")
+			card.ServiceColor = nativeui.TrayGreen
+		}
+		if current.Phase == "stopped" {
+			card.Service = t("tray_stopped")
+		}
+		if cloud.Configured && cloud.WorkspaceName != "" {
+			card.CloudTitle = cloud.WorkspaceName
+		}
+		if canOpenPlatform() && cloud.Phase == "connected" {
+			card.CloudColor = nativeui.TrayGreen
+			card.Cloud = t("tray_connected")
+			if cloud.WorkspaceName != "" {
+				card.CloudTitle = cloud.WorkspaceName
+			}
+		}
+		if cloudAction != "" && canOpenPlatform() {
+			card.CloudTitle = t("tray_cloud")
+			card.Cloud = t("tray_connect")
+		}
+		if active {
+			card.ServiceAction, card.ServiceIcon = t("stop_services"), nativeui.TrayIconStop
+		}
+		if updateBusy {
+			card.UpdateAction = t("tray_checking")
+		} else if available != nil {
+			card.UpdateBadge = t("tray_new")
+		}
+		switch {
+		case current.Phase == "failed":
+			card.Notice, card.NoticeColor = t("tray_service_error"), nativeui.Red
+		case canOpenPlatform() && (cloud.Phase == "failed" || cloud.Phase == "reauthorize"):
+			card.Notice = cloud.Message
+			if cloud.Phase == "reauthorize" {
+				card.Notice = t("cloud_reauthorize")
+			}
+			card.NoticeColor = nativeui.Red
+		case canOpenPlatform() && cloud.Sync != nil && cloud.Sync.State == "partialFailure":
+			card.Notice = fmt.Sprintf(t("tray_sync_failed"), cloud.Sync.DefinitionsFailed, cloud.Sync.DeliveriesFailed)
+			card.NoticeColor = nativeui.Red
+		case canOpenPlatform() && cloud.Sync != nil && cloud.Sync.State == "pending":
+			card.Notice = t("sync_pending")
+		}
+		legacy.Render(card)
+	}
+	menu := func() {
+		if updateApplying {
+			return
+		}
+		refreshFlyout()
+		flyout.ShowByTray(window)
+	}
+	window.OnActivate = menu
+	window.OnClose = window.Hide
 	window.OnTray = func(event uint32) {
 		switch event {
-		case 0x203:
-			openPlatform()
-		case 0x202, 0x400, 0x401:
-			manualShow = true
-			silent = false
-			window.Show()
-		case 0x205, 0x7b:
+		case 0x205, 0x7b, 0x202, 0x400, 0x401:
 			menu()
 		}
 	}
 	window.OnTick = func() {
+		if canUpdate && time.Since(lastCheck) >= time.Hour {
+			checkUpdate(checkInBackground)
+		}
+		readyUpdates := updates
+		if updateConfirming || exiting {
+			readyUpdates = nil
+		}
+		select {
+		case result := <-readyUpdates:
+			updateBusy = false
+			updateApplying = false
+			if queuedUpdateCheck != checkInBackground {
+				action := queuedUpdateCheck
+				queuedUpdateCheck = checkInBackground
+				checkUpdate(action)
+				return
+			}
+			if result.err != nil && (result.action != checkInBackground || result.apply) {
+				nativeui.Error(updateText("Update failed", "更新失败"), result.err.Error())
+			}
+			if !result.apply && result.err == nil {
+				available = result.release
+				lastRefresh = time.Time{}
+				if result.action != checkInBackground && available == nil {
+					nativeui.Info(runtimeenv.ProductName(), updateText("No newer compatible package was found.", "没有找到更新的兼容安装包。"))
+				}
+				if result.action == checkForConfirmation && available != nil {
+					release := *available
+					updateApplying = true
+					go func() {
+						defer window.Wake()
+						err := launchWindowsUpdate(root, language, release)
+						if errors.Is(err, errUpdateTargetChanged) {
+							latest, err := nativeupgrade.Latest(context.Background())
+							updates <- updateResult{release: latest, err: err, action: checkForConfirmation}
+							return
+						}
+						updates <- updateResult{err: err, apply: true}
+					}()
+				}
+			}
+		default:
+		}
 		mu.Lock()
-		p := state
+		p := serviceStatus.progress
+		startupComplete := serviceStatus.startupComplete
 		active := running
 		mu.Unlock()
 		if readOnly {
 			var e error
-			p, e = nativeui.ReadProgress(root)
+			p, e = nativeui.ReadProgress(instance)
 			if e != nil {
 				p = nativeui.NewProgress()
 				p.Phase = "unknown"
-				p.Error = "无法读取运行状态"
+				p.Error = t("no_status")
 			}
-			if e == nil && p.Phase != "stopped" && p.Phase != "failed" {
+			if e == nil && p.Phase == "stopped" {
+				serviceStatus = trayServiceStatus{}
+			}
+			if e == nil && p.Phase != "stopped" {
 				h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(p.PID))
 				var code uint32
 				if err == nil {
 					err = windows.GetExitCodeProcess(h, &code)
 					windows.CloseHandle(h)
 				}
-				if err != nil || code != 259 {
-					p.Phase = "unknown"
-					p.Error = "监督进程不可用，当前状态无法确认"
-					for i := range p.Services {
-						p.Services[i].State = "unknown"
+				if err == nil && code == 259 {
+					serviceStatus.observe(p)
+					p = serviceStatus.progress
+				} else {
+					serviceStatus = trayServiceStatus{}
+					if p.Phase != "failed" {
+						p.Phase = "unknown"
+						p.Error = t("supervisor_unavailable")
+						for i := range p.Services {
+							p.Services[i].State = "unknown"
+						}
 					}
 				}
 			}
 		}
-		if time.Since(lastRefresh) > time.Second {
-			current = nativeui.Manager(root, root, runtimeenv.ProductName(), selected, p)
-			version.SetText("v" + current.Version)
-			title.SetText(current.Selected.Label)
-			description.SetText(current.Description)
-			statusLabel.SetText(nativeui.StateLabel(current.Selected.State))
-			stateColor := nativeui.Muted
-			if current.Selected.State == "ready" || current.Selected.State == "running" {
-				stateColor = nativeui.Green
-			}
-			if current.Selected.State == "failed" {
-				stateColor = 0x4545ca
-			}
-			window.Tint(statusLabel, stateColor)
-			endpoint.SetText("服务端点    " + current.Endpoint)
-			address.SetText("平台地址    " + current.URL)
-			info := current.Selected.Message
-			if p.Error != "" {
-				info = "运行异常：" + p.Error
-			}
-			if p.Phase != "ready" && p.Error == "" {
-				info = p.Message
-			}
-			message.SetText(info)
-			if readOnly {
-				message.SetText("只读查看 · " + info)
-			}
-			summary.SetText(current.Summary())
-			if p.Phase == "failed" {
-				window.Tint(summary, 0x4545ca)
-			} else if p.Phase == "ready" {
-				window.Tint(summary, nativeui.Green)
-			} else {
-				window.Tint(summary, nativeui.Muted)
-			}
-			details.TailText(strings.ReplaceAll(current.Log, "\n", "\r\n"))
-			for _, s := range p.Services {
-				if b, ok := serviceButtons[s.ID]; ok {
-					label := s.Label
-					if s.ID == "postgres" {
-						label = "PostgreSQL"
-					}
-					if s.ID == "apps" {
-						label = "App Runtime"
-					}
-					if s.ID == "backend" {
-						label = "Tier0 Core"
-					}
-					b.SetText(label + "  ·  " + nativeui.StateLabel(s.State))
-					window.SelectButton(b, s.ID == selected)
-					window.ServiceState(b, s.State)
-				}
+		if p.Phase != current.Phase || time.Since(lastRefresh) > time.Second {
+			current = nativeui.ManagerStatus(instance, program, runtimeenv.ProductName(), p, language)
+			if config, err := runtimeenv.ReadWindowsNetwork(instance); err == nil {
+				current.URL = config.URL()
 			}
 			lastRefresh = time.Now()
 		}
-		openButton.Enable(p.Phase == "ready")
-		startButton.Enable(!readOnly && !active && !exiting)
-		stopButton.Enable(!readOnly && active && p.Phase != "stopping")
-		if p.Phase != lastPhase {
-			window.TrayTip(runtimeenv.ProductName() + " · " + map[string]string{"starting": "启动中", "ready": "已就绪", "stopping": "正在停止", "stopped": "已停止", "failed": "运行异常"}[p.Phase])
-			if p.Phase == "failed" && !silent {
-				window.Show()
+		select {
+		case result := <-desktopResults:
+			if result.action == "status" {
+				statusBusy = false
+				if result.generation != desktopGeneration {
+					break
+				}
+			} else {
+				desktopBusy = false
 			}
-			if p.Phase == "ready" {
-				readyAt = time.Now()
+			if result.err == nil {
+				switch result.action {
+				case "status", nativedesktop.DeviceStart, nativedesktop.DeviceReauthorize:
+					cloud = result.result
+					cloudStatusUnavailable = false
+				}
+				isAuthorization := result.action == nativedesktop.DeviceStart || result.action == nativedesktop.DeviceReauthorize
+				if isAuthorization && cloud.Phase == "failed" && cloud.Message != "" {
+					result.err = errors.New(cloud.Message)
+				}
+				skipOpen := result.silent && isAuthorization && result.result.Reused
+				if !skipOpen && (result.action == "platform" || isAuthorization) && result.result.URL != "" && !exiting {
+					result.err = nativeui.Open(result.result.URL)
+				}
 			}
-			lastPhase = p.Phase
+			if result.err != nil && result.action == "status" {
+				cloudStatusUnavailable = true
+			}
+			if result.err != nil && result.action != "status" {
+				if result.silent {
+					fmt.Fprintln(log, "Cloud setup:", result.err)
+				} else if !exiting {
+					nativeui.Error(runtimeenv.ProductName(), result.err.Error())
+				}
+			}
+		default:
 		}
-		if !readOnly && p.Phase == "ready" && !manualShow && !readyAt.IsZero() && time.Since(readyAt) > 2*time.Second {
-			window.Hide()
-			readyAt = time.Time{}
+		if desktopEdge() && !readOnly && !desktopBusy && !exiting && !updateApplying {
+			if offerCloud && canOpenPlatform() {
+				offerCloud = false
+				requestDesktop(nativedesktop.DeviceStart, true)
+			} else if !statusBusy && time.Since(lastCloudStatus) >= 5*time.Second {
+				lastCloudStatus = time.Now()
+				requestDesktop("status", true)
+			}
+		}
+		tip := runtimeenv.ProductName() + " · " + t("state_"+p.Phase)
+		if updateApplying {
+			tip = runtimeenv.ProductName() + " · " + t("upgrade_in_progress")
+		} else if available != nil {
+			tip += " · " + t("update_available")
+		}
+		if tip != lastTip {
+			window.TrayTip(tip)
+			lastTip = tip
+		}
+		if p.Phase == "failed" && showStartupFailure && !startupComplete && !updateApplying && !exiting {
+			showStartupFailure = false
+			nativeui.Error(runtimeenv.ProductName(), current.Notice+"\r\n"+filepath.Join(logsDir, "launcher.log"))
+		}
+		if flyout.Visible() {
+			refreshFlyout()
+		}
+		if restartPending && !active {
+			restartPending = false
+			start(true)
 		}
 		if exiting && !active {
 			window.Destroy()
 		}
 	}
-	if err = window.AddTray(root, runtimeenv.ProductName()+" · 启动中"); err != nil {
+	trayIdentity := program
+	if readOnly {
+		trayIdentity += ":observer"
+	}
+	if err = window.AddTray(trayIdentity, runtimeenv.ProductName()+" · "+t("state_starting")); err != nil {
 		window.Destroy()
 		return err
 	}
-	if !background {
-		window.Show()
-	}
 	if !readOnly {
 		start(!background)
+	} else {
+		menu()
 	}
 	return window.Loop()
-}
-
-func installationURL(root string) string {
-	port := 18080
-	if raw, err := os.ReadFile(filepath.Join(root, "state", "environment.json")); err == nil {
-		var settings map[string]string
-		if json.Unmarshal(raw, &settings) == nil {
-			if value, err := strconv.Atoi(settings["NATIVE_HTTP_PORT"]); err == nil && value > 0 && value <= 65535 {
-				port = value
-			}
-		}
-	}
-	return fmt.Sprintf("http://127.0.0.1:%d", port)
 }

@@ -1,5 +1,5 @@
 import { useState, type FC } from 'react';
-import { Alert, App, Collapse, Input, InputNumber, Segmented, Select, Tabs } from 'antd';
+import { Alert, App, Collapse, Input, InputNumber, Select, Tabs } from 'antd';
 import { json } from '@codemirror/lang-json';
 import { javascript } from '@codemirror/lang-javascript';
 import { EditorView } from '@codemirror/view';
@@ -17,6 +17,7 @@ import InternalResourceSelect from './InternalResourceSelect';
 import {
   appendProgramSnippet,
   entryInsertionSnippet,
+  MAX_PROGRAM_TIMEOUT_MS,
   readProgramDocument,
   topicInsertionSnippet,
 } from './program-document';
@@ -33,13 +34,11 @@ const ProgramConfigEditor: FC<{
   onChange: (value: string) => void;
   readOnly?: boolean;
   hideHeader?: boolean;
-  editorMode?: 'code' | 'json';
+  editorMode: 'code' | 'json';
 }> = ({ value, onChange, readOnly = false, hideHeader = false, editorMode }) => {
   const t = useTranslate();
   const theme = useThemeStore((state) => state.theme);
   const { message } = App.useApp();
-  const [localMode, setMode] = useState('code');
-  const mode = editorMode ?? localMode;
   const [topics, setTopics] = useState<string[]>([]);
   const [outputResources, setOutputResources] = useState<string[]>([]);
   const [entryKind, setEntryKind] = useState<'request' | 'interval' | 'uns-event'>('request');
@@ -60,20 +59,8 @@ const ProgramConfigEditor: FC<{
   };
   return (
     <div className={styles.section}>
-      {!hideHeader && (
-        <div className={styles.row}>
-          <Segmented
-            value={mode}
-            onChange={(next) => setMode(String(next))}
-            options={[
-              { value: 'code', label: t('SourceStream.code'), disabled: !doc },
-              { value: 'json', label: 'JSON' },
-            ]}
-          />
-        </div>
-      )}
       {!doc && <Alert type="error" showIcon message={t('SourceStream.invalidConfiguration')} />}
-      {mode === 'json' || !doc ? (
+      {editorMode === 'json' || !doc ? (
         <ProCodemirror
           theme={getStreamCodemirrorTheme(theme)}
           value={value}
@@ -212,7 +199,8 @@ const ProgramConfigEditor: FC<{
                         <span>{t('SourceStream.scriptTimeout')}</span>
                         <InputNumber
                           min={1}
-                          max={5000}
+                          max={MAX_PROGRAM_TIMEOUT_MS}
+                          precision={0}
                           addonAfter="ms"
                           value={doc.timeoutMs}
                           disabled={readOnly}

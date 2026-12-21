@@ -19,11 +19,12 @@ import SchemaEditor, { emptySchema, fieldPaths, json } from './schema-editor';
 import CollectionUsage from './collection-usage';
 import CollectionPreview from './collection-preview';
 import CollectionSelect from './collection-select';
-import { DataValue, recordName } from './data-values';
+import { DataValue, recordName, sampleSchemaForRecord } from './data-values';
 import { outputAt } from '../source-stream/workflow-data';
 import type useConnections from './use-connections';
 import styles from './index.module.scss';
 import TopicComposer from './topic-composer';
+import CollectionCreateDialog from './collection-create-dialog';
 
 function BindingRow({
   index,
@@ -65,9 +66,11 @@ function BindingRow({
     };
   }, [binding?.collectionId, query, readRecords]);
   const collection = items.find((item) => item.id === binding?.collectionId);
-  const paths = fieldPaths(binding?.kind === 'sample' ? collection?.data.sampleSchema : collection?.data.recordSchema);
   const recordIds = [...new Set([...(binding?.recordId ? [binding.recordId] : []), ...records.map((item) => item.id)])];
   const selectedRecord = records.find((record) => record.id === binding?.recordId);
+  const paths = fieldPaths(
+    binding?.kind === 'sample' ? sampleSchemaForRecord(collection?.data, selectedRecord) : collection?.data.recordSchema
+  );
   const required = [{ required: true, message: t('UnsMeta.requiredValue') }];
   return (
     <div className={styles['binding-row']}>
@@ -142,7 +145,6 @@ function ExistingMetadataEditor({
   standalone = false,
   initialData,
   saveMetadata = metadataApi.save,
-  createCollection = metadataApi.createCollection,
   readRecords = metadataApi.records,
 }: {
   kind: MetaKind;
@@ -155,8 +157,8 @@ function ExistingMetadataEditor({
   standalone?: boolean;
   initialData?: Partial<MetaDocument>;
   saveMetadata?: typeof metadataApi.save;
-  createCollection?: typeof metadataApi.createCollection;
   readRecords?: typeof metadataApi.records;
+  readLatest?: typeof metadataApi.latestSamples;
 }) {
   const t = useTranslate();
   const { modal, message } = App.useApp();
@@ -173,6 +175,8 @@ function ExistingMetadataEditor({
     return () => window.removeEventListener('beforeunload', guard);
   }, [dirty]);
   const sampleEnabled = Form.useWatch('sampleEnabled', form);
+  const perRecord = current?.data.sampleSchemaMode === 'record';
+  const requiredPointSchema = perRecord && current.data.recordSchema?.required?.includes('sampleSchema');
   const collectionId = Form.useWatch('collectionId', form);
   const bindings = Form.useWatch('fields', form);
   const selectedCollection = items.find((item) => item.kind === 'collection' && item.id === collectionId);
@@ -211,7 +215,11 @@ function ExistingMetadataEditor({
         ...(kind === 'collection'
           ? {
               recordSchema: JSON.parse(values.recordSchema),
-              ...(values.sampleEnabled ? { sampleSchema: JSON.parse(values.sampleSchema) } : {}),
+              ...(requiredPointSchema
+                ? { sampleSchema: current.data.sampleSchema }
+                : values.sampleEnabled
+                  ? { sampleSchema: JSON.parse(values.sampleSchema) }
+                  : {}),
             }
           : {}),
       };
@@ -219,18 +227,18 @@ function ExistingMetadataEditor({
         message.error(t('Collections.chooseOneView'));
         return;
       }
-      const saved =
-        kind === 'collection' && !current && !standalone
-          ? await createCollection(values.parentId, document)
-          : await saveMetadata({
-              id: current?.id,
-              kind,
-              expectedRevision: current?.revision || 0,
-              document,
-            });
+      const saved = await saveMetadata({
+        id: current?.id,
+        kind,
+        expectedRevision: current?.revision || 0,
+        document,
+      });
       setDirty(false);
       message.success(t('UnsMeta.saved'));
       onSaved(saved);
+    } catch (error) {
+      // Request errors have already been displayed. Keep the input available for correction.
+      if (!(error && typeof error === 'object' && 'config' in error)) throw error;
     } finally {
       setSaving(false);
     }
@@ -323,9 +331,10 @@ function ExistingMetadataEditor({
               <SchemaEditor />
             </Form.Item>
             <Form.Item name="sampleEnabled" valuePropName="checked">
-              <Checkbox>{t('UnsUi.enableHistory')}</Checkbox>
+              <Checkbox disabled={perRecord}>{t('UnsUi.enableHistory')}</Checkbox>
             </Form.Item>
-            {sampleEnabled && (
+            {requiredPointSchema && <p>{t('Acquisition.pointSchemaHistory')}</p>}
+            {sampleEnabled && !requiredPointSchema && (
               <Form.Item name="sampleSchema" label={t('UnsUi.historySchema')} rules={[validateSchema]}>
                 <SchemaEditor />
               </Form.Item>
@@ -429,10 +438,9 @@ function ExistingMetadataEditor({
 }
 
 export default function MetadataEditor(props: ComponentProps<typeof ExistingMetadataEditor>) {
-  if (!props.current && !props.standalone && !props.initialData && props.kind === 'topic') {
-    return (
-      <TopicComposer items={props.items} parentId={props.parentId} onClose={props.onClose} onSaved={props.onSaved} />
-    );
+  if (!props.current && props.kind === 'collection') return <CollectionCreateDialog {...props} />;
+  if (props.kind === 'topic' && !props.current?.data.fields?.length && !props.initialData?.fields?.length) {
+    return <TopicComposer {...props} />;
   }
   return <ExistingMetadataEditor {...props} />;
 }

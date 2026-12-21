@@ -14,7 +14,6 @@ import (
 	"backend/internal/domain/common"
 	"backend/internal/domain/fleetapi"
 	"backend/internal/domain/unsv2"
-	"backend/internal/mcpaccess"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -55,7 +54,7 @@ func (s *Service) codeRoutes(ctx context.Context) []codeRoute {
 		subject, _ := contextx.SubjectFrom(ctx)
 		if subject.APIKeyAppID != "" {
 			_, resource := unsv2.FindResourceOperation(op.Name)
-			if !resource && op.Name != "dataDiscover" && op.Name != "collectionDescribe" {
+			if !resource && op.Name != "dataDiscover" && op.Name != "collectionDescribe" && !isStreamRequestOperation(op.Name) {
 				continue
 			}
 		}
@@ -80,6 +79,9 @@ func (s *Service) codeRoutes(ctx context.Context) []codeRoute {
 		if op.Name == "jobs" {
 			name = "uns_jobs_query"
 		}
+		if isStreamRequestOperation(op.Name) {
+			name = streamRequestToolName(op.Name)
+		}
 		if name != "" {
 			routes = append(routes, codeRoute{operation: op, tool: name})
 		}
@@ -87,8 +89,7 @@ func (s *Service) codeRoutes(ctx context.Context) []codeRoute {
 	subject, _ := contextx.SubjectFrom(ctx)
 	if s.fleet != nil && subject.APIKeyAppID == "" {
 		for _, contract := range fleetapi.Contracts() {
-			permission, scope := fleetapi.OperationAccess(contract.Name, subject)
-			if !contextx.HasResource(subject, permission) || subject.MCPRestricted && !mcpaccess.Has(subject, scope) {
+			if !fleetapi.OperationAllowed(contract.Name, subject) {
 				continue
 			}
 			var schema map[string]any
@@ -172,6 +173,9 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 			kind = "service"
 		}
 		out := map[string]any{"id": "user:" + strconv.FormatInt(subject.UserID, 10), "kind": kind, "userId": strconv.FormatInt(subject.UserID, 10), "name": subject.UserName, "workspaceId": strconv.FormatInt(common.PlatformWorkspaceID, 10), "permissions": permissions, "keyType": subject.KeyType, "keyName": subject.APIKeyName, "authMethod": method}
+		if subject.KeyType == "service" {
+			out["id"], out["name"] = "key:"+strconv.FormatInt(subject.APIKeyID, 10), subject.APIKeyName
+		}
 		if subject.APIKeyAppID != "" {
 			out["id"] = "app:" + subject.APIKeyAppID
 			out["kind"] = "app"
@@ -187,7 +191,7 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 		ctx = contextx.WithSubject(ctx, subject)
 		return s.codeResult(ctx, sandboxJob{Mode: sandboxModeSearch, Code: in.Code, Spec: s.codeSpec(ctx)}, nil)
 	})
-	tool := operationTool("execute", "Run a JavaScript async arrow function. tier0.request({method,path,fleetNodeId,query,body}) returns {status,code,msg,data,requestId}; use POST and exact paths from search. New Source document and credentials go in one atomic documents/create request. For supplied credentialMaterial, use credentialImport:'session' on one Source create or credentials/update call; material stays outside JavaScript. Every call retains normal permissions and target checks. The tool returns contractVersion, result, outcome, error, calls and notices as one JSON envelope. Reconcile outcome=unknown before retrying; never print secrets. workspaceId is 1. No arbitrary network/filesystem access.", true)
+	tool := operationTool("execute", "Run a JavaScript async arrow function. tier0.request({method,path,fleetNodeId,query,body}) returns {status,code,msg,data,requestId}; use POST and exact paths from search. tier0.diagnoseStream({streamId,fleetNodeId?}) reads deployment/run evidence. tier0.observeStream({streamId,release,entryId,collectionId,since,filter,fleetNodeId?,collectionLocation?:'cloud'}) correlates current-release runs and actual Record readback; cloud outputs read the current center, not the selected Edge. New Source document and credentials go in one atomic documents/create request. For supplied credentialMaterial, use credentialImport:'session' on one Source create or credentials/update call; material stays outside JavaScript. Every call retains normal permissions and target checks. The tool returns contractVersion, result, outcome, error, calls and notices as one JSON envelope. Reconcile outcome=unknown before retrying; never print secrets. workspaceId is 1. No arbitrary network/filesystem access.", true)
 	tool.Annotations.IdempotentHint = false
 	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in executeInput) (*mcp.CallToolResult, any, error) {
 		ctx = contextx.WithSubject(ctx, subject)
@@ -226,7 +230,7 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 						code, _ := body.Error["code"].(string)
 						execution, _ := body.Error["execution"].(string)
 						rolled, _ := body.Error["rolledBack"].(bool)
-						if mutating && dispatched && !rolled && execution != "notStarted" && execution != "rolledBack" && code != "FORBIDDEN" && code != "INVALID_REQUEST" && code != "VERSION_CONFLICT" {
+						if mutating && dispatched && !rolled && execution != "notStarted" && execution != "rolledBack" && !definiteCodeFailure(code) {
 							call["outcome"] = "unknown"
 							uncertain = true
 						}
@@ -268,6 +272,9 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 			if req.FleetNodeID != "" && route.operation.CoreOnly {
 				return nil, errors.New("Fleet management calls run on the current node; fleetNodeId selects only target-native operations")
 			}
+			if req.FleetNodeID != "" && isStreamRequestOperation(route.operation.Name) {
+				return nil, errors.New("published Stream Requests use the current instance authority; Fleet device requests require their dedicated confirmed protocol")
+			}
 			// Create the bounded local dispatcher only after the runner admitted
 			// this call. Queued/invalid scripts allocate no additional MCP server.
 			if client == nil && req.FleetNodeID == "" {
@@ -285,7 +292,9 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 			// Outcome remains unknown until the actual handler confirms a result.
 			mutating = true
 			if op, ok := unsv2.FindResourceOperation(route.operation.Name); ok {
-				mutating = op.Mutation != ""
+				mutating = resourceMutating(op)
+			} else if isStreamRequestOperation(route.operation.Name) {
+				mutating = route.operation.Name == "streamRequestInvoke"
 			} else {
 				for _, d := range append(queryTools, aiTools...) {
 					if d.operation == route.operation.Name {
@@ -302,9 +311,22 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 				if encodeErr != nil {
 					return nil, encodeErr
 				}
-				dispatched = true
-				value, callErr := s.fleet.ExecuteNative(contextx.WithSubject(callCtx, subject), req.FleetNodeID, route.operation.Name, body)
-				callResult, err = result(value, safeMutationError(callErr))
+				if op, ok := unsv2.FindResourceOperation(route.operation.Name); ok && sourceInlineCredentialBlocked(op, body) {
+					callResult, err = result(nil, &unsv2.Fault{Code: "FORBIDDEN", Message: "Use the dedicated Source credential API for secrets"})
+				} else {
+					dispatched = true
+					value, callErr := s.fleet.ExecuteNative(contextx.WithSubject(callCtx, subject), req.FleetNodeID, route.operation.Name, body)
+					if callErr != nil {
+						callResult, err = result(nil, safeMutationError(callErr))
+					} else {
+						sanitized, sanitizeErr := sanitizeResourceOutput(route.operation.Name, route.operation.Suffix, value)
+						if sanitizeErr != nil {
+							callResult, err = result(nil, sanitizeErr)
+						} else {
+							callResult, err = result(sanitized, nil)
+						}
+					}
+				}
 			} else {
 				dispatched = true
 				callResult, err = client.CallTool(callCtx, &mcp.CallToolParams{Name: route.tool, Arguments: args})
@@ -328,16 +350,26 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 					} `json:"error"`
 				}
 				_ = json.Unmarshal([]byte(raw), &failure)
-				definite := failure.Error.RolledBack || failure.Error.Code == "FORBIDDEN" || failure.Error.Code == "INVALID_REQUEST" || failure.Error.Code == "VERSION_CONFLICT"
+				definite := failure.Error.RolledBack || definiteCodeFailure(failure.Error.Code)
 				uncertain = uncertain || mutating && !definite
 				status := 400
 				switch failure.Error.Code {
-				case "FORBIDDEN":
+				case "FORBIDDEN", "STREAM_REQUEST_FORBIDDEN":
 					status = 403
-				case "NOT_FOUND":
+				case "NOT_FOUND", "STREAM_REQUEST_NOT_FOUND":
 					status = 404
-				case "VERSION_CONFLICT", "CONFLICT", "DUPLICATE":
+				case "VERSION_CONFLICT", "CONFLICT", "DUPLICATE", "IDEMPOTENCY_CONFLICT", "STREAM_REQUEST_INACTIVE":
 					status = 409
+				case "STREAM_REQUEST_RATE_LIMITED":
+					status = 429
+				case "STREAM_REQUEST_RESULT_UNKNOWN":
+					status = 504
+				case "STREAM_REQUEST_UNAVAILABLE":
+					status = 503
+				case "STREAM_REQUEST_OUTPUT_INVALID":
+					status = 422
+				case "SOURCE_PROTOCOL_ERROR":
+					status = 502
 				case "QUERY_FAILED", "INTERNAL_ERROR":
 					status = 500
 				}
@@ -346,7 +378,7 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 				envelope, _ := json.Marshal(map[string]any{"code": status, "msg": "Tier0 operation failed", "error": fault["error"], "data": nil})
 				return &apiResponse{Status: status, ContentType: "application/json", Body: string(envelope)}, nil
 			}
-			return &apiResponse{Status: 200, ContentType: "application/json", Body: raw}, nil
+			return &apiResponse{Status: 200, ContentType: "application/json", Body: raw, RawJSON: isStreamRequestOperation(route.operation.Name)}, nil
 		}
 		if strings.TrimSpace(in.Code) == "" || len(in.Code) > 65536 {
 			return nativeExecutionResult("", errors.New("code must contain 1..65536 bytes"), false, calls), nil, nil
@@ -354,6 +386,15 @@ func (s *Service) addCodeTools(server *mcp.Server, subject contextx.Subject) {
 		raw, err := s.runner.run(ctx, sandboxJob{Mode: sandboxModeExecute, Code: in.Code, WorkspaceID: strconv.FormatInt(common.PlatformWorkspaceID, 10)}, host)
 		return nativeExecutionResult(raw, err, uncertain, calls), nil, nil
 	})
+	s.addSampleSubscribeTool(server, subject)
+}
+
+func definiteCodeFailure(code string) bool {
+	switch code {
+	case "FORBIDDEN", "INVALID_REQUEST", "VERSION_CONFLICT", "STREAM_REQUEST_FORBIDDEN", "STREAM_REQUEST_INVALID_INPUT", "STREAM_REQUEST_NOT_FOUND", "STREAM_REQUEST_INACTIVE", "STREAM_REQUEST_RATE_LIMITED", "IDEMPOTENCY_CONFLICT":
+		return true
+	}
+	return false
 }
 
 func (s *Service) codeResult(ctx context.Context, job sandboxJob, host sandboxHost) (*mcp.CallToolResult, any, error) {

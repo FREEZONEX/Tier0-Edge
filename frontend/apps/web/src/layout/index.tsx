@@ -27,7 +27,9 @@ const Module = () => {
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <CustomMenuHeader />
           <GlobalNoticeAlerts />
-          <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>{tabsContent}</div>
+          <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            {tabsContent}
+          </div>
         </div>
         <IframeMask />
       </div>

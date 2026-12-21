@@ -82,21 +82,21 @@ func TestProgramQueryPagesAndBoundaries(t *testing.T) {
 		_, err = QueryProgramCollection(ctx, id, ProgramOptions{Kind: "record", Filters: []RecordFilter{{Field: field, Op: "eq", Value: json.RawMessage(`1`)}}})
 		require.Error(t, err)
 	}
-	samples := []unsmeta.SampleInput{{ID: "start", RecordID: "a", Time: 1000, Quality: "bad", Data: map[string]any{"value": 3}}, {ID: "same", RecordID: "b", Time: 1000, Quality: "good", Data: map[string]any{"value": 4}}, {ID: "end", RecordID: "a", Time: 2000, Data: map[string]any{"value": 5}}}
+	samples := []unsmeta.SampleInput{{RecordID: "a", Time: 1000, Quality: "bad", Data: map[string]any{"value": 3}}, {RecordID: "b", Time: 1000, Quality: "good", Data: map[string]any{"value": 4}}, {RecordID: "a", Time: 2000, Data: map[string]any{"value": 5}}}
 	_, err = unsmeta.New().AppendSamples(ctx, id, samples)
 	require.NoError(t, err)
 	options := ProgramOptions{Kind: "sample", Limit: 1, TimeRange: &TimeRange{From: 1000, To: 2000}}
 	page, err = QueryProgramCollection(ctx, id, options)
 	require.NoError(t, err)
 	require.True(t, page.HasMore)
-	require.Equal(t, "same", page.Items[0].(map[string]any)["id"])
+	require.Equal(t, "a", page.Items[0].(map[string]any)["recordId"])
 	options.Cursor = page.NextCursor
 	page, err = QueryProgramCollection(ctx, id, options)
 	require.NoError(t, err)
 	require.False(t, page.HasMore)
-	require.Equal(t, "start", page.Items[0].(map[string]any)["id"])
+	require.Equal(t, "b", page.Items[0].(map[string]any)["recordId"])
 	require.EqualValues(t, 1000, page.Items[0].(map[string]any)["time"])
-	require.Equal(t, "bad", page.Items[0].(map[string]any)["quality"])
+	require.Equal(t, "good", page.Items[0].(map[string]any)["quality"])
 	options.Cursor = ""
 	options.RecordIDs = []string{"a"}
 	page, err = QueryProgramCollection(ctx, id, options)

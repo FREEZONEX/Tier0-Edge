@@ -16,8 +16,7 @@ import (
 // Exercise production UDS transports while every execution slot is occupied.
 func TestExecutorReadinessDuringLongExecution(t *testing.T) {
 	dir, binary := subprocessPaths(t)
-	out, err := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "../../../cmd/stream-executor").CombinedOutput()
-	require.NoError(t, err, string(out))
+	binary = buildSubprocess(t, binary)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	paths := []string{}

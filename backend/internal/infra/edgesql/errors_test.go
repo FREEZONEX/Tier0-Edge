@@ -1,6 +1,6 @@
 package edgesql
 
-// 覆盖三种真实驱动错误类型、未知编号、超时与取消，以及错误链中不保留秘密。
+// 覆盖真实驱动类型、未知编号、原消息、超时与取消，执行分类保持兼容。
 import (
 	"context"
 	"crypto/tls"
@@ -49,23 +49,68 @@ func TestSQLSafeErrors(t *testing.T) {
 		{x509.CertificateInvalidError{Cert: &x509.Certificate{}, Detail: secret}, "SOURCE_TLS_FAILED"},
 		{errors.New("SOURCE_DNS_FAILED SOURCE_TLS_FAILED " + secret), SQLFailedCode},
 	} {
-		got := SafeError(context.Background(), fmt.Errorf("%s: %w", secret, tc.err))
+		original := fmt.Errorf("%s: %w", secret, tc.err)
+		got := SafeError(context.Background(), original)
 		require.Equal(t, tc.code, DiagnosticCode(got))
-		for e := got; e != nil; e = errors.Unwrap(e) {
-			require.NotContains(t, e.Error(), secret)
-		}
+		require.Equal(t, original.Error(), got.Error())
+		require.ErrorIs(t, got, original)
+		var native interface{ SourceError() (string, string) }
+		require.ErrorAs(t, got, &native)
+		_, message := native.SourceError()
+		require.Contains(t, message, original.Error())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	dnsTimeout := SafeError(context.Background(), &net.DNSError{Name: secret, IsTimeout: true})
 	require.Equal(t, "SOURCE_DNS_FAILED", DiagnosticCode(dnsTimeout))
 	require.ErrorIs(t, dnsTimeout, context.DeadlineExceeded)
-	require.ErrorIs(t, SafeError(ctx, errors.New(secret)), context.Canceled)
-	require.ErrorIs(t, SafeError(ctx, &net.DNSError{Name: secret}), context.Canceled)
-	require.ErrorIs(t, SafeError(ctx, &tls.CertificateVerificationError{Err: context.DeadlineExceeded}), context.Canceled)
+	for _, original := range []error{errors.New(secret), &net.DNSError{Name: secret}, &tls.CertificateVerificationError{Err: context.DeadlineExceeded}, &pgconn.PgError{Code: "57014", Message: "query canceled by caller"}} {
+		got := SafeError(ctx, original)
+		require.ErrorIs(t, got, context.Canceled)
+		require.ErrorIs(t, got, original)
+		require.Empty(t, DiagnosticCode(got))
+		require.Equal(t, original.Error(), got.Error())
+		var native interface{ SourceError() (string, string) }
+		require.ErrorAs(t, got, &native)
+		_, message := native.SourceError()
+		require.Equal(t, original.Error(), message)
+	}
+	originalCanceled := fmt.Errorf("driver canceled active query: %w", context.Canceled)
+	gotCanceled := SafeError(context.Background(), originalCanceled)
+	require.ErrorIs(t, gotCanceled, context.Canceled)
+	require.ErrorIs(t, gotCanceled, originalCanceled)
+	require.Equal(t, originalCanceled.Error(), gotCanceled.Error())
 	deadline, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer stop()
 	require.Equal(t, "SOURCE_READ_TIMEOUT", DiagnosticCode(SafeError(deadline, &net.DNSError{Name: secret})))
 	require.Equal(t, "SOURCE_READ_TIMEOUT", DiagnosticCode(SafeError(context.Background(), errors.Join(context.DeadlineExceeded, &net.DNSError{Name: secret}))))
 	require.Empty(t, DiagnosticCode(errors.New(SQLInvalidCode)))
+}
+
+func TestSQLNativeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{&pgconn.PgError{Code: "P9001", Message: "custom database diagnostic", Detail: "row 42", Hint: "use orders", Position: 17}, "P9001"},
+		{&mysql.MySQLError{Number: 4999, Message: "driver-specific failure"}, "4999"},
+		{mssql.Error{Number: 59999, Message: "procedure failed", ProcName: "sync_orders", LineNo: 31}, "59999"},
+	} {
+		got := SafeError(context.Background(), tc.err)
+		var native interface{ SourceError() (string, string) }
+		require.ErrorAs(t, got, &native)
+		code, message := native.SourceError()
+		require.Equal(t, tc.code, code)
+		require.Contains(t, message, tc.err.Error())
+		require.Equal(t, tc.err, errors.Unwrap(got))
+		if tc.code == "P9001" {
+			require.Contains(t, message, "DETAIL: row 42")
+			require.Contains(t, message, "HINT: use orders")
+			require.Contains(t, message, "POSITION: 17")
+		}
+		if tc.code == "59999" {
+			require.Contains(t, message, "PROCEDURE: sync_orders")
+			require.Contains(t, message, "LINE: 31")
+		}
+	}
 }

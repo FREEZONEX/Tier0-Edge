@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"backend/internal/runtimeenv"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,10 @@ import (
 
 // 默认选择可写且有足够空间的非 C 固定磁盘；用户仍可编辑完整目录。
 func DefaultInstallDirectory(required uint64) (string, string) {
+	name := "Tier0Enterprise"
+	if runtimeenv.Edition() == "edge" {
+		name = "Tier0Edge"
+	}
 	drives, _, _ := kernel32.NewProc("GetLogicalDrives").Call()
 	order := []byte{'D'}
 	for letter := byte('A'); letter <= 'Z'; letter++ {
@@ -22,10 +27,10 @@ func DefaultInstallDirectory(required uint64) (string, string) {
 		}
 		root := string(letter) + `:\`
 		if usableDrive(root, required) {
-			return unusedDirectory(filepath.Join(root, "Tier0NativePoC")), "默认选择可写的非 C 磁盘。可修改下方安装目录。"
+			return unusedDirectory(filepath.Join(root, name)), "默认选择可写的非 C 磁盘。可修改下方安装目录。"
 		}
 	}
-	return unusedDirectory(filepath.Join(os.Getenv("LOCALAPPDATA"), "Tier0NativePoC")), "未找到空间充足且可写的非 C 固定磁盘，默认使用当前用户目录。可自行更改。"
+	return unusedDirectory(filepath.Join(os.Getenv("LOCALAPPDATA"), name)), "未找到空间充足且可写的非 C 固定磁盘，默认使用当前用户目录。可自行更改。"
 }
 func usableDrive(root string, required uint64) bool {
 	p := textPointer(root)

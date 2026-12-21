@@ -9,7 +9,7 @@
 ## 术语和边界
 
 - Cluster 是 Enterprise 的 License 版本，不是传统多主机集群。
-- Fleet Agent 是每套 Enterprise 安装的宿主机进程，不是业务容器。
+- 每套 Enterprise 安装对应一个独立 Fleet Agent 进程。Docker 和 Native 以宿主服务运行，纯容器 K3s 以独立 Deployment 运行。
 - Agent 只实现基础设施管理面，不承载、解析、转发或持久化任何产品业务域、业务 DTO 或业务 payload；UNS 和账号只是禁止示例。
 - 协同 Token 必须复用既有 EdgeNode/CloudSync Token 格式；明文只展示一次是页面行为，不得另建 `fleet_` Token 或独立 credential schema。
 - Agent 复用协同 Token 解析节点身份和 HTTPS 接入地址，通过认证的内部 HTTPS 协议准备 Tailscale 与 SSH；已配置 HTTPS 组网的安装不再建立 MQTT 管理连接。不得恢复自定义 WebSocket 管理协议，设备 MQTT 采集不属于此边界。

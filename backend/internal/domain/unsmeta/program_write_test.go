@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"backend/internal/repo"
 	"backend/internal/testkit"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 var metadataNotifications sync.Map // test-only post-commit transport, keyed by Store
@@ -31,6 +33,129 @@ func programFixture(t *testing.T) (*repo.Store, string, string) {
 	topic, err := unsmeta.New().Save(context.Background(), "", "topic", 0, unsmeta.Document{Name: "Program Data view", ViewMode: "records", CollectionID: collection.ID})
 	require.NoError(t, err)
 	return store, topic.ID, collection.ID
+}
+
+func TestProgramCloudOutputAtomicQueueAndCheckpoint(t *testing.T) {
+	store, _, _ := programFixture(t)
+	ctx := context.Background()
+	target := &repo.ProgramCloudTarget{CenterID: "cloud-1", NodeID: "edge-1", CollectionID: "cloud-orders"}
+	batch := unsmeta.ProgramCommit{RunID: "cloud-run", StreamID: 10, VersionID: 1, EntryID: "run", ReceivedAt: time.Now().UnixMilli(),
+		Writes:     []unsmeta.ProgramWrite{{CollectionID: target.CollectionID, CloudTarget: target, ProgramWriteOptions: unsmeta.ProgramWriteOptions{Mode: "upsert"}, Value: unsmeta.IngestValue{RecordID: "r", Record: map[string]any{"value": 1}, Sample: map[string]any{"value": 2}}}},
+		Checkpoint: &repo.ProgramCheckpointCommit{StreamID: 10, EntryID: "run", RunID: "cloud-run", ExpectedRevision: 0, Value: json.RawMessage(`{"cursor":1}`)}}
+	created, err := unsmeta.CommitProgram(ctx, batch)
+	require.NoError(t, err)
+	require.True(t, created)
+	rows, err := repo.ProgramCloudOutputs(ctx, store, batch.RunID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	var envelope repo.ProgramCloudEnvelope
+	require.NoError(t, json.Unmarshal(rows[0].Payload, &envelope))
+	require.Equal(t, *target, envelope.Target)
+	require.Equal(t, "upsert", envelope.Delivery.Mode)
+	require.Equal(t, "pending", rows[0].Status)
+	require.NotContains(t, string(rows[0].Payload), "grantRevision", "new outputs carry no managed grant version")
+	var count int64
+	require.NoError(t, store.UnsDB().Table("uns_meta").Where("id=?", target.CollectionID).Count(&count).Error)
+	require.Zero(t, count, "cloud output never creates a local business Collection")
+	created, err = unsmeta.CommitProgram(ctx, batch)
+	require.NoError(t, err)
+	require.False(t, created)
+	rows, err = repo.ProgramCloudOutputs(ctx, store, batch.RunID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	bad := batch
+	bad.RunID, bad.Checkpoint = "cloud-invalid", nil
+	bad.Writes = append([]unsmeta.ProgramWrite{}, batch.Writes...)
+	bad.Writes[0].Mode = "update"
+	_, err = unsmeta.CommitProgram(ctx, bad)
+	require.Error(t, err)
+	rows, err = repo.ProgramCloudOutputs(ctx, store, bad.RunID)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	cursor, err := repo.NewSourceStreamRepo(store).ProgramCheckpoint(ctx, 10, "run")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, cursor.Revision)
+	rollback := batch
+	rollback.RunID = "cloud-completion-rollback"
+	rollback.Checkpoint = &repo.ProgramCheckpointCommit{StreamID: 10, EntryID: "run", RunID: rollback.RunID, ExpectedRevision: 1, Value: json.RawMessage(`{"cursor":2}`)}
+	_, err = unsmeta.CommitProgramWithCompletion(ctx, rollback, func(*gorm.DB) error { return repo.ErrConflict })
+	require.ErrorIs(t, err, repo.ErrConflict)
+	rows, err = repo.ProgramCloudOutputs(ctx, store, rollback.RunID)
+	require.NoError(t, err)
+	require.Empty(t, rows, "completion failure rolls back the durable cloud output")
+	cursor, err = repo.NewSourceStreamRepo(store).ProgramCheckpoint(ctx, 10, "run")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, cursor.Revision, "checkpoint does not advance without its output queue")
+	queue := repo.NewStorageOutboxRepo(store)
+	require.NoError(t, queue.MarkOutboxDone(ctx, envelope.Delivery.EventID))
+	compacted, err := queue.GetOutboxEvent(ctx, envelope.Delivery.EventID)
+	require.NoError(t, err)
+	var proof repo.ProgramCloudEnvelope
+	require.NoError(t, json.Unmarshal(compacted.Payload, &proof))
+	require.Empty(t, proof.Delivery.Value, "confirmed business data is cleared")
+	require.Len(t, proof.PayloadDigest, 64)
+	require.Equal(t, envelope.Target, proof.Target)
+	require.NoError(t, store.UnsDB().Transaction(func(tx *gorm.DB) error { return repo.EnqueueProgramCloudOutput(ctx, tx, envelope) }))
+	changed := envelope
+	changed.Delivery.Value = json.RawMessage(`{"recordId":"r","record":{"value":99},"time":1}`)
+	require.ErrorIs(t, store.UnsDB().Transaction(func(tx *gorm.DB) error { return repo.EnqueueProgramCloudOutput(ctx, tx, changed) }), repo.ErrConflict)
+	fresh := envelope
+	fresh.RunID, fresh.Delivery.EventID = "cloud-next-output", "cloud-next-output"
+	fresh.Target.GrantRevision = 99 // decoded legacy metadata is not current authority
+	require.NoError(t, store.UnsDB().Transaction(func(tx *gorm.DB) error { return repo.EnqueueProgramCloudOutput(ctx, tx, fresh) }))
+	next, err := queue.GetOutboxEvent(ctx, fresh.Delivery.EventID)
+	require.NoError(t, err)
+	require.Equal(t, compacted.AggregateID, next.AggregateID, "only the frozen destination groups deliveries")
+	require.NotContains(t, string(next.Payload), "grantRevision")
+	fresh.RunID, fresh.Delivery.EventID, fresh.Target.CenterID = "cloud-other-center", "cloud-other-center", "cloud-2"
+	require.NoError(t, store.UnsDB().Transaction(func(tx *gorm.DB) error { return repo.EnqueueProgramCloudOutput(ctx, tx, fresh) }))
+	other, err := queue.GetOutboxEvent(ctx, fresh.Delivery.EventID)
+	require.NoError(t, err)
+	require.NotEqual(t, compacted.AggregateID, other.AggregateID, "changing center cannot redirect or block the original queue")
+}
+
+func TestProgramAppendSampleToExistingRecord(t *testing.T) {
+	store, _, collection := programFixture(t)
+	ctx := context.Background()
+	stamp := time.Now().UnixMilli()
+	parent := repo.UnsRecord{ID: "conveyor", CollectionID: collection, Data: json.RawMessage(`{"value":0}`), Revision: 3, CreatedAt: stamp - 100, UpdatedAt: stamp - 50}
+	require.NoError(t, store.UnsDB().Create(&parent).Error)
+	write := unsmeta.ProgramWrite{CollectionID: collection, Value: unsmeta.IngestValue{RecordID: parent.ID, Sample: map[string]any{"value": 42}, Quality: "good"}}
+	batch := unsmeta.ProgramCommit{RunID: "timer-1", StreamID: 10, VersionID: 1, EntryID: "poll", ReceivedAt: stamp, Writes: []unsmeta.ProgramWrite{write}}
+	preview, err := unsmeta.PreviewProgramWrites(ctx, batch.Writes, stamp)
+	require.NoError(t, err)
+	require.Len(t, preview, 1)
+	require.Equal(t, "sample", preview[0].Mode)
+	require.Equal(t, "unchanged", preview[0].Status)
+	for i := 0; i < 2; i++ {
+		batch.RunID = fmt.Sprintf("timer-%d", i)
+		batch.ReceivedAt = stamp + int64(i)
+		created, err := unsmeta.CommitProgram(ctx, batch)
+		require.NoError(t, err)
+		require.True(t, created)
+		created, err = unsmeta.CommitProgram(ctx, batch)
+		require.NoError(t, err)
+		require.False(t, created)
+	}
+	batch.RunID = "invalid-batch"
+	batch.ReceivedAt++
+	missing := write
+	missing.Value.RecordID = "missing"
+	batch.Writes = append(batch.Writes, missing)
+	_, err = unsmeta.CommitProgram(ctx, batch)
+	require.ErrorIs(t, err, repo.ErrNotFound)
+	var samples []repo.UnsSample
+	require.NoError(t, store.UnsDB().Where("collection_id = ?", collection).Order("time").Find(&samples).Error)
+	require.Len(t, samples, 2)
+	require.JSONEq(t, `{"value":42}`, string(samples[1].Data))
+	require.Equal(t, "good", samples[1].Quality)
+	current, err := repo.NewUnsMetaRepo(ctx).Record(ctx, collection, parent.ID)
+	require.NoError(t, err)
+	require.JSONEq(t, string(parent.Data), string(current.Data))
+	require.Equal(t, parent.Revision, current.Revision)
+	require.Equal(t, parent.UpdatedAt, current.UpdatedAt)
+	_, err = repo.NewUnsMetaRepo(ctx).Record(ctx, collection, "missing")
+	require.ErrorIs(t, err, repo.ErrNotFound)
 }
 
 // 预览与真实提交必须一致：部分更新、null/删除、重复 ID 的批次顺序、
@@ -127,9 +252,6 @@ func TestProgramWriteModesAndPreview(t *testing.T) {
 
 func metadataEvents(t *testing.T, store *repo.Store) int64 {
 	t.Helper()
-	var count int64
-	require.NoError(t, store.UnsDB().Table("public.uns_metadata_event_outbox").Count(&count).Error)
-	require.Zero(t, count, "no persistent event Outbox")
 	value, ok := metadataNotifications.Load(store)
 	require.True(t, ok)
 	return value.(*atomic.Int64).Load()
@@ -347,6 +469,7 @@ func TestProgramCanonicalRevisionAtomicityAndReplay(t *testing.T) {
 	batch.RunID, batch.Checkpoint.RunID = "revision-exact", "revision-exact"
 	batch.Writes[0].ExpectedRevision = &one
 	batch.Writes[0].Value.Record["value"] = 2
+	batch.Writes[0].Value.Time = batch.ReceivedAt + 1
 	batch.Checkpoint.Value = json.RawMessage(`{"page":2}`)
 	committed, err = unsmeta.CommitProgram(ctx, batch)
 	require.NoError(t, err)
@@ -440,4 +563,172 @@ func TestProgramCanonicalConcurrentRevisionWriters(t *testing.T) {
 	require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Count(&samples).Error)
 	require.EqualValues(t, 1, samples)
 	require.EqualValues(t, beforeEvents+2, metadataEvents(t, store))
+}
+
+// 复制部分 upsert 必须持久化与本地相同的完整 Record，且保持批次顺序、重放和回滚。
+func TestProgramReplicatedUpsertAfterImage(t *testing.T) {
+	store, _, collectionID := programFixture(t)
+	ctx := context.Background()
+	_, err := unsmeta.New().SaveRecord(ctx, collectionID, "r", 0, map[string]any{"value": 1, "owner": "ops"})
+	require.NoError(t, err)
+	collection, err := repo.NewUnsMetaRepo(ctx).Get(ctx, collectionID, false, "collection")
+	require.NoError(t, err)
+	require.NoError(t, repo.SaveGlobalStorage(store.UnsDB(), repo.GlobalStoragePolicy{ID: "edge", Mode: "both", Revision: 1, CenterID: "test-center"}))
+	require.NoError(t, repo.SaveStorageSyncScope(store.UnsDB(), repo.StorageSyncScope{ID: "edge", Mode: "selected", CollectionIDs: []string{collectionID}, Revision: 1}))
+	require.NoError(t, store.UnsDB().Create(&repo.StorageCollectionMapping{CollectionID: collectionID, CenterID: "test-center", TargetCollectionID: collectionID, SourceRevision: collection.Revision, TargetRevision: 1}).Error)
+	write := func(mode string, record map[string]any) unsmeta.ProgramWrite {
+		return unsmeta.ProgramWrite{CollectionID: collectionID, ProgramWriteOptions: unsmeta.ProgramWriteOptions{Mode: mode}, Value: unsmeta.IngestValue{RecordID: "r", Record: record}}
+	}
+	first := write("upsert", map[string]any{"value": 2})
+	first.Value.Sample = map[string]any{"value": 2}
+	batch := unsmeta.ProgramCommit{RunID: "replicated-upsert", StreamID: 10, VersionID: 1, EntryID: "poll", ReceivedAt: time.Now().UnixMilli(),
+		Writes: []unsmeta.ProgramWrite{first, write("upsert", map[string]any{"note": "later"})}}
+	committed, err := unsmeta.CommitProgram(ctx, batch)
+	require.NoError(t, err)
+	require.True(t, committed)
+	row, err := repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "r")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"value":2,"owner":"ops","note":"later"}`, string(row.Data))
+	var events []repo.OutboxEvent
+	require.NoError(t, store.UnsDB().Table("uns_collection_storage_outbox").Order("id").Find(&events).Error)
+	require.Len(t, events, 2)
+	for index, event := range events {
+		var delivery repo.CollectionStorageDelivery
+		require.NoError(t, json.Unmarshal(event.Payload, &delivery))
+		require.Equal(t, "upsert", delivery.Kind)
+		var value unsmeta.IngestValue
+		require.NoError(t, json.Unmarshal(delivery.Value, &value))
+		expected := `{"value":2,"owner":"ops"}`
+		if index == 1 {
+			expected = `{"value":2,"owner":"ops","note":"later"}`
+		}
+		raw, err := json.Marshal(value.Record)
+		require.NoError(t, err)
+		require.JSONEq(t, expected, string(raw))
+	}
+	committed, err = unsmeta.CommitProgram(ctx, batch)
+	require.NoError(t, err)
+	require.False(t, committed)
+	batch.RunID = "replicated-rollback"
+	batch.Writes = []unsmeta.ProgramWrite{write("upsert", map[string]any{"value": 9}), write("create", map[string]any{"value": 10})}
+	committed, err = unsmeta.CommitProgram(ctx, batch)
+	require.ErrorIs(t, err, repo.ErrConflict)
+	require.False(t, committed)
+	for index, unsupported := range []unsmeta.ProgramWrite{write("update", map[string]any{"value": 9}), write("upsert", map[string]any{"value": 9}), write("upsert", map[string]any{"value": 9})} {
+		if index == 1 {
+			unsupported.Unset = []string{"owner"}
+		} else if index == 2 {
+			revision := row.Revision
+			unsupported.ExpectedRevision = &revision
+		}
+		batch.RunID = fmt.Sprintf("replicated-unsupported-%d", index)
+		batch.Writes = []unsmeta.ProgramWrite{unsupported}
+		_, err = unsmeta.CommitProgram(ctx, batch)
+		require.ErrorIs(t, err, repo.ErrStorageOperation)
+	}
+	row, err = repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "r")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"value":2,"owner":"ops","note":"later"}`, string(row.Data))
+	var count int64
+	require.NoError(t, store.UnsDB().Table("uns_collection_storage_outbox").Count(&count).Error)
+	require.EqualValues(t, 2, count)
+	require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+
+	// A valid incoming patch and a valid merged Record may still exceed the
+	// receiver limit together with its Sample. Reject before any durable commit.
+	largeOwner := strings.Repeat("x", 200*1024)
+	batch.RunID = "replicated-large-record"
+	batch.Writes = []unsmeta.ProgramWrite{write("upsert", map[string]any{"owner": largeOwner})}
+	committed, err = unsmeta.CommitProgram(ctx, batch)
+	require.NoError(t, err)
+	require.True(t, committed)
+	before, err := repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "r")
+	require.NoError(t, err)
+	patch := write("upsert", map[string]any{"value": 3})
+	patch.Value.Sample = map[string]any{"value": 3, "padding": strings.Repeat("s", 100*1024)}
+	batch.RunID = "replicated-oversized-delivery"
+	batch.Writes = []unsmeta.ProgramWrite{patch}
+	batch.Checkpoint = &repo.ProgramCheckpointCommit{StreamID: batch.StreamID, EntryID: batch.EntryID, RunID: batch.RunID, Value: json.RawMessage(`{"page":1}`)}
+	committed, err = unsmeta.CommitProgram(ctx, batch)
+	require.ErrorIs(t, err, unsmeta.ErrData)
+	require.False(t, committed)
+	row, err = repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "r")
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, row.Revision)
+	require.JSONEq(t, string(before.Data), string(row.Data))
+	require.NoError(t, store.UnsDB().Table("uns_collection_storage_outbox").Count(&count).Error)
+	require.EqualValues(t, 3, count)
+	require.NoError(t, store.UnsDB().Model(&repo.UnsSample{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	cursor, err := repo.NewSourceStreamRepo(ctx).ProgramCheckpoint(ctx, batch.StreamID, batch.EntryID)
+	require.NoError(t, err)
+	require.Zero(t, cursor.Revision)
+	// The rejected run must not reserve its receipt or block a corrected replay.
+	batch.Writes[0].Value.Sample = map[string]any{"value": 3}
+	committed, err = unsmeta.CommitProgram(ctx, batch)
+	require.NoError(t, err)
+	require.True(t, committed)
+	require.NoError(t, store.UnsDB().Table("uns_collection_storage_outbox").Count(&count).Error)
+	require.EqualValues(t, 4, count)
+}
+
+func TestCollectionStorageQueueAdmissionDoesNotCommitRejectedWrite(t *testing.T) {
+	store, _, collectionID := programFixture(t)
+	ctx := context.Background()
+	// This test covers admission and rollback, so queue eligibility must not
+	// depend on which side of the default five-second release boundary it runs.
+	_, _, uploadErr := repo.SaveStorageUploadPolicy(ctx, 0, repo.StorageUploadConfig{Mode: repo.StorageUploadImmediate})
+	require.NoError(t, uploadErr)
+	db := store.UnsDB()
+	collection, err := repo.NewUnsMetaRepo(ctx).Get(ctx, collectionID, false, "collection")
+	require.NoError(t, err)
+	require.NoError(t, repo.SaveGlobalStorage(db, repo.GlobalStoragePolicy{ID: "edge", Mode: "both", Revision: 1, CenterID: "test-center"}))
+	require.NoError(t, repo.SaveStorageSyncScope(db, repo.StorageSyncScope{ID: "edge", Mode: "selected", CollectionIDs: []string{collectionID}, Revision: 1}))
+	require.NoError(t, db.Create(&repo.StorageCollectionMapping{
+		CollectionID: collectionID, CenterID: "test-center", TargetCollectionID: "test-target",
+		SourceRevision: collection.Revision, TargetRevision: 1,
+	}).Error)
+	require.NoError(t, db.Exec(`INSERT INTO uns_storage_queue_budget (budget_id,max_events,max_deliveries,max_bytes)
+		VALUES ('collection-storage',1,1,1048576) ON CONFLICT(budget_id) DO UPDATE SET max_events=1`).Error)
+	receivedAt := time.Now().UnixMilli()
+	commit := func(runID string, number int) (bool, error) {
+		data := map[string]any{"value": number}
+		// Each run samples a different instant. Retrying it keeps that instant.
+		return unsmeta.CommitProgram(ctx, unsmeta.ProgramCommit{
+			RunID: runID, StreamID: 10, VersionID: 1, EntryID: "poll", ReceivedAt: receivedAt + int64(number-1),
+			Writes: []unsmeta.ProgramWrite{{
+				CollectionID: collectionID, ProgramWriteOptions: unsmeta.ProgramWriteOptions{Mode: "upsert"},
+				Value: unsmeta.IngestValue{RecordID: "signal", Record: data, Sample: data},
+			}},
+		})
+	}
+	assertState := func(recordValue, totalEvents int) {
+		t.Helper()
+		row, err := repo.NewUnsMetaRepo(ctx).Record(ctx, collectionID, "signal")
+		require.NoError(t, err)
+		require.JSONEq(t, fmt.Sprintf(`{"value":%d}`, recordValue), string(row.Data))
+		var events, samples int64
+		require.NoError(t, db.Table("uns_collection_storage_outbox").Count(&events).Error)
+		require.NoError(t, db.Model(&repo.UnsSample{}).Where("collection_id=?", collectionID).Count(&samples).Error)
+		require.EqualValues(t, totalEvents, events)
+		require.EqualValues(t, totalEvents, samples)
+	}
+	created, err := commit("storage-budget-first", 1)
+	require.NoError(t, err)
+	require.True(t, created)
+	created, err = commit("storage-budget-retry", 2)
+	require.ErrorIs(t, err, repo.ErrFleetQueueFull)
+	require.False(t, created)
+	assertState(1, 1)
+
+	queue := repo.NewStorageOutboxRepo(ctx)
+	claimed, err := queue.ClaimOutboxByTypes(ctx, "recovered", []string{repo.CollectionStorageEvent}, 16, 120000)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	require.NoError(t, queue.MarkClaimedOutboxDone(ctx, claimed[0]))
+	created, err = commit("storage-budget-retry", 2)
+	require.NoError(t, err)
+	require.True(t, created)
+	assertState(2, 2)
 }

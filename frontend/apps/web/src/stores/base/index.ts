@@ -6,20 +6,14 @@ import type { StoreApi } from 'zustand';
 import { shallow } from 'zustand/vanilla/shallow';
 import type { DataItem, ResourceProps, UserInfoProps } from '@/stores/types.ts';
 import { storageOpt } from '@/utils/storage';
-import {
-  MENU_TARGET_PATH,
-  STORAGE_PATH,
-  APP_LANG,
-  APP_UNS_TREE,
-  APP_USER_TIPS_ENABLE,
-} from '@/common-types/constans.ts';
+import { MENU_TARGET_PATH, STORAGE_PATH, APP_UNS_TREE, APP_USER_TIPS_ENABLE } from '@/common-types/constans.ts';
 import { getPersonConfigApi } from '@/apis/core-api/uns.ts';
 import { getSystemConfig } from '@/apis/core-api/system-config.ts';
 import { getUserInfo } from '@/apis/core-api/auth';
 import { coreResourcesForResourceKeys, toLegacyResources } from '@/apis/core-api/core-adapter';
 
 import type { TBaseStore } from '@/stores/base/type.ts';
-import { defaultLanguage, initI18n, useI18nStore } from '../i18n-store.ts';
+import { resolveInitialLanguage, initI18n, useI18nStore } from '../i18n-store.ts';
 import { getRoutesResourceApi } from '@/apis/core-api/resource.ts';
 import {
   buildResourceTrees,
@@ -37,39 +31,9 @@ import { getLangListApi } from '@/apis/core-api/i18n.ts';
  * 获取语言包
  */
 export const getLangList = async () => {
-  try {
-    const langList = await getLangListApi();
-    useI18nStore.setState({
-      langList: langList,
-    });
-    return langList;
-  } catch (e) {
-    console.log(e);
-    const langList = [
-      {
-        hasUsed: true,
-        id: 1,
-        languageCode: 'zh-CN',
-        languageName: '中文（简体）',
-        languageType: 1,
-        label: '中文（简体）',
-        value: 'zh-CN',
-      },
-      {
-        hasUsed: true,
-        id: 2,
-        languageCode: 'en-US',
-        languageName: 'English',
-        languageType: 1,
-        label: 'English',
-        value: 'en-US',
-      },
-    ];
-    useI18nStore.setState({
-      langList: langList,
-    });
-    return langList;
-  }
+  const langList = await getLangListApi();
+  useI18nStore.setState({ langList });
+  return langList;
 };
 
 const normalizeSystemInfo = (systemInfo: any = {}) => ({
@@ -193,10 +157,7 @@ const updateBaseStore = async (isFirst: boolean = false) => {
   if (isFirst) {
     try {
       // 首次需要先拿到用户信息，再按用户角色决定是否需要完整资源树。
-      const [infoResult, systemInfoResult] = await Promise.allSettled([
-        getUserInfo(),
-        getSystemConfig(),
-      ]);
+      const [infoResult, systemInfoResult] = await Promise.allSettled([getUserInfo(), getSystemConfig()]);
       const info: any = infoResult.status === 'fulfilled' ? infoResult.value : undefined;
       const systemInfo: any = systemInfoResult.status === 'fulfilled' ? systemInfoResult.value : {};
       const resource: any = await loadRoutesResource(info, systemInfo);
@@ -286,7 +247,7 @@ const updateBaseStore = async (isFirst: boolean = false) => {
     } catch (_) {
       console.log(_);
       // 首次需要初始化语言包
-      return await initI18n(storageOpt.getOrigin(APP_LANG) || defaultLanguage);
+      return await initI18n(resolveInitialLanguage());
     }
   } else {
     const baseState = useBaseStore.getState();
@@ -354,87 +315,9 @@ export const setPluginList = (pluginList: any[]) => {
   });
 };
 
-const getPreferredEnvLanguage = () =>
-  import.meta.env.VITE_LANGUAGE ||
-  import.meta.env.VITE_OS_LANG ||
-  import.meta.env.VITE_APP_LANG ||
-  import.meta.env.REACT_APP_LOCAL_LANG ||
-  import.meta.env.REACT_APP_OS_LANG;
-
-const fetchUserLanguage = async (info: { userId?: string; lang?: string }) => {
-  const { lang, userId } = info;
-  try {
-    if (!userId) {
-      return getPreferredEnvLanguage() || lang || storageOpt.getOrigin(APP_LANG) || defaultLanguage;
-    } else {
-      const response = await getPersonConfigApi(userId);
-      return (
-        response.mainLanguage || getPreferredEnvLanguage() || lang || storageOpt.getOrigin(APP_LANG) || defaultLanguage
-      );
-    }
-  } catch (error) {
-    console.error('配置请求失败', error);
-    return getPreferredEnvLanguage() || lang || storageOpt.getOrigin(APP_LANG) || defaultLanguage;
-  }
-};
-
-export const fetchLaunchpadBaseStore = async (): Promise<any> => {
-  useBaseStore.setState({
-    loading: true,
-  });
-
-  try {
-    const [infoResult, systemInfoResult] = await Promise.allSettled([getUserInfo(), getSystemConfig()]);
-    const info: any = infoResult.status === 'fulfilled' ? infoResult.value : undefined;
-    const systemInfo: any = systemInfoResult.status === 'fulfilled' ? systemInfoResult.value : {};
-    const infoStatus = requestStatus(infoResult);
-    const routesStatus = infoStatus === 401 ? 401 : infoStatus;
-    const normalizedSystemInfo = normalizeSystemInfo(systemInfo);
-    normalizedSystemInfo.themeConfig = await loadAndApplyTheme();
-
-    if (routesStatus === 401) {
-      useBaseStore.setState({
-        ...initBaseContent,
-        routesStatus,
-        systemInfo: normalizedSystemInfo,
-        loading: false,
-      });
-      return;
-    }
-    await getLangList();
-
-    const buttonList = Array.isArray(info?.buttonList) ? info.buttonList : [];
-    const currentUserInfo = {
-      ...info,
-      roleList: info?.roleList || [],
-      roleString: info?.roleList?.map((i: any) => i.roleName)?.join('/') || '',
-      buttonList,
-      pageList: info?.resourceList || [],
-      superAdmin: info?.superAdmin,
-      buttonGroup: buttonList.map((uri: string) => ({ uri })),
-    };
-    const lang = await fetchUserLanguage({
-      userId: currentUserInfo?.sub,
-      lang: normalizedSystemInfo?.lang,
-    });
-    await initI18n(lang);
-
-    useBaseStore.setState({
-      ...initBaseContent,
-      routesStatus,
-      currentUserInfo,
-      systemInfo: normalizedSystemInfo,
-      containerList: filterContainerList(normalizedSystemInfo?.containerMap || {}),
-      buttonList,
-      loading: false,
-    });
-  } catch (error) {
-    console.log(error);
-    await initI18n(storageOpt.getOrigin(APP_LANG) || defaultLanguage);
-    useBaseStore.setState({
-      loading: false,
-    });
-  }
+const fetchUserLanguage = async ({ userId, lang }: { userId?: string; lang?: string }) => {
+  const config = userId ? await getPersonConfigApi(userId).catch(() => undefined) : undefined;
+  return resolveInitialLanguage(lang, config?.mainLanguage);
 };
 
 export const fetchSystemInfo = async (fetchRoute?: boolean): Promise<any> => {

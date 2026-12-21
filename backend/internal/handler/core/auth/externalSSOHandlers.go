@@ -2,64 +2,38 @@ package auth
 
 import (
 	"net/http"
+	"strings"
 
 	"backend/internal/svc"
 	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
-// 每个提供方封装自己的 OIDC、Cookie、注册与绑定逻辑；公共路由只分发已启用的适配器。
-type externalSSOAdapter struct {
-	enabled                                            bool
-	start, callback, pending, username, complete, link http.HandlerFunc
-}
-
-func externalSSOHandler(svcCtx *svc.ServiceContext, action string) http.HandlerFunc {
+func externalSSOHandler(c *svc.ServiceContext, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if svcCtx == nil || !svcCtx.Config.ExternalLogin.Enabled || svcCtx.App == nil || svcCtx.App.Auth == nil {
+		if c == nil || !c.Config.ExternalLoginEnabled() || c.App == nil || c.App.OIDC == nil || !strings.HasPrefix(pathvar.Vars(r)["provider"], "oidc_") {
 			http.NotFound(w, r)
 			return
 		}
-		adapters := map[string]externalSSOAdapter{
-			"microsoft": {
-				enabled: svcCtx.App.Auth.MicrosoftSSOEnabled(),
-				start:   MicrosoftSSOStartHandler(svcCtx), callback: MicrosoftSSOCallbackHandler(svcCtx),
-				pending: MicrosoftSSOPendingHandler(svcCtx), username: MicrosoftSSOUsernameAvailabilityHandler(svcCtx),
-				complete: MicrosoftSSOCompleteHandler(svcCtx), link: MicrosoftSSOLinkHandler(svcCtx),
-			},
-		}
-		adapter, ok := adapters[pathvar.Vars(r)["provider"]]
-		if !ok || !adapter.enabled {
-			http.NotFound(w, r)
-			return
-		}
-		handler := map[string]http.HandlerFunc{
-			"start": adapter.start, "callback": adapter.callback, "pending": adapter.pending,
-			"username": adapter.username, "complete": adapter.complete, "link": adapter.link,
-		}[action]
-		if handler == nil {
-			http.NotFound(w, r)
-			return
-		}
-		handler(w, r)
+		next(w, r)
 	}
 }
 
 func ExternalSSOStartHandler(c *svc.ServiceContext) http.HandlerFunc {
-	return externalSSOHandler(c, "start")
+	return externalSSOHandler(c, OIDCSSOStartHandler(c))
 }
 func ExternalSSOCallbackHandler(c *svc.ServiceContext) http.HandlerFunc {
-	return externalSSOHandler(c, "callback")
+	return externalSSOHandler(c, OIDCSSOCallbackHandler(c))
 }
 func ExternalSSOPendingHandler(c *svc.ServiceContext) http.HandlerFunc {
-	return externalSSOHandler(c, "pending")
+	return externalSSOHandler(c, OIDCSSOPendingHandler(c))
 }
 func ExternalSSOUsernameAvailabilityHandler(c *svc.ServiceContext) http.HandlerFunc {
-	return externalSSOHandler(c, "username")
+	return externalSSOHandler(c, OIDCSSOUsernameAvailabilityHandler(c))
 }
 func ExternalSSOCompleteHandler(c *svc.ServiceContext) http.HandlerFunc {
-	return externalSSOHandler(c, "complete")
+	return externalSSOHandler(c, OIDCSSOCompleteHandler(c))
 }
 func ExternalSSOLinkHandler(c *svc.ServiceContext) http.HandlerFunc {
-	return externalSSOHandler(c, "link")
+	return externalSSOHandler(c, OIDCSSOLinkHandler(c))
 }

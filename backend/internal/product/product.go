@@ -69,11 +69,16 @@ type Capability struct {
 	Pages                 []string `json:"pages"`
 }
 
-func ProfileFor(edition string) Profile {
+func editionProfile(edition string) Profile {
 	p, ok := catalog.Editions[edition]
 	if !ok {
-		p = catalog.Editions["edge"]
+		return catalog.Editions["edge"]
 	}
+	return p
+}
+
+func ProfileFor(edition string) Profile {
+	p := editionProfile(edition)
 	p.Capabilities = append(append([]string{}, catalog.Base.Capabilities...), p.Capabilities...)
 	p.Components = append(append([]string{}, catalog.Base.Components...), p.Components...)
 	overrides := p.Adapters
@@ -87,6 +92,15 @@ func ProfileFor(edition string) Profile {
 	return p
 }
 
+func (p Profile) AllowsCapability(name string) bool {
+	return slices.Contains(p.Capabilities, name)
+}
+
+func SupportsInstallation(id Identity) bool {
+	target, found := catalog.Targets[id.Platform+"/"+id.Deployment]
+	return found && slices.Contains(target.Editions, id.Edition)
+}
+
 // Resolve only evaluates policy/support. A stopped process never changes this result.
 // The caller supplies verified License grants; it cannot widen the product set.
 func Resolve(id Identity, activated bool, allowFeature func(string) bool) map[string]Capability {
@@ -95,33 +109,46 @@ func Resolve(id Identity, activated bool, allowFeature func(string) bool) map[st
 	for _, k := range p.Capabilities {
 		allowed[k] = true
 	}
-	target, supported := catalog.Targets[id.Platform+"/"+id.Deployment]
-	supported = supported && slices.Contains(target.Editions, id.Edition)
+	target := catalog.Targets[id.Platform+"/"+id.Deployment]
+	supported := SupportsInstallation(id)
 	result := make(map[string]Capability, len(catalog.Capabilities))
 	for key, def := range catalog.Capabilities {
-		c := Capability{ProductAllowed: allowed[key], LicenseAllowed: !p.ActivationRequired || activated, InstallationSupported: supported, Pages: append([]string{}, def.Pages...)}
-		if def.LicenseFeature != "" {
-			c.LicenseAllowed = c.LicenseAllowed && allowFeature != nil && allowFeature(def.LicenseFeature)
-		}
-		reason := target.Unavailable[key]
-		if reason != "" {
-			c.InstallationSupported = false
-		}
-		switch {
-		case !c.ProductAllowed:
-			c.ReasonCode = "PRODUCT_CAPABILITY_DISABLED"
-		case !supported:
-			c.ReasonCode = "INSTALLATION_TARGET_UNSUPPORTED"
-		case !c.InstallationSupported:
-			c.ReasonCode = reason
-		case !c.LicenseAllowed:
-			c.ReasonCode = "LICENSE_CAPABILITY_REQUIRED"
-		default:
-			c.Enabled = true
-		}
-		result[key] = c
+		result[key] = resolveCapability(def, allowed[key], !p.ActivationRequired || activated, supported, target.Unavailable[key], allowFeature)
 	}
 	return result
+}
+
+// ResolveCapability applies the same policy as Resolve for a single capability.
+func ResolveCapability(id Identity, name string, activated bool, allowFeature func(string) bool) Capability {
+	def, known := catalog.Capabilities[name]
+	if !known {
+		return Capability{}
+	}
+	p := editionProfile(id.Edition)
+	allowed := slices.Contains(catalog.Base.Capabilities, name) || p.AllowsCapability(name)
+	target := catalog.Targets[id.Platform+"/"+id.Deployment]
+	return resolveCapability(def, allowed, !p.ActivationRequired || activated, SupportsInstallation(id), target.Unavailable[name], allowFeature)
+}
+
+func resolveCapability(def Definition, productAllowed, licenseAllowed, supported bool, unavailable string, allowFeature func(string) bool) Capability {
+	c := Capability{ProductAllowed: productAllowed, LicenseAllowed: licenseAllowed,
+		InstallationSupported: supported && unavailable == "", Pages: append([]string{}, def.Pages...)}
+	if def.LicenseFeature != "" {
+		c.LicenseAllowed = c.LicenseAllowed && allowFeature != nil && allowFeature(def.LicenseFeature)
+	}
+	switch {
+	case !c.ProductAllowed:
+		c.ReasonCode = "PRODUCT_CAPABILITY_DISABLED"
+	case !supported:
+		c.ReasonCode = "INSTALLATION_TARGET_UNSUPPORTED"
+	case !c.InstallationSupported:
+		c.ReasonCode = unavailable
+	case !c.LicenseAllowed:
+		c.ReasonCode = "LICENSE_CAPABILITY_REQUIRED"
+	default:
+		c.Enabled = true
+	}
+	return c
 }
 
 // ResourceCapability uses the most specific prefix so uns.source isn't mistaken for uns.

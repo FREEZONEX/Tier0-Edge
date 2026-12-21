@@ -18,7 +18,7 @@ import ProTable from '@/components/pro-table';
 import ProModal from '@/components/pro-modal';
 import ComButton from '@/components/com-button';
 
-import { resolveRecipientUserIds } from './components/RecipientSelector';
+import { resolveRecipientUserIds } from '@/components/notification-recipients';
 import SendSettings from './components/SendSettings';
 import NotificationFields from './components/NotificationFields';
 import {

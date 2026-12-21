@@ -18,8 +18,11 @@ import (
 const edgeSubscriptionLease = 120 * time.Second
 const edgeSubscriptionMaxBytes = 1024 * 1024
 
-// 只接受来自已签名中心身份的资源需求，不接受连接地址或凭据。
+// 只接受已签名中心的资源需求与短期上报凭据；目标地址由本地 Fleet 身份确定。
 type EdgeSubscriptionRequest struct {
+	DeliveryMode       string                  `json:"deliveryMode,omitempty"`
+	DeliveryToken      string                  `json:"deliveryToken,omitempty"`
+	DeliveryExpiresAt  int64                   `json:"deliveryExpiresAt,omitempty"`
 	Action             string                  `json:"action"`
 	ID                 string                  `json:"id"`
 	SubscriptionID     string                  `json:"subscriptionId"`
@@ -53,6 +56,8 @@ type EdgeSubscriptionEvent struct {
 }
 
 type EdgeSubscriptionBatch struct {
+	LastSequence     int64                   `json:"lastSequence,omitempty"`
+	DeliveryMode     string                  `json:"deliveryMode,omitempty"`
 	Gaps             []EdgeAcquisitionGap    `json:"gaps,omitempty"`
 	SubscriptionID   string                  `json:"subscriptionId"`
 	Epoch            string                  `json:"epoch"`
@@ -74,12 +79,14 @@ type edgeSubscription struct {
 	expires     time.Time
 	events      []EdgeSubscriptionEvent
 	bytes       int
-	sequence    int64
 	delivered   int64
+	sequence    int64
 	dropped     int64
 	lastDataAt  int64
 	state       string
 	err         string
+	delivery    edgeSourceDelivery
+	lane        *edgeSourcePushLane
 }
 
 func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscriptionRequest) (EdgeSubscriptionBatch, error) {
@@ -93,21 +100,36 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 		return out, repo.ErrInvalidArgument
 	}
 	owner := subject.FleetTask.NodeID + "/" + subject.FleetTask.GrantID + "/" + req.SubscriptionID
+	if req.DeliveryMode == edgeSubscriptionPushMode {
+		// Cloud allocates an unguessable physical subscription ID. Individual
+		// authorized Stream actors may take over renewal of the same Watch.
+		if _, err := uuid.Parse(req.SubscriptionID); err != nil {
+			return out, repo.ErrInvalidArgument
+		}
+		owner = subject.FleetTask.NodeID + "/source-push/" + req.SubscriptionID
+	}
 	sum := sha256.Sum256([]byte(owner))
 	key := hex.EncodeToString(sum[:])
 	// Durable device adapters keep per-consumer ACKs across process restarts.
-	current, lookupErr := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
-	if lookupErr != nil && req.Action != "cancel" {
-		return out, lookupErr
+	var current repo.Source
+	if req.DeliveryMode != edgeSubscriptionPushMode || req.Action != "cancel" {
+		var lookupErr error
+		current, lookupErr = repo.NewSourceStreamRepo(ctx).Source(ctx, id)
+		if lookupErr != nil && req.Action != "cancel" {
+			return out, lookupErr
+		}
 	}
-	if current.Protocol == string(OpenProtocol) {
+	if req.DeliveryMode != "" && req.DeliveryMode != edgeSubscriptionPushMode {
+		return out, repo.ErrInvalidArgument
+	}
+	if req.DeliveryMode == "" && current.Protocol == string(OpenProtocol) {
 		var def SourceDefinition
 		if json.Unmarshal([]byte(current.Document), &def) != nil {
 			return out, repo.ErrInvalidArgument
 		}
 		return s.exchangeOpenProtocol(ctx, req, key, current, def)
 	}
-	if current.Protocol == string(OAuth) {
+	if req.DeliveryMode == "" && current.Protocol == string(OAuth) {
 		var def SourceDefinition
 		if json.Unmarshal([]byte(current.Document), &def) != nil {
 			return out, repo.ErrInvalidArgument
@@ -134,6 +156,21 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 		}
 		s.subscriptionMu.Unlock()
 		return EdgeSubscriptionBatch{SubscriptionID: req.SubscriptionID, AcquisitionState: "stopped", Events: []EdgeSubscriptionEvent{}}, nil
+	}
+	if req.DeliveryMode == edgeSubscriptionPushMode && req.AckSequence != 0 {
+		return out, repo.ErrInvalidArgument
+	}
+	if req.DeliveryMode == edgeSubscriptionPushMode && s.edgeSourcePush == nil {
+		return out, ErrUnavailable
+	}
+	var delivery edgeSourceDelivery
+	if req.DeliveryMode == edgeSubscriptionPushMode {
+		var err error
+		delivery, err = s.edgeSourcePush.delivery(ctx, subject.FleetTask.NodeID, req)
+		if err != nil {
+			return out, err
+		}
+		req.DeliveryToken = ""
 	}
 	if req.Action != "exchange" || req.ConfigRevision <= 0 || len(req.Resources) == 0 || len(req.Resources) > 128 || !uniqueResourceRefs(req.Resources) || req.QoS < 0 || req.QoS > 2 {
 		return out, repo.ErrInvalidArgument
@@ -226,47 +263,79 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 		return out, repo.ErrConflict
 	}
 	if sub == nil {
+		for _, existing := range s.subscriptions {
+			if req.DeliveryMode != edgeSubscriptionPushMode || existing.request.DeliveryMode != edgeSubscriptionPushMode || existing.fingerprint != fingerprint {
+				continue
+			}
+			existing.mu.Lock()
+			active := time.Now().Before(existing.expires)
+			existing.mu.Unlock()
+			if active {
+				s.subscriptionMu.Unlock()
+				return out, repo.ErrConflict
+			}
+		}
 		if len(s.subscriptions) >= 128 {
 			s.subscriptionMu.Unlock()
 			return out, ErrUnavailable
 		}
 		life, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		sub = &edgeSubscription{request: req, fingerprint: fingerprint, epoch: uuid.NewString(), cancel: cancel, expires: time.Now().Add(edgeSubscriptionLease), state: "starting"}
+		sub = &edgeSubscription{request: req, fingerprint: fingerprint, epoch: uuid.NewString(), cancel: cancel, expires: time.Now().Add(edgeSubscriptionLease), state: "starting", delivery: delivery}
+		if req.DeliveryMode == edgeSubscriptionPushMode {
+			sub.lane, err = s.edgeSourcePush.register(life, sub)
+			if err != nil {
+				cancel()
+				s.subscriptionMu.Unlock()
+				return out, err
+			}
+		}
 		s.subscriptions[key] = sub
 		go s.runEdgeSubscription(life, key, id, sub, collection)
 	}
 	s.subscriptionMu.Unlock()
 	sub.mu.Lock()
 	defer sub.mu.Unlock()
-	// epoch 变化表示进程/租约重建，旧游标绝不能确认新一代事件。
-	if req.Epoch == sub.epoch {
-		if req.AckSequence > sub.delivered {
-			return out, repo.ErrInvalidArgument
+	if req.DeliveryMode == edgeSubscriptionPushMode {
+		sub.delivery = delivery
+	}
+	if req.DeliveryMode == "" {
+		// epoch 变化表示进程/租约重建，旧游标绝不能确认新一代事件。
+		if req.Epoch == sub.epoch {
+			if req.AckSequence > sub.delivered {
+				return out, repo.ErrInvalidArgument
+			}
+			for len(sub.events) > 0 && sub.events[0].Sequence <= req.AckSequence {
+				sub.bytes -= len(sub.events[0].Data)
+				sub.events = sub.events[1:]
+			}
 		}
-		for len(sub.events) > 0 && sub.events[0].Sequence <= req.AckSequence {
-			sub.bytes -= len(sub.events[0].Data)
-			sub.events = sub.events[1:]
+		sub.expires = time.Now().Add(edgeSubscriptionLease)
+		out = EdgeSubscriptionBatch{SubscriptionID: req.SubscriptionID, Epoch: sub.epoch, ConfigRevision: req.ConfigRevision, AcquisitionState: sub.state, LastDataAt: sub.lastDataAt, Error: sub.err, Dropped: sub.dropped, LeaseExpiresAt: sub.expires.UnixMilli(), Events: []EdgeSubscriptionEvent{}}
+		batchBytes := 0
+		for _, event := range sub.events {
+			if len(out.Events) >= 64 || batchBytes+len(event.Data) > 256*1024 {
+				break
+			}
+			out.Events = append(out.Events, event)
+			batchBytes += len(event.Data)
+			if event.Sequence > sub.delivered {
+				sub.delivered = event.Sequence
+			}
 		}
+		return out, nil
 	}
 	sub.expires = time.Now().Add(edgeSubscriptionLease)
-	out = EdgeSubscriptionBatch{SubscriptionID: req.SubscriptionID, Epoch: sub.epoch, ConfigRevision: req.ConfigRevision, AcquisitionState: sub.state, LastDataAt: sub.lastDataAt, Error: sub.err, Dropped: sub.dropped, LeaseExpiresAt: sub.expires.UnixMilli(), Events: []EdgeSubscriptionEvent{}}
-	batchBytes := 0
-	for _, event := range sub.events {
-		if len(out.Events) >= 64 || batchBytes+len(event.Data) > 256*1024 {
-			break
-		}
-		out.Events = append(out.Events, event)
-		batchBytes += len(event.Data)
-		if event.Sequence > sub.delivered {
-			sub.delivered = event.Sequence
-		}
-	}
-	return out, nil
+	return EdgeSubscriptionBatch{DeliveryMode: req.DeliveryMode, SubscriptionID: req.SubscriptionID, Epoch: sub.epoch,
+		ConfigRevision: req.ConfigRevision, AcquisitionState: sub.state, LastDataAt: sub.lastDataAt, Error: sub.err,
+		Dropped: sub.dropped, LastSequence: sub.sequence, LeaseExpiresAt: sub.expires.UnixMilli(), Events: []EdgeSubscriptionEvent{}}, nil
 }
 
 func (s *Service) runEdgeSubscription(ctx context.Context, key string, id int64, sub *edgeSubscription, collection *CollectionDefinition) {
 	defer func() {
 		sub.cancel()
+		if sub.lane != nil {
+			s.edgeSourcePush.unregister(sub.lane)
+		}
 		s.subscriptionMu.Lock()
 		if s.subscriptions[key] == sub {
 			delete(s.subscriptions, key)
@@ -327,16 +396,24 @@ func (s *Service) runEdgeSubscription(ctx context.Context, key string, id int64,
 				sub.err = "eventTooLarge"
 				return nil
 			}
-			for len(sub.events) > 0 && (len(sub.events) >= 256 || sub.bytes+len(raw) > edgeSubscriptionMaxBytes) {
-				sub.bytes -= len(sub.events[0].Data)
-				sub.events = sub.events[1:]
-				sub.dropped++
+			if sub.request.DeliveryMode == edgeSubscriptionPushMode {
+				event := EdgeSubscriptionEvent{SourceID: sub.request.ID, SubscriptionID: sub.request.SubscriptionID, ConfigRevision: sub.request.ConfigRevision, Epoch: sub.epoch, Sequence: sub.sequence, CollectedAt: input.ReceivedAt, ResourceRef: input.ResourceRef, Data: raw}
+				if life.Err() != nil || time.Now().After(sub.expires) || !time.Now().Before(sub.delivery.expires) || !s.edgeSourcePush.publish(sub.lane, event) {
+					sub.dropped++
+					edgePushDeliveryCount.Inc("enqueue_rejected")
+				}
+			} else {
+				for len(sub.events) > 0 && (len(sub.events) >= 256 || sub.bytes+len(raw) > edgeSubscriptionMaxBytes) {
+					sub.bytes -= len(sub.events[0].Data)
+					sub.events = sub.events[1:]
+					sub.dropped++
+				}
+				sub.events = append(sub.events, EdgeSubscriptionEvent{SourceID: sub.request.ID, SubscriptionID: sub.request.SubscriptionID, ConfigRevision: sub.request.ConfigRevision, Epoch: sub.epoch, Sequence: sub.sequence, CollectedAt: input.ReceivedAt, ResourceRef: input.ResourceRef, Data: raw})
+				sub.bytes += len(raw)
 			}
-			sub.events = append(sub.events, EdgeSubscriptionEvent{SourceID: sub.request.ID, SubscriptionID: sub.request.SubscriptionID, ConfigRevision: sub.request.ConfigRevision, Epoch: sub.epoch, Sequence: sub.sequence, CollectedAt: input.ReceivedAt, ResourceRef: input.ResourceRef, Data: raw})
-			sub.bytes += len(raw)
 			sub.lastDataAt = input.ReceivedAt
 			return nil
-		})
+		}, sub.request.DeliveryMode != edgeSubscriptionPushMode)
 		if life.Err() != nil {
 			return
 		}

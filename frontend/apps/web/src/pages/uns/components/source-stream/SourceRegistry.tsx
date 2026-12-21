@@ -1,3 +1,5 @@
+import { type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
+import { sourceCheckMessage, sourceCheckSuccess, sourceHealthLabelKey } from './source-check-message';
 import { useSourceStreamApi, useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, App, Badge, Dropdown, Input, Select, Space, Tag } from 'antd';
@@ -6,18 +8,18 @@ import { type ProtocolDefinition, type Source, type SourceFilter } from '@/apis/
 import { ButtonPermission } from '@/common-types/button-permission';
 import ComButton from '@/components/com-button';
 import ConnectList from './ConnectList';
-import SourceProtocolIcon from './SourceProtocolIcon';
+import { readRegistryPage, type RegistrySort } from './registry-sort';
+import SourceProtocolIcon, { protocolIconId } from './SourceProtocolIcon';
 import ConnectDisplay, { type ConnectGrouping } from './ConnectDisplay';
 import { ConnectHeaderActions } from './ConnectHeaderActions';
 import { openConfirmModal } from '@/components/confirm-modal';
 import { usePagination, useTranslate } from '@/hooks';
 import { hasPermission } from '@/utils/auth';
-import { sourceTypeLabelKey } from './source-types';
+import { sourceProtocolId, sourceIntegrationLabelKey, sourceTypeLabelKey } from './source-types';
 import { authorizeSource } from './SourceOAuth';
 import { useIntegrationRoute, useRegistryRevision } from './IntegrationTabs';
 import { formatRegistryTime } from './registry-time';
 import styles from './registry.module.scss';
-import sharedStyles from './index.module.scss';
 
 export default function SourceRegistry({
   onCanvas,
@@ -30,15 +32,17 @@ export default function SourceRegistry({
 }) {
   const sourceStreamApi = useSourceStreamApi();
   const remoteReadOnly = useSourceStreamScope().readOnly;
-  const sourceScope = useSourceStreamScope();
   const t = useTranslate();
   const { changed } = useRegistryRevision();
   const { go, sourceId } = useIntegrationRoute();
   const { message, modal } = App.useApp();
+  const [filters, setFilters] = useState<SourceFilter>({});
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<RegistrySort>();
   const [failed, setFailed] = useState(false);
-  const [group, setGroup] = useState<ConnectGrouping>('status');
+  const [group, setGroup] = useState<ConnectGrouping>('none');
   const [cards, setCards] = useState(false);
-  const [busyId, setBusyId] = useState<number>();
+  const [busyId, setBusyId] = useState<RuntimeInt64>();
   const [protocols, setProtocols] = useState<ProtocolDefinition[]>([]);
   const [catalogFailed, setCatalogFailed] = useState(false);
   useEffect(() => {
@@ -62,11 +66,26 @@ export default function SourceRegistry({
   const canCredentials = !remoteReadOnly && hasPermission(ButtonPermission['uns.sourceCredentials']);
   const { data, loading, pagination, setSearchParams, refreshRequest } = usePagination<Source>({
     fetchApi: async (
-      { pageNo, pageSize, ...filter }: SourceFilter & { pageNo: number; pageSize: number },
+      {
+        pageNo,
+        pageSize,
+        sort: order,
+        ...filter
+      }: SourceFilter & { pageNo: number; pageSize: number; sort?: RegistrySort },
       { signal }: { signal: AbortSignal }
     ) => {
       try {
-        const result = await sourceStreamApi.sources({ ...filter, page: pageNo, size: pageSize }, signal);
+        const result = await readRegistryPage<Source>(
+          (page, size) => sourceStreamApi.sources({ ...filter, page, size }, signal),
+          pageNo,
+          pageSize,
+          order,
+          (row, key) => {
+            if (key === 'integration') return t(sourceIntegrationLabelKey(row.document ?? row));
+            if (key === 'health') return t(`SourceStream.health.${row.health}`);
+            return row.name;
+          }
+        );
         if (!signal.aborted) setFailed(false);
         return { data: result.list, total: result.total, pageNo };
       } catch (error) {
@@ -75,6 +94,11 @@ export default function SourceRegistry({
       }
     },
   });
+  const rows = failed ? [] : data;
+  const updateFilter = (next: SourceFilter) => {
+    setFilters((current) => ({ ...current, ...next }));
+    setSearchParams(next, false);
+  };
   const lastRefresh = useRef(refreshKey);
   useEffect(() => {
     if (lastRefresh.current === refreshKey) return;
@@ -114,7 +138,7 @@ export default function SourceRegistry({
           expectedRevision: source.revision,
           confirmedImpactRevision: impact.impactRevision,
         });
-        refreshRequest();
+        if (embedded) refreshRequest();
         changed();
       },
     });
@@ -126,19 +150,20 @@ export default function SourceRegistry({
           allowClear
           placeholder={t('SourceStream.search')}
           aria-label={t('SourceStream.source')}
-          onSearch={(search) => setSearchParams({ search }, false)}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onSearch={(search) => updateFilter({ search })}
         />
         <Select
           allowClear
           className={styles.filter}
           placeholder={t('SourceStream.protocol')}
           aria-label={t('SourceStream.protocol')}
-          onChange={(protocol) => setSearchParams({ protocol }, false)}
-          options={protocols.map(({ id: value }) => ({
+          value={filters.protocol}
+          onChange={(protocol) => updateFilter({ protocol })}
+          options={[...new Set(protocols.map(({ id }) => sourceProtocolId(id)))].map((value) => ({
             value,
-            label: t(
-              value === 'http-api' ? 'SourceStream.catalogName.http-client' : `SourceStream.catalogName.${value}`
-            ),
+            label: t(`SourceStream.catalogName.${value}`),
           }))}
         />
         <Select
@@ -146,7 +171,8 @@ export default function SourceRegistry({
           className={styles.filter}
           placeholder={t('SourceStream.connectionState')}
           aria-label={t('SourceStream.connectionState')}
-          onChange={(health) => setSearchParams({ health }, false)}
+          value={filters.health}
+          onChange={(health) => updateFilter({ health })}
           options={['healthy', 'unhealthy', 'unverified'].map((value) => ({
             value,
             label: t(`SourceStream.health.${value}`),
@@ -165,7 +191,7 @@ export default function SourceRegistry({
             {!remoteReadOnly && (
               <ComButton
                 auth={ButtonPermission['uns.sourceManage']}
-                className={sharedStyles['manage-button']}
+                type="primary"
                 icon={<Add />}
                 onClick={() => go({ view: 'source', create: 'source' })}
               >
@@ -177,27 +203,48 @@ export default function SourceRegistry({
       </div>
       {(failed || catalogFailed) && <Alert type="error" showIcon message={t('SourceStream.loadFailed')} />}
       <ConnectList
-        rows={failed ? [] : data}
+        rows={rows}
         loading={loading}
-        pagination={pagination}
+        pagination={{
+          ...pagination,
+          onChange: (page, size) => {
+            pagination.onChange({ page, pageSize: size });
+          },
+        }}
+        sort={sort}
+        onSort={(next) => {
+          setSort(next);
+          setSearchParams({ sort: next }, false);
+        }}
         cards={cards}
         activeId={sourceId}
-        groupBy={(source) =>
-          group === 'none'
-            ? ''
-            : group === 'type'
-              ? sourceTypeLabelKey(source.document ?? source)
-              : source.document.desiredState === 'disabled'
-                ? 'disabled'
-                : source.health
-        }
-        groupLabel={(key) =>
-          group === 'type'
-            ? t(key)
-            : t(key === 'disabled' ? 'SourceStream.status.disabled' : `SourceStream.health.${key}`)
-        }
+        groupBy={(source) => (group === 'type' ? sourceTypeLabelKey(source.document ?? source) : '')}
+        groupLabel={(key) => t(key)}
         onOpen={(source) => go({ view: 'source', sourceId: source.id })}
-        empty={t('SourceRegistry.empty')}
+        empty={
+          failed ? (
+            t('SourceStream.loadFailed')
+          ) : filters.search || filters.protocol || filters.health ? (
+            <div>
+              {filters.search
+                ? t('SourceRegistry.noQueryMatches', { query: filters.search })
+                : t('SourceRegistry.noMatches')}
+              <div>
+                <ComButton
+                  type="link"
+                  onClick={() => {
+                    setQuery('');
+                    updateFilter({ search: '', protocol: undefined, health: undefined });
+                  }}
+                >
+                  {t('common.clearFilters')}
+                </ComButton>
+              </div>
+            </div>
+          ) : (
+            t('SourceRegistry.empty')
+          )
+        }
         columns={[
           {
             title: t('SourceStream.source'),
@@ -205,7 +252,7 @@ export default function SourceRegistry({
             width: 280,
             render: (name: string, source: Source) => (
               <div className={styles.identity}>
-                <SourceProtocolIcon protocol={source.document.protocol} />
+                <SourceProtocolIcon protocol={protocolIconId(source.document ?? source)} />
                 <div className={styles.identityText}>
                   <ComButton
                     type="link"
@@ -216,7 +263,7 @@ export default function SourceRegistry({
                   >
                     {name}
                   </ComButton>
-                  {canManage && (
+                  {canManage && !source.builtin && source.document?.endpoint && (
                     <div className={styles.endpoint} title={source.document.endpoint}>
                       {source.document.endpoint}
                     </div>
@@ -229,7 +276,7 @@ export default function SourceRegistry({
             title: t('SourceRegistry.integration'),
             key: 'integration',
             width: 180,
-            render: (_: unknown, source: Source) => t(sourceTypeLabelKey(source.document ?? source)),
+            render: (_: unknown, source: Source) => t(sourceIntegrationLabelKey(source.document ?? source)),
           },
           {
             title: t('SourceStream.connectionState'),
@@ -239,7 +286,7 @@ export default function SourceRegistry({
               <Space direction="vertical" size={4}>
                 <Badge
                   status={source.health === 'healthy' ? 'success' : source.health === 'unhealthy' ? 'error' : 'default'}
-                  text={t(`SourceStream.health.${source.health}`)}
+                  text={t(sourceHealthLabelKey(source))}
                 />
                 {source.oauthStatus && <Tag>{t(`SourceStream.oauth.${source.oauthStatus}`)}</Tag>}
               </Space>
@@ -260,7 +307,7 @@ export default function SourceRegistry({
                 trigger={['click']}
                 menu={{
                   items: [
-                    ...(canManage || canCredentials
+                    ...(!source.builtin && (canManage || canCredentials)
                       ? [
                           {
                             key: 'manage',
@@ -288,8 +335,7 @@ export default function SourceRegistry({
                             onClick: () => {
                               if (!source.document.credentialRef)
                                 go({ view: 'source', sourceId: source.id, tab: 'connection' });
-                              else
-                                void run(source, () => authorizeSource(source.id, sourceStreamApi, sourceScope.nodeId));
+                              else void run(source, () => authorizeSource(source.id, sourceStreamApi));
                             },
                           },
                         ]
@@ -311,10 +357,14 @@ export default function SourceRegistry({
                             onClick: () =>
                               void run(source, async () => {
                                 const result = await sourceStreamApi.probe(source.id);
-                                if (result.health === 'healthy') message.success(t('SourceStream.connectionVerified'));
-                                else message.warning(`${result.stage} · ${result.errorCode}: ${result.message}`);
+                                if (result.health === 'healthy') message.success(sourceCheckSuccess(result, t));
+                                else message.warning(sourceCheckMessage(result, source.protocol, t));
                               }),
                           },
+                        ]
+                      : []),
+                    ...(canManage && !source.builtin
+                      ? [
                           { type: 'divider' as const },
                           {
                             key: 'delete',

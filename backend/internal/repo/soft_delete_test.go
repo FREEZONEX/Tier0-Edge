@@ -168,21 +168,6 @@ func TestDeletedTimeBusinessBypassQueriesRemainUnscoped(t *testing.T) {
 		}
 	})
 
-	t.Run("Fleet include deleted", func(t *testing.T) {
-		repo := NewFleetRepo(db)
-		recorder.Reset()
-		_, _ = repo.GetNode(context.Background(), "fleet-1", true)
-		if sql := recorder.Last(); sql == "" || strings.Contains(sql, `"fleet_node"."deleted_time" = 0`) {
-			t.Fatalf("include-deleted Fleet query is still scoped: %s", sql)
-		}
-
-		recorder.Reset()
-		_, _ = repo.GetNode(context.Background(), "fleet-1", false)
-		if sql := recorder.Last(); !strings.Contains(sql, `"fleet_node"."deleted_time" = 0`) {
-			t.Fatalf("active Fleet query is missing soft-delete scope: %s", sql)
-		}
-	})
-
 	t.Run("cluster user sync sees deleted users", func(t *testing.T) {
 		recorder.Reset()
 		_, _, _, _ = clusterSyncUsersByID(db)
@@ -211,14 +196,6 @@ func TestDeletedTimeBusinessBypassQueriesRemainUnscoped(t *testing.T) {
 		if sql == "" || !strings.Contains(sql, "key_hash =") ||
 			strings.Contains(sql, `"sys_api_key"."deleted_time" = 0`) {
 			t.Fatalf("API key reuse lookup is still scoped: %s", sql)
-		}
-	})
-
-	t.Run("Fleet status count includes deleted nodes", func(t *testing.T) {
-		recorder.Reset()
-		_, _ = NewFleetRepo(db).CountNodesByStatus(context.Background())
-		if sql := recorder.Last(); sql == "" || strings.Contains(sql, `"fleet_node"."deleted_time" = 0`) {
-			t.Fatalf("Fleet status count query is still scoped: %s", sql)
 		}
 	})
 }

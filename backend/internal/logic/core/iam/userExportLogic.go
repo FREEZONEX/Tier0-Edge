@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"strings"
 
 	auditdomain "backend/internal/domain/audit"
 	respx "backend/internal/httpx"
@@ -32,11 +33,15 @@ func (l *UserExportLogic) UserExport(req *types.UserExportReq) (resp *types.Enve
 		return nil, logicx.Error(err)
 	}
 	jobKey, _ := data["jobKey"].(string)
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "filtered"
+	}
 	l.svcCtx.App.Audit.Record(l.ctx, auditdomain.RecordInput{
 		ScopeType:    auditdomain.ScopeTypePlatform,
 		ResType:      auditdomain.ResTypeUserManagement,
 		ResID:        jobKey,
-		ResName:      "User export",
+		ResName:      "User export (" + scope + ")",
 		BusinessType: auditdomain.BizExport,
 		Detail: map[string]any{
 			"jobKey":        jobKey,

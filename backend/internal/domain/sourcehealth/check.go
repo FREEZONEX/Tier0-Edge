@@ -38,7 +38,7 @@ func Fail(stage, code, message string, cause error) error {
 }
 
 func New(mode, stage string, started time.Time, err error) Result {
-	r := Result{Mode: mode, Health: "healthy", Stage: stage, CheckedAt: time.Now().UnixMilli(), LatencyMs: time.Since(started).Milliseconds(), Message: "Connection check passed; data validation was not performed"}
+	r := Result{Mode: mode, Health: "healthy", Stage: stage, CheckedAt: started.UnixMilli(), LatencyMs: time.Since(started).Milliseconds(), Message: "Connection check passed; data validation was not performed"}
 	if mode == Data {
 		r.Message = "Data validation passed for the configured resources; no business data was written"
 	}

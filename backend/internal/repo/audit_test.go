@@ -6,11 +6,12 @@ import (
 	"backend/internal/testkit"
 	"context"
 	"encoding/json"
-	"github.com/stretchr/testify/require"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestAuditStorageAndFilters(t *testing.T) {
@@ -68,12 +69,7 @@ func TestAuditBusinessResultAndLegacyFilters(t *testing.T) {
 		for _, row := range rows {
 			require.Equal(t, result, row.Result)
 		}
-		exported, err := r.ExportAuditLogs(ctx, repo.AuditLogFilter{Result: result})
-		require.NoError(t, err)
-		require.Len(t, exported, want)
-		for _, row := range exported {
-			require.Equal(t, result, row.Result)
-		}
+
 	}
 	rows, _, err := r.ListAuditLogs(ctx, repo.AuditLogFilter{Result: "accepted", Code: func() *int { v := 200; return &v }()})
 	require.NoError(t, err)

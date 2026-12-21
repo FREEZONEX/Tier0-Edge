@@ -3,6 +3,8 @@ package repo_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"backend/internal/contextx"
@@ -71,4 +73,54 @@ func TestProgramV2CanonicalBindingSnapshotAndRetarget(t *testing.T) {
 	manifest.Topics = []streamexec.ProgramTopic{{CollectionID: topicID, Access: "read"}}
 	_, err = repo.FreezeProgramV2Bindings(ctx, manifest)
 	require.Error(t, err, "Topic UUID cannot masquerade as Collection")
+}
+
+func TestProgramV2CloudBindingSnapshot(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			store, _ := testkit.NewTestDB(t)
+			ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, AuthType: "session"})
+			manifest := v2RequestManifest()
+			manifest.Topics = []streamexec.ProgramTopic{{CollectionID: "orders", Access: "write", Location: "cloud"}}
+			bindings, err := repo.FreezeProgramV2Bindings(ctx, manifest)
+			require.NoError(t, err, "draft cloud refs need no local Collection")
+			require.Nil(t, bindings[0].CloudTarget)
+			bindings[0].CloudTarget = &repo.ProgramCloudTarget{CenterID: "cloud-1", NodeID: "edge-1", CollectionID: "orders"}
+			if legacy {
+				bindings[0].CloudTarget.GrantRevision = 1
+			}
+			require.NoError(t, repo.ValidateProgramV2Bindings(ctx, manifest, bindings))
+			r := repo.NewSourceStreamRepo(store)
+			doc := `{"script":"cloud-binding"}`
+			stream, err := r.SaveProgramV2(ctx, repo.Stream{Name: "cloud-binding", Model: "program", Document: doc}, 0, manifest)
+			require.NoError(t, err)
+			_, version, err := r.StageProgramV2(ctx, stream.ID, stream.Revision, 0, doc, manifest, []repo.StreamSourceSnapshot{}, bindings)
+			require.NoError(t, err)
+			frozen, err := version.ProgramV2Bindings()
+			require.NoError(t, err)
+			require.Equal(t, bindings, frozen)
+			large := version
+			large.ProgramManifest += strings.Repeat(" ", 64<<10)
+			cached, err := large.ProgramV2Bindings()
+			require.NoError(t, err)
+			cached[0].CloudTarget.NodeID = "modified"
+			again, err := large.ProgramV2Bindings()
+			require.NoError(t, err)
+			require.Equal(t, bindings, again, "cached binding targets must be independent")
+			large.ProgramManifest = strings.Replace(large.ProgramManifest, "cloud-1", "cloud-2", 1)
+			_, err = large.ProgramV2Bindings()
+			require.Error(t, err, "changed frozen target cannot reuse a cached binding")
+			require.Equal(t, legacy, strings.Contains(version.ProgramManifest, "grantRevision"), "new freezes omit obsolete grant metadata; old freezes retain their digest input")
+			_, err = version.ProgramExecutionPlan()
+			require.NoError(t, err)
+			var stored map[string]any
+			require.NoError(t, json.Unmarshal([]byte(version.ProgramManifest), &stored))
+			stored["_unsBindings"].([]any)[0].(map[string]any)["cloudTarget"].(map[string]any)["centerId"] = "other-cloud"
+			raw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			version.ProgramManifest = string(raw)
+			_, err = version.ProgramExecutionPlan()
+			require.Error(t, err, "frozen target identity is protected by the original plan digest")
+		})
+	}
 }

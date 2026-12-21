@@ -1,0 +1,29 @@
+.filterPanel {
+  display: grid;
+  gap: 12px;
+  width: min(var(--filter-panel-width, 256px), calc(100vw - 64px));
+}
+
+.filterActions {
+  display: flex;
+  gap: 8px;
+
+  button {
+    flex: 1;
+  }
+}
+
+.activeFilter:not(:disabled) {
+  color: var(--ui-bg-color);
+  border-color: var(--ui-text-color);
+  background: var(--ui-text-color);
+}
+
+.filterCount {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ui-bg-color);
+  color: var(--ui-text-color);
+  font-size: 12px;
+  line-height: 18px;
+}

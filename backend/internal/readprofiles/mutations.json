@@ -1,0 +1,213 @@
+{
+  "abb-rws": [
+    {"id": "set-rapid-data", "name": "写入已配置 RAPID 数据变量", "method": "POST", "path": "@symbolWritePath", "encoding": "rapid"}
+  ],
+  "acumatica": [
+    {"id": "save-stock-item", "name": "保存库存物料", "method": "PUT", "path": "StockItem"},
+    {"id": "save-sales-order", "name": "保存销售单", "method": "PUT", "path": "SalesOrder"}
+  ],
+  "airtable": [
+    {"id": "create-records", "name": "创建记录", "method": "POST", "path": "@tablePath"},
+    {"id": "update-records", "name": "更新记录", "method": "PATCH", "path": "@tablePath"}
+  ],
+  "amazon-redshift": [
+    {"id": "insert-row", "name": "向配置的表插入一行", "method": "POST", "path": "", "encoding": "sql"}
+  ],
+  "amazon-s3": [
+    {"id": "put-object", "name": "写入前缀内的对象", "method": "PUT", "path": "", "encoding": "object"}
+  ],
+  "aras-innovator": [
+    {"id": "create-part", "name": "创建零件", "method": "POST", "path": "Part"},
+    {"id": "update-part", "name": "更新零件", "method": "PATCH", "path": "Part('{id}')"},
+    {"id": "create-bom", "name": "创建 BOM 关系", "method": "POST", "path": "Part%20BOM"},
+    {"id": "update-bom", "name": "更新 BOM 关系", "method": "PATCH", "path": "Part%20BOM('{id}')"}
+  ],
+  "asana": [
+    {"id": "create-task", "name": "创建任务", "method": "POST", "path": "tasks"},
+    {"id": "update-task", "name": "更新任务", "method": "PUT", "path": "tasks/{id}"}
+  ],
+  "augury": [
+    {"id": "submit-feedback", "name": "提交站点诊断反馈", "method": "POST", "path": "@feedbackWritePath"}
+  ],
+  "aveva-data-hub": [
+    {"id": "insert-values", "name": "写入配置流的事件", "method": "POST", "path": "@streamDataPath"},
+    {"id": "replace-values", "name": "替换配置流的事件", "method": "PUT", "path": "@streamDataPath"}
+  ],
+  "aws-iot-sitewise": [
+    {"id": "put-values", "name": "写入资产属性值", "method": "POST", "path": "properties", "encoding": "sitewise"}
+  ],
+  "azure-blob": [
+    {"id": "put-blob", "name": "写入前缀内的 Block Blob", "method": "PUT", "path": "", "encoding": "object"}
+  ],
+  "cetec-erp": [
+    {"id": "save-part", "name": "保存物料", "method": "PUT", "path": "api/part"},
+    {"id": "update-part", "name": "更新物料", "method": "PATCH", "path": "api/part"}
+  ],
+  "cognite": [
+    {"id": "create-assets", "name": "创建资产", "method": "POST", "path": "assets"},
+    {"id": "update-assets", "name": "更新资产", "method": "POST", "path": "assets/update"},
+    {"id": "create-series", "name": "创建时序", "method": "POST", "path": "timeseries"},
+    {"id": "insert-points", "name": "写入时序数据点", "method": "POST", "path": "timeseries/data"}
+  ],
+  "databricks-sql": [
+    {"id": "insert-row", "name": "向配置的表插入一行", "method": "POST", "path": "api/2.0/sql/statements", "encoding": "sql"}
+  ],
+  "duro": [
+    {"id": "create-components", "name": "创建组件", "method": "POST", "path": "graphql", "encoding": "duro-create"},
+    {"id": "update-components", "name": "更新组件", "method": "POST", "path": "graphql", "encoding": "duro-update"}
+  ],
+  "dynamics-365": [
+    {"id": "create-account", "name": "创建客户", "method": "POST", "path": "api/data/v9.2/accounts"},
+    {"id": "update-account", "name": "更新客户", "method": "PATCH", "path": "api/data/v9.2/accounts({id})"},
+    {"id": "create-product", "name": "创建产品", "method": "POST", "path": "api/data/v9.2/products"},
+    {"id": "update-product", "name": "更新产品", "method": "PATCH", "path": "api/data/v9.2/products({id})"}
+  ],
+  "elabnext": [
+    {"id": "create-sample", "name": "创建样品", "method": "POST", "path": "api/v1/samples"},
+    {"id": "update-sample", "name": "更新样品", "method": "PATCH", "path": "api/v1/samples/{id}"}
+  ],
+  "emaint": [
+    {"id": "create-work-order", "name": "创建维修记录", "method": "PUT", "path": "api/v2/record", "encoding": "emaint"},
+    {"id": "update-work-order", "name": "更新维修记录", "method": "POST", "path": "api/v2/record", "encoding": "emaint"}
+  ],
+  "google-bigquery": [
+    {"id": "insert-rows", "name": "追加表记录", "method": "POST", "path": "", "encoding": "bigquery"}
+  ],
+  "google-drive": [
+    {"id": "create-file", "name": "创建文件元数据", "method": "POST", "path": "files"},
+    {"id": "update-file", "name": "更新文件元数据", "method": "PATCH", "path": "files/{id}"}
+  ],
+  "google-sheets": [
+    {"id": "update-values", "name": "写入指定单元格", "method": "PUT", "path": "@rangePath", "encoding": "sheets"}
+  ],
+  "i3x": [
+    {"id": "write-value", "name": "写入当前 VQT", "method": "PUT", "path": "objects/value", "encoding": "i3x"},
+    {"id": "write-history", "name": "写入历史 VQT", "method": "PUT", "path": "objects/history", "encoding": "i3x"}
+  ],
+  "ignition-web-dev": [
+    {"id": "write-tags", "name": "调用站点写标签资源", "method": "POST", "path": "@tagWritePath"}
+  ],
+  "influxdb-v1": [
+    {"id": "write-points", "name": "写入配置的 measurement", "method": "POST", "path": "write", "encoding": "influx"}
+  ],
+  "influxdb-v2": [
+    {"id": "write-points", "name": "写入配置的 measurement", "method": "POST", "path": "api/v2/write", "encoding": "influx"}
+  ],
+  "jira-cloud": [
+    {"id": "create-issue", "name": "创建事项", "method": "POST", "path": "rest/api/3/issue"},
+    {"id": "update-issue", "name": "更新事项", "method": "PUT", "path": "rest/api/3/issue/{id}"}
+  ],
+  "katana-erp": [
+    {"id": "create-manufacturing-order", "name": "创建生产工单", "method": "POST", "path": "manufacturing_orders"},
+    {"id": "update-manufacturing-order", "name": "更新生产工单", "method": "PATCH", "path": "manufacturing_orders/{id}"},
+    {"id": "create-sales-order", "name": "创建销售单", "method": "POST", "path": "sales_orders"},
+    {"id": "update-sales-order", "name": "更新销售单", "method": "PATCH", "path": "sales_orders/{id}"}
+  ],
+  "labvantage": [
+    {"id": "write-sample", "name": "提交站点样品操作", "method": "POST", "path": "@sampleWritePath"},
+    {"id": "write-result", "name": "提交站点检验结果", "method": "POST", "path": "@resultWritePath"}
+  ],
+  "maintainx": [
+    {"id": "create-work-order", "name": "创建维修工单", "method": "POST", "path": "v1/workorders"},
+    {"id": "update-work-order", "name": "更新维修工单", "method": "PATCH", "path": "v1/workorders/{id}"},
+    {"id": "create-asset", "name": "创建设备", "method": "POST", "path": "v1/assets"},
+    {"id": "update-asset", "name": "更新设备", "method": "PATCH", "path": "v1/assets/{id}"}
+  ],
+  "microsoft-calendar": [
+    {"id": "create-calendar", "name": "创建日历", "method": "POST", "path": "me/calendars"},
+    {"id": "create-event", "name": "创建日程", "method": "POST", "path": "me/events"},
+    {"id": "update-event", "name": "更新日程", "method": "PATCH", "path": "me/events/{id}"}
+  ],
+  "microsoft-excel": [
+    {"id": "add-worksheet", "name": "添加工作表", "method": "POST", "path": "worksheets/add"},
+    {"id": "add-rows", "name": "追加表格行", "method": "POST", "path": "tables/{id}/rows/add"}
+  ],
+  "microsoft-outlook": [
+    {"id": "create-draft", "name": "创建邮件草稿", "method": "POST", "path": "me/messages"},
+    {"id": "update-draft", "name": "更新邮件草稿", "method": "PATCH", "path": "me/messages/{id}"},
+    {"id": "create-folder", "name": "创建邮件文件夹", "method": "POST", "path": "me/mailFolders"}
+  ],
+  "microsoft-planner": [
+    {"id": "create-task", "name": "创建 Planner 任务", "method": "POST", "path": "planner/tasks"},
+    {"id": "update-task", "name": "更新 Planner 任务", "method": "PATCH", "path": "planner/tasks/{id}", "encoding": "if-match"},
+    {"id": "create-plan", "name": "创建计划", "method": "POST", "path": "planner/plans"}
+  ],
+  "microsoft-project": [
+    {"id": "create-project", "name": "创建项目", "method": "POST", "path": "msdyn_CreateProjectV1"},
+    {"id": "submit-schedule-operation", "name": "提交站点项目排程操作", "method": "POST", "path": "@scheduleWritePath"}
+  ],
+  "microsoft-todo": [
+    {"id": "create-list", "name": "创建待办清单", "method": "POST", "path": "me/todo/lists"},
+    {"id": "update-list", "name": "更新待办清单", "method": "PATCH", "path": "me/todo/lists/{id}"},
+    {"id": "create-task", "name": "创建待办事项", "method": "POST", "path": "@tasksPath"},
+    {"id": "update-task", "name": "更新待办事项", "method": "PATCH", "path": "@tasksPath/{id}"}
+  ],
+  "monday": [
+    {"id": "create-item", "name": "创建面板条目", "method": "POST", "path": "v2", "encoding": "monday"},
+    {"id": "update-values", "name": "更新条目字段", "method": "POST", "path": "v2", "encoding": "monday-update"}
+  ],
+  "mrpeasy": [
+    {"id": "schedule-manufacturing-order", "name": "排程生产工单", "method": "POST", "path": "manufacturing-orders/{id}/schedule", "encoding": "empty"},
+    {"id": "book-manufacturing-parts", "name": "为生产工单预留物料", "method": "POST", "path": "manufacturing-orders/{id}/book-parts", "encoding": "empty"}
+  ],
+  "mtconnect": [
+    {"id": "put-asset", "name": "提交 Agent 资产 XML", "method": "PUT", "path": "asset/{id}", "encoding": "asset-xml"}
+  ],
+  "netsuite": [
+    {"id": "create-item", "name": "创建库存物料", "method": "POST", "path": "services/rest/record/v1/inventoryItem"},
+    {"id": "update-item", "name": "更新库存物料", "method": "PATCH", "path": "services/rest/record/v1/inventoryItem/{id}"},
+    {"id": "create-work-order", "name": "创建生产工单", "method": "POST", "path": "services/rest/record/v1/workOrder"},
+    {"id": "update-work-order", "name": "更新生产工单", "method": "PATCH", "path": "services/rest/record/v1/workOrder/{id}"}
+  ],
+  "onshape": [
+    {"id": "create-document", "name": "创建文档", "method": "POST", "path": "documents"},
+    {"id": "update-document", "name": "更新文档属性", "method": "POST", "path": "documents/{id}"}
+  ],
+  "openbom": [
+    {"id": "add-bom-part", "name": "添加 BOM 零件", "method": "POST", "path": "bom/{id}/parts"},
+    {"id": "add-catalog-part", "name": "添加目录零件", "method": "POST", "path": "catalog/{id}/parts"},
+    {"id": "set-property", "name": "更新 BOM 属性", "method": "POST", "path": "bom/{id}/propertyvalue"}
+  ],
+  "oracle-fusion": [
+    {"id": "create-item", "name": "创建物料", "method": "POST", "path": "fscmRestApi/resources/11.13.18.05/itemsV2"},
+    {"id": "update-item", "name": "更新物料", "method": "PATCH", "path": "fscmRestApi/resources/11.13.18.05/itemsV2/{id}"},
+    {"id": "create-work-order", "name": "创建离散工单", "method": "POST", "path": "fscmRestApi/resources/11.13.18.05/workOrders"},
+    {"id": "update-work-order", "name": "更新离散工单", "method": "PATCH", "path": "fscmRestApi/resources/11.13.18.05/workOrders/{id}"}
+  ],
+  "ptc-arena": [
+    {"id": "create-item", "name": "创建物料", "method": "POST", "path": "items"},
+    {"id": "update-item", "name": "更新物料", "method": "PUT", "path": "items/{id}"},
+    {"id": "create-change", "name": "创建变更", "method": "POST", "path": "changes"},
+    {"id": "update-change", "name": "更新变更", "method": "PUT", "path": "changes/{id}"}
+  ],
+  "sap-successfactors": [
+    {"id": "upsert-person", "name": "保存人员", "method": "POST", "path": "upsert", "encoding": "sf-person"},
+    {"id": "upsert-employment", "name": "保存雇佣记录", "method": "POST", "path": "upsert", "encoding": "sf-employment"}
+  ],
+  "schaeffler-optime": [
+    {"id": "submit-feedback", "name": "提交站点维护反馈", "method": "POST", "path": "@feedbackWritePath"}
+  ],
+  "sda": [
+    {"id": "submit-deployment", "name": "提交站点部署请求", "method": "POST", "path": "@deploymentWritePath"}
+  ],
+  "shippo": [
+    {"id": "create-shipment", "name": "创建货件", "method": "POST", "path": "shipments/"},
+    {"id": "create-parcel", "name": "创建包裹", "method": "POST", "path": "parcels/"}
+  ],
+  "snowflake-sql": [
+    {"id": "insert-row", "name": "向配置的表插入一行", "method": "POST", "path": "api/v2/statements", "encoding": "sql"}
+  ],
+  "trello": [
+    {"id": "create-board", "name": "创建看板", "method": "POST", "path": "boards/", "encoding": "query"},
+    {"id": "update-board", "name": "更新看板", "method": "PUT", "path": "boards/{id}", "encoding": "query"}
+  ],
+  "veeva-vault": [
+    {"id": "update-document", "name": "更新文档字段", "method": "PUT", "path": "objects/documents/{id}", "encoding": "form"}
+  ],
+  "zenon": [
+    {"id": "write-variables", "name": "调用站点变量写入资源", "method": "POST", "path": "@variableWritePath"}
+  ],
+  "zerokey": [
+    {"id": "update-site-resource", "name": "更新站点配置资源", "method": "PUT", "path": "@configWritePath"}
+  ]
+}

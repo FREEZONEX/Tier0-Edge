@@ -1,3 +1,4 @@
+import { type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import { useEffect, type FC } from 'react';
 import { Tag } from 'antd';
 import { ChevronDown, ChevronRight, Flow, Plug, ArrowRight } from '@carbon/icons-react';
@@ -14,17 +15,17 @@ export type SourceGroupData = {
   sources: ConnectSourceCard[];
   collapsed: boolean;
   onToggle: () => void;
-  onOpen: (id: number) => void;
+  onOpen: (id: RuntimeInt64) => void;
   streams: Map<string, ConnectStreamCard[]>;
-  expanded: Set<number>;
+  expanded: Set<RuntimeInt64>;
   readable: boolean;
   complete: boolean;
   layoutKey: string;
-  onExpand: (id: number) => void;
-  onManage?: (id: number) => void;
-  onCreate?: (id: number) => void;
-  onOpenStream: (id: number) => void;
-  onEditStream?: (id: number) => void;
+  onExpand: (id: RuntimeInt64) => void;
+  onManage?: (id: RuntimeInt64) => void;
+  onCreate?: (id: RuntimeInt64) => void;
+  onOpenStream: (id: RuntimeInt64) => void;
+  onEditStream?: (id: RuntimeInt64) => void;
 };
 export const ConnectSourceGroup: FC<NodeProps<SourceGroupData>> = ({ id, data }) => {
   const t = useTranslate();
@@ -84,7 +85,7 @@ export type StreamNodeData = {
   stream: ConnectStreamCard;
   basis: ConnectBasis;
   stacked: boolean;
-  onOpen: (id: number) => void;
+  onOpen: (id: RuntimeInt64) => void;
 };
 export const ConnectStreamNode: FC<NodeProps<StreamNodeData>> = ({ id, data }) => {
   const t = useTranslate();

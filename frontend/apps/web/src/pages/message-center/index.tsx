@@ -7,7 +7,7 @@ import {
   markAllNotificationsRead,
   markNotificationsRead,
   type NotificationItem,
-  type NotificationPageParams,
+  type NotificationSourceType,
   type NotificationReadStatus,
   type NotificationSource,
 } from '@/apis/core-api/notifications';
@@ -17,31 +17,19 @@ import ComLayout from '@/components/com-layout';
 import ComContent from '@/components/com-layout/ComContent';
 import { Checkmark, Renew, TrashCan } from '@/components/lucide-icon/carbon';
 import { NotificationDetail, NotificationList, notifyNotificationChanged } from '@/components/notification-center';
+import { NOTIFICATIONS_CHANGED_EVENT } from '@/components/notification-center/notification-events';
 import { formatNotificationSourceName } from '@/components/notification-center/notification-source-name';
 import { useMediaSize, useTranslate } from '@/hooks';
 import { openDeleteConfirm } from '@/utils/delete-confirm-modal';
-import {
-  isLaunchpadStandaloneAllowedPath,
-  isLaunchpadStandaloneSite,
-  withLaunchpadStandaloneQuery,
-} from '@/utils/launchpad-site';
-import { App, Checkbox, DatePicker, Input, Pagination, Select, Tooltip, TreeSelect } from 'antd';
+import { App, Checkbox, DatePicker, Input, Pagination, Select, Tabs, Tooltip } from 'antd';
 import classNames from 'classnames';
 import type { Dayjs } from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { useBaseStore } from '@/stores/base';
 import styles from './index.module.scss';
 
 const defaultPageSize = 20;
-const sourceTypePlatformKey = 'type:platform';
-const sourceTypeAppKey = 'type:app';
-const { SHOW_PARENT } = TreeSelect;
-const EMPTY_SOURCE_FILTER: Pick<NotificationPageParams, 'sourceType' | 'sourceId' | 'sourceIds'> = {};
-
-const shouldShowSourceAction = (item: NotificationItem) =>
-  !isLaunchpadStandaloneSite() || Boolean(item.targetPath && isLaunchpadStandaloneAllowedPath(item.targetPath));
-
-const sourceValueKey = (sourceId: string) => `id:${sourceId}`;
 
 const areSourcesEqual = (left: NotificationSource[], right: NotificationSource[]) =>
   left.length === right.length &&
@@ -54,46 +42,12 @@ const areSourcesEqual = (left: NotificationSource[], right: NotificationSource[]
     );
   });
 
-const resolveSourceFilter = (
-  selectedKeys: string[],
-  sourceList: NotificationSource[]
-): Pick<NotificationPageParams, 'sourceType' | 'sourceId' | 'sourceIds'> => {
-  if (!selectedKeys.length) return {};
-
-  if (selectedKeys.length === 1 && selectedKeys[0] === sourceTypePlatformKey) {
-    return { sourceType: 'platform' };
-  }
-  if (selectedKeys.length === 1 && selectedKeys[0] === sourceTypeAppKey) {
-    return { sourceType: 'app' };
-  }
-
-  const ids = new Set<string>();
-  selectedKeys.forEach((key) => {
-    if (key === sourceTypePlatformKey) {
-      sourceList.filter((source) => source.sourceType === 'platform').forEach((source) => ids.add(source.sourceId));
-      return;
-    }
-    if (key === sourceTypeAppKey) {
-      sourceList.filter((source) => source.sourceType === 'app').forEach((source) => ids.add(source.sourceId));
-      return;
-    }
-    if (key.startsWith('id:')) ids.add(key.slice(3));
-  });
-
-  if (!ids.size) return {};
-  if (ids.size === 1) {
-    const onlyId = Array.from(ids)[0];
-    return {
-      sourceId: onlyId,
-      sourceType: sourceList.find((source) => source.sourceId === onlyId)?.sourceType,
-    };
-  }
-  return { sourceIds: Array.from(ids) };
-};
-
 const MessageCenterPage = () => {
   const formatMessage = useTranslate();
   const navigate = useNavigate();
+  const userId = useBaseStore((state) => state.currentUserInfo?.sub);
+  const listRequest = useRef(0);
+  const detailRequest = useRef(0);
   const { message, modal } = App.useApp();
   const { isH5: isCompact } = useMediaSize({ media: 840 });
   const [items, setItems] = useState<NotificationItem[]>([]);
@@ -103,7 +57,8 @@ const MessageCenterPage = () => {
   const [pageNo, setPageNo] = useState(1);
   const [pageSize, setPageSize] = useState(defaultPageSize);
   const [readStatus, setReadStatus] = useState<NotificationReadStatus>('all');
-  const [selectedSourceKeys, setSelectedSourceKeys] = useState<string[]>([]);
+  const [sourceTab, setSourceTab] = useState<NotificationSourceType | 'all'>('all');
+  const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [searchDraft, setSearchDraft] = useState('');
   const [keyword, setKeyword] = useState('');
   const [timeRange, setTimeRange] = useState<[Dayjs, Dayjs] | null>(null);
@@ -117,19 +72,23 @@ const MessageCenterPage = () => {
       formatMessage(`messageCenter.${key}`, values, fallback),
     [formatMessage]
   );
-  const sourceFilter = useMemo(() => {
-    if (!selectedSourceKeys.length) return EMPTY_SOURCE_FILTER;
-    return resolveSourceFilter(selectedSourceKeys, sources);
-  }, [selectedSourceKeys, sources]);
+  const sourceType =
+    sourceTab === 'all'
+      ? selectedSourceIds.length === 1
+        ? sources.find((source) => source.sourceId === selectedSourceIds[0])?.sourceType
+        : undefined
+      : sourceTab;
   const currentFilters = useMemo(
     () => ({
       readStatus,
-      ...sourceFilter,
+      sourceType,
+      sourceId: selectedSourceIds.length === 1 ? selectedSourceIds[0] : undefined,
+      sourceIds: selectedSourceIds.length > 1 ? selectedSourceIds : undefined,
       keyword: keyword || undefined,
       startTime: timeRange?.[0].startOf('day').toISOString(),
       endTime: timeRange?.[1].endOf('day').toISOString(),
     }),
-    [keyword, readStatus, sourceFilter, timeRange]
+    [keyword, readStatus, sourceType, selectedSourceIds, timeRange]
   );
   const requestKey = useMemo(
     () => JSON.stringify({ pageNo, pageSize, ...currentFilters }),
@@ -137,47 +96,98 @@ const MessageCenterPage = () => {
   );
   const lastRequestKeyRef = useRef<string>();
 
-  const fetchMessages = useCallback(async () => {
-    const shouldResetSelection = lastRequestKeyRef.current !== requestKey;
-    lastRequestKeyRef.current = requestKey;
-    setLoading(true);
-    setLoadFailed(false);
-    try {
-      const [response, nextUnreadCount] = await Promise.all([
-        getNotificationPage({
-          pageNo,
-          pageSize,
-          ...currentFilters,
-        }),
-        getNotificationUnreadCount(),
-      ]);
-      setItems(response.data);
-      setTotal(response.total);
-      setUnreadCount(nextUnreadCount);
-      if (shouldResetSelection) {
-        setCheckedIds(new Set());
-        setSelectedItem(null);
+  const fetchMessages = useCallback(
+    async (silent = false) => {
+      const sequence = ++listRequest.current;
+      const actor = useBaseStore.getState().currentUserInfo?.sub;
+      const current = () => sequence === listRequest.current && actor === useBaseStore.getState().currentUserInfo?.sub;
+      const shouldResetSelection = lastRequestKeyRef.current !== requestKey;
+      lastRequestKeyRef.current = requestKey;
+      if (!silent) setLoading(true);
+      try {
+        const [response, nextUnreadCount] = await Promise.all([
+          getNotificationPage({
+            pageNo,
+            pageSize,
+            ...currentFilters,
+          }),
+          getNotificationUnreadCount(),
+        ]);
+        if (!current()) return;
+        setLoadFailed(false);
+        setItems(response.data);
+        setTotal(response.total);
+        setUnreadCount(nextUnreadCount);
+        if (shouldResetSelection) {
+          setCheckedIds(new Set());
+          setSelectedItem(null);
+        }
+        const nextSources = [...response.sources].sort((left, right) =>
+          left.sourceName.localeCompare(right.sourceName)
+        );
+        setSources((current) => (areSourcesEqual(current, nextSources) ? current : nextSources));
+      } catch {
+        if (!silent && current()) setLoadFailed(true);
+      } finally {
+        if (current()) setLoading(false);
       }
-      const nextSources = [...response.sources].sort((left, right) => left.sourceName.localeCompare(right.sourceName));
-      setSources((current) => (areSourcesEqual(current, nextSources) ? current : nextSources));
-    } catch {
-      setLoadFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentFilters, pageNo, pageSize, requestKey]);
+    },
+    [currentFilters, pageNo, pageSize, requestKey]
+  );
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void fetchMessages(), 0);
-    return () => window.clearTimeout(timer);
+    const refresh = () => {
+      void fetchMessages();
+    };
+    const timer = window.setTimeout(refresh, 0);
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, refresh);
+    };
   }, [fetchMessages]);
 
+  useEffect(() => {
+    if (pageNo !== 1 || checkedIds.size || detailLoading) return;
+    const refresh = () => {
+      if (!document.hidden) void fetchMessages(true);
+    };
+    const interval = window.setInterval(refresh, 30_000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [pageNo, checkedIds.size, detailLoading, fetchMessages]);
+
+  const refreshForActor = useRef(fetchMessages);
+  refreshForActor.current = fetchMessages;
+  useEffect(() => {
+    listRequest.current++;
+    detailRequest.current++;
+    setItems([]);
+    setSelectedItem(null);
+    setUnreadCount(0);
+    setDetailLoading(false);
+    void refreshForActor.current();
+    return () => {
+      listRequest.current++;
+      detailRequest.current++;
+    };
+  }, [userId]);
+
   const openDetail = async (item: NotificationItem) => {
+    const sequence = ++detailRequest.current;
+    const actor = useBaseStore.getState().currentUserInfo?.sub;
+    const current = () => sequence === detailRequest.current && actor === useBaseStore.getState().currentUserInfo?.sub;
     let nextItem = item;
     setSelectedItem(item);
     if (!item.readAt) {
       try {
         await markNotificationsRead([item.id]);
+        if (!current()) return;
         nextItem = { ...item, readAt: new Date().toISOString() };
         if (readStatus === 'unread') {
           setItems((current) => current.filter((entry) => entry.id !== item.id));
@@ -189,6 +199,7 @@ const MessageCenterPage = () => {
         setUnreadCount((current) => Math.max(0, current - 1));
         notifyNotificationChanged();
       } catch {
+        if (!current()) return;
         message.error(t('readFailed', 'Failed to mark the message as read'));
       }
     }
@@ -196,11 +207,13 @@ const MessageCenterPage = () => {
     setDetailLoading(true);
     try {
       const detail = await getNotificationDetail(item.id);
+      if (!current()) return;
       setSelectedItem({ ...detail, readAt: detail.readAt || nextItem.readAt });
     } catch {
+      if (!current()) return;
       message.error(t('detailFailed', 'Failed to load message details'));
     } finally {
-      setDetailLoading(false);
+      if (current()) setDetailLoading(false);
     }
   };
 
@@ -285,40 +298,19 @@ const MessageCenterPage = () => {
 
   const allOnPageChecked = Boolean(items.length) && items.every((item) => checkedIds.has(item.id));
   const partiallyChecked = checkedIds.size > 0 && !allOnPageChecked;
-  const sourceTreeData = useMemo(() => {
-    const platformChildren = sources
-      .filter((source) => source.sourceType === 'platform')
-      .map((source) => ({
-        title: formatNotificationSourceName(
-          source,
-          formatMessage('notificationManage.sourcePlatform', undefined, 'Platform')
-        ),
-        value: sourceValueKey(source.sourceId),
-        key: sourceValueKey(source.sourceId),
-      }));
-    const appChildren = sources
-      .filter((source) => source.sourceType === 'app')
-      .map((source) => ({
-        title: source.sourceName,
-        value: sourceValueKey(source.sourceId),
-        key: sourceValueKey(source.sourceId),
-      }));
-    return [
-      {
-        title: t('filterSystem', 'System'),
-        value: sourceTypePlatformKey,
-        key: sourceTypePlatformKey,
-        children: platformChildren,
-      },
-      {
-        title: t('filterApp', 'App'),
-        value: sourceTypeAppKey,
-        key: sourceTypeAppKey,
-        children: appChildren,
-      },
-    ];
-  }, [sources, t, formatMessage]);
-  const hasActiveFilter = Boolean(readStatus !== 'all' || selectedSourceKeys.length || keyword || timeRange);
+  const sourceOptions = sources
+    .filter((source) => sourceTab === 'all' || source.sourceType === sourceTab)
+    .map((source) => ({
+      value: source.sourceId,
+      label: formatNotificationSourceName(
+        source,
+        formatMessage('notificationManage.sourcePlatform', undefined, 'Platform')
+      ),
+    }));
+  const showDetailPane = Boolean(selectedItem) || items.length > 0;
+  const hasActiveFilter = Boolean(
+    readStatus !== 'all' || sourceTab !== 'all' || selectedSourceIds.length || keyword || timeRange
+  );
 
   return (
     <ComLayout loading={false}>
@@ -330,22 +322,42 @@ const MessageCenterPage = () => {
       >
         <div className={styles['page-shell']}>
           <section className={styles['control-panel']} aria-label={t('filters', 'Message filters')}>
+            <Tabs
+              size="small"
+              activeKey={sourceTab}
+              aria-label={t('source', 'Source')}
+              items={[
+                { key: 'all', label: formatMessage('common.all') },
+                { key: 'app', label: t('filterApp', 'App') },
+                { key: 'platform', label: t('filterSystem', 'System') },
+              ]}
+              onChange={(key) => {
+                const next = key as typeof sourceTab;
+                setSourceTab(next);
+                if (next !== 'all') {
+                  setSelectedSourceIds((ids) =>
+                    ids.filter((id) => sources.some((source) => source.sourceId === id && source.sourceType === next))
+                  );
+                }
+                setPageNo(1);
+              }}
+            />
             <div className={styles['filter-bar']}>
               <div className={styles['filter-left']}>
-                <TreeSelect
+                <Select
+                  mode="multiple"
                   className={styles['source-filter']}
-                  treeCheckable
                   allowClear
-                  showCheckedStrategy={SHOW_PARENT}
-                  treeDefaultExpandAll
+                  showSearch
+                  optionFilterProp="label"
                   maxTagCount="responsive"
-                  placeholder={t('allSources', 'Any source')}
-                  aria-label={t('source', 'Source')}
-                  treeData={sourceTreeData}
-                  value={selectedSourceKeys}
+                  placeholder={formatMessage('notificationManage.filterSource')}
+                  aria-label={formatMessage('notificationManage.filterSource')}
+                  options={sourceOptions}
+                  value={selectedSourceIds}
                   popupMatchSelectWidth={260}
-                  onChange={(value) => {
-                    setSelectedSourceKeys((value as string[]) || []);
+                  onChange={(ids) => {
+                    setSelectedSourceIds(ids);
                     setPageNo(1);
                   }}
                 />
@@ -377,7 +389,7 @@ const MessageCenterPage = () => {
                   className={styles['message-search']}
                   allowClear
                   value={searchDraft}
-                  placeholder={t('searchPlaceholder', 'Search by title, content, or source')}
+                  placeholder={t('searchPlaceholder', 'Search by title or content')}
                   onChange={(event) => setSearchDraft(event.target.value)}
                   onSearch={(value) => {
                     setKeyword(value.trim());
@@ -389,14 +401,19 @@ const MessageCenterPage = () => {
                     className={styles['icon-button']}
                     aria-label={t('refresh', 'Refresh')}
                     icon={<Renew size={16} />}
-                    onClick={fetchMessages}
+                    onClick={() => void fetchMessages()}
                   />
                 </Tooltip>
               </div>
             </div>
           </section>
 
-          <div className={classNames(styles.workspace, { [styles['has-detail']]: Boolean(selectedItem) })}>
+          <div
+            className={classNames(styles.workspace, {
+              [styles['has-detail']]: Boolean(selectedItem),
+              [styles['list-only']]: !showDetailPane,
+            })}
+          >
             <section className={styles['list-pane']} aria-label={t('messageList', 'Message list')}>
               <div className={styles['list-toolbar']}>
                 <div className={styles['selection-summary']}>
@@ -444,7 +461,7 @@ const MessageCenterPage = () => {
                 {loadFailed ? (
                   <div className={styles['page-error']}>
                     <ComEmpty description={t('loadFailed', 'Failed to load messages')} />
-                    <ComButton onClick={fetchMessages}>{t('retry', 'Retry')}</ComButton>
+                    <ComButton onClick={() => void fetchMessages()}>{t('retry', 'Retry')}</ComButton>
                   </div>
                 ) : (
                   <NotificationList
@@ -491,31 +508,31 @@ const MessageCenterPage = () => {
                 />
               </div>
             </section>
-            <section className={styles['detail-pane']} aria-label={t('messageDetail', 'Message detail')}>
-              <NotificationDetail
-                item={selectedItem}
-                loading={detailLoading}
-                emptyText={t('detailEmpty', 'Select a message to view its details')}
-                backLabel={t('backToList', 'Back to messages')}
-                sourceLabel={t('source', 'Source')}
-                sourceTypeLabel={
-                  selectedItem?.sourceType === 'platform'
-                    ? t('systemNotification', 'System')
-                    : t('appNotification', 'App')
-                }
-                receivedAtLabel={t('receivedAt', 'Received')}
-                contentLabel={t('messageContent', 'Message')}
-                previewLabel={t('preview', 'Preview')}
-                openSourceLabel={t('viewSource', 'Open')}
-                sourceUnavailableLabel={t('sourceUnavailable', 'Source unavailable')}
-                showSourceAction={selectedItem ? shouldShowSourceAction(selectedItem) : true}
-                onBack={isCompact ? () => setSelectedItem(null) : undefined}
-                onOpenSource={(item) => {
-                  if (isNotificationTargetPath(item.targetPath))
-                    navigate(withLaunchpadStandaloneQuery(item.targetPath));
-                }}
-              />
-            </section>
+            {showDetailPane && (
+              <section className={styles['detail-pane']} aria-label={t('messageDetail', 'Message detail')}>
+                <NotificationDetail
+                  item={selectedItem}
+                  loading={detailLoading}
+                  emptyText={t('detailEmpty', 'Select a message to view its details')}
+                  backLabel={t('backToList', 'Back to messages')}
+                  sourceLabel={t('source', 'Source')}
+                  sourceTypeLabel={
+                    selectedItem?.sourceType === 'platform'
+                      ? t('systemNotification', 'System')
+                      : t('appNotification', 'App')
+                  }
+                  receivedAtLabel={t('receivedAt', 'Received')}
+                  contentLabel={t('messageContent', 'Message')}
+                  previewLabel={t('preview', 'Preview')}
+                  openSourceLabel={t('viewSource', 'Open')}
+                  sourceUnavailableLabel={t('sourceUnavailable', 'Source unavailable')}
+                  onBack={isCompact ? () => setSelectedItem(null) : undefined}
+                  onOpenSource={(item) => {
+                    if (isNotificationTargetPath(item.targetPath)) navigate(item.targetPath);
+                  }}
+                />
+              </section>
+            )}
           </div>
         </div>
       </ComContent>

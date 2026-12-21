@@ -174,6 +174,10 @@ func catalog() contractCatalog {
 var bundledCatalog = func() contractCatalog {
 	var c contractCatalog
 	_ = json.Unmarshal([]byte(unsv2.ContractJSON), &c)
+	c.Operations = append(c.Operations, streamRequestCatalog.Operations...)
+	for name, schema := range streamRequestCatalog.Schemas {
+		c.Schemas[name] = schema
+	}
 	return c
 }()
 

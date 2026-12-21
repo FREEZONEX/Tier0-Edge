@@ -5,9 +5,11 @@ import ComButton from '@/components/com-button';
 import ProTable from '@/components/pro-table';
 import { useTranslate } from '@/hooks';
 import type { MetaSchema } from '@/apis/core-api/uns-metadata';
+import { changeFieldType, schemaFieldType, schemaTypeOptions } from './schema-field-model';
 import styles from './index.module.scss';
 
 export const emptySchema: MetaSchema = { type: 'object', properties: {}, required: [], additionalProperties: false };
+const editableTypes = [...schemaTypeOptions(), 'integer', 'null'];
 export const json = (value: unknown) => JSON.stringify(value, null, 2);
 export const fieldPaths = (schema?: MetaSchema, prefix = ''): string[] =>
   Object.entries(schema?.properties || {}).flatMap(([name, field]) => {
@@ -72,23 +74,20 @@ export default function SchemaEditor({ value = '', onChange }: { value?: string;
                         render: (_, row) => (
                           <Select
                             aria-label={t('UnsMeta.type')}
-                            value={row.field.type}
+                            value={schemaFieldType(row.field)}
                             className={styles.full}
-                            options={['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'].map(
-                              (type) => ({ value: type, label: type })
-                            )}
-                            onChange={(type) =>
-                              edit(
-                                row.index,
-                                row.name,
-                                {
-                                  type,
-                                  ...(type === 'object' ? { properties: {}, additionalProperties: false } : {}),
-                                  ...(type === 'array' ? { items: { type: 'string' } } : {}),
-                                },
-                                Boolean(schema?.required?.includes(row.name))
-                              )
-                            }
+                            options={editableTypes.map((key) => ({
+                              value: key,
+                              label: t(`UnsMeta.schemaType.${key}`),
+                            }))}
+                            onChange={(type) => {
+                              const field = changeFieldType(row.field, type);
+                              if (type === 'object' && row.field.type !== 'object') {
+                                field.properties = {};
+                                field.additionalProperties = false;
+                              }
+                              edit(row.index, row.name, field, Boolean(schema?.required?.includes(row.name)));
+                            }}
                           />
                         ),
                       },

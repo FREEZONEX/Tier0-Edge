@@ -2,7 +2,11 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { stripTypeScriptTypes } = require('node:module');
+const ts = require('typescript');
+const transpile = (source) =>
+  ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
 
 // Load the real service with only its transport dependencies replaced.
 async function service(options = {}) {
@@ -50,7 +54,7 @@ async function service(options = {}) {
     );
   try {
     const imported = await import(
-      `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString('base64')}`
+      `data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`
     );
     return { api: imported.unsGraphApi, calls, list };
   } finally {
@@ -140,7 +144,7 @@ test('an aborted request is never converted to a history warning', async () => {
 
 test('table and history adapters send collection actions and preserve nested business data', async () => {
   const calls = [];
-  const sample = {id:'s1',collectionId:'c1',recordId:'r1',time:10,receivedAt:11,quality:'good',sourceId:null,data:{data:{value:42}}};
+  const sample = {collectionId:'c1',recordId:'r1',time:10,receivedAt:11,quality:'good',sourceId:null,data:{data:{value:42}}};
   const record = {id:'r1',collectionId:'c1',revision:1,createdAt:1,updatedAt:2,sourceId:null,sourceTime:null,data:{data:{value:42}}};
   const key=`__data_test_${crypto.randomUUID().replaceAll('-','')}`;
   globalThis[key] = {ApiWrapper: class {
@@ -157,11 +161,12 @@ test('table and history adapters send collection actions and preserve nested bus
     }
   }};
   const source=fs.readFileSync(path.join(__dirname,'../../apis/core-api/uns-v2.ts'),'utf8')
-    .replace("import { ApiWrapper } from '@/utils/request';",`const {ApiWrapper}=globalThis['${key}'];`)
+    .replace("import { v4 as uuidv4 } from 'uuid';", 'const uuidv4 = () => crypto.randomUUID();')
+    .replace("import { ApiWrapper } from '@/utils/request';", `const {ApiWrapper}=globalThis['${key}'];`)
     .replace("import { message } from 'antd';",'')
     .replace("import { getIntl } from '@/stores/i18n-store';",'');
   try {
-    const api=await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source,{mode:'transform'})).toString('base64')}`);
+    const api=await import(`data:text/javascript;base64,${Buffer.from(transpile(source)).toString('base64')}`);
     const page=await api.recordPage('c1',{page:2,size:20,search:'r1'});
     assert.deepEqual(page.list,[record]);
     assert.equal(page.total,21);
@@ -171,6 +176,7 @@ test('table and history adapters send collection actions and preserve nested bus
     assert.deepEqual(history.list,[sample]);
     assert.equal(history.total,25);
     assert.deepEqual(calls[2].body.recordIds,['r1']);
+    assert.deepEqual(calls[2].body.sort,[['_meta.time',-1]]);
     assert.equal(calls[2].body.from,1);
     assert.equal(calls[2].body.to,100);
     assert.ok(calls[2].route.endsWith('/collections/c1/samples:find'));

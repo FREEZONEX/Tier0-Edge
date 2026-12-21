@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	assert "github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"sync/atomic"
@@ -77,6 +78,77 @@ func TestRecordBulkProgressSurvivesUnknownCommit(t *testing.T) {
 	assert.EqualValues(t, 3, replay.(map[string]any)["insertedCount"])
 	assert.NoError(t, store.UnsDB().Model(&repo.UnsRecord{}).Where("id IN ('a','b','c')").Count(&count).Error)
 	assert.EqualValues(t, 3, count)
+}
+
+func TestRecordBulkCreateChunkKeepsReceiptsWhenCommitReplyIsLost(t *testing.T) {
+	store, s, ctx := batchReadFixture(t)
+	ctx = loseBulkCommit(t, ctx, store, 2) // Root intent, then the first write window.
+	count := SyncItems + minNovaRecordCreateChunk
+	operations := make([]map[string]any, count)
+	for i := range operations {
+		item := map[string]any{"data": map[string]any{"value": i}}
+		if i%2 == 0 {
+			item["id"] = fmt.Sprintf("chunk-%d", i)
+		}
+		operations[i] = map[string]any{"insertOne": item}
+	}
+	raw, err := json.Marshal(map[string]any{"collectionId": "data", "idempotencyKey": "chunk-unknown", "operations": operations})
+	assert.NoError(t, err)
+	_, err = s.Execute(ctx, "recordBulkWrite", raw)
+	var fault *Fault
+	assert.ErrorAs(t, err, &fault)
+	assert.False(t, fault.RolledBack)
+	progress := fault.Data.(map[string]any)
+	assert.EqualValues(t, 0, progress["insertedCount"])
+	assert.EqualValues(t, 0, progress["nextIndex"])
+	assert.EqualValues(t, SyncItems, progress["unknownUntil"])
+	var actual int64
+	assert.NoError(t, store.UnsDB().Model(&repo.UnsRecord{}).Where("collection_id=?", "data").Count(&actual).Error)
+	assert.EqualValues(t, SyncItems+1, actual) // Includes the fixture's existing Record.
+
+	value, err := s.Execute(ctx, "recordBulkWrite", raw)
+	assert.NoError(t, err)
+	assert.EqualValues(t, count, value.(map[string]any)["insertedCount"])
+	assert.NoError(t, store.UnsDB().Model(&repo.UnsRecord{}).Where("collection_id=?", "data").Count(&actual).Error)
+	assert.EqualValues(t, count+1, actual)
+	replayed, err := s.Execute(ctx, "recordBulkWrite", raw)
+	assert.NoError(t, err)
+	assert.Equal(t, true, replayed.(map[string]any)["replayed"])
+	want, err := json.Marshal(value.(map[string]any)["insertedIds"])
+	assert.NoError(t, err)
+	got, err := json.Marshal(replayed.(map[string]any)["insertedIds"])
+	assert.NoError(t, err)
+	assert.JSONEq(t, string(want), string(got))
+}
+
+func TestRecordBulkCreateChunkPreservesFailureIndex(t *testing.T) {
+	_, s, ctx := batchReadFixture(t)
+	const bad = 9
+	for _, ordered := range []bool{true, false} {
+		operations := make([]map[string]any, 20)
+		for i := range operations {
+			var value any = i
+			if i == bad {
+				value = "invalid number"
+			}
+			operations[i] = map[string]any{"insertOne": map[string]any{"id": fmt.Sprintf("bad-%t-%d", ordered, i), "data": map[string]any{"value": value}}}
+		}
+		raw, err := json.Marshal(map[string]any{"collectionId": "data", "ordered": ordered, "operations": operations})
+		assert.NoError(t, err)
+		value, err := s.Execute(ctx, "recordBulkWrite", raw)
+		assert.NoError(t, err)
+		result := value.(map[string]any)
+		failures := result["writeErrors"].([]map[string]any)
+		assert.Len(t, failures, 1)
+		assert.EqualValues(t, bad, failures[0]["index"])
+		if ordered {
+			assert.EqualValues(t, bad, result["insertedCount"])
+			assert.EqualValues(t, bad+1, result["nextIndex"])
+		} else {
+			assert.EqualValues(t, len(operations)-1, result["insertedCount"])
+			assert.NotContains(t, result, "nextIndex")
+		}
+	}
 }
 
 func TestMetadataBulkProgressSurvivesUnknownCommit(t *testing.T) {

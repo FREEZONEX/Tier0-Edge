@@ -9,7 +9,6 @@ import { unsV2Api } from '@/apis/core-api/uns-v2';
 import MetadataEditor from '@/pages/uns/components/metadata/metadata-editor';
 import useConnections from '@/pages/uns/components/metadata/use-connections';
 import styles from '../index.module.scss';
-import { StoragePolicyButton } from './storage-policy';
 
 export default function CollectionNavigator({
   selectedId,
@@ -78,7 +77,6 @@ export default function CollectionNavigator({
           )}
         </div>
       </div>
-      <StoragePolicyButton />
       <Input.Search
         allowClear
         placeholder={t('Collections.search')}

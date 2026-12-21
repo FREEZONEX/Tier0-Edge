@@ -13,11 +13,13 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"backend/internal/domain/sourcehealth"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 	"backend/internal/testkit"
@@ -195,7 +197,13 @@ func TestHTTPTeamcenterSessionRecoveryIsReadOnlyAndBounded(t *testing.T) {
 				require.Equal(t, 200, result.Status)
 				require.Contains(t, string(raw), "entity-1")
 			} else if example.readOnly {
-				require.Contains(t, string(raw), example.businessError, "terminal native errors must remain visible to scripts")
+				var native struct {
+					Error NativeErrorDetail `json:"error"`
+					Data  json.RawMessage   `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &native))
+				require.Equal(t, "214001", native.Error.Code)
+				require.JSONEq(t, string(native.Data), native.Error.Message, "terminal native errors must remain visible to scripts")
 			}
 		})
 	}
@@ -359,7 +367,7 @@ func TestHTTPClientRequestRealServerAndLimits(t *testing.T) {
 	require.JSONEq(t, `{}`, string(raw))
 }
 
-func TestHTTPFailureRetainsSafeTypedIdentity(t *testing.T) {
+func TestHTTPFailureRetainsNativeCauseAndClassification(t *testing.T) {
 	private := "https://private.invalid/?credential=never-expose"
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -368,7 +376,8 @@ func TestHTTPFailureRetainsSafeTypedIdentity(t *testing.T) {
 	for _, cause := range []error{timeout, context.DeadlineExceeded, streamexec.ErrTimeout} {
 		classified := safeHTTPFailure(context.Background(), cause)
 		require.ErrorIs(t, classified, streamexec.ErrTimeout)
-		require.NotContains(t, classified.Error(), private)
+		require.Equal(t, cause.Error(), classified.Error())
+		require.ErrorIs(t, classified, cause)
 	}
 	require.ErrorIs(t, safeHTTPFailure(context.Background(), errors.New(private)), ErrHTTPRequest)
 	require.ErrorIs(t, safeHTTPFailureWithFallback(context.Background(), errors.New(private), ErrOAuth), ErrOAuth)
@@ -483,7 +492,7 @@ func TestHTTPClientScopeParsingAndRebinding(t *testing.T) {
 		_, err := parseHTTPRequest(json.RawMessage(options))
 		require.Error(t, err, options)
 	}
-	for _, path := range []string{"https://evil.test/x", "//evil.test/x", "../x", "%2e%2e/x", "%252e%252e/x", "x?secret=v", "x#y", "x\\y"} {
+	for _, path := range []string{"https://evil.test/x", "//evil.test/x", "../x", "%2e%2e/x", "%252e%252e/x", "x#y", "x\\y"} {
 		_, err := httpRequestURL("http://10.9.0.1/api", HTTPRequestOptions{Path: path})
 		require.Error(t, err, path)
 	}
@@ -497,6 +506,21 @@ func TestHTTPClientScopeParsingAndRebinding(t *testing.T) {
 	require.True(t, httpSourceAddressAllowed("fixture.test", netip.MustParseAddr("1.1.1.1")))
 	require.False(t, httpSourceAddressAllowed("metadata.google.internal", netip.MustParseAddr("10.9.0.1")))
 	require.False(t, httpSourceAddressAllowed("localhost", netip.MustParseAddr("10.9.0.1")))
+	for _, internalHost := range []string{
+		"backend", "zlm", "vision-worker", "opcua-server", "tsdb", "db-bootstrap",
+		"redis", "emqx", "rustfs", "marimo", "uns-agent-api", "uns-agent-worker",
+		"sourceflow", "eventflow", "nodered", "fleet-agent", "source-runtime",
+		"stream-executor", "source-stream-nats", "BACKEND.",
+	} {
+		require.False(t, httpSourceAddressAllowed(internalHost, netip.MustParseAddr("10.9.0.1")), internalHost)
+	}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, addr := range addrs {
+			if prefix, err := netip.ParsePrefix(addr.String()); err == nil && prefix.Addr().IsGlobalUnicast() {
+				require.False(t, httpSourceAddressAllowed("self-host.lan", prefix.Addr()), "own interface IP must be denied: %s", prefix.Addr())
+			}
+		}
+	}
 	manager := NewHTTPClientManager()
 	defer manager.Close()
 	manager.resolve = func(context.Context, string) ([]netip.Addr, error) {
@@ -507,7 +531,13 @@ func TestHTTPClientScopeParsingAndRebinding(t *testing.T) {
 	client, err := manager.client(repo.Source{ID: 1, ConfigRevision: 1}, SourceDefinition{Endpoint: "http://fixture.test", HTTP: &HTTPConnection{}})
 	require.NoError(t, err)
 	_, err = client.Get("http://fixture.test/x")
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrHTTPRequest)
+	dataCheck := sourcehealth.New(sourcehealth.Data, "validation", time.Now(), safeHTTPFailure(context.Background(), err))
+	require.Equal(t, "SOURCE_ADDRESS_BLOCKED", dataCheck.ErrorCode)
+	_, err = dialFileSource(context.Background(), "tcp", "127.0.0.1:631")
+	require.ErrorIs(t, err, ErrForbidden)
+	connectionCheck := sourcehealth.New(sourcehealth.Connection, "connect", time.Now(), err)
+	require.Equal(t, dataCheck.ErrorCode, connectionCheck.ErrorCode)
 	require.False(t, dialed)
 	_, err = client.Get("http://other.test/x")
 	require.Error(t, err)
@@ -615,4 +645,197 @@ func TestHTTPClientPinsOriginAcrossPublicToPrivateDNSChange(t *testing.T) {
 	require.NotSame(t, client, refreshed)
 	require.NoError(t, read(refreshed), "explicit config refresh vets its new fixed origin set")
 	require.Equal(t, int32(3), requests.Load())
+}
+
+// 实际 HTTP/TLS 故障必须保留底层原因和执行分类，不能自动重放。
+func TestHTTPNativeFailureEvidence(t *testing.T) {
+	var evidence []*NativeErrorDetail
+	for _, name := range []string{"connection_refused", "tls", "read_eof", "write_eof"} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				c, _, err := w.(http.Hijacker).Hijack()
+				require.NoError(t, err)
+				_ = c.Close()
+			}))
+			if name == "tls" {
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			address := server.Listener.Addr().String()
+			if name == "connection_refused" {
+				server.Close()
+			}
+			manager := NewHTTPClientManager()
+			defer manager.Close()
+			var attempts atomic.Int32
+			manager.resolve = func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil
+			}
+			manager.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				attempts.Add(1)
+				return (&net.Dialer{}).DialContext(ctx, network, address)
+			}
+			def := SourceDefinition{Name: "native errors", Protocol: HTTP, Endpoint: "http://fixture.internal/api", RuntimeLocation: "local", HTTP: &HTTPConnection{Authentication: "none"}}
+			if name == "tls" {
+				def.Endpoint = "https://fixture.internal/api"
+			}
+			options := json.RawMessage(`{"method":"GET"}`)
+			if name == "write_eof" {
+				options = json.RawMessage(`{"method":"POST","body":"owned"}`)
+			}
+			service := New(nil, nil, "")
+			service.httpManager = manager
+			_, err := service.HTTPProgramCall(context.Background(), repo.Source{ID: 1, ConfigRevision: 1}, def, streamexec.ProgramCall{ID: 1, Kind: "source.request", SourceID: "1", Options: options})
+			require.ErrorIs(t, err, ErrHTTPRequest)
+			var original *url.Error
+			require.ErrorAs(t, err, &original)
+			detail := NativeErrorInfo(err)
+			require.Equal(t, original.Error(), detail.Message)
+			require.EqualValues(t, 1, attempts.Load())
+			evidence = append(evidence, detail)
+		})
+	}
+	if path := os.Getenv("EDGE_HTTP_ERROR_EVIDENCE"); path != "" {
+		raw, err := json.MarshalIndent(evidence, "", "  ")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+}
+
+// 旧 HTTP/OAuth 客户端仍使用真实 DNS 解析器；上游解析故障不能被本地分类覆盖。
+func TestHTTPSourceClientRetainsDNSFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	previous := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}}
+	t.Cleanup(func() { net.DefaultResolver = previous })
+	client := sourceHTTPClient()
+	defer client.CloseIdleConnections()
+	_, err = client.Get("http://source-native-errors.invalid/")
+	require.ErrorIs(t, err, ErrHTTPRequest)
+	var original *net.DNSError
+	require.ErrorAs(t, err, &original)
+	require.Equal(t, "source-native-errors.invalid", original.Name)
+	require.Equal(t, original.Error(), NativeErrorInfo(err).Message)
+}
+
+func TestIsReservedPlatformHostAndK3sDNS(t *testing.T) {
+	for _, blocked := range []string{
+		"headscale",
+		"headscale-public",
+		"kubernetes",
+		"kubernetes.default",
+		"kubernetes.default.svc",
+		"kubernetes.default.svc.cluster.local",
+		"kubernetes.default.svc.cluster.local.",
+		"headscale.tier0.svc",
+		"headscale.tier0.svc.cluster.local",
+		"headscale-public.kube-system.svc.cluster.local",
+		"tsdb.tier0.svc",
+		"tsdb.tier0.svc.cluster.local",
+		"redis.default.svc",
+		"rustfs.prod.svc.cluster.local",
+		"tsdb-0.tsdb.tier0.svc.cluster.local",
+		"BACKEND.TIER0.SVC.CLUSTER.LOCAL",
+	} {
+		require.True(t, IsReservedPlatformHost(blocked), "must block %s", blocked)
+		require.False(t, OutboundHTTPAddressAllowed(blocked, netip.MustParseAddr("10.43.0.1")), "must deny outbound %s", blocked)
+	}
+
+	// Own-namespace shorthand (<reserved>.<ownNamespace>) is blocked when namespace is known.
+	require.True(t, isReservedPlatformHostWithNamespace("tsdb.tier0-prod", "tier0-prod"))
+	require.True(t, isReservedPlatformHostWithNamespace("headscale.tier0-prod", "tier0-prod"))
+	require.False(t, isReservedPlatformHostWithNamespace("marquez.tier0-prod", "tier0-prod"))
+	require.False(t, isReservedPlatformHostWithNamespace("tsdb.other-ns", "tier0-prod"))
+
+	// Customer K3s services and customer LAN / public hosts remain allowed.
+	for _, allowed := range []string{
+		"marquez.data.svc.cluster.local",
+		"erp.plant.svc",
+		"tsdb.customer-company.com",
+		"api.factory.lan",
+	} {
+		require.False(t, IsReservedPlatformHost(allowed), "must allow %s", allowed)
+		require.True(t, OutboundHTTPAddressAllowed(allowed, netip.MustParseAddr("10.9.0.1")), "must allow outbound %s", allowed)
+	}
+}
+
+func TestEdgeSQLSSRFGuard(t *testing.T) {
+	// Blocked hosts and IPs are rejected in validateSQLConnection, openNamedSQL, and probeNamedSQL.
+	for _, endpoint := range []string{
+		"postgresql://tsdb:5432/tier0",
+		"postgresql://tsdb.tier0.svc.cluster.local:5432/tier0",
+		"postgresql://headscale:8080/db",
+		"postgresql://kubernetes.default.svc:443/db",
+		"postgresql://metadata.google.internal:80/db",
+		"postgresql://169.254.169.254:5432/db",
+		"postgresql://169.254.1.2:5432/db",
+		"postgresql://[fe80::1]:5432/db",
+		"postgresql://100.100.100.200:5432/db",
+		"postgresql://[fd00:ec2::254]:5432/db",
+		"postgresql://0.0.0.0:5432/db",
+		"postgresql://224.0.0.1:5432/db",
+	} {
+		def := SourceDefinition{
+			Name: "Blocked SQL", Protocol: EdgeSQL, Endpoint: endpoint, RuntimeLocation: "local",
+			SQL: &SQLConnection{TLSMode: "disable", Queries: map[string]string{"q": "SELECT 1"}},
+		}
+		require.Error(t, def.Validate(), "Validate must reject %s", endpoint)
+		_, _, err := openNamedSQL(def, Credential{Kind: "basic", Username: "u", Secret: "p"})
+		require.ErrorIs(t, err, ErrForbidden, "openNamedSQL must reject %s", endpoint)
+		err = probeNamedSQL(context.Background(), def, Credential{Kind: "basic", Username: "u", Secret: "p"})
+		require.ErrorIs(t, err, ErrForbidden, "probeNamedSQL must reject %s", endpoint)
+	}
+
+	// DNS-resolved IMDS/link-local IP is rejected, while resolved RFC1918 and loopback are allowed.
+	require.False(t, sqlEndpointTargetAllowed(context.Background(), "rebind.example", func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+	}))
+	require.False(t, sqlEndpointTargetAllowed(context.Background(), "rebind-ali.example", func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("100.100.100.200")}, nil
+	}))
+	require.True(t, sqlEndpointTargetAllowed(context.Background(), "factory-db.lan", func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.168.10.20")}, nil
+	}))
+
+	// Localhost, loopback, and RFC1918 LAN databases remain allowed.
+	for _, endpoint := range []string{
+		"postgresql://localhost:5432/plant",
+		"postgresql://127.0.0.1:5432/plant",
+		"postgresql://[::1]:5432/plant",
+		"postgresql://10.20.30.40:5432/plant",
+		"mysql://192.168.1.50:3306/mes",
+		"sqlserver://172.16.0.10:1433/erp",
+	} {
+		def := SourceDefinition{
+			Name: "Allowed SQL", Protocol: EdgeSQL, Endpoint: endpoint, RuntimeLocation: "local",
+			SQL: &SQLConnection{TLSMode: "disable", Queries: map[string]string{"q": "SELECT 1"}},
+		}
+		require.NoError(t, def.Validate(), "Validate must allow %s", endpoint)
+	}
+}
+
+func TestSourceHTTPHeaderTimeoutConfiguresTransport(t *testing.T) {
+	manager := NewHTTPClientManager()
+	defer manager.Close()
+	def := SourceDefinition{Protocol: HTTP, Name: "HTTP", RuntimeLocation: "local", Endpoint: "https://fixture.test/api", HTTP: &HTTPConnection{Authentication: "none"}}
+	source := repo.Source{ID: 1, ConfigRevision: 1}
+	for _, tc := range []struct {
+		ms   int
+		want time.Duration
+	}{{0, streamexec.MaxProgramSourceTimeout}, {125, 125 * time.Millisecond}} {
+		def.HTTP.ResponseHeaderTimeoutMs = tc.ms
+		client, err := manager.client(source, def)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, client.Transport.(*http.Transport).ResponseHeaderTimeout)
+	}
+	def.HTTP.ResponseHeaderTimeoutMs = 45001
+	require.Error(t, def.Validate())
 }

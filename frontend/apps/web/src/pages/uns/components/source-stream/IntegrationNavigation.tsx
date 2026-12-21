@@ -1,15 +1,14 @@
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
 import { useEffect, useState, type FC } from 'react';
 import { Tabs } from 'antd';
-import { Flow, Plug, Network_3 } from '@carbon/icons-react';
+import { Flow, Plug, TagGroup } from '@carbon/icons-react';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useTranslate } from '@/hooks';
 import { useBaseStore } from '@/stores/base';
 import { hasPermission } from '@/utils/auth';
-import { useFleetConnectionAccess } from '@/pages/fleet-management/fleet-permission';
 
 import { useRegistryRevision, type useIntegrationRoute } from './IntegrationTabs';
-import { ConnectHeaderSlot } from './ConnectHeaderActions';
+import { ConnectHeaderSlot, useConnectTagCount } from './ConnectHeaderActions';
 import styles from './integration-navigation.module.scss';
 
 const IntegrationNavigation: FC<ReturnType<typeof useIntegrationRoute>> = ({
@@ -20,8 +19,8 @@ const IntegrationNavigation: FC<ReturnType<typeof useIntegrationRoute>> = ({
   create,
 }) => {
   const sourceStreamApi = useSourceStreamApi();
-  const { isHost, allowed: edgeAllowed } = useFleetConnectionAccess();
   const t = useTranslate();
+  const { tagCount } = useConnectTagCount();
   const { revision } = useRegistryRevision();
   const user = useBaseStore((state) => state.currentUserInfo);
   useBaseStore((state) => state.buttonList);
@@ -80,14 +79,15 @@ const IntegrationNavigation: FC<ReturnType<typeof useIntegrationRoute>> = ({
           },
         ]
       : []),
-    ...(edgeAllowed
+    ...(sourceAllowed || streamAllowed
       ? [
           {
-            key: 'edge',
+            key: 'tags',
             label: (
               <>
-                <Network_3 size={18} />
-                {t(isHost ? 'fleet.connect.fleet' : 'fleet.connect.edge')}
+                <TagGroup size={18} />
+                {t('NamespaceView.tagTableView')}
+                {tagCount !== undefined && <span className={styles.count}>{tagCount}</span>}
               </>
             ),
           },
@@ -98,9 +98,11 @@ const IntegrationNavigation: FC<ReturnType<typeof useIntegrationRoute>> = ({
     <header className={styles.navigation}>
       <div className={styles.heading}>
         <h1>{t('UnsConnect.connect')}</h1>
-        <ConnectHeaderSlot className={styles.actions} />
+        <div className={styles.actions}>
+          <ConnectHeaderSlot className={styles.actions} />
+        </div>
       </div>
-      <Tabs activeKey={view} items={items} onChange={(next) => go({ view: next as 'source' | 'stream' | 'edge' })} />
+      <Tabs activeKey={view} items={items} onChange={(next) => go({ view: next as 'source' | 'stream' | 'tags' })} />
     </header>
   );
 };

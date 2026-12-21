@@ -11,8 +11,8 @@ import (
 	"backend/internal/streamexec"
 )
 
-// 私有 Unix socket 内的双向会话，调用由 Backend 校验并执行。
-func registerSourceExecution(mux *http.ServeMux, executable string, capacity chan struct{}) {
+// 私有 Unix socket 或 K3s HTTPS 内的双向会话，调用由 Backend 校验并执行。
+func registerSourceExecution(mux *http.ServeMux, executable string, capacity chan struct{}, retire ...func()) {
 	mux.HandleFunc("POST /execute-sources", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case capacity <- struct{}{}:
@@ -20,6 +20,9 @@ func registerSourceExecution(mux *http.ServeMux, executable string, capacity cha
 		default:
 			rejectExecution(w, "executor busy", http.StatusServiceUnavailable)
 			return
+		}
+		if len(retire) > 0 {
+			retire[0]()
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, (streamexec.MaxLegacySourceCalls+3)*streamexec.MaxJSONBytes)
 		decoder := streamexec.NewFrameReader(r.Body)

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"backend/internal/contextx"
+	"backend/internal/domain/unsmeta"
 	"backend/internal/domain/unsv2"
 	"backend/internal/repo"
 	"github.com/stretchr/testify/require"
@@ -96,4 +97,82 @@ func TestComposedPageCountPrecisionAndBudget(t *testing.T) {
 	var fault *unsv2.Fault
 	require.ErrorAs(t, err, &fault)
 	require.Equal(t, "RESPONSE_TOO_LARGE", fault.Code)
+}
+
+func TestLookupGroupPagesOverLookupBudgets(t *testing.T) {
+	a := newAppAPI(t)
+	ctx := context.Background()
+	// Exercise the grouped lookup with a physical declared index. Automatic
+	// indexing treats a non-unique declaration as a recommendation.
+	previousMode := unsmeta.AutoIndexModeOf(ctx)
+	a.svc.App.UnsV2.SetAutoIndex(unsv2.AutoIndexConfig{Mode: unsv2.AutoIndexModeOff})
+	t.Cleanup(func() { a.svc.App.UnsV2.SetAutoIndex(unsv2.AutoIndexConfig{Mode: previousMode}) })
+	schema := object{"type": "object", "properties": object{
+		"title": object{"type": "string"}, "priority": object{"type": "number"},
+		"quantity": object{"type": "integer"}, "done": object{"type": "boolean"},
+	}}
+	for _, id := range []string{"orders", "private"} {
+		doc := object{"schemaVersion": 1, "name": id, "recordSchema": schema}
+		if id == "private" {
+			doc["indexes"] = []object{{"paths": []string{"title", "done", "quantity"}}}
+		}
+		a.apply(a.admin, 200, object{"opId": id, "action": "meta.create", "kind": "collection", "id": id, "data": doc})
+	}
+	require.NoError(t, unsmeta.ReconcileQueryIndex(ctx))
+	ready, err := unsmeta.ReadyQueryIndex(ctx, "private", "records", "title")
+	require.NoError(t, err)
+	require.True(t, ready, "the grouped lookup fixture requires a ready leading title index")
+	db := repo.GetUnsConn(ctx)
+
+	require.NoError(t, db.Exec(`INSERT INTO public.uns_record(collection_id,id,data,created_at,updated_at)
+		SELECT 'orders', 'c' || lpad(n::text,4,'0'), jsonb_build_object('title','c' || lpad(n::text,4,'0'),'done',n<=1205,'priority',0),1,1
+		FROM generate_series(1,1206) n`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO public.uns_record(collection_id,id,data,created_at,updated_at)
+		SELECT 'private',prefix || n, jsonb_build_object('title',customer,'done',done,'quantity',period,'priority',amount),1,1
+		FROM (VALUES ('old','c1205',12001,true,1,1000),('dense','c1204',10001,true,2,1),
+		('recent','c1205',1,true,2,11),('tied','c1203',1,true,2,11),
+		('pending','c1205',1,false,2,1000),('disabled','c1206',1,true,2,50000)) p(prefix,customer,rows,done,period,amount)
+		CROSS JOIN LATERAL generate_series(1,p.rows) n`).Error)
+
+	lookup := func(localField string, groupKey any) object {
+		return object{"$lookup": object{"collectionId": "private", "localField": localField, "foreignField": "title", "as": "payments",
+			"pipeline": []object{
+				{"$match": object{"done": true}},
+				{"$match": object{"quantity": object{"$gte": 2, "$lt": 3}}},
+				{"$group": object{"_id": groupKey, "sum": object{"$sum": object{"$multiply": []any{"$priority", 2}}}, "count": object{"$count": object{}}}},
+			}}}
+	}
+	pipeline := []object{
+		{"$match": object{"done": true}},
+		lookup("_id", nil),
+		{"$unwind": "$payments"},
+		{"$match": object{"payments.sum": object{"$gt": 20}}},
+		{"$project": object{"_id": 1, "sum": "$payments.sum", "count": "$payments.count"}},
+		{"$sort": []any{[]any{"sum", -1}, []any{"_id", 1}}},
+	}
+	first := a.query(a.admin, "records/query", object{"collectionId": "orders", "pipeline": pipeline, "page": object{"size": 2}}, 200)
+	require.Equal(t, []any{
+		object{"_id": "c1204", "sum": float64(20002), "count": float64(10001)},
+		object{"_id": "c1203", "sum": float64(22), "count": float64(1)},
+	}, first["items"])
+	require.Equal(t, true, first["pageInfo"].(object)["hasMore"])
+	require.EqualValues(t, 2, first["pageInfo"].(object)["nextPage"])
+	last := a.query(a.admin, "records/query", object{"collectionId": "orders", "pipeline": pipeline, "page": object{"size": 2, "page": 2}}, 200)
+	require.Equal(t, []any{object{"_id": "c1205", "sum": float64(22), "count": float64(1)}}, last["items"])
+	require.Equal(t, false, last["pageInfo"].(object)["hasMore"])
+
+	// 相同的主表关联键共享汇总，无匹配或缺失关联键时保留空数组。
+	require.NoError(t, db.Exec(`UPDATE public.uns_record SET data=data || '{"title":"c1205"}' WHERE collection_id='orders' AND id='c0001'`).Error)
+	require.NoError(t, db.Exec(`UPDATE public.uns_record SET data=data-'title' WHERE collection_id='orders' AND id='c0002'`).Error)
+	repeatedKeys := a.query(a.admin, "records/query", object{"collectionId": "orders", "pipeline": []object{
+		{"$match": object{"_id": object{"$in": []string{"c0001", "c0002", "c1205"}}}},
+		lookup("title", "$title"),
+		{"$project": object{"_id": 1, "payments": 1}},
+	}}, 200)
+	total := []any{object{"_id": "c1205", "sum": float64(22), "count": float64(1)}}
+	require.Equal(t, []any{
+		object{"_id": "c0001", "payments": total},
+		object{"_id": "c0002", "payments": []any{}},
+		object{"_id": "c1205", "payments": total},
+	}, repeatedKeys["items"])
 }

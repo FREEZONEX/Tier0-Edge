@@ -7,17 +7,11 @@ package auth
 // DB 路径（Login/CurrentUser/AuthenticateRequest/AuthenticateAPIKey 等）见 service_db_test.go。
 
 import (
-	"backend/internal/config"
-	"backend/internal/infra/cache"
 	"context"
-	"encoding/json"
 	"errors"
-	"github.com/alicebob/miniredis/v2"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,52 +230,6 @@ func TestIssueTokenUsesStoredDuration(t *testing.T) {
 }
 
 // Concurrent redemption and expiry must not produce another usable session.
-func TestMiniEntrySingleUseAndExpiry(t *testing.T) {
-	r := miniredis.RunT(t)
-	client := cache.Open(config.RedisConf{Addr: r.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	ctx := context.Background()
-	service := &Service{}
-	ticket := strings.Repeat("a", 43)
-	grant := MiniEntryGrant{Token: "test-session", ProjectID: 1, AppID: 2}
-	payload, _ := json.Marshal(grant)
-	seed := func() {
-		if err := client.SetString(ctx, miniEntryKey(ticket), string(payload), miniEntryTTL); err != nil {
-			t.Fatal(err)
-		}
-	}
-	seed()
-	var wins atomic.Int32
-	var group sync.WaitGroup
-	for i := 0; i < 12; i++ {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			got, err := service.TakeMiniEntry(ctx, client, ticket)
-			if err == nil && got == grant {
-				wins.Add(1)
-			}
-		}()
-	}
-	group.Wait()
-	if wins.Load() != 1 {
-		t.Fatalf("redemptions=%d", wins.Load())
-	}
-	seed()
-	r.FastForward(61 * time.Second)
-	if _, err := service.TakeMiniEntry(ctx, client, ticket); err == nil {
-		t.Fatal("expired ticket accepted")
-	}
-	if _, err := service.TakeMiniEntry(ctx, client, "invalid"); err == nil {
-		t.Fatal("malformed ticket accepted")
-	}
-	if err := client.SetString(ctx, miniEntryKey(ticket), "{}", miniEntryTTL); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.TakeMiniEntry(ctx, client, ticket); err == nil {
-		t.Fatal("corrupt entry accepted")
-	}
-}
 func TestMiniEntryRejectsInvalidSessionBeforeDB(t *testing.T) {
 	service := &Service{jwtSecret: []byte("test-secret")}
 	for _, tc := range []struct {

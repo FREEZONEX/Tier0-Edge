@@ -44,6 +44,12 @@ func (s *Service) impactProof(ctx context.Context, r *repo.SourceStreamRepo, id,
 	if err != nil {
 		return "", nil, 0, err
 	}
+	for _, ref := range refs {
+		id, _ := strconv.ParseInt(ref["streamID"].(string), 10, 64)
+		if repo.StreamHidden(ctx, id) {
+			return "", nil, 0, ErrForbidden
+		}
+	}
 	s.impactOnce.Do(func() { s.impactKey = make([]byte, 32); _, s.impactErr = rand.Read(s.impactKey) })
 	if s.impactErr != nil {
 		return "", nil, 0, ErrUnavailable

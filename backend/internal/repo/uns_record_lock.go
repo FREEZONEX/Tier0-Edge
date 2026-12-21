@@ -21,8 +21,12 @@ func LockUnsRecords(tx *gorm.DB, records ...UnsRecordLock) error {
 		return nil
 	}
 	keys := make([]string, 0, len(records))
+	seen := make(map[UnsRecordLock]bool, len(records))
 	for _, record := range records {
-		keys = append(keys, record.CollectionID+"/"+record.RecordID)
+		if !seen[record] {
+			keys = append(keys, record.CollectionID+"/"+record.RecordID)
+			seen[record] = true
+		}
 	}
 	raw, err := json.Marshal(keys)
 	if err != nil {

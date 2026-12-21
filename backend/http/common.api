@@ -862,3 +862,23 @@ type MiniEntryTicketReq {
 type MiniEntryExchangeReq {
     ticket string `json:"ticket"`
 }
+
+
+type IdentityProviderPathReq {
+    provider string `path:"provider"`
+}
+
+type IdentityProviderReq {
+    provider string `path:"provider,optional"`
+    name string `json:"name"`
+    issuer string `json:"issuer"`
+    clientId string `json:"clientId"`
+    clientSecret string `json:"clientSecret,optional"`
+    authMethod string `json:"authMethod"`
+    scopes []string `json:"scopes,optional"`
+    enabled bool `json:"enabled"`
+    allowRegistration bool `json:"allowRegistration,default=true"`
+    iconFileId int64 `json:"iconFileId,optional"`
+    defaultUserGroupId int64 `json:"defaultUserGroupId,optional"`
+    revision int64 `json:"revision,optional"`
+}

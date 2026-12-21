@@ -53,7 +53,7 @@ func (s *Service) partialResourceWrite(ctx context.Context, op ResourceOperation
 	recordID := ""
 	if op.Mutation == "sample.append" {
 		var err error
-		recordID, err = validateSampleAppendItems(fields)
+		recordID, _, err = sampleAppendItems(fields)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -69,6 +69,7 @@ func (s *Service) partialResourceWrite(ctx context.Context, op ResourceOperation
 	// Permissions are also rechecked when looking up the saved result.
 	b := Batch{}
 	seen := map[string]bool{}
+	authorize := batchMutationAuthorizer(ctx, len(items))
 	for _, raw := range items {
 		var item map[string]json.RawMessage
 		_ = json.Unmarshal(raw, &item)
@@ -92,7 +93,7 @@ func (s *Service) partialResourceWrite(ctx context.Context, op ResourceOperation
 			change.CollectionID.ID = resourceString(fields, "collectionId")
 			change.RecordID.ID = recordID
 		}
-		if err := mutationPermissions(ctx, change); err != nil {
+		if err := authorize(change); err != nil {
 			return Outcome{}, err
 		}
 		b.Items = append(b.Items, change)
@@ -162,6 +163,12 @@ func (s *Service) executePartial(ctx context.Context, r partialRequest, identity
 	var dryRun bool
 	_ = json.Unmarshal(r.Fields["dryRun"], &dryRun)
 	stopped := !found || !arrayResource(op) || !ResourceAllowed(ctx, op)
+	var sampleChanges []Change
+	if !stopped && !dryRun && op.Mutation == "sample.append" && len(items) > 1 {
+		if batch, err := resourceArrayBatch(op, r.Fields, false); err == nil {
+			sampleChanges = batch.Items
+		}
+	}
 	written := map[repo.UnsRecordLock]bool{}
 	resultLimit := MaxQueryResponseBytes
 	if actor, ok := contextx.SubjectFrom(ctx); ok && actor.MCPRestricted {
@@ -170,7 +177,24 @@ func (s *Service) executePartial(ctx context.Context, r partialRequest, identity
 	// Reserve framing and a bounded terminal diagnostic for every item. This
 	// also bounds asynchronous receipts, not just the synchronous HTTP response.
 	resultBytes := len(items) * 768
-	for i, raw := range items {
+	fallbackUntil := 0
+	for i := 0; i < len(items); i++ {
+		if sampleChanges != nil && i >= fallbackUntil && !stopped && ctx.Err() == nil && len(items)-i > 1 {
+			end := min(i+SyncItems, len(items))
+			fallbackUntil = end
+			block, handled := s.tryPartialSampleBlock(ctx, r, identity, items[i:end], sampleChanges[i:end], i, resultLimit-resultBytes)
+			if handled {
+				copy(out.Results[i:end], block.Results)
+				for _, result := range block.Results {
+					encoded, _ := json.Marshal(result)
+					resultBytes += max(0, len(encoded)-768)
+				}
+				stopped = block.Status == "unknown"
+				i = end - 1
+				continue
+			}
+		}
+		raw := items[i]
 		itemCtx := context.WithValue(ctx, recordWriteTargetsKey{}, written)
 		itemCtx = context.WithValue(itemCtx, recordResultBudgetKey{}, resultLimit-resultBytes)
 		var item map[string]json.RawMessage
@@ -211,12 +235,12 @@ func (s *Service) executePartial(ctx context.Context, r partialRequest, identity
 				result.OpID, result.Status = fmt.Sprintf("item-%d", i), "validated"
 			}
 		} else {
-			childIdentity := partialDigest([]any{"partial-item", identity, i})
-			intent := []any{r.Operation, raw, result.CollectionID}
+			var recordID string
 			if op.Mutation == "sample.append" {
-				intent = append(intent, resourceString(r.Fields, "recordId"))
+				recordID = resourceString(r.Fields, "recordId")
 			}
-			result = s.partialItem(itemCtx, batch, p, childIdentity, partialDigest(intent), result, i, prepareErr)
+			childIdentity, digest := partialItemReceipt(r.Operation, identity, result.CollectionID, recordID, raw, i)
+			result = s.partialItem(itemCtx, batch, p, childIdentity, digest, result, i, prepareErr)
 		}
 		out.Results[i] = result
 		encoded, _ := json.Marshal(result)
@@ -256,6 +280,9 @@ func (s *Service) executePartial(ctx context.Context, r partialRequest, identity
 			out.NextIndex = &i
 			if result.Status == "unknown" {
 				until := i + 1
+				for until < len(out.Results) && out.Results[until].Status == "unknown" {
+					until++
+				}
 				out.UnknownUntil = &until
 			}
 			break

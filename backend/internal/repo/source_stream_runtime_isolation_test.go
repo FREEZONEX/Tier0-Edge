@@ -21,7 +21,7 @@ func TestStreamRuntimeIsolationPrivateTablesAndSampleCompression(t *testing.T) {
 	now := time.Now().UnixMilli()
 	require.NoError(t, db.Create(&repo.UnsMeta{Kind: "collection", ID: "runtime-business", Data: json.RawMessage(`{"name":"Business","recordSchema":{"type":"object"},"sampleSchema":{"type":"object"}}`), Revision: 1, CreatedAt: now, UpdatedAt: now}).Error)
 	require.NoError(t, db.Create(&repo.UnsRecord{CollectionID: "runtime-business", ID: "machine", Data: json.RawMessage(`{"value":37}`), Revision: 1, CreatedAt: now, UpdatedAt: now}).Error)
-	require.NoError(t, db.Create(&repo.UnsSample{CollectionID: "runtime-business", RecordID: "machine", ID: "sample", Time: time.Now().Add(-180 * 24 * time.Hour), ReceivedAt: time.Now(), Data: json.RawMessage(`{"value":38}`)}).Error)
+	require.NoError(t, db.Create(&repo.UnsSample{CollectionID: "runtime-business", RecordID: "machine", Time: time.Now().Add(-180 * 24 * time.Hour), ReceivedAt: time.Now(), Data: json.RawMessage(`{"value":38}`)}).Error)
 	created, err := repo.NewSourceStreamRepo(store).ReserveRun(ctx, repo.StreamRun{ID: "private-runtime", StreamID: 61, VersionID: 7, Model: "program", Status: "processing", Summary: `{}`, CreatedAt: now})
 	require.NoError(t, err)
 	require.True(t, created)
@@ -44,7 +44,6 @@ func TestStreamRuntimeIsolationPrivateTablesAndSampleCompression(t *testing.T) {
 	for _, invalid := range []struct{ table, payload string }{
 		{"uns_stream_checkpoint", `{"type":null,"payload":{}}`},
 		{"uns_stream_commit_receipt", `{"type":"ingestReceipt","payload":{"digest":null}}`},
-		{"uns_metadata_event_outbox", `{"type":"metadataEventOutbox","payload":{"status":null}}`},
 	} {
 		var rejected *pgconn.PgError
 		err := db.Exec("INSERT INTO public."+invalid.table+"(id,data,revision,created_at,updated_at) VALUES('invalid-null',?::jsonb,1,1,1)", invalid.payload).Error
@@ -69,7 +68,7 @@ func TestStreamRuntimeIsolationPrivateTablesAndSampleCompression(t *testing.T) {
 		})
 	}
 	require.NoError(t, asRole("SELECT * FROM public.uns_sample WHERE collection_id='runtime-business'"))
-	for _, table := range []string{"uns_stream_run", "uns_stream_task", "uns_stream_effect", "uns_stream_checkpoint", "uns_stream_commit_receipt", "uns_metadata_event_outbox", "uns_stream_run_history", "uns_stream_meta_task_archive", "uns_stream_run_owner"} {
+	for _, table := range []string{"uns_stream_run", "uns_stream_task", "uns_stream_effect", "uns_stream_checkpoint", "uns_stream_commit_receipt", "uns_stream_run_history", "uns_stream_batch_receipt", "uns_stream_batch_notification_part", "uns_stream_diagnostic_minute", "uns_stream_run_owner"} {
 		var denied *pgconn.PgError
 		require.ErrorAs(t, asRole("SELECT * FROM public."+table), &denied, table)
 		require.Equal(t, "42501", denied.Code)

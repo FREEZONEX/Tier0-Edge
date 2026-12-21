@@ -84,3 +84,67 @@ func TestSourceStreamRunsTopicFilterCoversScriptAndProgram(t *testing.T) {
 		require.NotEqual(t, other.ID, run.StreamID)
 	}
 }
+
+func TestSourceStreamRunCursorKeepsBoundariesAndFilters(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	r := repo.NewSourceStreamRepo(store)
+	ctx := context.Background()
+	stream, err := r.CreateStream(ctx, repo.Stream{Name: "run-pagination", Model: "script", Document: `{"model":"script","sources":[]}`}, nil)
+	require.NoError(t, err)
+	at := time.Now().Add(-time.Minute).UnixMilli()
+	seed := func(id string, streamID int64) {
+		require.NoError(t, r.CreateRun(ctx, repo.StreamRun{ID: id, StreamID: streamID, EntryID: "test-entry", Model: "script", Status: "succeeded", Summary: `{}`, CreatedAt: at}))
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		seed(id, stream.ID)
+	}
+	filter := repo.StreamRunFilter{StreamID: stream.ID, Status: "succeeded", Size: 2}
+	first, err := r.RunsPage(ctx, filter)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, first.Total)
+	require.Equal(t, []string{"d", "c"}, []string{first.Items[0].ID, first.Items[1].ID})
+	require.NotEmpty(t, first.NextCursor)
+	// A same-time late insertion sorts before the boundary. Offset continuation
+	// would duplicate c; keyset continuation must still return b/a exactly once.
+	seed("z", stream.ID)
+	filter.Cursor = first.NextCursor
+	second, err := r.RunsPage(ctx, filter)
+	require.NoError(t, err)
+	require.Equal(t, []string{"b", "a"}, []string{second.Items[0].ID, second.Items[1].ID})
+	require.Empty(t, second.NextCursor)
+	wrong := filter
+	wrong.Status = "failed"
+	_, err = r.RunsPage(ctx, wrong)
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	wrong = filter
+	wrong.EntryID = "test-entry"
+	_, err = r.RunsPage(ctx, wrong)
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	wrong = filter
+	wrong.RunID = "b"
+	_, err = r.RunsPage(ctx, wrong)
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	one, err := r.RunsPage(ctx, repo.StreamRunFilter{StreamID: stream.ID, EntryID: "test-entry", RunID: "b", Size: 1})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, one.Total)
+	require.Equal(t, "b", one.Items[0].ID)
+	wrong = filter
+	wrong.StreamID++
+	_, err = r.RunsPage(ctx, wrong)
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	wrong = filter
+	wrong.Page = 1
+	_, err = r.RunsPage(ctx, wrong)
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	hidden, err := r.RunsPage(repo.WithHiddenStreams(ctx, []int64{stream.ID}), filter)
+	require.NoError(t, err)
+	require.Empty(t, hidden.Items)
+	require.Zero(t, hidden.Total)
+	filter.Cursor = ""
+	filter.Page = 2
+	paged, err := r.RunsPage(ctx, filter)
+	require.NoError(t, err)
+	require.Equal(t, 2, paged.Page)
+	require.EqualValues(t, 5, paged.Total)
+	require.Equal(t, []string{"c", "b"}, []string{paged.Items[0].ID, paged.Items[1].ID})
+}

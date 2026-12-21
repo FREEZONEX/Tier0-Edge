@@ -115,7 +115,10 @@ func (c *Client) Run(ctx context.Context) {
 				continue
 			}
 		}
-		if cfg.TokenNetworkBootstrapURL != "" {
+		if cfg.TokenNetworkBootstrapURL != "" || cfg.FleetBootstrapURL != "" {
+			if cfg.FleetBootstrapURL != "" {
+				c.status.SetConnectionState(fleetprotocol.ConnectionDisconnected)
+			}
 			// HTTP-enrolled installations use the overlay/local Agent management
 			// path. RunNetwork owns connection status; no broker connection.
 			select {
@@ -636,6 +639,8 @@ func withJitter(delay time.Duration) time.Duration {
 
 func commandErrorCode(err error) string {
 	switch {
+	case errors.Is(err, fleetcontainer.ErrK3sUnsupported):
+		return fleetprotocol.ErrorCodeK3sRuntimeUnsupported
 	case errors.Is(err, context.DeadlineExceeded):
 		return "FLEET_OPERATION_TIMEOUT"
 	case errors.Is(err, fleetcontainer.ErrNotFound):

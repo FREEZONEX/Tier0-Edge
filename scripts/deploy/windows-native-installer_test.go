@@ -4,14 +4,18 @@ package main
 
 import (
 	"archive/zip"
+	"backend/internal/nativeinstall"
 	"backend/internal/runtimeenv"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+const retainedDotfile = "mqtt/node_modules/.package-lock.json"
 
 func reinstallFixture(t *testing.T) (string, nativeManifest, *zip.Reader) {
 	t.Helper()
@@ -32,12 +36,21 @@ func reinstallFixture(t *testing.T) (string, nativeManifest, *zip.Reader) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(root, "package.json"), raw, 0600); err != nil {
+	if err = os.MkdirAll(nativeinstall.InstanceDir(root), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(nativeinstall.ProgramDir(root), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(nativeinstall.DataDir(root), nativeinstall.RetainedMarker), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	var buffer bytes.Buffer
 	w := zip.NewWriter(&buffer)
-	for name, data := range map[string][]byte{"package.json": raw, "FILES.txt": []byte("inventory"), "Start.exe": []byte("program")} {
+	for name, data := range map[string][]byte{
+		"package.json": raw, "FILES.txt": []byte("inventory"), "Start.exe": []byte("program"),
+		retainedDotfile: []byte("lock"),
+	} {
 		f, e := w.Create(name)
 		if e != nil {
 			t.Fatal(e)
@@ -56,24 +69,54 @@ func reinstallFixture(t *testing.T) (string, nativeManifest, *zip.Reader) {
 	return root, m, r
 }
 
-func TestReinstallPreflightRetainsFilesAndRejectsUnsafeChanges(t *testing.T) {
-	root, old, archive := reinstallFixture(t)
-	if err := os.Mkdir(filepath.Join(root, "data"), 0700); err != nil {
+func TestReinstallAfterLegacyManifestSkippedDotfiles(t *testing.T) {
+	root, _, archive := reinstallFixture(t)
+	program := nativeinstall.ProgramDir(root)
+	leftover := filepath.Join(program, filepath.FromSlash(retainedDotfile))
+	if err := os.MkdirAll(filepath.Dir(leftover), 0700); err != nil {
 		t.Fatal(err)
 	}
+	dataPath := filepath.Join(nativeinstall.InstanceDir(root), "rows")
+	if err := os.WriteFile(dataPath, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leftover, []byte("user"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reinstallPreflight(root, archive); err == nil {
+		t.Fatal("a modified leftover with the original length was accepted")
+	}
+	if err := os.WriteFile(leftover, []byte("lock"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reinstallPreflight(root, archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractProgram(context.Background(), archive, 0, program, true, func(installState) {}); err != nil {
+		t.Fatal(err)
+	}
+	for filename, expected := range map[string]string{dataPath: "keep", leftover: "lock", filepath.Join(program, "Start.exe"): "program"} {
+		if data, err := os.ReadFile(filename); err != nil || string(data) != expected {
+			t.Fatalf("unexpected contents at %s: %q (%v)", filename, data, err)
+		}
+	}
+}
+
+func TestReinstallPreflightRetainsFilesAndRejectsUnsafeChanges(t *testing.T) {
+	root, old, archive := reinstallFixture(t)
 	if err := os.WriteFile(filepath.Join(root, "data", "rows"), []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := reinstallPreflight(root, archive); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "Start.exe"), []byte("user file"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(nativeinstall.ProgramDir(root), "Start.exe"), []byte("user file"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := reinstallPreflight(root, archive); err == nil {
 		t.Fatal("overwriting collision accepted")
 	}
-	if data, _ := os.ReadFile(filepath.Join(root, "Start.exe")); string(data) != "user file" {
+	if data, _ := os.ReadFile(filepath.Join(nativeinstall.ProgramDir(root), "Start.exe")); string(data) != "user file" {
 		t.Fatal("collision was mutated")
 	}
 	if data, _ := os.ReadFile(filepath.Join(root, "data", "rows")); string(data) != "keep" {
@@ -82,7 +125,7 @@ func TestReinstallPreflightRetainsFilesAndRejectsUnsafeChanges(t *testing.T) {
 	other, _, next := reinstallFixture(t)
 	old.Revision = "different-source"
 	raw, _ := json.Marshal(old)
-	if err := os.WriteFile(filepath.Join(other, "package.json"), raw, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(nativeinstall.DataDir(other), nativeinstall.RetainedMarker), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := reinstallPreflight(other, next); err == nil {

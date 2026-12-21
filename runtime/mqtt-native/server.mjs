@@ -3,6 +3,7 @@
 import { Aedes } from 'aedes';
 import net from 'node:net';
 import http from 'node:http';
+import https from 'node:https';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, createWebSocketStream } from 'ws';
 
@@ -14,14 +15,40 @@ const same = (a, b) => {
   const x = Buffer.from(a || ''); const y = Buffer.from(b || '');
   return x.length === y.length && timingSafeEqual(x, y);
 };
-async function decision(path, data) {
-  try {
-    const response = await fetch(`${env.NATIVE_BACKEND_URL}/api/core/mqtt/${path}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(data), signal: AbortSignal.timeout(4000),
+const decisionURLs = {
+  auth: new URL(`${env.NATIVE_BACKEND_URL}/api/core/mqtt/auth`),
+  acl: new URL(`${env.NATIVE_BACKEND_URL}/api/core/mqtt/acl`),
+};
+function decision(path, data) {
+  return new Promise(resolve => {
+    const url = decisionURLs[path];
+    const transport = url.protocol === 'https:' ? https : http;
+    const body = Buffer.from(JSON.stringify(data));
+    const request = transport.request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': body.length },
+      signal: AbortSignal.timeout(4000),
+    }, response => {
+      response.on('error', () => resolve(false));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        response.resume();
+        resolve(false);
+        return;
+      }
+      response.setEncoding('utf8');
+      let result = '';
+      response.on('data', chunk => { result += chunk; });
+      response.on('end', () => {
+        try {
+          resolve(JSON.parse(result).result === 'allow');
+        } catch {
+          resolve(false);
+        }
+      });
     });
-    return response.ok && (await response.json()).result === 'allow';
-  } catch { return false; }
+    request.on('error', () => resolve(false));
+    request.end(body);
+  }).catch(() => false);
 }
 const broker = await Aedes.createBroker();
 broker.authenticate = (client, username, password, callback) => {

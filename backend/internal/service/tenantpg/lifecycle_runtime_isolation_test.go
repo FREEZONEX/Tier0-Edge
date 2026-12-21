@@ -21,7 +21,7 @@ import (
 )
 
 func TestUNSDataRoleRefreshKeepsRuntimePrivate(t *testing.T) {
-	store, _ := testkit.NewTestDB(t)
+	store, _ := testkit.NewRetiredComponentTestDB(t)
 	ctx, db := context.Background(), store.UnsDB()
 	const business = "runtime-grant-business"
 	now := time.Now().UnixMilli()
@@ -30,7 +30,7 @@ func TestUNSDataRoleRefreshKeepsRuntimePrivate(t *testing.T) {
 		Data: json.RawMessage(`{"name":"Grant business","recordSchema":{"type":"object"},"sampleSchema":{"type":"object"}}`)}).Error)
 	require.NoError(t, db.Create(&repo.UnsRecord{CollectionID: business, ID: "machine", Revision: 1,
 		CreatedAt: now, UpdatedAt: now, Data: json.RawMessage(`{"value":37}`)}).Error)
-	require.NoError(t, db.Create(&repo.UnsSample{CollectionID: business, RecordID: "machine", ID: "observation",
+	require.NoError(t, db.Create(&repo.UnsSample{CollectionID: business, RecordID: "machine",
 		Time: time.UnixMilli(now), ReceivedAt: time.UnixMilli(now), Data: json.RawMessage(`{"value":38}`)}).Error)
 	_, err := repo.NewSourceStreamRepo(store).ReserveRun(ctx, repo.StreamRun{ID: "grant-private-run", StreamID: 61,
 		VersionID: 7, Model: "program", Status: "processing", Summary: `{}`, CreatedAt: now})
@@ -89,8 +89,10 @@ func TestUNSDataRoleRefreshKeepsRuntimePrivate(t *testing.T) {
 			`SELECT * FROM public.sys_api_key`, `UPDATE public.sys_api_key SET owner_id=1`,
 			`SELECT * FROM public.sys_schema_migration`, `SELECT * FROM public.sys_role_resource`,
 			`SELECT * FROM public.sys_ai_provider_config`, `SELECT * FROM public.sys_gateway_route`,
+			`SELECT * FROM public.sys_user_config`, `SELECT * FROM public.uns_storage_policy`,
+			`SELECT * FROM public.fleet_quota_lock`,
 			`SELECT * FROM public.project_app`, `SELECT * FROM public.stream_receipt`,
-			`SELECT * FROM public.stream_event_outbox`, `SELECT * FROM public.source_credential_projection`,
+			`SELECT * FROM public.source_credential_projection`,
 			`SELECT * FROM public.program_version_projection`, `SELECT * FROM public.runtime_future_control`,
 			`SELECT nextval('public.sys_user_info_user_id_seq')`,
 		} {

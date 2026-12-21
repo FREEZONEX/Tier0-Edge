@@ -171,7 +171,7 @@ test('invalid JSON, legacy contracts and invalid timeouts cannot be saved', () =
     { program: {} },
     { responseScript: {} },
     { timeoutMs: 0 },
-    { timeoutMs: 5001 },
+    { timeoutMs: 60001 },
     { timeoutMs: 1.5 },
     { script: {} },
     { description: 1 },
@@ -186,7 +186,7 @@ test('invalid JSON, legacy contracts and invalid timeouts cannot be saved', () =
   ]) {
     assert.equal(readProgramDocument(JSON.stringify({ ...initialProgram(), ...patch })), undefined);
   }
-  for (const timeoutMs of [1, 1000, 5000])
+  for (const timeoutMs of [1, 1000, 5000, 5001, 60000])
     assert.equal(readProgramDocument(JSON.stringify({ ...initialProgram(), timeoutMs })).timeoutMs, timeoutMs);
 });
 test('Source entry uses stable ID and escaped resources, with MQTT subscription instead of unsupported read', () => {

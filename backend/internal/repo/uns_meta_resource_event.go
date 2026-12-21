@@ -12,17 +12,49 @@ import (
 
 // MetadataResourceEvent is a best-effort notification of committed UNS data.
 type MetadataResourceEvent struct {
-	MessageID    string
-	CollectionID string
-	RecordID     string
-	SourceID     int64
-	StreamID     int64
-	VersionID    int64
-	EntryID      string
-	ReceivedAt   int64
-	Data         any
-	Change       string
-	Lineage      []int64
+	ObservationRunID      string
+	StreamBindingIdentity string
+	ObservationSourceID   int64
+	MessageID             string
+	CollectionID          string
+	RecordID              string
+	SourceID              int64
+	StreamID              int64
+	VersionID             int64
+	EntryID               string
+	ReceivedAt            int64
+	Data                  any
+	Change                string
+	Lineage               []int64
+}
+
+type capturedMetadataEventsKey struct{}
+
+type metadataEventRoute struct{ topicID, subject string }
+
+type metadataEventWire struct {
+	Change          string    `json:"change"`
+	CollectionID    string    `json:"collectionId"`
+	Data            any       `json:"data"`
+	EntryID         string    `json:"entryId"`
+	Lineage         []int64   `json:"lineage"`
+	MessageID       string    `json:"messageId"`
+	MetadataTopicID string    `json:"metadataTopicId"`
+	Origin          string    `json:"origin"`
+	ReceivedAt      time.Time `json:"receivedAt"`
+	RecordID        string    `json:"recordId"`
+	SourceID        int64     `json:"sourceId"`
+	StreamID        int64     `json:"streamId"`
+	TopicID         int64     `json:"topicId"`
+	VersionID       int64     `json:"versionId"`
+}
+
+// CaptureMetadataResourceEvents lets an authenticated bulk writer stage its
+// notifications in original member order after physical rows have been written.
+// The caller must use the same outer transaction and explicitly stage the result.
+func CaptureMetadataResourceEvents(ctx context.Context) (context.Context, *[]MetadataResourceEvent) {
+	events := []MetadataResourceEvent{}
+	return context.WithValue(ctx, capturedMetadataEventsKey{}, &events), &events
 }
 
 // MetadataEventSubject hashes typed identities so display names and dots in IDs
@@ -39,36 +71,90 @@ func MetadataEventSubject(topicID, collectionID string) string {
 // EnqueueMetadataResourceEvents collects bounded transaction-local notifications.
 // It does not write an Outbox or schedule a persistent/background retry.
 func EnqueueMetadataResourceEvents(ctx context.Context, tx *gorm.DB, event MetadataResourceEvent) error {
-	if tx == nil || event.MessageID == "" || len(event.MessageID) > 128 || event.CollectionID == "" || len(event.CollectionID) > 128 || event.RecordID == "" || len(event.RecordID) > 128 || event.ReceivedAt <= 0 || len(event.Lineage) > 32 {
-		return ErrInvalidArgument
+	return EnqueueCollectionEventBatch(ctx, tx, event.CollectionID, []MetadataResourceEvent{event})
+}
+
+// EnqueueCollectionEventBatch resolves Topic routes once for a single Collection.
+func EnqueueCollectionEventBatch(ctx context.Context, tx *gorm.DB, collectionID string, events []MetadataResourceEvent) error {
+	for _, event := range events {
+		if event.CollectionID != collectionID {
+			return ErrInvalidArgument
+		}
 	}
-	var topics []UnsMeta
-	if err := tx.WithContext(ctx).Where("kind='topic' AND deleted_at=0 AND data->>'collectionId'=? AND COALESCE(data->>'viewMode','records') IN ('records','')", event.CollectionID).Order("id").Find(&topics).Error; err != nil {
-		return err
+	if captured, _ := ctx.Value(capturedMetadataEventsKey{}).(*[]MetadataResourceEvent); captured != nil {
+		*captured = append(*captured, events...)
+		return nil
 	}
-	// Bound fan-out even if a malformed registry bypassed the normal UI limits.
-	if len(topics) > 1000 {
-		return ErrInvalidArgument
+	return stageCollectionEvents(ctx, tx, events, false)
+}
+
+// StageProgramWindowEvents rejects a speculative window that cannot fit its
+// notifications. Preserve input order even when Collection routes interleave.
+func StageProgramWindowEvents(ctx context.Context, tx *gorm.DB, events []MetadataResourceEvent) error {
+	return stageCollectionEvents(ctx, tx, events, true)
+}
+
+func stageCollectionEvents(ctx context.Context, tx *gorm.DB, events []MetadataResourceEvent, requireCapacity bool) error {
+	routes := make(map[string][]metadataEventRoute)
+	for _, event := range events {
+		if tx == nil || event.CollectionID == "" || len(event.CollectionID) > 128 || event.MessageID == "" || len(event.MessageID) > 128 || event.RecordID == "" || len(event.RecordID) > 128 || event.ReceivedAt <= 0 || len(event.Lineage) > 32 {
+			return ErrInvalidArgument
+		}
+		resolved, ok := routes[event.CollectionID]
+		if !ok {
+			var topics []UnsMeta
+			if err := tx.WithContext(ctx).Where("kind='topic' AND deleted_at=0 AND data->>'collectionId'=? AND COALESCE(data->>'viewMode','records') IN ('records','')", event.CollectionID).Order("id").Find(&topics).Error; err != nil {
+				return err
+			}
+			if len(topics) > 1000 {
+				return ErrInvalidArgument
+			}
+			resolved = make([]metadataEventRoute, 1, len(topics)+1)
+			resolved[0] = metadataEventRoute{subject: MetadataEventSubject("", event.CollectionID)}
+			for _, topic := range topics {
+				resolved = append(resolved, metadataEventRoute{topic.ID, MetadataEventSubject(topic.ID, event.CollectionID)})
+			}
+			routes[event.CollectionID] = resolved
+		}
+		if err := stageMetadataResourceEvent(tx, event, resolved, requireCapacity); err != nil {
+			return err
+		}
 	}
-	ids := []string{""}
-	for _, topic := range topics {
-		ids = append(ids, topic.ID)
+	return nil
+}
+
+func stageMetadataResourceEvent(tx *gorm.DB, event MetadataResourceEvent, routes []metadataEventRoute, requireCapacity bool) error {
+	if event.Change == "delete" {
+		if pending, _ := tx.Statement.Context.Value(resourceNotificationsKey{}).(*resourceNotifications); pending != nil {
+			pending.realtimeResets = append(pending.realtimeResets, realtimeReset{collectionID: event.CollectionID, recordID: event.RecordID, before: len(pending.realtimeSamples)})
+			delete(pending.realtimePositions, realtimePoint{event.CollectionID, event.RecordID})
+		}
 	}
-	for _, topicID := range ids {
-		identity, err := json.Marshal([]string{event.MessageID, event.CollectionID, topicID})
+	if event.Change == "record" || event.Change == "record-sample" || event.Change == "delete" {
+		if pending, _ := tx.Statement.Context.Value(resourceNotificationsKey{}).(*resourceNotifications); pending != nil {
+			delete(pending.realtimeParents, realtimePoint{event.CollectionID, event.RecordID})
+			if event.Change != "record-sample" {
+				pending.writes = append(pending.writes, event.CollectionID)
+			}
+		}
+	}
+	wire := metadataEventWire{Origin: "metadata", CollectionID: event.CollectionID, RecordID: event.RecordID,
+		SourceID: event.SourceID, StreamID: event.StreamID, VersionID: event.VersionID, EntryID: event.EntryID,
+		ReceivedAt: time.UnixMilli(event.ReceivedAt).UTC(), Data: event.Data, Change: event.Change, Lineage: event.Lineage}
+	for _, route := range routes {
+		identity, err := json.Marshal([3]string{event.MessageID, event.CollectionID, route.topicID})
 		if err != nil {
 			return err
 		}
 		idHash := sha256.Sum256(identity)
-		id := "metadata:" + hex.EncodeToString(idHash[:])
-		wire := map[string]any{"origin": "metadata", "messageId": id, "sourceId": event.SourceID, "streamId": event.StreamID, "versionId": event.VersionID,
-			"topicId": int64(0), "metadataTopicId": topicID, "collectionId": event.CollectionID, "recordId": event.RecordID, "entryId": event.EntryID,
-			"receivedAt": time.UnixMilli(event.ReceivedAt).UTC(), "data": event.Data, "change": event.Change, "lineage": event.Lineage}
+		wire.MessageID, wire.MetadataTopicID = "metadata:"+hex.EncodeToString(idHash[:]), route.topicID
 		raw, err := json.Marshal(wire)
 		if err != nil || len(raw) > 1024*1024 {
 			return ErrInvalidArgument
 		}
-		if err := stageResourceNotification(tx, MetadataEventSubject(topicID, event.CollectionID), id, raw); err != nil {
+		if err := stageResourceNotification(tx, ResourceEventNotification{
+			Subject: route.subject, ID: wire.MessageID, Data: raw, ReceivedAt: wire.ReceivedAt,
+		}, requireCapacity); err != nil {
 			return err
 		}
 	}

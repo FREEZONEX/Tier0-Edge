@@ -290,7 +290,15 @@ func (s *Service) subject(ctx context.Context, g repo.McpOAuthGrant, scope strin
 	if err != nil {
 		return contextx.Subject{}, invalid("invalid_grant")
 	}
-	allowed, _ := scopeList(scope)
+	allowed, err := scopeList(scope)
+	if err != nil {
+		return contextx.Subject{}, invalid("invalid_grant")
+	}
+	granted, err := scopeList(g.Scope)
+	if err != nil {
+		return contextx.Subject{}, invalid("invalid_grant")
+	}
+	allowed = intersect(allowed, granted)
 	out := contextx.Subject{UserID: user.ID, UserName: user.UserName, Email: user.Email, AuthType: "mcpOAuth", ResourceKeys: map[string]struct{}{}, UIActions: actions}
 	for _, key := range keys {
 		out.ResourceKeys[key] = struct{}{}

@@ -8,6 +8,7 @@ import (
 	"backend/internal/contextx"
 	"backend/internal/domain/common"
 	"backend/internal/repo"
+	"backend/internal/streamexec"
 )
 
 type SourceReader func(context.Context, string, json.RawMessage) (json.RawMessage, error)
@@ -130,6 +131,11 @@ func (s *Service) transformScript(ctx context.Context, def StreamDefinition, inp
 		}
 		return s.readScriptSource(callCtx, binding, options)
 	})
+	if sub != nil {
+		if f := streamexec.ScriptFailureOf(err); f != nil {
+			err = &streamexec.ScriptFailure{Kind: f.Kind}
+		}
+	}
 	if err == nil && result.Outputs != nil {
 		return result, invalid("outputs", "scriptResultOnly")
 	}

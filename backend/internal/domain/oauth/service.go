@@ -2,6 +2,9 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -124,6 +127,20 @@ func (s *Service) Authorize(ctx context.Context, cmd AuthorizeCommand) (map[stri
 	if strings.ToLower(cmd.ResponseType) != "code" || cmd.UserID == 0 {
 		return nil, ErrInvalid
 	}
+	codeChallenge := strings.TrimSpace(cmd.CodeChallenge)
+	codeChallengeMethod := strings.TrimSpace(cmd.CodeChallengeMethod)
+	if codeChallenge == "" {
+		if codeChallengeMethod != "" {
+			return nil, ErrInvalid
+		}
+	} else {
+		if codeChallengeMethod == "" {
+			codeChallengeMethod = "plain"
+		}
+		if codeChallengeMethod != "plain" && codeChallengeMethod != "S256" {
+			return nil, ErrInvalid
+		}
+	}
 	client, err := s.oauth.GetOAuthClientByClientID(ctx, cmd.ClientID)
 	if err != nil {
 		return nil, normalizeNotFound(err)
@@ -131,7 +148,7 @@ func (s *Service) Authorize(ctx context.Context, cmd AuthorizeCommand) (map[stri
 	if !redirectAllowed(client.RedirectURIs, cmd.RedirectURI) {
 		return nil, ErrInvalidRedirect
 	}
-	code, err := s.oauth.CreateOAuthCode(ctx, client.ClientID, cmd.UserID, cmd.RedirectURI, cmd.Scope, cmd.CodeChallenge, cmd.CodeChallengeMethod)
+	code, err := s.oauth.CreateOAuthCode(ctx, client.ClientID, cmd.UserID, cmd.RedirectURI, cmd.Scope, codeChallenge, codeChallengeMethod)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +176,12 @@ func (s *Service) Token(ctx context.Context, cmd TokenCommand) (map[string]any, 
 	if err != nil {
 		return nil, normalizeNotFound(err)
 	}
-	userID, scope, err := s.oauth.ConsumeOAuthCode(ctx, cmd.Code, cmd.ClientID, cmd.RedirectURI)
+	userID, scope, err := s.oauth.ConsumeOAuthCode(ctx, cmd.Code, cmd.ClientID, cmd.RedirectURI, func(challenge, method string) error {
+		if !verifyPKCE(challenge, method, cmd.CodeVerifier) {
+			return ErrInvalidCode
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, ErrInvalidCode
 	}
@@ -168,6 +190,25 @@ func (s *Service) Token(ctx context.Context, cmd TokenCommand) (map[string]any, 
 		return nil, err
 	}
 	return map[string]any{"accessToken": token, "tokenType": "Bearer", "expiresIn": ttl, "scope": scope}, nil
+}
+
+func verifyPKCE(challenge, method, verifier string) bool {
+	if challenge == "" {
+		return true
+	}
+	if len(verifier) < 43 || len(verifier) > 128 {
+		return false
+	}
+	switch method {
+	case "", "plain":
+		return subtle.ConstantTimeCompare([]byte(verifier), []byte(challenge)) == 1
+	case "S256":
+		sum := sha256.Sum256([]byte(verifier))
+		computed := base64.RawURLEncoding.EncodeToString(sum[:])
+		return subtle.ConstantTimeCompare([]byte(computed), []byte(challenge)) == 1
+	default:
+		return false
+	}
 }
 
 func (s *Service) UserInfo(ctx context.Context, userID int64) (map[string]any, error) {
@@ -208,7 +249,11 @@ func normalizeRedirectURIs(values []string) ([]string, error) {
 		if value == "" {
 			continue
 		}
-		if utf8.RuneCountInString(value) > maxRedirectURILength {
+		if utf8.RuneCountInString(value) > maxRedirectURILength || strings.ContainsAny(value, "\r\n\x00#") {
+			return nil, ErrInvalidRedirect
+		}
+		u, err := url.Parse(value)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return nil, ErrInvalidRedirect
 		}
 		out = append(out, value)

@@ -6,26 +6,10 @@ package project
 import (
 	"net/http"
 
-	"backend/internal/logic/core/project"
+	"backend/internal/handler/handlerx"
 	"backend/internal/svc"
-	"backend/internal/types"
-	"github.com/zeromicro/go-zero/rest/httpx"
 )
 
-func ProjectMemberGroupCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req types.ProjectMemberGroupSaveReq
-		if err := httpx.Parse(r, &req); err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
-			return
-		}
-
-		l := project.NewProjectMemberGroupCreateLogic(r.Context(), svcCtx)
-		resp, err := l.ProjectMemberGroupCreate(&req)
-		if err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
-		} else {
-			httpx.OkJsonCtx(r.Context(), w, resp)
-		}
-	}
+func ProjectMemberGroupCreateHandler(*svc.ServiceContext) http.HandlerFunc {
+	return handlerx.CapabilityDisabled
 }

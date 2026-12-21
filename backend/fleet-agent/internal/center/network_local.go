@@ -12,6 +12,7 @@ import (
 
 	"backend/fleet-agent/internal/config"
 	"backend/internal/fleetprotocol"
+	"backend/internal/runtimeenv"
 )
 
 func networkCommand(cfg config.Config) (string, []string) {
@@ -50,6 +51,12 @@ func readTailscaleClientStatus(ctx context.Context, cfg config.Config) (*tailsca
 }
 
 func readNetworkStatus(ctx context.Context, cfg config.Config) (*fleetprotocol.NetworkStatus, error) {
+	if cfg.UserspaceSOCKSAuth && (!cfg.DesiredConnected || cfg.NetworkMode == "") {
+		cfg.NetworkMode = fleetprotocol.NetworkModeDirect
+	}
+	if runtimeenv.IsK3s() && cfg.FleetBootstrapURL != "" && cfg.NetworkMode == fleetprotocol.NetworkModeTailscale {
+		return &fleetprotocol.NetworkStatus{Mode: cfg.NetworkMode, State: "managed", CheckedAt: time.Now().UnixMilli()}, nil
+	}
 	if cfg.UserspaceNetworkDir != "" && cfg.NetworkMode != fleetprotocol.NetworkModeDirect {
 		return userspaceNetworkStatus(ctx)
 	}
@@ -165,7 +172,7 @@ func (c *Client) RunNetwork(ctx context.Context) {
 		cfg := c.networkCfg
 		enabled := c.networkEnabled
 		c.networkMu.Unlock()
-		if enabled && cfg.CenterConfigured() && cfg.DesiredConnected {
+		if enabled && cfg.CenterConfigured() && cfg.DesiredConnected && cfg.FleetBootstrapURL == "" {
 			attempt, cancel := context.WithTimeout(ctx, 45*time.Second)
 			done := make(chan error, 1)
 			go func() {
@@ -185,9 +192,13 @@ func (c *Client) RunNetwork(ctx context.Context) {
 				// Stop only an installation-owned client after the direct connection
 				// has been committed. A failed candidate must retain the old VPN.
 				if err == nil && cfg.NetworkMode == fleetprotocol.NetworkModeDirect {
-					err = requestNetworkClient(cfg, "enterprise", fleetprotocol.NetworkModeDirect)
-					if err == nil && cfg.UserspaceNetworkDir != "" {
+					if cfg.UserspaceSOCKSAuth {
 						stopNativeNetwork()
+					} else {
+						err = requestNetworkClient(cfg, "enterprise", fleetprotocol.NetworkModeDirect)
+						if err == nil && cfg.UserspaceNetworkDir != "" {
+							stopNativeNetwork()
+						}
 					}
 				}
 				done <- err
@@ -217,6 +228,9 @@ func (c *Client) RunNetwork(ctx context.Context) {
 					c.logger.Warn("fleet network reconciliation unavailable", "error", err)
 				}
 			}
+		} else if cfg.FleetBootstrapURL == "" && cfg.UserspaceNetworkDir != "" {
+			// A local disconnect or HA standby revokes the Agent listener too.
+			stopNativeNetwork()
 		}
 		select {
 		case <-ctx.Done():

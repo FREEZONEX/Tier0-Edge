@@ -1,6 +1,7 @@
 package sourcestream
 
 import (
+	"backend/internal/readprofiles"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,25 +30,36 @@ import (
 const maxHTTPBytes = streamexec.MaxJSONBytes
 const maxHTTPResponseBytes = streamexec.MaxProgramDataBytes
 
-// Retain timeout/cancellation identity without exposing transport errors, URLs
-// or credentials to scripts. Ordinary failures keep the existing safe code.
+const (
+	maxHTTPPathBytes       = 4096
+	maxHTTPQueryKeys       = 100
+	maxHTTPQueryValues     = 100
+	maxHTTPQueryKeyBytes   = 256
+	maxHTTPQueryValueBytes = 8192
+)
+
+// 保留超时、取消及旧执行分类，并附带原始传输错误。
 func safeHTTPFailure(ctx context.Context, err error) error {
 	if ctx.Value(edgeResourceReadContext{}) == true && errors.Is(err, syscall.ECONNREFUSED) {
-		return ErrEdgeConnectionRefused
+		return WithNativeError(errors.Join(ErrEdgeConnectionRefused, err), NativeErrorInfo(err))
 	}
 	return safeHTTPFailureWithFallback(ctx, err, ErrHTTPRequest)
 }
 
 func safeHTTPFailureWithFallback(ctx context.Context, err, fallback error) error {
+	classification := fallback
 	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
-		return context.Canceled
+		classification = context.Canceled
+	} else {
+		var timeout net.Error
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, streamexec.ErrTimeout) || errors.As(err, &timeout) && timeout.Timeout() {
+			classification = streamexec.ErrTimeout
+		}
 	}
-	var timeout net.Error
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, streamexec.ErrTimeout) ||
-		errors.As(err, &timeout) && timeout.Timeout() {
-		return streamexec.ErrTimeout
+	if err == nil {
+		err = ctx.Err()
 	}
-	return fallback
+	return WithNativeError(errors.Join(classification, err), NativeErrorInfo(err))
 }
 
 type httpClientEntry struct {
@@ -131,6 +144,9 @@ func (m *HTTPClientManager) client(source repo.Source, def SourceDefinition) (*h
 	transport.MaxIdleConns = 2
 	transport.IdleConnTimeout = time.Minute
 	transport.ResponseHeaderTimeout = streamexec.MaxProgramSourceTimeout
+	if def.HTTP.ResponseHeaderTimeoutMs > 0 {
+		transport.ResponseHeaderTimeout = time.Duration(def.HTTP.ResponseHeaderTimeoutMs) * time.Millisecond
+	}
 	transport.MaxResponseHeaderBytes = 32 * 1024
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	if def.tlsConfig != nil {
@@ -140,13 +156,13 @@ func (m *HTTPClientManager) client(source repo.Source, def SourceDefinition) (*h
 	if def.HTTP.CACertificate != "" {
 		certificates, err := publicCertificates(def.HTTP.CACertificate, true)
 		if err != nil {
-			return nil, ErrCredential
+			return nil, WithNativeError(errors.Join(ErrCredential, err), NativeErrorInfo(err))
 		}
 		roots := transport.TLSClientConfig.RootCAs
 		if roots == nil {
 			roots, err = x509.SystemCertPool()
 			if err != nil {
-				return nil, ErrHTTPRequest
+				return nil, WithNativeError(errors.Join(ErrHTTPRequest, err), NativeErrorInfo(err))
 			}
 		} else {
 			roots = roots.Clone()
@@ -182,11 +198,11 @@ func (m *HTTPClientManager) client(source repo.Source, def SourceDefinition) (*h
 		}
 		ips, err := resolve(ctx, host)
 		if err != nil || len(ips) == 0 || len(ips) > 64 {
-			return nil, ErrHTTPRequest
+			return nil, safeHTTPFailure(ctx, err)
 		}
 		for _, ip := range ips {
 			if !httpSourceAddressAllowed(host, ip) {
-				return nil, ErrHTTPRequest
+				return nil, blockedSourceAddress(ip, ErrHTTPRequest)
 			}
 		}
 		// Pin the first vetted address set for this Source configuration. A new
@@ -220,10 +236,149 @@ func (m *HTTPClientManager) client(source repo.Source, def SourceDefinition) (*h
 	return client, nil
 }
 
+var reservedPlatformServiceHosts = map[string]bool{
+	"backend":            true,
+	"zlm":                true,
+	"vision-worker":      true,
+	"opcua-server":       true,
+	"tsdb":               true,
+	"db-bootstrap":       true,
+	"redis":              true,
+	"emqx":               true,
+	"rustfs":             true,
+	"marimo":             true,
+	"uns-agent-api":      true,
+	"uns-agent-worker":   true,
+	"sourceflow":         true,
+	"eventflow":          true,
+	"nodered":            true,
+	"fleet-agent":        true,
+	"source-runtime":     true,
+	"stream-executor":    true,
+	"source-stream-nats": true,
+	"headscale":          true,
+	"headscale-public":   true,
+	"kubernetes":         true,
+}
+
+var (
+	ownK8sNamespaceOnce sync.Once
+	ownK8sNamespaceVal  string
+)
+
+func ownK8sNamespace() string {
+	ownK8sNamespaceOnce.Do(func() {
+		for _, path := range []string{
+			"/var/run/secrets/tier0-fleet-runtime/namespace",
+			"/var/run/secrets/kubernetes.io/serviceaccount/namespace",
+		} {
+			if raw, err := os.ReadFile(path); err == nil {
+				if ns := strings.ToLower(strings.TrimSpace(string(raw))); ns != "" {
+					ownK8sNamespaceVal = ns
+					return
+				}
+			}
+		}
+	})
+	return ownK8sNamespaceVal
+}
+
+// IsReservedPlatformHost reports whether host names an internal Tier0 platform
+// service or Kubernetes control-plane service (short name, K8s cluster DNS, or
+// same-namespace shorthand). Customer services in K3s (e.g. marquez.data.svc.cluster.local)
+// and customer LAN/DNS hosts are not matched.
+func IsReservedPlatformHost(host string) bool {
+	return isReservedPlatformHostWithNamespace(host, ownK8sNamespace())
+}
+
+func isReservedPlatformHostWithNamespace(host, ownNamespace string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if host == "" {
+		return false
+	}
+	if reservedPlatformServiceHosts[host] {
+		return true
+	}
+	parts := strings.Split(host, ".")
+	switch len(parts) {
+	case 2:
+		if parts[0] == "kubernetes" && parts[1] == "default" {
+			return true
+		}
+		if ownNamespace != "" && reservedPlatformServiceHosts[parts[0]] && parts[1] == strings.ToLower(strings.TrimSpace(ownNamespace)) {
+			return true
+		}
+	case 3:
+		// <reserved>.<ns>.svc (includes kubernetes.default.svc)
+		if reservedPlatformServiceHosts[parts[0]] && parts[1] != "" && parts[2] == "svc" {
+			return true
+		}
+	case 4:
+		// <pod>.<reserved>.<ns>.svc (headless service pod DNS)
+		if parts[0] != "" && reservedPlatformServiceHosts[parts[1]] && parts[2] != "" && parts[3] == "svc" {
+			return true
+		}
+	case 5:
+		// <reserved>.<ns>.svc.cluster.local (includes kubernetes.default.svc.cluster.local)
+		if reservedPlatformServiceHosts[parts[0]] && parts[1] != "" && parts[2] == "svc" && parts[3] == "cluster" && parts[4] == "local" {
+			return true
+		}
+	case 6:
+		// <pod>.<reserved>.<ns>.svc.cluster.local (headless service pod DNS)
+		if parts[0] != "" && reservedPlatformServiceHosts[parts[1]] && parts[2] != "" && parts[3] == "svc" && parts[4] == "cluster" && parts[5] == "local" {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	testAllowedSelfIPsMu sync.RWMutex
+	testAllowedSelfIPs   map[netip.Addr]int
+)
+
+func isOwnInterfaceIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		switch v := addr.(type) {
+		case *net.IPNet:
+			if parsed, ok := netip.AddrFromSlice(v.IP); ok && parsed.Unmap() == ip {
+				return true
+			}
+		case *net.IPAddr:
+			if parsed, ok := netip.AddrFromSlice(v.IP); ok && parsed.Unmap() == ip {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isSelfInterfaceIPBlocked(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	testAllowedSelfIPsMu.RLock()
+	allowed := testAllowedSelfIPs[ip] > 0
+	testAllowedSelfIPsMu.RUnlock()
+	if allowed {
+		return false
+	}
+	return isOwnInterfaceIP(ip)
+}
+
+// OutboundHTTPAddressAllowed applies the HTTP Source address rules to other
+// platform-initiated requests to administrator-configured addresses.
+func OutboundHTTPAddressAllowed(host string, ip netip.Addr) bool {
+	return httpSourceAddressAllowed(host, ip)
+}
+
 func httpSourceAddressAllowed(host string, ip netip.Addr) bool {
 	ip = ip.Unmap()
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip == netip.MustParseAddr("100.100.100.200") || ip == netip.MustParseAddr("fd00:ec2::254") {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" || IsReservedPlatformHost(host) || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip == netip.MustParseAddr("100.100.100.200") || ip == netip.MustParseAddr("fd00:ec2::254") || isSelfInterfaceIPBlocked(ip) {
 		return false
 	}
 	// A private destination must be explicitly named in the Source origin; DNS
@@ -239,6 +394,7 @@ type HTTPRequestOptions struct {
 	Query       map[string]string   `json:"query,omitempty"`
 	QueryValues map[string][]string `json:"queryValues,omitempty"`
 	JSON        json.RawMessage     `json:"json,omitempty"`
+	Binary      *[]byte             `json:"bodyBase64,omitempty"`
 	Body        *string             `json:"body,omitempty"`
 	Form        map[string]string   `json:"form,omitempty"`
 }
@@ -307,6 +463,9 @@ func parseHTTPRequest(raw json.RawMessage) (HTTPRequestOptions, error) {
 		return options, streamexec.ErrSourceDenied
 	}
 	bodies := 0
+	if options.Binary != nil {
+		bodies++
+	}
 	if len(options.JSON) > 0 {
 		bodies++
 	}
@@ -338,6 +497,8 @@ func validHTTPHeaderName(name string) bool {
 func httpRequestBody(options HTTPRequestOptions) ([]byte, error) {
 	var body []byte
 	switch {
+	case options.Binary != nil:
+		body = *options.Binary
 	case len(options.JSON) > 0:
 		if !json.Valid(options.JSON) {
 			return nil, streamexec.ErrSourceDenied
@@ -363,35 +524,81 @@ func httpRequestBody(options HTTPRequestOptions) ([]byte, error) {
 
 func httpRequestURL(endpoint string, options HTTPRequestOptions) (string, error) {
 	path := options.Path
-	if strings.HasPrefix(path, "//") {
-		return "", streamexec.ErrSourceDenied
+	if len(path) > maxHTTPBytes || strings.ContainsAny(path, "\x00\r\n") {
+		return "", invalid("path", "invalidHTTPOptions")
 	}
-	// A leading slash is API-relative, not an escape from the Source prefix.
-	path = strings.TrimPrefix(path, "/")
-	parsed, err := url.Parse(path)
-	if err != nil {
-		return "", streamexec.ErrSourceDenied
+	if strings.HasPrefix(path, "//") || strings.Contains(path, "\\") {
+		return "", ErrForbidden
 	}
-	lower := strings.ToLower(parsed.Path)
+	// 前导斜线继续相对于 Source 基址，完整 URL 则保留自身路径。
+	parsed, err := url.Parse(strings.TrimPrefix(path, "/"))
+	if err != nil || strings.Contains(path, "#") {
+		return "", invalid("path", "invalidHTTPOptions")
+	}
+	if parsed.User != nil || parsed.Opaque != "" {
+		return "", ErrForbidden
+	}
+	lower := strings.ToLower(parsed.EscapedPath())
+	if strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return "", ErrForbidden
+	}
+	lower = strings.ToLower(parsed.Path)
 	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
-		return "", streamexec.ErrSourceDenied
+		return "", ErrForbidden
 	}
-	destination, err := sourceReadURL(endpoint, httpReadOptions{Path: path, Query: options.Query})
-	if err != nil {
-		return "", err
-	}
-	parsedDestination, err := url.Parse(destination)
-	if err != nil {
-		return "", streamexec.ErrSourceDenied
-	}
-	query := parsedDestination.Query()
-	for key, values := range options.QueryValues {
-		for _, value := range values {
-			query.Add(key, value)
+	for _, part := range strings.Split(parsed.Path, "/") {
+		if part == "." || part == ".." {
+			return "", ErrForbidden
 		}
 	}
-	parsedDestination.RawQuery = query.Encode()
-	return parsedDestination.String(), nil
+	base, err := url.Parse(endpoint)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" || base.User != nil {
+		return "", ErrHTTPRequest
+	}
+	prefix := strings.TrimRight(base.Path, "/")
+	base.RawPath = strings.TrimRight(base.EscapedPath(), "/") + "/"
+	base.Path, err = url.PathUnescape(base.RawPath)
+	if err != nil {
+		return "", ErrHTTPRequest
+	}
+	target := base.ResolveReference(parsed)
+	if target.Scheme != base.Scheme || target.Host != base.Host || target.Path != prefix && !strings.HasPrefix(target.Path, prefix+"/") {
+		return "", ErrForbidden
+	}
+	if len(target.EscapedPath()) > maxHTTPPathBytes {
+		return "", invalid("path", "invalidHTTPOptions")
+	}
+	query, err := url.ParseQuery(target.RawQuery)
+	if err != nil {
+		return "", invalid("query", "invalidHTTPOptions")
+	}
+	for key, value := range options.Query {
+		if _, duplicate := options.QueryValues[key]; duplicate {
+			return "", invalid("query", "invalidHTTPOptions")
+		}
+		query.Set(key, value)
+	}
+	for key, values := range options.QueryValues {
+		query[key] = values
+	}
+	if len(query) > maxHTTPQueryKeys {
+		return "", invalid("query", "invalidHTTPOptions")
+	}
+	for key, values := range query {
+		if len(key) > maxHTTPQueryKeyBytes || len(values) > maxHTTPQueryValues {
+			return "", invalid("query", "invalidHTTPOptions")
+		}
+		for _, value := range values {
+			if len(value) > maxHTTPQueryValueBytes {
+				return "", invalid("query", "invalidHTTPOptions")
+			}
+		}
+	}
+	// 没有显式覆盖时不重新编码，完整保留上游游标和签名使用的查询串。
+	if len(options.Query) > 0 || len(options.QueryValues) > 0 {
+		target.RawQuery = query.Encode()
+	}
+	return target.String(), nil
 }
 
 // HTTPProgramCall performs no dependency authorization itself: ProgramV2Host
@@ -416,7 +623,7 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 		}
 		currentDefinition, credential, _, err := s.connection(ctx, source.ID, nil)
 		if err != nil {
-			return nil, ErrCredential
+			return nil, WithNativeError(errors.Join(ErrCredential, err), NativeErrorInfo(err))
 		}
 		if currentDefinition.CredentialRef != def.CredentialRef {
 			return nil, repo.ErrConflict
@@ -491,7 +698,7 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 		} else {
 			currentDefinition, resolved, _, err := s.connection(ctx, source.ID, nil)
 			if err != nil {
-				return nil, ErrCredential
+				return nil, WithNativeError(errors.Join(ErrCredential, err), NativeErrorInfo(err))
 			}
 			if currentDefinition.CredentialRef != def.CredentialRef {
 				return nil, repo.ErrConflict
@@ -517,10 +724,7 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 		if req.Header.Get("Authorization") == "" {
 			token, err := s.oauthAccessToken(ctx, source.ID, def)
 			if err != nil {
-				if ctx.Err() != nil || errors.Is(err, streamexec.ErrTimeout) || errors.Is(err, context.Canceled) {
-					return nil, safeHTTPFailure(ctx, err)
-				}
-				return nil, ErrCredential
+				return nil, safeHTTPFailureWithFallback(ctx, err, ErrCredential)
 			}
 			recordProgramSecretValues(ctx, map[string]string{"accessToken": token})
 			req.Header.Set("Authorization", "Bearer "+token)
@@ -583,7 +787,7 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 		req.Header.Set("Authorization", "Bearer "+injectedOAuthToken)
 		recordProgramSecretValues(ctx, map[string]string{"accessToken": injectedOAuthToken})
 	}
-	if response.StatusCode == http.StatusUnauthorized && def.SourceType == "hikvision-isapi" {
+	if response.StatusCode == http.StatusUnauthorized && (def.SourceType == "hikvision-isapi" || def.SourceType == "abb-rws") {
 		challenge := response.Header.Get("WWW-Authenticate")
 		response.Body.Close()
 		authorization, digestErr := vendorDigest(challenge, req, credential)
@@ -645,7 +849,7 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 	if ctx.Value(edgeResourceReadContext{}) == true {
 		switch response.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-			return nil, EdgeHTTPResponseError(response.StatusCode)
+			return nil, httpResponseFailure(EdgeHTTPResponseError(response.StatusCode), response.StatusCode, data)
 		}
 	}
 	var value any
@@ -659,6 +863,25 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 			value = vendorNumbers(value)
 		}
 	}
+	if readOnly && readprofiles.IsDataProfile(def.SourceType) && response.StatusCode >= 200 && response.StatusCode < 300 {
+		if e := readprofiles.ValidateObjectRange(def.SourceType, req.Header.Get("Range"), response.StatusCode, response.Header, len(data)); e != nil {
+			return nil, e
+		}
+		parsed, used, e := readprofiles.DecodeData(def.SourceType, req.URL.Query(), response.Header, data)
+		if e != nil {
+			return nil, e
+		}
+		if used {
+			value = parsed
+		}
+	}
+	if def.SourceType == "mtconnect" && ctx.Value(vendorReadOnlyContext{}) == true && response.StatusCode >= 200 && response.StatusCode < 300 {
+		doc, e := readprofiles.MTDocument(data)
+		if e != nil {
+			return nil, errors.Join(ErrVendorResponse, e)
+		}
+		value = doc
+	}
 	headers := map[string][]string{}
 	for key, values := range response.Header {
 		switch strings.ToLower(key) {
@@ -669,7 +892,7 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 	}
 	result, err := json.Marshal(HTTPResponse{Status: response.StatusCode, Headers: headers, Data: value})
 	if err != nil || len(result) > maxHTTPResponseBytes {
-		return nil, ErrHTTPRequest
+		return nil, WithNativeError(errors.Join(ErrHTTPRequest, err), NativeErrorInfo(err))
 	}
 	return result, nil
 }
@@ -803,4 +1026,32 @@ func (g *ProgramSecretGuard) RedactResult(result *streamexec.ProgramResult) {
 		result.Logs[i].Message = redact(result.Logs[i].Message)
 	}
 	result.Error = redact(result.Error)
+}
+
+// 仅附带已经被协议判断为失败的响应；不改变成功或重试规则。
+func httpResponseFailure(classification error, status int, body []byte) error {
+	if len(body) == 0 {
+		body = []byte(http.StatusText(status))
+	}
+	return WithNativeError(classification, httpResponseDetail(strconv.Itoa(status), body))
+}
+
+func httpResponseDetail(code string, body []byte) *NativeErrorDetail {
+	var value map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if decoder.Decode(&value) == nil {
+		if nested, ok := value["error"].(map[string]any); ok {
+			value = nested
+		}
+		switch native := value["code"].(type) {
+		case string:
+			if native != "" {
+				code = native
+			}
+		case json.Number:
+			code = native.String()
+		}
+	}
+	return &NativeErrorDetail{Code: code, Message: string(body)}
 }

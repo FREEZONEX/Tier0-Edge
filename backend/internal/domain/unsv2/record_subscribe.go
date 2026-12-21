@@ -118,13 +118,6 @@ func (s *Service) recordSubscribeScope(ctx context.Context, r RecordSubscribeReq
 		if actor.APIKeyUsageType == repo.APIKeyUsageAppData {
 			return scope, problem("FORBIDDEN", "App identity is required")
 		}
-		policy, err := repo.GlobalStorage(ctx)
-		if err != nil {
-			return scope, err
-		}
-		if policy.Mode == "center" {
-			return scope, problem("UNSUPPORTED_OPERATION", "all-Collection subscriptions cannot combine remote center logs; select local Collections")
-		}
 	}
 	raw, _ := json.Marshal(struct {
 		User, Key            int64

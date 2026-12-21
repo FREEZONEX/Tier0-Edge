@@ -1,0 +1,12 @@
+[Unit]
+Description=Tier0 Edge program upgrade transaction
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/libexec/tier0-edge-upgrade --program-upgrade-worker /etc/tier0-edge/upgrade
+TimeoutStartSec=0
+KillMode=control-group
+UMask=0077

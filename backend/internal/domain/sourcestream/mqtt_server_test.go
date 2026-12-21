@@ -109,6 +109,35 @@ func TestMQTTServerConfigurationAndScopedCredentials(t *testing.T) {
 		require.NoError(t, err)
 		allowed, err = svc.AuthorizeMQTTSource(ctx, username, clientID, prefix+"commands/reset", "subscribe")
 		require.NoError(t, err)
-		require.True(t, allowed, "legacy state markers do not replace credential validation")
+		require.Equal(t, state == "enabled", allowed, "a disabled Source must deny MQTT traffic")
 	}
+}
+
+func TestMQTTTopicObserverScopesFollowSourceConfiguration(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	svc := domain.New(&protocolFixture{}, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	def := domain.SourceDefinition{Name: "Observer source", Protocol: domain.MQTT, Role: domain.ServerRole, Endpoint: "mqtt://managed", RuntimeLocation: "local", MQTT: &domain.MQTTOptions{ClientID: "bridge", TopicFilters: []string{"plant/+"}}}
+	view, err := svc.CreateSource(ctx, def, 0)
+	require.NoError(t, err)
+	id := view["id"].(int64)
+	scopes, err := svc.MQTTTopicScopes(ctx, []int64{id})
+	require.NoError(t, err)
+	require.Empty(t, scopes)
+	view, err = svc.SaveCredential(ctx, id, view["revision"].(int64), domain.Credential{Kind: "basic", Username: "device", Secret: "test-only"}, "")
+	require.NoError(t, err)
+	scopes, err = svc.MQTTTopicScopes(ctx, []int64{id, id})
+	require.NoError(t, err)
+	require.Len(t, scopes, 1)
+	require.Equal(t, []string{scopes[0].Prefix + "plant/+"}, scopes[0].Filters)
+	current, err := svc.MQTTTopicScopeCurrent(ctx, scopes[0])
+	require.NoError(t, err)
+	require.True(t, current)
+	_, err = svc.SaveCredential(ctx, id, view["revision"].(int64), domain.Credential{Kind: "basic", Username: "device", Secret: "rotated-test-only"}, "")
+	require.NoError(t, err)
+	current, err = svc.MQTTTopicScopeCurrent(ctx, scopes[0])
+	require.NoError(t, err)
+	require.False(t, current)
+	_, err = svc.MQTTTopicScopes(ctx, []int64{-1})
+	require.Error(t, err)
 }

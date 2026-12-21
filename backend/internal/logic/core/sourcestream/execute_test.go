@@ -2,6 +2,7 @@ package sourcestream
 
 // 纯错误映射测试：已确认执行失败保持422，未知/权限/基础设施状态不混淆。
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -41,4 +42,13 @@ func TestRemoteControlDisabledHTTPStatus(t *testing.T) {
 	require.ErrorAs(t, controlAPIError(fmt.Errorf("wrapped: %w", domain.ErrRemoteControlDisabled)), &translated)
 	require.Equal(t, http.StatusForbidden, translated.Status)
 	require.Equal(t, "EDGE_CONTROL_DISABLED", translated.Error())
+}
+
+func TestDiscoveryTimeoutHTTPStatus(t *testing.T) {
+	var translated *respx.HTTPError
+	require.ErrorAs(t, discoveryAPIError(fmt.Errorf("timeout: %w", context.DeadlineExceeded)), &translated)
+	require.Equal(t, http.StatusGatewayTimeout, translated.Status)
+	require.Equal(t, "SourceStream.discoveryTimeout", translated.Error())
+	require.ErrorAs(t, discoveryAPIError(domain.ErrForbidden), &translated)
+	require.Equal(t, http.StatusForbidden, translated.Status)
 }

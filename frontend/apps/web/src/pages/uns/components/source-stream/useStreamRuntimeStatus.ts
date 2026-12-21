@@ -1,3 +1,4 @@
+import { hasRuntimeID, sameRuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type Stream } from '@/apis/core-api/source-stream';
@@ -82,19 +83,19 @@ export function useStreamRuntimeStatus(
         if (signal.aborted || !eligible() || campaign !== generation) return;
         const activatedCandidate =
           !!pendingVersion &&
-          (observed.pendingVersion ?? 0) === 0 &&
-          observed.activeVersion === pendingVersion &&
+          !hasRuntimeID(observed.pendingVersion) &&
+          sameRuntimeInt64(observed.activeVersion, pendingVersion) &&
           observed.status === 'enabled' &&
-          observed.revision === (revision ?? 0) + 1 &&
+          BigInt(observed.revision) === BigInt(revision ?? 0) + 1n &&
           JSON.stringify(observed.document) === JSON.stringify(current.current.stream?.document) &&
           JSON.stringify(observed.draftManifest) === JSON.stringify(current.current.stream?.draftManifest);
         if (
-          observed.id !== id ||
-          (!activatedCandidate && observed.revision !== revision) ||
+          !sameRuntimeInt64(observed.id, id) ||
+          (!activatedCandidate && !sameRuntimeInt64(observed.revision, revision)) ||
           (!activatedCandidate &&
-            (observed.activeVersion !== activeVersion ||
+            (!sameRuntimeInt64(observed.activeVersion, activeVersion) ||
               observed.status !== status ||
-              (observed.pendingVersion ?? 0) !== (pendingVersion ?? 0)))
+              !sameRuntimeInt64(observed.pendingVersion ?? 0, pendingVersion ?? 0)))
         ) {
           stop();
           setRefreshing(false);
@@ -108,6 +109,7 @@ export function useStreamRuntimeStatus(
           ...(activatedCandidate
             ? {
                 activeVersion: observed.activeVersion,
+                activeDocument: observed.activeDocument,
                 pendingVersion: observed.pendingVersion,
                 revision: observed.revision,
                 status: observed.status,

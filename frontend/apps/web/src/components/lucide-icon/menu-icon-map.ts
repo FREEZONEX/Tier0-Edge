@@ -7,9 +7,7 @@ import {
   Files,
   GitFork,
   Home,
-  LayoutGrid,
   ListTree,
-  Play,
   Plug,
   Workflow,
   Zap,
@@ -21,13 +19,10 @@ import { resolveLegacyLucideIcon } from './legacy-icon-map';
 const resourceKeyIconMap: Record<string, LucideIcon> = {
   'home.page': Home,
   'uns.page': ListTree,
-  'uns.connect.ui': Plug,
+  'uns.connect.page': Plug,
   'flow.collection.page': Workflow,
   'flow.event.page': Zap,
   'mqtt.auth.manage': GitFork,
-  'project.view': LayoutGrid,
-  'launchpad.view': Play,
-  'cluster.edge.manage': Box,
   'notebook.view': Book,
   'anchor.model': Box,
   'anchor.scene': Clapperboard,
@@ -43,9 +38,6 @@ const urlIconMap: Record<string, LucideIcon> = {
   '/event-flow': Workflow,
   '/edge-connection': GitFork,
   '/mqtt-auth': GitFork,
-  '/project': LayoutGrid,
-  '/launchpad': Play,
-  '/cluster': Box,
   '/notebook': Book,
   '/anchor/model': Box,
   '/anchor/scene': Clapperboard,
@@ -75,10 +67,7 @@ export const resolveMenuLucideIcon = (item: ResourceProps): LucideIcon => {
   if (resourceKey.includes('flow.event') || resourceKey.startsWith('flow.event.')) return Zap;
   if (resourceKey.startsWith('flow.')) return Workflow;
   if (resourceKey.startsWith('mqtt.auth.')) return GitFork;
-  if (resourceKey.startsWith('project.')) return LayoutGrid;
-  if (resourceKey.startsWith('launchpad.')) return Play;
   if (resourceKey.startsWith('notebook.')) return Book;
-  if (resourceKey.startsWith('cluster.')) return Box;
   if (resourceKey === 'anchor.model') return Box;
   if (resourceKey === 'anchor.scene') return Clapperboard;
   if (resourceKey.startsWith('vision.')) return Cctv;

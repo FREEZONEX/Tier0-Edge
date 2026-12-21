@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +25,7 @@ const DefaultProgramTimeoutMs = 1000
 const MaxProgramTimeoutMs = 60000
 const MaxProgramEntries = 64
 const MaxProgramCalls = 64
+const MaxProgramResourceRefBytes = 2048
 const MaxPendingProgramCalls = 16
 
 // ProgramManifest is derived by executing synchronous registration, never by scanning code.
@@ -34,6 +38,10 @@ type ProgramManifest struct {
 // Version selectors are rejected, including on frozen manifests. This decoder
 // does not convert historical releases or select another executor.
 func (m *ProgramManifest) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte(`{"sources":null,"topics":null,"entries":null}`)) {
+		*m = ProgramManifest{}
+		return nil
+	}
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return ErrInput
 	}
@@ -50,8 +58,24 @@ func (m *ProgramManifest) UnmarshalJSON(raw []byte) error {
 
 type ProgramSource struct {
 	ID        string   `json:"id"`
+	Alias     string   `json:"alias,omitempty"`
 	Resources []string `json:"resources"`
 }
+
+// SourceKey identifies a binding within a Stream. The decimal ID alone
+// represents the original single-binding manifest format.
+func SourceKey(id, alias string) string {
+	if alias == "" {
+		return id
+	}
+	return id + ":" + alias
+}
+
+var programSourceAlias = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$`)
+
+func ValidSourceAlias(alias string) bool { return programSourceAlias.MatchString(alias) }
+
+func (s ProgramSource) Key() string { return SourceKey(s.ID, s.Alias) }
 
 // Entry keys are opaque compiled references, never untyped incoming Topic IDs.
 func (m ProgramManifest) MatchesTopicReference(key, topicID string, metadata bool) bool {
@@ -68,6 +92,26 @@ type ProgramTopic struct {
 	CollectionID string `json:"collectionId,omitempty"`
 	Access       string `json:"access,omitempty"`
 	Space        string `json:"space,omitempty"`
+	Location     string `json:"location,omitempty"`
+}
+
+func (t *ProgramTopic) UnmarshalJSON(raw []byte) error {
+	type plain ProgramTopic
+	var value plain
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if _, present := fields["location"]; present && value.Location != "cloud" {
+		return ErrInput
+	}
+	*t = ProgramTopic(value)
+	return nil
 }
 
 // Canonical UUID references never fall back to the legacy numeric namespace.
@@ -75,6 +119,9 @@ func CanonicalProgramID(id string) bool {
 	return unsref.CanonicalUUID(id)
 }
 func (t ProgramTopic) Key() string {
+	if t.Location == "cloud" {
+		return "cloud:collection:" + t.CollectionID
+	}
 	if t.CollectionID != "" {
 		return "collection:" + t.CollectionID
 	}
@@ -102,6 +149,9 @@ func (t ProgramTopic) Writable() bool {
 	return t.Access == "" || t.Access == "write" || t.Access == "read-write"
 }
 func (t ProgramTopic) ValidIdentity() bool {
+	if t.Location != "" && (t.Location != "cloud" || t.CollectionID == "" || t.TopicID != "" || t.Space != "" || t.Access != "write") {
+		return false
+	}
 	if t.Space != "" && t.Space != "metadata" && t.Space != "legacy" || t.TopicID != "" && t.CollectionID != "" {
 		return false
 	}
@@ -135,6 +185,7 @@ type ProgramEntry struct {
 	Kind         string                      `json:"kind"`
 	IntervalMs   int                         `json:"intervalMs,omitempty"`
 	SourceID     string                      `json:"sourceId,omitempty"`
+	SourceAlias  string                      `json:"sourceAlias,omitempty"`
 	ResourceRefs []string                    `json:"resourceRefs,omitempty"`
 	TopicIDs     []string                    `json:"topicIds,omitempty"`
 	QoS          int                         `json:"qos,omitempty"`
@@ -143,6 +194,8 @@ type ProgramEntry struct {
 	Control      *operationcontract.Resource `json:"control,omitempty"`
 	Request      *operationcontract.Resource `json:"request,omitempty"`
 }
+
+func (e ProgramEntry) SourceKey() string { return SourceKey(e.SourceID, e.SourceAlias) }
 
 // Operation 不改写历史清单的字段形状；新发布使用 request，旧发布仍可读取。
 func (e ProgramEntry) Operation() *operationcontract.Resource {
@@ -360,29 +413,43 @@ func NormalizeOperationResources(entries []ProgramEntry) error {
 }
 
 type ProgramRequest struct {
-	SourceAliases    map[string]ProgramSource `json:"sourceAliases,omitempty"`
-	Code             string                   `json:"code"`
-	Input            json.RawMessage          `json:"input"`
-	Context          json.RawMessage          `json:"context"`
-	TimeoutMs        int                      `json:"timeoutMs"`
-	CheckOnly        bool                     `json:"checkOnly"`
-	EntryID          string                   `json:"entryId,omitempty"`
-	ExpectedManifest *ProgramManifest         `json:"expectedManifest,omitempty"`
+	// AllowHTTPReply is trusted execution context, never a script declaration.
+	AllowHTTPReply bool `json:"allowHTTPReply,omitempty"`
+	// CaptureLogs is enabled only for trusted preview requests.
+	CaptureLogs bool `json:"captureLogs,omitempty"`
+	// WorkerScope is private process affinity, never SDK authority or VM state.
+	WorkerScope   string                   `json:"workerScope,omitempty"`
+	SourceAliases map[string]ProgramSource `json:"sourceAliases,omitempty"`
+	// DeferredMQTTSources is a trusted backend allowlist, never script input.
+	DeferredMQTTSources map[string]ProgramSource `json:"deferredMqttSources,omitempty"`
+	Code                string                   `json:"code"`
+	Input               json.RawMessage          `json:"input"`
+	Context             json.RawMessage          `json:"context"`
+	TimeoutMs           int                      `json:"timeoutMs"`
+	CheckOnly           bool                     `json:"checkOnly"`
+	EntryID             string                   `json:"entryId,omitempty"`
+	ExpectedManifest    *ProgramManifest         `json:"expectedManifest,omitempty"`
 }
 type ProgramOutput struct {
 	TopicID      string          `json:"topicId"`
 	CollectionID string          `json:"collectionId,omitempty"`
 	Space        string          `json:"space,omitempty"`
+	Location     string          `json:"location,omitempty"`
 	Data         json.RawMessage `json:"data"`
 }
 type ProgramResult struct {
-	Manifest   ProgramManifest    `json:"manifest"`
-	Data       json.RawMessage    `json:"data,omitempty"`
-	Outputs    []ProgramOutput    `json:"outputs"`
-	Logs       []Log              `json:"logs"`
-	DurationMs int64              `json:"durationMs"`
-	Error      string             `json:"error,omitempty"`
-	Checkpoint *ProgramCheckpoint `json:"checkpoint,omitempty"`
+	ScriptFailure     *ScriptFailure     `json:"scriptFailure,omitempty"`
+	Manifest          ProgramManifest    `json:"manifest"`
+	Data              json.RawMessage    `json:"data,omitempty"`
+	Outputs           []ProgramOutput    `json:"outputs"`
+	DeferredPublishes []ProgramCall      `json:"deferredPublishes,omitempty"`
+	DeferredDropped   int                `json:"deferredDropped,omitempty"`
+	Logs              []Log              `json:"logs"`
+	DurationMs        int64              `json:"durationMs"`
+	Error             string             `json:"error,omitempty"`
+	Checkpoint        *ProgramCheckpoint `json:"checkpoint,omitempty"`
+	// Registration reports whether legacy OPC UA scope expansion was used.
+	ImplicitSourceResources bool `json:"implicitSourceResources,omitempty"`
 }
 
 // The trusted host attaches this buffered change after isolated execution.
@@ -396,9 +463,12 @@ const MaxCheckpointBytes = 16 * 1024
 // ProgramCall contains stable references and JSON, never protocol clients.
 // Authorized secrets are resolved by the host per execution, not in manifests.
 type ProgramCall struct {
+	Line         int             `json:"line,omitempty"`
+	Column       int             `json:"column,omitempty"`
 	ID           int             `json:"id"`
 	Kind         string          `json:"kind"`
 	SourceID     string          `json:"sourceId,omitempty"`
+	SourceAlias  string          `json:"sourceAlias,omitempty"`
 	ResourceRef  string          `json:"resourceRef,omitempty"`
 	TopicID      string          `json:"topicId,omitempty"`
 	CollectionID string          `json:"collectionId,omitempty"`
@@ -406,6 +476,9 @@ type ProgramCall struct {
 	Input        json.RawMessage `json:"input,omitempty"`
 	Options      json.RawMessage `json:"options,omitempty"`
 }
+
+func (c ProgramCall) SourceKey() string { return SourceKey(c.SourceID, c.SourceAlias) }
+
 type ProgramHost func(context.Context, ProgramCall) (json.RawMessage, error)
 
 func (c ProgramCall) UNSReference() ProgramTopic {
@@ -413,13 +486,33 @@ func (c ProgramCall) UNSReference() ProgramTopic {
 }
 
 func (o ProgramOutput) UNSReference() ProgramTopic {
-	return ProgramTopic{TopicID: o.TopicID, CollectionID: o.CollectionID, Space: o.Space}
+	access := ""
+	if o.Location == "cloud" {
+		access = "write"
+	}
+	return ProgramTopic{TopicID: o.TopicID, CollectionID: o.CollectionID, Space: o.Space, Location: o.Location, Access: access}
 }
 
 // AllowsProgramCall checks compiled references only; the host still checks actual operations and authorization.
 func AllowsProgramCall(manifest ProgramManifest, call ProgramCall) bool {
-	if call.ID < 1 || call.ID > MaxProgramCalls ||
-		(len(call.Input) != 0 && !validProgramJSON(call.Input)) || (len(call.Options) != 0 && !validProgramJSON(call.Options)) {
+	inputLimit := MaxJSONBytes
+	if call.Kind == HTTPReplyCallKind {
+		inputLimit = MaxProgramDataBytes
+	}
+	if call.Line < 0 || call.Line > MaxCodeBytes || call.Column < 0 || call.Column > MaxCodeBytes || (call.Line == 0 && call.Column != 0) ||
+		call.ID < 1 || call.ID > MaxProgramCalls ||
+		(len(call.Input) != 0 && (len(call.Input) > inputLimit || !json.Valid(call.Input))) || (len(call.Options) != 0 && !validProgramJSON(call.Options)) {
+		return false
+	}
+	if call.Kind == HTTPReplyCallKind {
+		if call.SourceKey() != "" || call.TopicID != "" || call.CollectionID != "" || call.Space != "" || len(call.Options) != 0 || ValidateHTTPReply(call.Input) != nil {
+			return false
+		}
+		for _, entry := range manifest.Entries {
+			if entry.Kind == "http-request" && entry.ID == call.ResourceRef {
+				return true
+			}
+		}
 		return false
 	}
 	if call.CollectionID != "" && call.Kind != "uns.read" && call.Kind != "uns.query" {
@@ -429,11 +522,11 @@ func AllowsProgramCall(manifest ProgramManifest, call ProgramCall) bool {
 		return false
 	}
 	if call.Kind == "checkpoint.get" || call.Kind == "checkpoint.set" {
-		return len(manifest.Entries) > 0 && call.SourceID == "" && call.ResourceRef == "" && call.TopicID == "" && call.CollectionID == "" && len(call.Options) == 0 &&
+		return len(manifest.Entries) > 0 && call.SourceKey() == "" && call.ResourceRef == "" && call.TopicID == "" && call.CollectionID == "" && len(call.Options) == 0 &&
 			(call.Kind == "checkpoint.get" && len(call.Input) == 0 || call.Kind == "checkpoint.set" && len(call.Input) > 0 && len(call.Input) <= MaxCheckpointBytes)
 	}
 	if call.Kind == "uns.read" || call.Kind == "uns.query" {
-		if call.SourceID != "" || call.ResourceRef != "" || len(call.Input) != 0 || !call.UNSReference().ValidIdentity() {
+		if call.SourceKey() != "" || call.ResourceRef != "" || len(call.Input) != 0 || !call.UNSReference().ValidIdentity() {
 			return false
 		}
 		if call.Kind == "uns.query" && (len(call.Options) == 0 || !call.UNSReference().Canonical()) {
@@ -456,7 +549,7 @@ func AllowsProgramCall(manifest ProgramManifest, call ProgramCall) bool {
 		return false
 	}
 	for _, source := range manifest.Sources {
-		if source.ID == call.SourceID {
+		if source.Key() == call.SourceKey() {
 			for _, ref := range source.Resources {
 				if ref == call.ResourceRef {
 					return true
@@ -468,53 +561,89 @@ func AllowsProgramCall(manifest ProgramManifest, call ProgramCall) bool {
 }
 
 type programCompletion struct {
-	resolve func(interface{}) error
-	reject  func(interface{}) error
-	data    json.RawMessage
-	err     error
+	resolve   func(interface{}) error
+	reject    func(interface{}) error
+	data      json.RawMessage
+	err       error
+	httpReply json.RawMessage
 }
 type programVM struct {
-	sourceAliases   map[string]ProgramSource
-	vm              *goja.Runtime
-	ctx             context.Context
-	parse           goja.Callable
-	stringify       goja.Callable
-	jsonObject      *goja.Object
-	host            ProgramHost
-	result          ProgramResult
-	handlers        map[string]goja.Callable
-	sources         map[string]ProgramSource
-	topics          map[string]bool
-	sourceHandles   map[*goja.Object]string
-	topicHandles    map[*goja.Object]string
-	topicObjects    map[string]*goja.Object
-	completions     chan programCompletion
-	registering     bool
-	calls           int
-	pending         int
-	bufferBytes     int
-	logBytes        int
-	unhandled       map[*goja.Promise]bool
-	readOnlyRequest bool
-	effectDenied    bool
+	sourceAliases           map[string]ProgramSource
+	deferredMQTTSources     map[string]ProgramSource
+	vm                      *goja.Runtime
+	ctx                     context.Context
+	parse                   goja.Callable
+	stringify               goja.Callable
+	jsonObject              *goja.Object
+	host                    ProgramHost
+	result                  ProgramResult
+	handlers                map[string]goja.Callable
+	sources                 map[string]ProgramSource
+	topics                  map[string]bool
+	sourceHandles           map[*goja.Object]ProgramSource
+	topicHandles            map[*goja.Object]string
+	topicObjects            map[string]*goja.Object
+	completions             chan programCompletion
+	registering             bool
+	calls                   int
+	pending                 int
+	bufferBytes             int
+	logBytes                int
+	sendLog                 func(Log) error
+	unhandled               map[*goja.Promise]bool
+	readOnlyRequest         bool
+	effectDenied            bool
+	httpReplyAttempted      bool
+	httpReplyResponse       json.RawMessage
+	implicitSourceResources bool
 }
 
 // ExecuteProgram must run inside a hard-memory-limited executor slot, not the Backend.
 // All Goja operations, including Promise settlement, stay on this goroutine.
 func ExecuteProgram(parent context.Context, request ProgramRequest, host ProgramHost) (ProgramResult, error) {
+	return executeProgram(parent, request, host, nil)
+}
+
+// A controlled process may cache the compiled program after checking that
+// every request has the same immutable scope. Each call creates its own VM.
+func executeProgram(parent context.Context, request ProgramRequest, host ProgramHost, compiled **goja.Program) (ProgramResult, error) {
 	started := time.Now()
 	empty := ProgramResult{}
-	if len(request.Code) == 0 || len(request.Code) > MaxCodeBytes || request.TimeoutMs < 1 || request.TimeoutMs > MaxProgramTimeoutMs {
+	if len(request.DeferredMQTTSources) != 0 || len(request.Code) == 0 || len(request.Code) > MaxCodeBytes || request.TimeoutMs < 1 || request.TimeoutMs > MaxProgramTimeoutMs {
 		return empty, ErrInput
 	}
-	program, err := goja.Compile("stream-program.js", "(function(module, exports) { 'use strict';\n"+request.Code+"\n})", true)
-	if err != nil {
-		return empty, ErrSyntax
+	var program *goja.Program
+	if compiled != nil {
+		program = *compiled
+	}
+	if program == nil {
+		candidate, err := goja.Compile("stream-program.js", "(function(module, exports) { 'use strict';\n"+request.Code+"\n})", true)
+		if err != nil {
+			return empty, ErrSyntax
+		}
+		program = candidate
+		if compiled != nil {
+			*compiled = program
+		}
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(request.TimeoutMs)*time.Millisecond)
 	defer cancel()
 	vm := goja.New()
 	vm.SetMaxCallStackSize(512)
+	_ = vm.Set("atob", func(value string) string {
+		if len(value) > MaxProgramDataBytes {
+			panic(vm.NewTypeError("base64 input too large"))
+		}
+		decoded, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			panic(vm.NewTypeError("invalid base64"))
+		}
+		chars := make([]rune, len(decoded))
+		for i, b := range decoded {
+			chars[i] = rune(b)
+		}
+		return string(chars)
+	})
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -530,9 +659,10 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 	freeze, _ := goja.AssertFunction(vm.Get("Object").ToObject(vm).Get("freeze"))
 	runner := &programVM{sourceAliases: request.SourceAliases, vm: vm, ctx: ctx, parse: parse, stringify: stringify, jsonObject: jsonObject, host: host,
 		handlers: map[string]goja.Callable{}, sources: map[string]ProgramSource{}, topics: map[string]bool{},
-		sourceHandles: map[*goja.Object]string{}, topicHandles: map[*goja.Object]string{}, topicObjects: map[string]*goja.Object{},
+		sourceHandles: map[*goja.Object]ProgramSource{}, topicHandles: map[*goja.Object]string{}, topicObjects: map[string]*goja.Object{},
 		completions: make(chan programCompletion, MaxPendingProgramCalls), registering: true, unhandled: map[*goja.Promise]bool{},
 		result: ProgramResult{Manifest: ProgramManifest{Sources: []ProgramSource{}, Topics: []ProgramTopic{}, Entries: []ProgramEntry{}}, Outputs: []ProgramOutput{}, Logs: []Log{}}}
+	runner.sendLog, _ = ctx.Value(programLogSinkKey{}).(func(Log) error)
 	vm.SetPromiseRejectionTracker(func(p *goja.Promise, operation goja.PromiseRejectionOperation) {
 		if operation == goja.PromiseRejectionReject {
 			runner.unhandled[p] = true
@@ -555,14 +685,14 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 	runner.installCrypto()
 	value, err := vm.RunProgram(program)
 	if err != nil {
-		return empty, executionError(ctx)
+		return empty, exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	loader, ok := goja.AssertFunction(value)
 	if !ok {
 		return empty, ErrExecution
 	}
 	if _, err = loader(goja.Undefined(), module, exports); err != nil {
-		return empty, executionError(ctx)
+		return empty, exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	register, ok := goja.AssertFunction(module.Get("exports"))
 	if !ok {
@@ -570,10 +700,13 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 	}
 	value, err = register(goja.Undefined(), runner.api())
 	if err != nil {
-		return empty, executionError(ctx)
+		return empty, exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	if _, async := value.Export().(*goja.Promise); async || len(runner.result.Manifest.Entries) == 0 || len(runner.unhandled) != 0 {
 		return empty, ErrExecution
+	}
+	if runner.effectDenied {
+		return empty, ErrSourceDenied
 	}
 	if NormalizeOperationResources(runner.result.Manifest.Entries) != nil {
 		return empty, ErrInput
@@ -587,17 +720,18 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 	if err != nil {
 		return empty, err
 	}
-	if manifest, err := json.Marshal(runner.result.Manifest); err != nil || len(manifest) > MaxJSONBytes {
+	actual, err := json.Marshal(runner.result.Manifest)
+	if err != nil || len(actual) > MaxProgramDataBytes {
 		return empty, ErrOutput
 	}
 	if request.ExpectedManifest != nil {
 		expected, err := json.Marshal(request.ExpectedManifest)
-		actual, _ := json.Marshal(runner.result.Manifest)
-		if err != nil || string(expected) != string(actual) {
+		if err != nil || !bytes.Equal(expected, actual) {
 			return empty, ErrInput
 		}
 	}
 	if request.CheckOnly {
+		runner.result.ImplicitSourceResources = runner.implicitSourceResources
 		runner.result.DurationMs = time.Since(started).Milliseconds()
 		return runner.result, nil
 	}
@@ -661,6 +795,9 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 			}
 			// The Gateway provides the trusted envelope; code never invents route data.
 			_ = contextObject.Set("request", input)
+			if request.AllowHTTPReply && host != nil {
+				_ = contextObject.Set("reply", runner.replyHTTP(entry.ID))
+			}
 			break
 		}
 	}
@@ -669,7 +806,7 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 	}
 	value, err = handler(goja.Undefined(), contextObject)
 	if err != nil {
-		return empty, executionError(executionCtx)
+		return empty, exceptionFailure(executionCtx, err, "exception", "stream-program.js")
 	}
 	promise, asynchronous := value.Export().(*goja.Promise)
 	for runner.pending > 0 || (asynchronous && promise.State() == goja.PromiseStatePending) {
@@ -684,29 +821,38 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 				var decoded goja.Value
 				decoded, err = runner.decode(completion.data)
 				if err == nil {
+					if len(completion.httpReply) > 0 {
+						runner.httpReplyResponse = completion.httpReply
+					}
 					err = completion.resolve(decoded)
 				} else {
 					err = completion.reject(vm.NewTypeError("invalid host JSON response"))
 				}
 			}
 			if err != nil {
-				return empty, executionError(executionCtx)
+				return empty, exceptionFailure(executionCtx, err, "exception", "stream-program.js")
 			}
 		}
 	}
 	if executionCtx.Err() != nil {
 		return empty, ErrTimeout
 	}
-	if len(runner.unhandled) > 0 || runner.effectDenied {
-		return empty, ErrExecution
+	if runner.effectDenied {
+		return empty, ErrSourceDenied
+	}
+	if asynchronous && promise.State() == goja.PromiseStateRejected {
+		return empty, rejectedFailure(executionCtx, vm, promise, "rejection", "stream-program.js")
+	}
+	for unhandled := range runner.unhandled {
+		return empty, rejectedFailure(executionCtx, vm, unhandled, "unhandledRejection", "stream-program.js")
 	}
 	if asynchronous {
-		if promise.State() != goja.PromiseStateFulfilled {
-			return empty, ErrExecution
-		}
 		value = promise.Result()
 	}
-	if !goja.IsUndefined(value) {
+	if len(runner.httpReplyResponse) > 0 {
+		// A validated explicit reply owns the preview even if the handler returns.
+		runner.result.Data = runner.httpReplyResponse
+	} else if !goja.IsUndefined(value) {
 		raw, err := runner.encodeData(value, MaxProgramDataBytes)
 		if err != nil {
 			return empty, ErrOutput
@@ -765,6 +911,7 @@ func (p *programVM) declaration(value goja.Value, target interface{}) {
 }
 func (p *programVM) api() *goja.Object {
 	api := p.vm.NewObject()
+	_ = api.Set("opcua", p.pubSubModule())
 	sources := p.vm.NewObject()
 	_ = sources.Set("use", func(call goja.FunctionCall) goja.Value {
 		var source ProgramSource
@@ -773,22 +920,31 @@ func (p *programVM) api() *goja.Object {
 			if !exists {
 				p.fail("undeclared Source alias")
 			}
-			source = ProgramSource{ID: bound.ID, Resources: append([]string{}, bound.Resources...)}
+			source = bound
+			source.Resources = append([]string{}, bound.Resources...)
 		} else {
 			p.declaration(call.Argument(0), &source)
+			if source.Alias != "" {
+				p.fail("Source alias requires a declared binding")
+			}
+			for _, binding := range p.sourceAliases {
+				if binding.ID == source.ID && binding.Alias != "" {
+					p.fail("Source has multiple bindings; use a declared alias")
+				}
+			}
 		}
-		_, exists := p.sources[source.ID]
-		if !validProgramID(source.ID) || source.Resources == nil || len(source.Resources) > 1000 || (!exists && len(p.sources) >= 64) || len(p.sourceHandles) >= 1000 {
+		_, exists := p.sources[source.Key()]
+		if !validProgramID(source.ID) || source.Resources == nil || !ValidResourceCount(source.Resources) || (!exists && len(p.sources) >= 64) || len(p.sourceHandles) >= 1000 {
 			p.fail("invalid Source declaration")
 		}
 		seen := map[string]bool{}
 		for _, ref := range source.Resources {
-			if strings.TrimSpace(ref) == "" || len(ref) > 2048 || seen[ref] {
+			if strings.TrimSpace(ref) == "" || len(ref) > MaxProgramResourceRefBytes || seen[ref] {
 				p.fail("invalid Source resource")
 			}
 			seen[ref] = true
 		}
-		if previous, exists := p.sources[source.ID]; exists {
+		if previous, exists := p.sources[source.Key()]; exists {
 			// Separate registration blocks share one dependency, while each
 			// handle's I/O retains its own explicitly declared resource set.
 			merged := previous
@@ -803,35 +959,36 @@ func (p *programVM) api() *goja.Object {
 					registered[ref] = true
 				}
 			}
-			if len(merged.Resources) > 1000 {
+			if !ValidResourceCount(merged.Resources) {
 				p.fail("Source resource limit exceeded")
 			}
-			p.sources[source.ID] = merged
+			p.sources[source.Key()] = merged
 			for i := range p.result.Manifest.Sources {
-				if p.result.Manifest.Sources[i].ID == source.ID {
+				if p.result.Manifest.Sources[i].Key() == source.Key() {
 					p.result.Manifest.Sources[i] = merged
 					break
 				}
 			}
 		} else {
-			p.sources[source.ID] = source
+			p.sources[source.Key()] = source
 			p.result.Manifest.Sources = append(p.result.Manifest.Sources, source)
 		}
 		p.checkManifestSize()
 		handle := p.vm.NewObject()
-		p.sourceHandles[handle] = source.ID
-		p.installHTTPSource(handle, source.ID)
+		p.sourceHandles[handle] = source
+		p.installHTTPSource(handle, source)
 		for _, operation := range []string{"read", "write", "invoke", "publish"} {
 			operation := operation
 			_ = handle.Set(operation, func(call goja.FunctionCall) goja.Value {
 				if p.registering {
+					p.effectDenied = true
 					p.fail("Source I/O is not available during registration")
 				}
 				ref := call.Argument(0).String()
 				if !seen[ref] {
 					p.fail("undeclared Source resource")
 				}
-				request := ProgramCall{Kind: "source." + operation, SourceID: source.ID, ResourceRef: ref}
+				request := ProgramCall{Kind: "source." + operation, SourceID: source.ID, SourceAlias: source.Alias, ResourceRef: ref}
 				var err error
 				optionIndex := 1
 				if operation != "read" {
@@ -915,6 +1072,7 @@ func (p *programVM) api() *goja.Object {
 				p.fail("UNS write not declared")
 			}
 			if p.registering {
+				p.effectDenied = true
 				p.fail("Topic writes are not available during registration")
 			}
 			raw, err := p.encode(call.Argument(0))
@@ -922,7 +1080,7 @@ func (p *programVM) api() *goja.Object {
 				p.fail("Topic output buffer exceeded")
 			}
 			p.bufferBytes += len(raw)
-			p.result.Outputs = append(p.result.Outputs, ProgramOutput{TopicID: topic.TopicID, CollectionID: topic.CollectionID, Space: topic.Space, Data: raw})
+			p.result.Outputs = append(p.result.Outputs, ProgramOutput{TopicID: topic.TopicID, CollectionID: topic.CollectionID, Space: topic.Space, Location: topic.Location, Data: raw})
 			promise, resolve, _ := p.vm.NewPromise()
 			_ = resolve(p.vm.ToValue(map[string]interface{}{"stage": "buffered", "topicId": topic.TopicID, "collectionId": topic.CollectionID}))
 			return p.vm.ToValue(promise)
@@ -959,15 +1117,27 @@ func (p *programVM) api() *goja.Object {
 				p.fail("entry requires options and handler")
 			}
 			var entry ProgramEntry
-			p.declaration(p.entryOptions(call.Argument(0)), &entry)
+			options := p.entryOptions(call.Argument(0))
+			p.declaration(options, &entry)
+			// Freeze the scope of this handle, even if another handle has additional
+			// resources for the same Source.
+			if kind == "source-event" && options.Get("resourceRefs") == nil {
+				original := call.Argument(0).(*goja.Object)
+				handle, _ := original.Get("source").(*goja.Object)
+				source := p.sourceHandles[handle]
+				if source.Key() == entry.SourceKey() && OPCUAResourceList(source.Resources) {
+					entry.ResourceRefs = source.Resources
+					p.implicitSourceResources = true
+				}
+			}
 			if entry.Kind != "" {
 				p.fail("entry kind is defined by registration method")
 			}
 			entry.Kind = kind
-			if kind == "request" && (entry.SourceID != "" || entry.Method != "" || entry.Path != "") {
+			if kind == "request" && (entry.SourceKey() != "" || entry.Method != "" || entry.Path != "") {
 				options, _ := call.Argument(0).(*goja.Object)
 				handle, ok := options.Get("source").(*goja.Object)
-				if !ok || p.sourceHandles[handle] != entry.SourceID {
+				if !ok || p.sourceHandles[handle].Key() != entry.SourceKey() {
 					p.fail("HTTP entry requires a declared Source handle")
 				}
 				entry.Kind = "http-request"
@@ -994,11 +1164,15 @@ func (p *programVM) api() *goja.Object {
 				p.fail("logs are not available during registration")
 			}
 			message := call.Argument(0).String()
-			if len(message) > 2048 || len(p.result.Logs) >= 100 || p.logBytes+len(message) > 64*1024 {
+			if len(message) > maxProgramLogMessageBytes || len(p.result.Logs) >= maxProgramLogs || p.logBytes+len(message) > maxProgramLogBytes {
 				p.fail("log limit exceeded")
 			}
 			p.logBytes += len(message)
-			p.result.Logs = append(p.result.Logs, Log{Level: level, Message: message})
+			entry := Log{Level: level, Message: message}
+			p.result.Logs = append(p.result.Logs, entry)
+			if p.sendLog != nil && p.sendLog(entry) != nil {
+				p.fail("log transport failed")
+			}
 			return goja.Undefined()
 		})
 	}
@@ -1019,13 +1193,18 @@ func (p *programVM) entryOptions(value goja.Value) *goja.Object {
 	for _, key := range options.Keys() {
 		item := options.Get(key)
 		switch key {
+		case "sourceAlias":
+			p.fail("Source alias requires a declared SDK handle")
 		case "source":
 			handle, ok := item.(*goja.Object)
-			id := p.sourceHandles[handle]
-			if !ok || id == "" || (options.Get("sourceId") != nil && !goja.IsUndefined(options.Get("sourceId"))) {
+			source := p.sourceHandles[handle]
+			if !ok || source.ID == "" || (options.Get("sourceId") != nil && !goja.IsUndefined(options.Get("sourceId"))) {
 				p.fail("source must be a declared SDK handle")
 			}
-			_ = copy.Set("sourceId", id)
+			_ = copy.Set("sourceId", source.ID)
+			if source.Alias != "" {
+				_ = copy.Set("sourceAlias", source.Alias)
+			}
 		case "topics":
 			array, ok := item.(*goja.Object)
 			if !ok || array.ClassName() != "Array" || (options.Get("topicIds") != nil && !goja.IsUndefined(options.Get("topicIds"))) {
@@ -1053,7 +1232,7 @@ func (p *programVM) entryOptions(value goja.Value) *goja.Object {
 }
 
 func (p *programVM) checkManifestSize() {
-	if raw, err := json.Marshal(p.result.Manifest); err != nil || len(raw) > MaxJSONBytes {
+	if raw, err := json.Marshal(p.result.Manifest); err != nil || len(raw) > MaxProgramDataBytes {
 		p.fail("program manifest limit exceeded")
 	}
 }
@@ -1066,14 +1245,14 @@ func (p *programVM) validEntry(entry ProgramEntry) bool {
 	}
 	switch entry.Kind {
 	case "interval":
-		return entry.IntervalMs >= 100 && entry.IntervalMs <= 86400000 && entry.SourceID == "" && len(entry.ResourceRefs) == 0 && len(entry.TopicIDs) == 0 && entry.QoS == 0
+		return entry.IntervalMs >= 100 && entry.IntervalMs <= 86400000 && entry.SourceKey() == "" && len(entry.ResourceRefs) == 0 && len(entry.TopicIDs) == 0 && entry.QoS == 0
 	case "request":
-		return entry.IntervalMs == 0 && entry.SourceID == "" && len(entry.ResourceRefs) == 0 && len(entry.TopicIDs) == 0 && entry.QoS == 0
+		return entry.IntervalMs == 0 && entry.SourceKey() == "" && len(entry.ResourceRefs) == 0 && len(entry.TopicIDs) == 0 && entry.QoS == 0
 	case "http-request":
-		_, ok := p.sources[entry.SourceID]
+		_, ok := p.sources[entry.SourceKey()]
 		return ok && ValidateHTTPRoute(entry.Method, entry.Path) && entry.IntervalMs == 0 && len(entry.ResourceRefs) == 0 && len(entry.TopicIDs) == 0 && entry.QoS == 0
 	case "source-event":
-		source, ok := p.sources[entry.SourceID]
+		source, ok := p.sources[entry.SourceKey()]
 		if !ok || entry.IntervalMs != 0 || len(entry.ResourceRefs) == 0 || len(entry.TopicIDs) != 0 || entry.QoS < 0 || entry.QoS > 2 {
 			return false
 		}
@@ -1089,7 +1268,7 @@ func (p *programVM) validEntry(entry ProgramEntry) bool {
 		}
 		return true
 	case "uns-event":
-		if entry.IntervalMs != 0 || entry.SourceID != "" || len(entry.ResourceRefs) != 0 || len(entry.TopicIDs) == 0 || entry.QoS != 0 {
+		if entry.IntervalMs != 0 || entry.SourceKey() != "" || len(entry.ResourceRefs) != 0 || len(entry.TopicIDs) == 0 || entry.QoS != 0 {
 			return false
 		}
 		seen := map[string]bool{}
@@ -1109,7 +1288,30 @@ func (p *programVM) dispatch(call ProgramCall) goja.Value {
 		p.fail("read-only request cannot perform side effects")
 	}
 	if p.registering {
+		p.effectDenied = true
 		p.fail("host I/O is not available during registration")
+	}
+	if source, ok := p.deferredMQTTSources[call.SourceKey()]; ok && call.Kind == "source.publish" {
+		if p.calls >= MaxProgramCalls || len(call.Options) != 0 || !slices.Contains(source.Resources, call.ResourceRef) {
+			p.fail("deferred publication unavailable or limit exceeded")
+		}
+		p.calls++
+		call.ID = p.calls
+		if !AllowsProgramCall(p.result.Manifest, call) {
+			p.fail("undeclared deferred publication")
+		}
+		promise, resolve, _ := p.vm.NewPromise()
+		cost := len(call.Input) + len(call.ResourceRef) + len(call.SourceID) + len(call.SourceAlias) + 128
+		if p.bufferBytes+cost > MaxProgramDataBytes {
+			p.result.DeferredDropped++
+		} else {
+			p.bufferBytes += cost
+			p.result.DeferredPublishes = append(p.result.DeferredPublishes, call)
+		}
+		if err := resolve(nil); err != nil {
+			p.fail("deferred publication receipt failed")
+		}
+		return p.vm.ToValue(promise)
 	}
 	if p.host == nil || p.calls >= MaxProgramCalls || p.pending >= MaxPendingProgramCalls {
 		p.fail("host operation unavailable or limit exceeded")
@@ -1117,6 +1319,9 @@ func (p *programVM) dispatch(call ProgramCall) goja.Value {
 	p.calls++
 	p.pending++
 	call.ID = p.calls
+	if strings.HasPrefix(call.Kind, "source.") {
+		call.Line, call.Column = scriptPosition(p.vm.CaptureCallStack(8, nil), "stream-program.js")
+	}
 	promise, resolve, reject := p.vm.NewPromise()
 	go func() {
 		completion := programCompletion{resolve: resolve, reject: reject}
@@ -1130,6 +1335,9 @@ func (p *programVM) dispatch(call ProgramCall) goja.Value {
 		}()
 		if completion.err == nil && (len(completion.data) == 0 || len(completion.data) > MaxProgramDataBytes || !json.Valid(completion.data)) {
 			completion.err = ErrOutput
+		}
+		if completion.err == nil && call.Kind == HTTPReplyCallKind {
+			completion.httpReply = append(json.RawMessage(nil), call.Input...)
 		}
 		select {
 		case p.completions <- completion:

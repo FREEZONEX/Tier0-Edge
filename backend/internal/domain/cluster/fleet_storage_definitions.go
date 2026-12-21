@@ -1,124 +1,48 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
 
 	"backend/internal/domain/unsmeta"
 	"backend/internal/repo"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-type FleetStorageDefinition struct {
-	CollectionID string           `json:"collectionId"`
-	Revision     int64            `json:"revision"`
-	Document     unsmeta.Document `json:"document"`
+type FleetStorageDefinition = unsmeta.CollectionStorageDefinition
+
+// InitialCollectionStorageTarget pins the destination for records imported in
+// the same transaction as a new Collection. It does not grant access at Center.
+func (s *Service) InitialCollectionStorageTarget(centerID, collectionID string) (string, error) {
+	conn, err := s.storageConnection()
+	if err != nil || conn.CenterID != centerID {
+		return "", repo.ErrStorageDefinitionPending
+	}
+	return storageMetadataID(conn.NodeID, collectionID), nil
 }
 
 func storageMetadataID(node, source string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("fleet-storage-definition/"+node+"/"+source)).String()
 }
 
-// Registered installations may synchronize only their own namespaced metadata.
-// The receiver derives target identity; no arbitrary center ID is accepted.
-func (s *Service) AcceptStorageDefinition(ctx context.Context, claims FleetServiceClaims, req FleetStorageDefinition) (any, error) {
-	if claims.Scope != "storage.definition" || claims.ResourceID != "node" || !unsmeta.ValidID(req.CollectionID) || req.Revision < 1 {
-		return nil, ErrUnauthorized
-	}
-	node, err := s.fleetRepo.CollaborationNode(ctx, claims.Subject)
-	if err != nil || node.RegistrationStatus != "registered" {
-		return nil, ErrUnauthorized
-	}
-	doc := req.Document
-	if err := doc.Validate("collection"); err != nil {
-		return nil, err
-	}
-	if doc.CollectionID != "" || len(doc.Fields) > 0 {
-		return nil, ErrInvalid
-	}
-	sum := sha256.Sum256(storageJSON(doc))
-	hash := hex.EncodeToString(sum[:])
-	target := storageMetadataID(claims.Subject, req.CollectionID)
-	var result repo.StorageInboundCollection
-	err = repo.MetadataEventTransaction(ctx, repo.GetUnsConn(ctx), func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(814206108)").Error; err != nil {
-			return err
-		}
-		tctx := repo.WithUnsTransaction(ctx, tx)
-		service := unsmeta.New()
-
-		var old repo.StorageInboundCollection
-		e := tx.Where("node_id=? AND collection_id=?", claims.Subject, req.CollectionID).Take(&old).Error
-		if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
-			return e
-		}
-		current, currentErr := repo.NewUnsMetaRepo(tx).Get(tctx, target, true, "collection")
-		if currentErr != nil && !errors.Is(currentErr, repo.ErrNotFound) {
-			return currentErr
-		}
-		if old.TargetCollectionID != "" {
-			if req.Revision < old.SourceRevision || (req.Revision == old.SourceRevision && old.SourceHash != hash) {
-				return repo.ErrConflict
-			}
-			// Independent center edits require explicit reconciliation. If an
-			// operator restored the exact source definition, accepting its newer
-			// revision is safe and avoids an unresolvable version-only conflict.
-			if currentErr != nil || current.DeletedAt != 0 || current.MountID != nil || current.OriginNodeID != claims.Subject {
-				return repo.ErrConflict
-			}
-			var currentDoc unsmeta.Document
-			if err := json.Unmarshal(current.Data, &currentDoc); err != nil {
-				return err
-			}
-			equal := bytes.Equal(storageJSON(currentDoc), storageJSON(doc))
-			if current.Revision != old.TargetRevision && !equal {
-				return repo.ErrConflict
-			}
-			if req.Revision == old.SourceRevision && !equal {
-				return repo.ErrConflict
-			}
-			if equal {
-				result = old
-				result.SourceRevision = req.Revision
-				result.SourceHash = hash
-				result.TargetRevision = current.Revision
-				return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&result).Error
-			}
-			// Preserve both retained rows and already queued old-schema writes.
-			if !unsmeta.StorageSchemaCompatible(currentDoc.RecordSchema, doc.RecordSchema) || !unsmeta.StorageSchemaCompatible(currentDoc.SampleSchema, doc.SampleSchema) {
-				return unsmeta.ErrSchemaInUse
-			}
-
-		} else if currentErr == nil {
-			return repo.ErrConflict
-		}
-		saved, err := service.SyncCollectionDefinition(tctx, target, current.Revision, doc, claims.Subject)
-		if err != nil {
-			return err
-		}
-		result = repo.StorageInboundCollection{NodeID: claims.Subject, CollectionID: req.CollectionID, TargetCollectionID: target, SourceRevision: req.Revision, TargetRevision: saved.Revision, SourceHash: hash}
-		return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&result).Error
-	})
+func (s *Service) confirmStorageDefinition(ctx context.Context, conn storageConnection, def FleetStorageDefinition) (repo.StorageCollectionMapping, error) {
+	var m repo.StorageCollectionMapping
+	raw, err := s.callStorageConnection(ctx, conn, "storage.definition", "node", def)
 	if err != nil {
-		return nil, err
+		return m, err
 	}
-	// This common-DB grant is retried after metadata commit; an incomplete grant
-	// never yields a ready mapping to the sender. Explicit revocation is preserved.
-	grant := fleetServiceGrant{GrantID: storageGrant(claims.Subject, target), NodeID: claims.Subject, Scope: "storage.target", ResourceID: target, Revision: 1, Enabled: true, CreatedAt: time.Now().UnixMilli()}
-	if err := repo.GetCommonConn(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&grant).Error; err != nil {
-		return nil, err
+	if err = json.Unmarshal(raw, &m); err != nil {
+		return m, err
 	}
-	if err := repo.GetCommonConn(ctx).Where("grant_id=? AND enabled=true", grant.GrantID).Take(&grant).Error; err != nil {
-		return nil, ErrUnauthorized
+	if m.CollectionID != def.CollectionID || m.SourceRevision != def.Revision || m.TargetCollectionID != storageMetadataID(conn.NodeID, def.CollectionID) || m.TargetRevision < 1 {
+		return m, ErrInvalid
 	}
-	return map[string]any{"collectionId": req.CollectionID, "targetCollectionId": target, "sourceRevision": result.SourceRevision, "targetRevision": result.TargetRevision}, nil
+	return m, nil
 }
 
 func (s *Service) syncStorageDefinitions(ctx context.Context, force bool) error {
@@ -150,14 +74,7 @@ func (s *Service) syncStorageDefinitions(ctx context.Context, force bool) error 
 		if err := json.Unmarshal(row.Data, &doc); err != nil {
 			return err
 		}
-		raw, e := s.callStorageCenter(ctx, "storage.definition", "node", FleetStorageDefinition{CollectionID: row.ID, Revision: row.Revision, Document: doc})
-		var m repo.StorageCollectionMapping
-		if e == nil {
-			e = json.Unmarshal(raw, &m)
-		}
-		if e == nil && (m.CollectionID != row.ID || m.SourceRevision != row.Revision || m.TargetCollectionID != storageMetadataID(c.NodeID, row.ID) || m.TargetRevision < 1) {
-			e = ErrInvalid
-		}
+		m, e := s.confirmStorageDefinition(ctx, c, FleetStorageDefinition{CollectionID: row.ID, Revision: row.Revision, Document: doc})
 		if e != nil {
 			// Retain the last successful mapping for durable offline writes of the same
 			// definition. A new definition has no usable version until synchronization.
@@ -175,12 +92,30 @@ func (s *Service) syncStorageDefinitions(ctx context.Context, force bool) error 
 		m.LastSyncAt = time.Now().UnixMilli()
 		m.LastAttemptAt = m.LastSyncAt
 		m.LastError = ""
+		// Refreshing timestamps on an unchanged mapping must not take the
+		// exclusive metadata gate. The periodic reconciler runs every few
+		// seconds; contending with high-rate Sample writes there queues every
+		// new shared Sample transaction behind the exclusive lock request.
+		if !force {
+			updated, e := s.refreshStorageCollectionMapping(ctx, c, row.ID, m)
+			if e != nil {
+				return e
+			}
+			if updated {
+				continue
+			}
+		}
 		if err := repo.GetUnsConn(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(814206108)").Error; err != nil {
 				return err
 			}
 			active, e := s.storageConnection()
 			if e != nil || active.CenterID != c.CenterID || active.NodeID != c.NodeID {
+				return repo.ErrConflict
+			}
+			// 注册阶段会清除旧节点映射，阻止并发同步在切换间隙重新写入。
+			if job, err := s.loadConnectionSwitch(); err == nil && job.State == "registration" &&
+				job.CenterID == c.CenterID && job.NodeID != c.NodeID {
 				return repo.ErrConflict
 			}
 			var existing repo.StorageCollectionMapping
@@ -199,16 +134,26 @@ func (s *Service) syncStorageDefinitions(ctx context.Context, force bool) error 
 	return firstError
 }
 
+// refreshStorageCollectionMapping only advances scheduling timestamps for an
+// already matching mapping. It is a single conditional UPDATE so it cannot
+// recreate a mapping removed by a concurrent connection switch or overwrite a
+// newer revision, and it never takes the global metadata advisory gate.
+func (s *Service) refreshStorageCollectionMapping(ctx context.Context, c storageConnection, collectionID string, m repo.StorageCollectionMapping) (bool, error) {
+	active, err := s.storageConnection()
+	if err != nil || active.CenterID != c.CenterID || active.NodeID != c.NodeID {
+		return false, nil
+	}
+	result := repo.GetUnsConn(ctx).WithContext(ctx).Exec(`UPDATE public.uns_storage_collection_mapping
+		SET last_sync_at=?, last_attempt_at=?
+		WHERE collection_id=? AND center_id=? AND target_collection_id=?
+		  AND source_revision=? AND target_revision=? AND last_error=''`,
+		m.LastSyncAt, m.LastAttemptAt, collectionID, m.CenterID, m.TargetCollectionID, m.SourceRevision, m.TargetRevision)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (s *Service) ReconcileStorageDefinitions(ctx context.Context) {
-	if _, err := s.storageConnection(); err != nil {
-		return
-	}
-	if err := s.syncStorageDefinitions(ctx, false); err != nil {
-		return
-	}
-	p, err := repo.GlobalStorage(ctx)
-	if err == nil && p.Revision == 0 {
-		// First connection only. A saved local policy or any later reconnect is never reset.
-		_, _ = s.FleetStorage(ctx, "save", FleetStorageRequest{ExpectedRevision: 0, Mode: "both"})
-	}
+	_ = s.syncStorageDefinitions(ctx, false)
 }

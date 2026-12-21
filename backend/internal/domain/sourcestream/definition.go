@@ -3,15 +3,25 @@
 package sourcestream
 
 import (
+	"backend/internal/industrialread"
+	"backend/internal/infra/sparkplug"
+	"backend/internal/kafkaread"
+	"backend/internal/readprofiles"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"backend/internal/domain/common"
+	"backend/internal/domain/notify"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/sourceresource"
 	"backend/internal/streamexec"
@@ -31,8 +41,11 @@ const (
 	OAuth              Protocol    = "oauth2"
 	MQTT               Protocol    = "mqtt"
 	OPCUA              Protocol    = "opcua"
+	OPCDA              Protocol    = "opcda"
 	ModbusTCP          Protocol    = "modbus-tcp"
 	USBHID             Protocol    = "usb-hid"
+	TCP                Protocol    = "tcp"
+	TCPFramesResource              = "tcp:frames"
 	HIDTextResource                = "usb-hid:text"
 	Publish            AccessModel = sourceresource.Publish
 	Subscribe          AccessModel = sourceresource.Subscribe
@@ -45,8 +58,10 @@ const (
 // ValidationError uses stable field/code values; HTTP and localization belong
 // to the API boundary. Never include connection values or credentials in errors.
 type ValidationError struct {
-	Field string `json:"field"`
-	Code  string `json:"code"`
+	Field       string `json:"field"`
+	Code        string `json:"code"`
+	SourceID    string `json:"sourceId,omitempty"`
+	ResourceRef string `json:"resourceRef,omitempty"`
 }
 
 func (e *ValidationError) Error() string { return e.Field + ": " + e.Code }
@@ -54,12 +69,17 @@ func (e *ValidationError) Error() string { return e.Field + ": " + e.Code }
 func invalid(field, code string) error { return &ValidationError{Field: field, Code: code} }
 
 type MQTTOptions struct {
+	KeepAliveSeconds      *uint16         `json:"keepAliveSeconds,omitempty"`
+	DeviceIdentity        bool            `json:"deviceIdentity,omitempty"`
+	PayloadFormat         string          `json:"payloadFormat,omitempty"`
 	CACertificate         string          `json:"caCertificate,omitempty"`
 	PacketEnvelope        bool            `json:"packetEnvelope,omitempty"`
+	AsyncPublish          bool            `json:"asyncPublish,omitempty"`
 	Ephemeral             bool            `json:"-"`
 	ClientID              string          `json:"clientId"`
 	QoS                   int             `json:"qos,omitempty"`
 	Subscriptions         map[string]byte `json:"subscriptions,omitempty"`
+	PublishTopics         []string        `json:"publishTopics,omitempty"`
 	TopicFilters          []string        `json:"topicFilters,omitempty"`
 	RequestTopic          string          `json:"requestTopic,omitempty"`
 	ReplyTopic            string          `json:"replyTopic,omitempty"`
@@ -67,7 +87,20 @@ type MQTTOptions struct {
 	CorrelationField      string          `json:"correlationField,omitempty"`
 	ServerSubscribeTopics []string        `json:"serverSubscribeTopics,omitempty"`
 }
+
+// OPCDAOptions describes a server, its declared item IDs and the explicit
+// subset allowed for writeback. Undeclared or non-writable items stay read-only.
+type OPCDAOptions struct {
+	CLSID           string   `json:"clsid"`
+	ItemIDs         []string `json:"itemIds,omitempty"`
+	WritableItemIDs []string `json:"writableItemIds,omitempty"`
+	PollIntervalMs  int      `json:"pollIntervalMs,omitempty"`
+}
+
 type OPCUAOptions struct {
+	SessionTimeoutMs   int               `json:"sessionTimeoutMs,omitempty"`
+	RequestTimeoutMs   int               `json:"requestTimeoutMs,omitempty"`
+	ReadBatchSize      int               `json:"readBatchSize,omitempty"`
 	ServerCertificate  string            `json:"serverCertificate,omitempty"`
 	SecurityMode       string            `json:"securityMode"`
 	SecurityPolicy     string            `json:"securityPolicy"`
@@ -75,6 +108,21 @@ type OPCUAOptions struct {
 	SamplingIntervalMs int               `json:"samplingIntervalMs,omitempty"`
 	ServerNodes        []OPCUAServerNode `json:"serverNodes,omitempty"`
 }
+
+// Client tuning accepts whole milliseconds and node counts. Zero selects the default.
+func (o *OPCUAOptions) ValidateClientTuning() error {
+	if o.SessionTimeoutMs < 0 || int64(o.SessionTimeoutMs) > math.MaxUint32 {
+		return invalid("opcua.sessionTimeoutMs", "outOfRange")
+	}
+	if o.RequestTimeoutMs < 0 || int64(o.RequestTimeoutMs) > math.MaxUint32 {
+		return invalid("opcua.requestTimeoutMs", "outOfRange")
+	}
+	if o.ReadBatchSize < 0 || int64(o.ReadBatchSize) > math.MaxUint32 {
+		return invalid("opcua.readBatchSize", "outOfRange")
+	}
+	return nil
+}
+
 type OPCUAServerNode struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -85,26 +133,61 @@ type OPCUAServerNode struct {
 type ModbusRange = sourceresource.ModbusRange
 type ModbusOptions = sourceresource.ModbusOptions
 
+type TCPOptions struct {
+	Framing          string `json:"framing"`
+	DelimiterHex     string `json:"delimiterHex,omitempty"`
+	IncludeDelimiter bool   `json:"includeDelimiter,omitempty"`
+	FixedSize        int    `json:"fixedSize,omitempty"`
+	MaxFrameBytes    int    `json:"maxFrameBytes"`
+	IdleTimeoutMs    int    `json:"idleTimeoutMs,omitempty"`
+}
+
 // SourceDefinition is the user-owned connection document. Authentication uses
 // an opaque reference; secret material is never part of exported configuration.
 type SourceDefinition struct {
-	tlsConfig       *tls.Config
-	Name            string                     `json:"name"`
-	Description     string                     `json:"description"`
-	Protocol        Protocol                   `json:"protocol"`
-	SourceType      string                     `json:"sourceType,omitempty"`
-	Role            ConnectionRole             `json:"role,omitempty"`
-	Endpoint        string                     `json:"endpoint"`
-	SQL             *SQLConnection             `json:"sql,omitempty"`
-	CredentialRef   string                     `json:"credentialRef,omitempty"`
-	RuntimeLocation string                     `json:"runtimeLocation"`
-	HTTP            *HTTPConnection            `json:"http,omitempty"`
-	MQTT            *MQTTConnection            `json:"mqtt,omitempty"`
-	OPCUA           *OPCUAConnection           `json:"opcua,omitempty"`
-	Modbus          *ModbusConnection          `json:"modbus,omitempty"`
-	Extensions      map[string]json.RawMessage `json:"extensions,omitempty"`
-	File            *FileSourceOptions         `json:"file,omitempty"`
-	OpenProtocol    *OpenProtocolOptions       `json:"openProtocol,omitempty"`
+	// Exact business topic granted internally for this Local Broker publish call.
+	LocalBrokerPublishTopic string `json:"-"`
+
+	LocalBroker          bool                        `json:"-"` // Set only after loading the node-owned Source.
+	streamQueries        map[string]string           // Bound to the executing Stream version only.
+	DiscoverResourceRefs []string                    `json:"-"`
+	DiscoverSelection    bool                        `json:"-"`
+	WatchNamespaceURIs   map[string]string           `json:"-"`
+	WatchIndustrial      *industrialread.Acquisition `json:"-"`
+	WatchOnce            bool                        `json:"-"`
+	WatchMethod          string                      `json:"-"`
+	WatchNamespacePinned bool                        `json:"-"`
+	WatchPointSchema     bool                        `json:"-"`
+	WatchPointIdentity   bool                        `json:"-"`
+	WatchDiscovery       *OPCUADiscoveryRule         `json:"-"`
+	tlsConfig            *tls.Config
+	Name                 string                     `json:"name"`
+	Description          string                     `json:"description"`
+	Protocol             Protocol                   `json:"protocol"`
+	SourceType           string                     `json:"sourceType,omitempty"`
+	Role                 ConnectionRole             `json:"role,omitempty"`
+	Endpoint             string                     `json:"endpoint"`
+	SQL                  *SQLConnection             `json:"sql,omitempty"`
+	CredentialRef        string                     `json:"credentialRef,omitempty"`
+	RuntimeLocation      string                     `json:"runtimeLocation"`
+	HTTP                 *HTTPConnection            `json:"http,omitempty"`
+	MQTT                 *MQTTConnection            `json:"mqtt,omitempty"`
+	OPCUA                *OPCUAConnection           `json:"opcua,omitempty"`
+	OPCDA                *OPCDAOptions              `json:"opcda,omitempty"`
+	Modbus               *ModbusConnection          `json:"modbus,omitempty"`
+	Kafka                *kafkaread.Options         `json:"kafka,omitempty"`
+	TCP                  *TCPOptions                `json:"tcp,omitempty"`
+	Industrial           json.RawMessage            `json:"industrial,omitempty"`
+	S7                   *S7Options                 `json:"s7,omitempty"`
+	KNX                  *KNXOptions                `json:"knx,omitempty"`
+	BACnet               *BACnetOptions             `json:"bacnet,omitempty"`
+	SNMP                 *SNMPOptions               `json:"snmp,omitempty"`
+	Extensions           map[string]json.RawMessage `json:"extensions,omitempty"`
+	File                 *FileSourceOptions         `json:"file,omitempty"`
+	OpenProtocol         *OpenProtocolOptions       `json:"openProtocol,omitempty"`
+
+	FieldbusTimeoutMs        int `json:"fieldbusTimeoutMs,omitempty"`
+	ConnectionCheckTimeoutMs int `json:"connectionCheckTimeoutMs,omitempty"`
 }
 
 func (d *SourceDefinition) UnmarshalJSON(raw []byte) error {
@@ -125,7 +208,66 @@ func (d *SourceDefinition) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*d = SourceDefinition(value)
+	normalizeOPCDAItemLists(d.OPCDA)
 	return nil
+}
+
+// normalizeOPCDAItemLists repairs the legacy mixed representation emitted by
+// the old browse picker. A prefixed item is normalized only when the same
+// document also contains raw item IDs; an item whose real OPC DA identity
+// genuinely starts with "opcda:" remains untouched.
+func normalizeOPCDAItemLists(options *OPCDAOptions) {
+	if options == nil {
+		return
+	}
+	mixed := false
+	for _, item := range options.ItemIDs {
+		if strings.HasPrefix(item, "opcda:") {
+			for _, other := range options.ItemIDs {
+				if other == strings.TrimPrefix(item, "opcda:") {
+					mixed = true
+					break
+				}
+			}
+		}
+		if mixed {
+			break
+		}
+	}
+	if !mixed {
+		return
+	}
+	normalize := func(items []string) []string {
+		seen := make(map[string]struct{}, len(items))
+		result := make([]string, 0, len(items))
+		for _, item := range items {
+			if strings.HasPrefix(item, "opcda:") {
+				item = strings.TrimPrefix(item, "opcda:")
+			}
+			if item == "" {
+				continue
+			}
+			if _, exists := seen[item]; exists {
+				continue
+			}
+			seen[item] = struct{}{}
+			result = append(result, item)
+		}
+		return result
+	}
+	options.ItemIDs = normalize(options.ItemIDs)
+	options.WritableItemIDs = normalize(options.WritableItemIDs)
+	allowed := make(map[string]struct{}, len(options.ItemIDs))
+	for _, item := range options.ItemIDs {
+		allowed[item] = struct{}{}
+	}
+	writable := options.WritableItemIDs[:0]
+	for _, item := range options.WritableItemIDs {
+		if _, ok := allowed[item]; ok {
+			writable = append(writable, item)
+		}
+	}
+	options.WritableItemIDs = writable
 }
 
 // Optional collection fields preserve existing Source documents. New mappings
@@ -148,14 +290,39 @@ func (d SourceDefinition) Connection() RuntimeSource {
 		value := *d.OPCUA
 		r.OPCUA = &value
 	}
+	if d.OPCDA != nil {
+		value := *d.OPCDA
+		value.ItemIDs = append([]string(nil), d.OPCDA.ItemIDs...)
+		value.WritableItemIDs = append([]string(nil), d.OPCDA.WritableItemIDs...)
+		r.OPCDA = &value
+	}
 	if d.Modbus != nil {
 		value := *d.Modbus
 		r.Modbus = &value
+	}
+	if d.S7 != nil {
+		value := *d.S7
+		r.S7 = &value
+	}
+	if d.KNX != nil {
+		value := *d.KNX
+		r.KNX = &value
+	}
+	if d.BACnet != nil {
+		value := *d.BACnet
+		r.BACnet = &value
+	}
+	if d.SNMP != nil {
+		value := *d.SNMP
+		r.SNMP = &value
 	}
 	return r
 }
 
 func (d SourceDefinition) Validate() error {
+	if d.Protocol == CenterEdgeSource {
+		return invalid("protocol", "unsupportedCapability")
+	}
 	if _, err := d.tlsReferences(); err != nil {
 		return err
 	}
@@ -173,7 +340,35 @@ func (d SourceDefinition) ConnectionRole() ConnectionRole {
 	return d.Role
 }
 
+// FieldbusTimeout bounds the device operation while preserving each driver's default.
+func (d SourceDefinition) FieldbusTimeout(fallback time.Duration) time.Duration {
+	if d.FieldbusTimeoutMs > 0 {
+		return time.Duration(d.FieldbusTimeoutMs) * time.Millisecond
+	}
+	return fallback
+}
+
 func (d SourceDefinition) validate(collection bool) error {
+	if d.FieldbusTimeoutMs != 0 && (d.FieldbusTimeoutMs < 1 || d.FieldbusTimeoutMs > 10000 || (d.Modbus == nil && d.S7 == nil && d.BACnet == nil && d.KNX == nil && d.SNMP == nil && d.OPCDA == nil)) {
+		return invalid("fieldbusTimeoutMs", "invalid")
+	}
+
+	if d.ConnectionCheckTimeoutMs != 0 && (d.ConnectionCheckTimeoutMs < 100 || d.ConnectionCheckTimeoutMs > 10000) {
+		return invalid("connectionCheckTimeoutMs", "outOfRange")
+	}
+	if d.MQTT != nil && d.MQTT.KeepAliveSeconds != nil && d.ConnectionRole() == ServerRole {
+		return invalid("mqtt.keepAliveSeconds", "clientOnly")
+	}
+	if d.HTTP != nil && d.HTTP.ResponseHeaderTimeoutMs != 0 && (d.ConnectionRole() == ServerRole || d.HTTP.ResponseHeaderTimeoutMs < 1 || d.HTTP.ResponseHeaderTimeoutMs > streamexec.MaxProgramSourceTimeoutMs) {
+		return invalid("http.responseHeaderTimeoutMs", "invalid")
+	}
+
+	if d.OPCDA != nil && d.Protocol != OPCDA {
+		return invalid("opcda", "protocolConfigMismatch")
+	}
+	if d.SNMP != nil && d.Protocol != SNMP {
+		return invalid("snmp", "protocolConfigMismatch")
+	}
 	if d.OpenProtocol != nil && d.Protocol != OpenProtocol {
 		return invalid("openProtocol", "protocolConfigMismatch")
 	}
@@ -191,14 +386,18 @@ func (d SourceDefinition) validate(collection bool) error {
 	}
 	if d.SourceType != "" {
 		allowed := map[string]bool{"plant0-simctl": true, "pi-web-api": true, "plex-mes": true, "wms-rest": true, "sap-odata": true, "yonyou-yonbip": true, "kingdee-jdy": true, "ngp": true, "kingdee-k3cloud": true, "salesforce": true, "teamcenter": true, "hikvision-isapi": true}
-		if !allowed[d.SourceType] || (d.Protocol != HTTP && d.Protocol != OAuth) || d.ConnectionRole() != ClientRole {
+		_, readProfile := readprofiles.Lookup(d.SourceType)
+		if (!allowed[d.SourceType] && !readProfile) || (d.Protocol != HTTP && d.Protocol != OAuth) || d.ConnectionRole() != ClientRole {
 			return invalid("sourceType", "unsupported")
 		}
 		if d.SourceType == "plant0-simctl" && (d.Protocol != HTTP || d.CredentialRef != "" || d.HTTP == nil || d.HTTP.Authentication != "none" || len(d.HTTP.Headers) != 0) {
 			return invalid("http.authentication", "publicReadOnlySource")
 		}
 	}
-	if d.ConnectionRole() == ServerRole && d.Protocol != MQTT && d.Protocol != OPCUA && d.Protocol != HTTP {
+	if d.Protocol != TCP && d.TCP != nil {
+		return invalid("tcp", "protocolConfigMismatch")
+	}
+	if d.ConnectionRole() == ServerRole && d.Protocol != MQTT && d.Protocol != OPCUA && d.Protocol != HTTP && d.Protocol != TCP {
 		return invalid("role", "sourceUnsupported")
 	}
 	u, err := url.Parse(d.Endpoint)
@@ -221,7 +420,73 @@ func (d SourceDefinition) validate(collection bool) error {
 	if d.ConnectionRole() == ServerRole && ((d.Protocol == MQTT && d.Endpoint != "mqtt://managed") || (d.Protocol == OPCUA && d.Endpoint != "opc.tcp://managed") || (d.Protocol == HTTP && d.Endpoint != "http://managed")) {
 		return invalid("endpoint", "managedServerRequired")
 	}
+	if d.Protocol == TCP {
+		if d.TCP == nil || d.CredentialRef != "" || d.MQTT != nil || d.OPCUA != nil || d.Modbus != nil || d.Kafka != nil || d.S7 != nil || d.KNX != nil || d.BACnet != nil || d.SNMP != nil || len(d.Industrial) != 0 || d.File != nil || d.OpenProtocol != nil || u.Scheme != "tcp" || u.Port() == "" || (u.Path != "" && u.Path != "/") {
+			return invalid("tcp", "invalid")
+		}
+		if d.ConnectionRole() == ServerRole && u.Hostname() != "managed" {
+			return invalid("endpoint", "managedServerRequired")
+		}
+		if d.TCP.MaxFrameBytes < 1 || d.TCP.MaxFrameBytes > 64*1024 {
+			return invalid("tcp.maxFrameBytes", "outOfRange")
+		}
+		if d.TCP.IdleTimeoutMs != 0 && (d.TCP.IdleTimeoutMs < 1000 || d.TCP.IdleTimeoutMs > 3600000) {
+			return invalid("tcp.idleTimeoutMs", "outOfRange")
+		}
+		switch d.TCP.Framing {
+		case "chunk":
+			if d.TCP.DelimiterHex != "" || d.TCP.FixedSize != 0 || d.TCP.IncludeDelimiter {
+				return invalid("tcp", "invalid")
+			}
+		case "delimiter":
+			delimiter, err := hex.DecodeString(d.TCP.DelimiterHex)
+			if err != nil || len(delimiter) == 0 || len(delimiter) > 64 || d.TCP.FixedSize != 0 {
+				return invalid("tcp.delimiterHex", "invalid")
+			}
+		case "fixed":
+			if d.TCP.FixedSize < 1 || d.TCP.FixedSize > d.TCP.MaxFrameBytes || d.TCP.DelimiterHex != "" || d.TCP.IncludeDelimiter {
+				return invalid("tcp.fixedSize", "invalid")
+			}
+		default:
+			return invalid("tcp.framing", "invalid")
+		}
+		return nil
+	}
+	if d.Protocol == Kafka {
+		if d.ConnectionRole() != ClientRole || d.CredentialRef != "" || d.Kafka == nil || d.MQTT != nil || d.OPCUA != nil || d.Modbus != nil || d.S7 != nil || d.KNX != nil || d.BACnet != nil || len(d.Industrial) > 0 {
+			return invalid("kafka", "protocolConfigMismatch")
+		}
+		if _, err := kafkaread.New(d.Endpoint, *d.Kafka); err != nil {
+			return invalid("kafka", "invalid")
+		}
+		return nil
+	}
+	if d.Kafka != nil {
+		return invalid("kafka", "protocolConfigMismatch")
+	}
+	if d.usesIndustrialDriver() {
+		if d.ConnectionRole() != ClientRole || d.S7 != nil || d.KNX != nil || d.BACnet != nil || d.MQTT != nil || d.OPCUA != nil || d.Modbus != nil {
+			return invalid("industrial", "protocolConfigMismatch")
+		}
+		reader, err := d.industrialReader()
+		if err != nil {
+			return invalid("industrial", "invalid")
+		}
+		if d.CredentialRef != "" && !reader.RequiresSNMPCredentials() {
+			return invalid("credentialRef", "protocolConfigMismatch")
+		}
+		return nil
+	}
+	if len(d.Industrial) != 0 {
+		return invalid("industrial", "protocolConfigMismatch")
+	}
+	if d.Protocol == S7 || d.Protocol == KNXnet || d.Protocol == BACnet {
+		schemes := map[string]bool{"s7": d.Protocol == S7, "knxnet-ip": d.Protocol == KNXnet, "bacnet-ip": d.Protocol == BACnet, "udp": d.Protocol == BACnet}
+		return d.validateIndustrial(u, schemes, collection)
+	}
 	switch d.Protocol {
+	case SNMP:
+		return d.validateSNMP(u, collection)
 	case OpenProtocol:
 		return validateOpenProtocol(d)
 	case EdgeSQL:
@@ -301,6 +566,15 @@ func (d SourceDefinition) validate(collection bool) error {
 			return invalid("endpoint", "invalidScheme")
 		}
 		m := d.MQTT
+		if m.AsyncPublish && (d.ConnectionRole() != ClientRole || m.QoS != 0 || m.DeviceIdentity || m.PayloadFormat == "sparkplug-b") {
+			return invalid("mqtt.asyncPublish", "unsupported")
+		}
+		if m.DeviceIdentity && (d.ConnectionRole() != ClientRole || u.Scheme != "mqtts" || m.RequestTopic != "" || m.ReplyTopic != "") {
+			return invalid("mqtt.deviceIdentity", "unsupported")
+		}
+		if m.PayloadFormat != "" && ((m.PayloadFormat != "sparkplug-b" && m.PayloadFormat != "json") || d.ConnectionRole() != ClientRole) {
+			return invalid("mqtt.payloadFormat", "unsupported")
+		}
 		if m.CACertificate != "" {
 			if _, err := publicCertificates(m.CACertificate, true); err != nil || u.Scheme != "mqtts" {
 				return invalid("mqtt.caCertificate", "invalid")
@@ -313,6 +587,16 @@ func (d SourceDefinition) validate(collection bool) error {
 			if !validMQTTTopic(filter, true) || qos > 2 {
 				return invalid("mqtt.subscriptions", "invalid")
 			}
+		}
+		if len(m.PublishTopics) > 64 || d.ConnectionRole() == ServerRole && len(m.PublishTopics) > 0 {
+			return invalid("mqtt.publishTopics", "outOfRange")
+		}
+		seenTopics := map[string]bool{}
+		for _, topic := range m.PublishTopics {
+			if seenTopics[topic] || !validMQTTTopic(topic, false) || m.PayloadFormat == "sparkplug-b" && !sparkplug.CommandTopic(topic) {
+				return invalid("mqtt.publishTopics", "invalid")
+			}
+			seenTopics[topic] = true
 		}
 		for _, filter := range m.TopicFilters {
 			if !validMQTTTopic(filter, true) {
@@ -356,6 +640,36 @@ func (d SourceDefinition) validate(collection bool) error {
 				return invalid("mqtt", "invalidServerTopic")
 			}
 		}
+	case OPCDA:
+		if d.OPCDA == nil || d.MQTT != nil || d.OPCUA != nil || d.Modbus != nil || d.S7 != nil || d.KNX != nil || d.BACnet != nil || d.SNMP != nil || d.HTTP != nil || d.SQL != nil || d.Kafka != nil || d.TCP != nil || d.File != nil || d.OpenProtocol != nil || len(d.Industrial) != 0 {
+			return invalid("opcda", "protocolConfigMismatch")
+		}
+		if u.Scheme != "opcda" || u.Port() != "" || (u.Path != "" && u.Path != "/") {
+			return invalid("endpoint", "invalidScheme")
+		}
+		if _, err := uuid.Parse(d.OPCDA.CLSID); err != nil {
+			return invalid("opcda.clsid", "invalid")
+		}
+		if d.OPCDA.PollIntervalMs != 0 && (d.OPCDA.PollIntervalMs < 1000 || d.OPCDA.PollIntervalMs > 3600000) {
+			return invalid("opcda.pollIntervalMs", "outOfRange")
+		}
+		if len(d.OPCDA.ItemIDs) > 1024 {
+			return invalid("opcda.itemIds", "outOfRange")
+		}
+		seen := make(map[string]bool, len(d.OPCDA.ItemIDs))
+		for _, id := range d.OPCDA.ItemIDs {
+			if strings.TrimSpace(id) == "" || len(id) > 1024 || seen[id] {
+				return invalid("opcda.itemIds", "invalid")
+			}
+			seen[id] = true
+		}
+		writable := make(map[string]bool, len(d.OPCDA.WritableItemIDs))
+		for _, id := range d.OPCDA.WritableItemIDs {
+			if strings.TrimSpace(id) == "" || len(id) > 1024 || writable[id] || !seen[id] {
+				return invalid("opcda.writableItemIds", "invalid")
+			}
+			writable[id] = true
+		}
 	case OPCUA:
 		if d.OPCUA == nil || d.MQTT != nil || d.Modbus != nil {
 			return invalid("opcua", "protocolConfigMismatch")
@@ -364,6 +678,12 @@ func (d SourceDefinition) validate(collection bool) error {
 			return invalid("endpoint", "invalidScheme")
 		}
 		o := d.OPCUA
+		if err := o.ValidateClientTuning(); err != nil {
+			return err
+		}
+		if d.ConnectionRole() == ServerRole && (o.ReadBatchSize != 0 || o.RequestTimeoutMs != 0 || o.SessionTimeoutMs != 0) {
+			return invalid("opcua", "clientOnly")
+		}
 		if certificates, err := publicCertificates(o.ServerCertificate, false); err != nil || len(certificates) > 1 {
 			return invalid("opcua.serverCertificate", "invalid")
 		}
@@ -425,6 +745,9 @@ func (d SourceDefinition) validate(collection bool) error {
 			return invalid("endpoint", "invalidScheme")
 		}
 		m := d.Modbus
+		if len(m.RegistrationPacket) > 128 || strings.IndexFunc(m.RegistrationPacket, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 {
+			return invalid("modbus.registrationPacket", "invalid")
+		}
 		if m.UnitID < 1 || m.UnitID > 247 {
 			return invalid("modbus.unitId", "outOfRange")
 		}
@@ -495,11 +818,31 @@ func (d SourceDefinition) HTTPAuthentication() string {
 // Protocol-level eligibility is not device capability discovery. Deployment
 // must also validate each selected native resource and operation with the driver.
 func (d SourceDefinition) Supports(model AccessModel) bool {
+	if d.Protocol == Kafka {
+		return model == Publish || model == Subscribe
+	}
+	if d.usesIndustrialDriver() {
+		if model == Subscribe {
+			r, err := d.industrialReader()
+			if err != nil {
+				return false
+			}
+			for _, p := range r.Points() {
+				if p.Writable {
+					return true
+				}
+			}
+		}
+		return model == Publish
+	}
 	if d.Validate() != nil {
 		return false
 	}
-	if d.Protocol == USBHID {
+	if d.Protocol == USBHID || d.Protocol == TCP {
 		return model == Publish
+	}
+	if d.Protocol == SNMP {
+		return model == Publish || model == RequestReply
 	}
 	switch model {
 	case Publish, Subscribe:
@@ -527,6 +870,8 @@ const ScriptMode AccessModel = "script"
 const MaxScriptSources = 16
 
 type StreamDefinition struct {
+	opcuaPointOptions     *opcuaPointOptions
+	pointOutput           *pointOutputConfig
 	legacyProgram         bool
 	ProgramSources        []ProgramSourceBinding     `json:"-"`
 	ProgramSourceBindings []ProgramSourceBinding     `json:"-"`
@@ -584,7 +929,13 @@ func (d *StreamDefinition) UnmarshalJSON(raw []byte) error {
 	}
 	*d = StreamDefinition{Name: flat.Name, Description: flat.Description, Model: ProgramAccess,
 		Script: flat.Script, ProgramSources: flat.Sources, ProgramSourceBindings: flat.SourceBindings, Extensions: flat.Extensions}
-	return d.validateProgramBindings()
+	if err := d.validateProgramBindings(); err != nil {
+		return err
+	}
+	if err := d.indexPointOutput(); err != nil {
+		return err
+	}
+	return d.indexOPCUAPointOptions()
 }
 
 func (d StreamDefinition) MarshalJSON() ([]byte, error) {
@@ -680,6 +1031,12 @@ func (d StreamDefinition) ValidateDraft() error {
 func (d StreamDefinition) ValidateDeployment(sourceID int64, source SourceDefinition) error {
 	if err := d.ValidateDraft(); err != nil {
 		return err
+	}
+	if raw := d.Extensions["structureNotifications"]; len(raw) > 0 {
+		var mapping structureMapping
+		if json.Unmarshal(raw, &mapping) != nil || mapping.SourceID == "" || mapping.EntryID == "" || len(mapping.UserIDs)+len(mapping.GroupIDs) == 0 || notify.ValidateRecipients(mapping.UserIDs, mapping.GroupIDs) != nil {
+			return invalid("extensions.structureNotifications", "invalidRecipients")
+		}
 	}
 	return d.validateCompleteProgram(true)
 }

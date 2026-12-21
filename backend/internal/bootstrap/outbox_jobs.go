@@ -13,7 +13,6 @@ import (
 
 	domainasset "backend/internal/domain/asset"
 	domainaudit "backend/internal/domain/audit"
-	"backend/internal/domain/cluster"
 	domainiam "backend/internal/domain/iam"
 	domainnotify "backend/internal/domain/notify"
 	domainuns "backend/internal/domain/uns"
@@ -62,9 +61,6 @@ func newOutboxWorker(app *App) *outbox.Worker {
 			}
 			return app.Notify.HandleCreateInbox(ctx, payload)
 		})
-	}
-	if app.Cluster != nil {
-		worker.Register(cluster.FleetUserSyncRequestedOutboxEventType, app.Cluster.PublishFleetUserSyncRequestedOutbox)
 	}
 	return worker
 }
@@ -398,8 +394,9 @@ func (a *App) completeUserJob(ctx context.Context, jobs *repo.AsyncJobRepo, job 
 		code = 500
 	}
 	if err := jobs.CompleteAsyncJobWithAudit(ctx, job.JobKey, status, message, result, repo.AuditLog{
-		UserID: job.CreatedBy, ResType: domainaudit.ResTypeUserManagement, ResName: "User import/export",
-		BusinessType: businessType, DetailJSON: string(detail), Code: code, IsShowInRecent: domainaudit.ShowInRecentNo,
+		UserID: job.CreatedBy, ResType: domainaudit.ResTypeUserManagement, ResID: job.JobKey,
+		ResName: userJobAuditName(job), BusinessType: businessType, DetailJSON: string(detail), Code: code,
+		ScopeType: domainaudit.ScopeTypePlatform, IsShowInRecent: domainaudit.ShowInRecentNo,
 		OperatorName: operatorName,
 	}); err != nil {
 		return err
@@ -487,4 +484,33 @@ func newUnsPhysicalOutboxWorker(app *App) *outbox.Worker {
 		worker.Register(unsPhysicalEnsureEventType, app.handleUnsPhysicalEnsure)
 	}
 	return worker
+}
+
+// userJobAuditName keeps the terminal audit specific to the exported scope or
+// imported workbook instead of the generic "User import/export" label.
+func userJobAuditName(job repo.AsyncJob) string {
+	switch job.JobType {
+	case domainiam.UserExportJobType:
+		scope := ""
+		var request struct {
+			Scope string `json:"scope"`
+		}
+		if json.Unmarshal(job.RequestJSON, &request) == nil {
+			scope = strings.ToLower(strings.TrimSpace(request.Scope))
+		}
+		if scope == "" {
+			scope = "filtered"
+		}
+		return "User export (" + scope + ")"
+	case domainiam.UserImportJobType:
+		var request struct {
+			SourceFileID int64 `json:"sourceFileId"`
+		}
+		if json.Unmarshal(job.RequestJSON, &request) == nil && request.SourceFileID > 0 {
+			return fmt.Sprintf("User import (file %d)", request.SourceFileID)
+		}
+		return "User import"
+	default:
+		return "User import/export"
+	}
 }

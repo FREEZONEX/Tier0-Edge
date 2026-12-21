@@ -13,6 +13,8 @@ package cluster
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"backend/internal/fleetprotocol"
@@ -96,15 +98,38 @@ func TestDisconnectCurrentConnection(t *testing.T) {
 	assert.Equal(t, fleetprotocol.ConnectionDisconnected, status.ConnectionState)
 }
 
-func TestStopChildConnectionsForHostDisconnectsLocalAgent(t *testing.T) {
-	agent := &countingFleetAgent{fakeFleetAgent: &fakeFleetAgent{
+func TestDisconnectCurrentConnection_HidesRetainedBindingFromStatus(t *testing.T) {
+	_, s := newTestCluster(t)
+	s.cfg.IdentityDir = t.TempDir()
+	require.NoError(t, os.Chmod(s.cfg.IdentityDir, 0700))
+	s.cfg.CollaborationEnabled = true
+	s.localAgent = &fakeFleetAgent{
+		status:     &fleetprotocol.AgentStatus{Configured: true, ConnectionState: fleetprotocol.ConnectionDisconnected},
 		disconnect: &fleetprotocol.AgentStatus{ConnectionState: fleetprotocol.ConnectionDisconnected},
-	}}
-	s := &Service{localAgent: agent}
+	}
+	ctx := context.Background()
+	scope := OnboardScope{CloudOrigin: "https://cloud.example", WorkspaceID: "workspace", NodeID: "node"}
+	job := fleetConnectionSwitch{OnboardScope: &scope, CenterURL: scope.CloudOrigin, NodeID: scope.NodeID, State: "ready"}
+	require.NoError(t, writeFleetState(s.cfg.IdentityDir, "connection-switch.json", job))
+	require.NoError(t, writeFleetState(s.cfg.IdentityDir, "connection.json", fleetCenterRegistration{
+		CenterURL: scope.CloudOrigin,
+		NodeID:    scope.NodeID,
+		CenterID:  "center",
+	}))
 
-	err := s.stopChildConnectionsForHost(context.Background())
+	_, err := s.DisconnectCurrentConnection(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 1, agent.disconnects)
+
+	current, err := s.CollaborationCurrent(ctx)
+	require.NoError(t, err)
+	state := current.(map[string]any)
+	require.Equal(t, "cancelled", state["switch"].(map[string]any)["state"])
+	require.Equal(t, "unconfigured", state["registrationStatus"])
+	require.Equal(t, "unavailable", state["businessStatus"])
+	require.Equal(t, false, state["tokenConfigured"])
+	require.NotContains(t, state, "connection")
+	require.FileExists(t, filepath.Join(s.cfg.IdentityDir, "connection.json"))
+	require.NoError(t, s.checkOnboardBinding(scope))
 }
 
 type countingFleetAgent struct {
@@ -239,4 +264,41 @@ func TestRestartCurrentContainer(t *testing.T) {
 	result, err = s.RestartCurrentContainer(context.Background(), CurrentContainerRestartCommand{ContainerID: "c1", RequestID: "req-9"})
 	require.NoError(t, err)
 	assert.Equal(t, "req-9", agent.lastRestart.OperationID)
+}
+
+func TestNormalizeFleetContainerSummary(t *testing.T) {
+	var nilSnapshot *fleetprotocol.ContainerSnapshot
+	normalizeFleetContainerSummary(nilSnapshot) // 不应 panic
+
+	snapshot := fleetprotocol.ContainerSnapshot{Containers: []fleetprotocol.Summary{
+		{ContainerID: "c1", State: "running"},
+		{ContainerID: "c2", State: "exited"},
+		{ContainerID: "c3", State: "running", HealthStatus: "unhealthy"},
+		{ContainerID: "c4", State: "RUNNING"},
+	}}
+	normalizeFleetContainerSummary(&snapshot)
+	assert.Equal(t, 4, snapshot.Summary.Total)
+	assert.Equal(t, 3, snapshot.Summary.Running)
+	assert.Equal(t, 2, snapshot.Summary.Unhealthy)
+}
+
+func TestContainerDeploymentBackupsRemainInspectable(t *testing.T) {
+	containers := []fleetprotocol.Summary{
+		{ContainerID: "old", ContainerName: "edge-backend-before-20261027093319", ServiceName: "backend", State: "exited"},
+		{ContainerID: "current", ContainerName: "edge-backend", ServiceName: "backend", State: "stopped"},
+		{ContainerID: "other", ContainerName: "edge-backend-replica", ServiceName: "backend", State: "running"},
+		{ContainerID: "unmatched", ContainerName: "db-before-20261027093319", ServiceName: "db", State: "exited"},
+		{ContainerID: "liveBackup", ContainerName: "edge-backend-before-20261027093320", ServiceName: "backend", State: "running"},
+	}
+	counts := fleetprotocol.SummarizeContainers(containers)
+	assert.Equal(t, 4, counts.Total)
+	assert.Equal(t, 1, counts.Historical)
+	assert.Equal(t, 2, counts.Running)
+	assert.Equal(t, 2, counts.Unhealthy)
+	assert.Equal(t, "current", containers[0].SupersededBy)
+	assert.Empty(t, containers[1].SupersededBy)
+	assert.Empty(t, containers[3].SupersededBy)
+	assert.Empty(t, containers[4].SupersededBy)
+	containers[1].ServiceName = "other-service"
+	assert.Equal(t, 0, fleetprotocol.SummarizeContainers(containers).Historical)
 }

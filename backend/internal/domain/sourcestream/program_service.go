@@ -171,7 +171,7 @@ func (s *Service) validateProgram(ctx context.Context, def StreamDefinition, dep
 		}
 		if deployment {
 			if source.Health != "healthy" {
-				return nil, repo.ErrConflict
+				return nil, &repo.SourceNotHealthyError{ID: source.ID, Name: source.Name}
 			}
 			var resources []NativeResource
 			if json.Unmarshal([]byte(source.Resources), &resources) != nil {

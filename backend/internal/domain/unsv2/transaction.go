@@ -50,8 +50,8 @@ func validateTransactionFields(c Change) error {
 	if err := validateTransactionQuery(c); err != nil {
 		return err
 	}
-	if len(c.Bindings) > 32 {
-		return invalid("bindings", "at most 32 result bindings allowed")
+	if len(c.Bindings) > ResultBindingMaxItems {
+		return invalid("bindings", fmt.Sprintf("at most %d result bindings allowed", ResultBindingMaxItems))
 	}
 	if !transactionAction(c.Action) {
 		if c.Exists != nil || len(c.Conditions) > 0 || len(c.Operations) > 0 {
@@ -116,7 +116,11 @@ func conditionFailure(index *int, path string) error {
 // This excludes other writers of those identities, including inserts for absent
 // IDs; unrelated Record writers retain shared access to the metadata gate.
 func (s *Service) recordTransaction(ctx context.Context, tx *gorm.DB, c Change) (Result, error) {
-	if err := repo.RequireLocalCollection(tx, c.CollectionID.ID); err != nil {
+	if c.Action == "record.read" || c.Action == "record.check" {
+		if err := repo.RequireLocalCollectionStorage(tx, c.CollectionID.ID); err != nil {
+			return Result{}, err
+		}
+	} else if err := repo.RequireLocalCollection(tx, c.CollectionID.ID); err != nil {
 		return Result{}, err
 	}
 	ctx = unsmeta.WithRecordLease(ctx, c.LockToken, c.Release)
@@ -151,7 +155,7 @@ func (s *Service) recordTransaction(ctx context.Context, tx *gorm.DB, c Change) 
 			return result, conditionFailure(nil, "exists")
 		}
 		result.Status = "checked"
-		return result, nil
+		return resultTransactionTime(tx, result)
 	}
 	if !found {
 		if c.Action == "record.check" {
@@ -251,6 +255,9 @@ func (s *Service) recordTransaction(ctx context.Context, tx *gorm.DB, c Change) 
 		} else if c.ReturnDocument == "after" {
 			result.Document = recordDocument(saved)
 		}
+	}
+	if c.Action == "record.check" || c.Action == "record.read" {
+		return resultTransactionTime(tx, result)
 	}
 	return result, nil
 }

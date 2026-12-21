@@ -1,41 +1,34 @@
-/**
- * 国际化store
- * @description 国际化相关
- */
-/**
- * 国际化store
- * @description 国际化相关
- */
 import type { StoreApi } from 'zustand';
 import { shallow } from 'zustand/vanilla/shallow';
 import { createIntl, createIntlCache, type IntlShape } from 'react-intl';
 import { APP_LANG_MESSAGE, APP_LANG } from '@/common-types/constans.ts';
-import { type I18nData, loadMessages, loadAntdLocale } from '@/utils/i18ns';
-import localZhCN from '@/locale/zh-CN.json';
-import localEnUS from '@/locale/en-US.json';
+import { type I18nData, localSources, loadMessages, loadAntdLocale } from '@/utils/i18ns';
+import { defaultLanguage, I18nEnum, resolveLanguage } from '@/utils/languages';
 import { storageOpt } from '@/utils/storage';
 import { createWithEqualityFn, type UseBoundStoreWithEqualityFn } from 'zustand/traditional';
 import { subscribeWithSelector } from 'zustand/middleware';
-import 'dayjs/locale/zh-cn';
 import dayjs from 'dayjs';
+import 'dayjs/locale/zh-cn';
+import 'dayjs/locale/ja';
+import 'dayjs/locale/ko';
+import 'dayjs/locale/th';
+import 'dayjs/locale/ru';
 
-const loadDayjsLocale = (locale: string) => {
-  if (dayjs.locale() === locale) return;
-  dayjs.locale(locale);
-};
+export { defaultLanguage, I18nEnum };
 
-export enum I18nEnum {
-  EnUS = 'en-US',
-  ZhCN = 'zh-CN',
-}
-
-export const defaultLanguage = I18nEnum.EnUS; // 默认语言为英文
-const fallbackEnUS = localEnUS as I18nData;
-const fallbackZhCN = localZhCN as I18nData;
-const localMessages: Record<string, I18nData> = {
-  [I18nEnum.EnUS]: fallbackEnUS,
-  [I18nEnum.ZhCN]: fallbackZhCN,
-};
+const preferenceKey = 'APP_LANG_PREFERENCE';
+export const resolveInitialLanguage = (siteLanguage?: string, accountLanguage?: string) =>
+  resolveLanguage(
+    storageOpt.getOrigin(preferenceKey),
+    accountLanguage,
+    ...(navigator.languages?.length ? navigator.languages : [navigator.language]),
+    import.meta.env.VITE_LANGUAGE,
+    import.meta.env.VITE_OS_LANG,
+    import.meta.env.VITE_APP_LANG,
+    import.meta.env.REACT_APP_LOCAL_LANG,
+    import.meta.env.REACT_APP_OS_LANG,
+    siteLanguage
+  );
 
 const formatLocalMessage = (template: string, opt?: Record<string, unknown>) => {
   if (!opt) {
@@ -47,8 +40,8 @@ const formatLocalMessage = (template: string, opt?: Record<string, unknown>) => 
   });
 };
 
-const getLocalFallbackMessage = (id: string, lang: string, opt?: Record<string, unknown>) => {
-  const template = localMessages[lang]?.[id] || fallbackEnUS[id];
+const getLocalFallbackMessage = (id: string, lang: I18nEnum, opt?: Record<string, unknown>) => {
+  const template = localSources[lang][id] || localSources[defaultLanguage][id];
   return template ? formatLocalMessage(template, opt) : undefined;
 };
 
@@ -64,7 +57,7 @@ interface LanguageProps {
 const intlCache = createIntlCache();
 
 export type TI18nStore = {
-  lang: string;
+  lang: I18nEnum;
   langMessages: I18nData;
   antMessages: I18nData;
   prefix?: string;
@@ -74,12 +67,22 @@ export type TI18nStore = {
 
 type InitI18nOptions = {
   skipRemoteMessages?: boolean;
+  explicit?: boolean;
+};
+
+const cachedMessages = (lang: I18nEnum) => {
+  const cache = storageOpt.get(APP_LANG_MESSAGE);
+  return cache?.lang === lang ? cache.messages : undefined;
 };
 
 export const useI18nStore: UseBoundStoreWithEqualityFn<StoreApi<TI18nStore>> = createWithEqualityFn(
   subscribeWithSelector(() => {
-    const lang = storageOpt.getOrigin(APP_LANG) || defaultLanguage;
-    const messages = { ...(localMessages[lang] || localEnUS), ...(storageOpt.get(APP_LANG_MESSAGE) || {}) };
+    const lang = resolveLanguage(
+      storageOpt.getOrigin(preferenceKey),
+      storageOpt.getOrigin(APP_LANG),
+      resolveInitialLanguage()
+    );
+    const messages = { ...localSources[lang], ...cachedMessages(lang) };
     return {
       lang,
       langMessages: messages,
@@ -97,58 +100,41 @@ export const useI18nStore: UseBoundStoreWithEqualityFn<StoreApi<TI18nStore>> = c
   shallow
 );
 
-// 初始化国际化
-export const initI18n = async (lang: string = defaultLanguage, pluginLang: any = {}, options?: InitI18nOptions) => {
-  loadDayjsLocale(lang === I18nEnum.ZhCN ? 'zh-cn' : 'en');
-  const antMessages = await loadAntdLocale(lang);
-  return await loadMessages(lang as I18nEnum, options).then((res: I18nData) => {
-    const fallbackMessages = localMessages[lang] || fallbackEnUS;
-    const existingMessages = storageOpt.get(APP_LANG_MESSAGE) || {};
-    const finallyMsg = { ...fallbackMessages, ...res, ...pluginLang };
-    const shouldKeepExistingCache =
-      !options?.skipRemoteMessages &&
-      Object.keys(res).length < 100 &&
-      Object.keys(existingMessages).length > Object.keys(finallyMsg).length;
-    const messagesForStore = shouldKeepExistingCache ? { ...existingMessages, ...pluginLang } : finallyMsg;
-    if (!shouldKeepExistingCache) {
-      storageOpt.set(APP_LANG_MESSAGE, messagesForStore);
-    }
-    // node-red的语言
-    storageOpt.setOrigin('editor-language', lang);
-    // emq的语言 兼容prida需求 原来是en 和zh
-    storageOpt.setOrigin('language', lang === I18nEnum.EnUS ? 'en-us' : 'zh-cn');
-    // chat2db语言
-    storageOpt.setOrigin('lang', lang === I18nEnum.EnUS ? 'en-us' : 'zh-cn');
-    // 平台语言
-    storageOpt.setOrigin(APP_LANG, lang);
-    useI18nStore.setState({
-      langMessages: messagesForStore,
-      lang,
-      antMessages,
-      intl: createIntl(
-        {
-          locale: lang,
-          messages: messagesForStore,
-        },
-        intlCache
-      ),
-    });
+let requestVersion = 0;
+
+export const initI18n = async (
+  language: string = defaultLanguage,
+  pluginLang: I18nData = {},
+  options?: InitI18nOptions
+) => {
+  const lang = resolveLanguage(language);
+  const version = ++requestVersion;
+  if (options?.explicit) storageOpt.setOrigin(preferenceKey, lang);
+  const [antMessages, remote] = await Promise.all([loadAntdLocale(lang), loadMessages(lang, options)]);
+  if (version !== requestVersion) return;
+
+  const messages = { ...localSources[lang], ...(remote ?? cachedMessages(lang)), ...pluginLang };
+  if (remote && Object.keys(remote).length) storageOpt.set(APP_LANG_MESSAGE, { lang, messages });
+  dayjs.locale(lang === I18nEnum.ZhCN ? 'zh-cn' : lang.split('-')[0]);
+  storageOpt.setOrigin('editor-language', lang);
+  // EMQ 和 Chat2DB 仅支持中英文。
+  const embeddedLanguage = lang === I18nEnum.ZhCN ? 'zh-cn' : 'en-us';
+  storageOpt.setOrigin('language', embeddedLanguage);
+  storageOpt.setOrigin('lang', embeddedLanguage);
+  storageOpt.setOrigin(APP_LANG, lang);
+  document.documentElement.lang = lang;
+  useI18nStore.setState({
+    langMessages: messages,
+    lang,
+    antMessages,
+    intl: createIntl({ locale: lang, messages }, intlCache),
   });
-};
-
-let intl: IntlShape;
-const unsubscribe = useI18nStore.subscribe((state) => {
-  intl = state.intl;
-});
-
-export const cleanupI18nSubscriptions = () => {
-  unsubscribe();
 };
 
 // FIXME: 在react组件中请使用useTranslate这个hooks，其他js文件中使用getIntl
 export const getIntl = (id: string, opt?: any, defaultMessage?: string, description?: string | object) => {
   const state = useI18nStore.getState();
-  const formatted = (intl || state?.intl)?.formatMessage(
+  const formatted = state.intl.formatMessage(
     {
       id: id,
       defaultMessage: defaultMessage,
@@ -159,7 +145,7 @@ export const getIntl = (id: string, opt?: any, defaultMessage?: string, descript
   if (formatted && formatted !== id) {
     return formatted;
   }
-  return getLocalFallbackMessage(id, state?.lang || defaultLanguage, opt) || formatted || defaultMessage || id;
+  return getLocalFallbackMessage(id, state.lang, opt) || formatted || defaultMessage || id;
 };
 
 /**
@@ -182,5 +168,5 @@ export const connectI18nMessage = (messages: I18nData) => {
       intlCache
     ),
   });
-  storageOpt.set(APP_LANG_MESSAGE, finalMessages);
+  storageOpt.set(APP_LANG_MESSAGE, { lang: useI18nStore.getState().lang, messages: finalMessages });
 };

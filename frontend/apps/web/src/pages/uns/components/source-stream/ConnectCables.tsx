@@ -1,3 +1,4 @@
+import { type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import { useId, type RefObject } from 'react';
 import { useTranslate } from '@/hooks';
 import type { ConnectRelation, ConnectStreamCard, ConnectTarget } from './connect-model';
@@ -23,7 +24,7 @@ export default function ConnectCables({
   selected?: string;
   focusedResource?: string;
   onSelect: (id: string) => void;
-  onEdit: (id: number, editable: boolean) => void;
+  onEdit: (id: RuntimeInt64, editable: boolean) => void;
 }) {
   const t = useTranslate();
   const marker = useId();

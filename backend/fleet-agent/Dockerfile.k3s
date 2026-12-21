@@ -1,0 +1,8 @@
+ARG GO_BUILD_IMAGE=golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab
+FROM ${GO_BUILD_IMAGE} AS certificates
+
+FROM scratch
+COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --chmod=0755 tier0-fleet-agent /app/fleet-agent
+USER 65532:65532
+ENTRYPOINT ["/app/fleet-agent"]

@@ -122,3 +122,81 @@ func TestCloudCollectionSchemaWidening(t *testing.T) {
 		})
 	}
 }
+
+func TestTopicColumnsOnEmptyCollection(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	s := unsmeta.New()
+	source := unsmeta.Document{Name: "pumps", RecordSchema: &unsmeta.Schema{Type: "object", Properties: map[string]unsmeta.Schema{"name": {Type: "string"}}}, SampleSchema: &unsmeta.Schema{Type: "object", Properties: map[string]unsmeta.Schema{"temp": {Type: "number"}}}}
+	table, err := s.Save(ctx, "", "collection", 0, source)
+	require.NoError(t, err)
+	columns := []unsmeta.TopicColumn{{Kind: "record", Name: "pump", FieldPath: "name"}, {Kind: "sample", Name: "temperature", FieldPath: "temp"}}
+	doc := unsmeta.Document{Name: "readings", ViewMode: "records", CollectionID: table.ID, Columns: columns}
+	row, err := s.Save(ctx, "", "topic", 0, doc)
+	require.NoError(t, err)
+	require.NotContains(t, string(row.Data), "recordId")
+	var saved unsmeta.Document
+	require.NoError(t, json.Unmarshal(row.Data, &saved))
+	require.Equal(t, columns, saved.Columns)
+	for _, invalid := range [][]unsmeta.TopicColumn{
+		{columns[0], columns[0]},
+		{columns[0], {Kind: "sample", Name: "pump", FieldPath: "temp"}},
+		{{Kind: "record", Name: "x", FieldPath: "temp"}},
+		{{Kind: "sample", Name: "x", FieldPath: "unknown"}},
+		{{Kind: "other", Name: "x", FieldPath: "name"}},
+	} {
+		bad := doc
+		bad.Columns = invalid
+		require.Error(t, s.ValidateTopic(ctx, "", 0, bad))
+	}
+	bad := doc
+	bad.ViewMode = "fields"
+	require.Error(t, bad.Validate("topic"))
+	source.RecordSchema = &unsmeta.Schema{Type: "object"}
+	_, err = s.Save(ctx, table.ID, "collection", table.Revision, source)
+	require.ErrorIs(t, err, unsmeta.ErrReferenced)
+	doc.Columns = nil
+	_, err = s.Save(ctx, row.ID, "topic", row.Revision, doc)
+	require.NoError(t, err)
+	_, err = s.Save(ctx, table.ID, "collection", table.Revision, source)
+	require.NoError(t, err)
+}
+
+func TestAddOptionalRecordColumns(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	s := unsmeta.New()
+	doc := unsmeta.Document{Name: "pumps", RecordSchema: &unsmeta.Schema{
+		Type: "object", Properties: map[string]unsmeta.Schema{"name": {Type: "string"}},
+	}}
+	table, err := s.Save(ctx, "", "collection", 0, doc)
+	require.NoError(t, err)
+	for id, data := range map[string]map[string]any{
+		"one": {"name": "pump A"},
+		"two": {"name": "pump B", "temperature": 0, "line": "L1"},
+	} {
+		_, err = s.SaveRecord(ctx, table.ID, id, 0, data)
+		require.NoError(t, err)
+	}
+	fields := doc.RecordSchema.Properties
+	fields["pressure"] = unsmeta.Schema{Type: "number"}
+	fields["temperature"] = unsmeta.Schema{Type: "number"}
+	fields["line"] = unsmeta.Schema{Type: "integer"}
+	_, err = s.Save(ctx, table.ID, "collection", table.Revision, doc)
+	require.ErrorIs(t, err, unsmeta.ErrSchemaInUse)
+	fields["line"] = unsmeta.Schema{Type: "string"}
+	doc.RecordSchema.Required = []string{"pressure"}
+	_, err = s.Save(ctx, table.ID, "collection", table.Revision, doc)
+	require.ErrorIs(t, err, unsmeta.ErrSchemaInUse)
+	doc.RecordSchema.Required = nil
+	delete(fields, "name")
+	_, err = s.Save(ctx, table.ID, "collection", table.Revision, doc)
+	require.ErrorIs(t, err, unsmeta.ErrSchemaInUse)
+	fields["name"] = unsmeta.Schema{Type: "string"}
+	_, err = s.Save(ctx, table.ID, "collection", table.Revision, doc)
+	require.NoError(t, err)
+	_, err = s.SaveRecord(ctx, table.ID, "three", 0, map[string]any{"name": "pump C", "pressure": 1.5})
+	require.NoError(t, err)
+	_, err = s.SaveRecord(ctx, table.ID, "four", 0, map[string]any{"temperature": "invalid"})
+	require.ErrorIs(t, err, unsmeta.ErrData)
+}

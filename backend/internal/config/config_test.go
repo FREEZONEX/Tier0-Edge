@@ -7,13 +7,79 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"math"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"backend/internal/runtimeenv"
+
+	"github.com/zeromicro/go-zero/core/conf"
 )
+
+func TestNormalizeManagedMQTTDeployment(t *testing.T) {
+	deployment := runtimeenv.BuildDeployment
+	t.Cleanup(func() { runtimeenv.BuildDeployment = deployment })
+	for _, tc := range []struct {
+		deployment, setting string
+		enabled             bool
+	}{
+		{runtimeenv.K3s, "", false},
+		{runtimeenv.K3s, "true", true},
+		{runtimeenv.Docker, "", true},
+		{runtimeenv.Native, "", true},
+	} {
+		t.Run(tc.deployment+"/"+tc.setting, func(t *testing.T) {
+			runtimeenv.BuildDeployment = tc.deployment
+			t.Setenv("TIER0_MANAGED_MQTT_ENABLED", tc.setting)
+			t.Setenv("DATAINGEST_ENABLED", "true")
+			t.Setenv("DATAINGEST_MQTT_ENABLED", "true")
+			t.Setenv("DATAINGEST_MQTT_BROKERS", "tcp://broker.example.invalid:1883")
+			t.Setenv("MQTT_WS_UPSTREAM_URL", "ws://broker.example.invalid:8083/mqtt")
+			t.Setenv("EMQX_URL", "http://broker.example.invalid:18083")
+			c := Config{}
+			c.Normalize()
+			host, port, err := c.SDKMQTTAddress()
+			if err != nil || !c.DataIngest.Enabled || c.ManagedMQTTEnabled() != tc.enabled ||
+				c.DataIngest.MqttEnabled != tc.enabled || c.Gateway.ManagedMQTTDisabled() == tc.enabled {
+				t.Fatalf("expected general ingest and managed MQTT %v, SDK error %v", tc.enabled, err)
+			}
+			if tc.enabled && (host != "broker.example.invalid" || port != "8083" || c.Gateway.EmqxUrl == "" || c.Gateway.MqttWsUpstreamUrl == "") {
+				t.Fatal("the configured Broker endpoints must remain available")
+			}
+			if !tc.enabled && (host != "" || port != "" || c.Gateway.EmqxUrl != "" || c.Gateway.MqttWsUpstreamUrl != "" || c.DataIngest.MqttBrokers != "") {
+				t.Fatal("Broker endpoints must be cleared when disabled")
+			}
+		})
+	}
+}
+
+func TestNormalizeSampleCacheTTL(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{"default", "", DefaultSampleCacheTTLSeconds},
+		{"custom", "120", 120},
+		{"capped", "999999999", MaxSampleCacheTTLSeconds},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SAMPLE_REALTIME_CACHE_TTL_SECONDS", tc.value)
+			var c Config
+			c.Normalize()
+			if got := c.SourceStream.SampleCacheTTLSeconds; got != tc.want {
+				t.Fatalf("TTL=%d, want %d", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestNormalize_AppGatewayPortRangeDefaults(t *testing.T) {
 	c := Config{}
@@ -25,6 +91,99 @@ func TestNormalize_AppGatewayPortRangeDefaults(t *testing.T) {
 	if c.AppGateway.PortRangeEnd != 30099 {
 		t.Errorf("PortRangeEnd = %d, want 30099", c.AppGateway.PortRangeEnd)
 	}
+}
+
+func TestNormalizeDatabaseMaxOpenConns(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        int
+	}{
+		{"default", "", 10},
+		{"configured", "24", 24},
+		{"explicit", "", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TIER0_DB_MAX_OPEN_CONNS", tc.value)
+			c := Config{Database: DatabaseConf{MaxOpenConns: tc.want}}
+			if tc.name != "explicit" {
+				c.Database.MaxOpenConns = 0
+			}
+			c.Normalize()
+			if c.Database.MaxOpenConns != tc.want {
+				t.Fatalf("MaxOpenConns=%d, want %d", c.Database.MaxOpenConns, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalize_LogCapacityProtection(t *testing.T) {
+	for _, key := range []string{"BACKEND_LOG_MODE", "BACKEND_LOG_ROTATION", "BACKEND_LOG_KEEP_DAYS", "BACKEND_LOG_MAX_SIZE_MB", "BACKEND_LOG_MAX_BACKUPS"} {
+		t.Setenv(key, "")
+	}
+	for _, mode := range []string{"file", "volume"} {
+		t.Run(mode+" legacy daily", func(t *testing.T) {
+			t.Setenv("BACKEND_LOG_ROTATION", "daily")
+			c := Config{}
+			c.Log.Mode = mode
+			c.Log.Rotation = "daily"
+			c.Normalize()
+			if c.Log.Rotation != "size" || c.Log.KeepDays != 14 || c.Log.MaxSize != 256 || c.Log.MaxBackups != 10 {
+				t.Fatalf("legacy configuration must gain finite log limits: %+v", c.Log)
+			}
+		})
+	}
+	t.Run("custom limits", func(t *testing.T) {
+		t.Setenv("BACKEND_LOG_KEEP_DAYS", "30")
+		t.Setenv("BACKEND_LOG_MAX_SIZE_MB", "512")
+		t.Setenv("BACKEND_LOG_MAX_BACKUPS", "20")
+		c := Config{}
+		c.Log.Mode = "file"
+		c.Normalize()
+		if c.Log.KeepDays != 30 || c.Log.MaxSize != 512 || c.Log.MaxBackups != 20 {
+			t.Fatalf("custom finite limits were not applied: %+v", c.Log)
+		}
+	})
+	for _, value := range []string{"0", "-1", "invalid", "9999999999999999999999999999999"} {
+		t.Run("unsafe limits "+value, func(t *testing.T) {
+			t.Setenv("BACKEND_LOG_KEEP_DAYS", value)
+			t.Setenv("BACKEND_LOG_MAX_SIZE_MB", value)
+			t.Setenv("BACKEND_LOG_MAX_BACKUPS", value)
+			c := Config{}
+			c.Log.Mode = "file"
+			c.Log.KeepDays, c.Log.MaxSize, c.Log.MaxBackups = -1, -1, -1
+			c.Normalize()
+			if c.Log.KeepDays != 14 || c.Log.MaxSize != 256 || c.Log.MaxBackups != 10 {
+				t.Fatalf("invalid settings disabled log protection: %+v", c.Log)
+			}
+		})
+	}
+	t.Run("valid file limits survive malformed environment", func(t *testing.T) {
+		t.Setenv("BACKEND_LOG_MAX_SIZE_MB", "invalid")
+		c := Config{}
+		c.Log.Mode = "file"
+		c.Log.KeepDays, c.Log.MaxSize, c.Log.MaxBackups = 30, 512, 20
+		c.Normalize()
+		if c.Log.KeepDays != 30 || c.Log.MaxSize != 512 || c.Log.MaxBackups != 20 {
+			t.Fatalf("valid file settings were lost: %+v", c.Log)
+		}
+	})
+	t.Run("environment limits cannot overflow duration or bytes", func(t *testing.T) {
+		t.Setenv("BACKEND_LOG_KEEP_DAYS", "9223372036854775807")
+		t.Setenv("BACKEND_LOG_MAX_SIZE_MB", "9223372036854775807")
+		c := Config{}
+		c.Normalize()
+		if c.Log.KeepDays != 14 || c.Log.MaxSize != 256 {
+			t.Fatalf("overflowing environment limits disabled protection: %+v", c.Log)
+		}
+	})
+	t.Run("file limits cannot overflow duration or bytes", func(t *testing.T) {
+		c := Config{}
+		c.Log.KeepDays, c.Log.MaxSize = math.MaxInt, math.MaxInt
+		c.Normalize()
+		if c.Log.KeepDays != 14 || (math.MaxInt > math.MaxInt64/(1<<20) && c.Log.MaxSize != 256) {
+			t.Fatalf("overflowing file limits disabled protection: %+v", c.Log)
+		}
+	})
 }
 
 func TestNormalize_VideoStreamPort(t *testing.T) {
@@ -43,27 +202,13 @@ func TestNormalize_VideoStreamPort(t *testing.T) {
 	}
 }
 
-func TestNormalize_MicrosoftSSOFromEnvironment(t *testing.T) {
-	t.Setenv("MICROSOFT_SSO_ENABLED", "true")
-	t.Setenv("MICROSOFT_SSO_TENANT_ID", "tenant-id")
-	t.Setenv("MICROSOFT_SSO_CLIENT_ID", "client-id")
-	t.Setenv("MICROSOFT_SSO_CLIENT_SECRET", "client-secret")
-
-	c := Config{AppGateway: AppGatewayConfig{LoginURL: "https://edge.example.com/login"}}
-	c.Normalize()
-	if !c.MicrosoftSSO.Enabled || c.MicrosoftSSO.TenantID != "tenant-id" || c.MicrosoftSSO.ClientID != "client-id" {
-		t.Fatalf("Microsoft SSO env was not normalized: %+v", c.MicrosoftSSO)
-	}
-	if c.MicrosoftSSO.ClientSecret != "client-secret" {
-		t.Fatal("Microsoft SSO secret was not normalized")
-	}
-	const wantRedirectURL = "https://edge.example.com/api/core/auth/sso/microsoft/callback"
-	if c.MicrosoftSSO.RedirectURL != wantRedirectURL {
-		t.Fatalf("Microsoft SSO redirect URL = %q, want %q", c.MicrosoftSSO.RedirectURL, wantRedirectURL)
+func TestExternalSSOBaseURLFromLoginURL(t *testing.T) {
+	if got := ExternalSSOBaseURL(AppGatewayConfig{LoginURL: "https://edge.example.com/login"}); got != "https://edge.example.com" {
+		t.Fatalf("unexpected OIDC callback origin %q", got)
 	}
 }
 
-func TestNormalize_MicrosoftSSORedirectURLUsesPublicGatewayPort(t *testing.T) {
+func TestExternalSSOBaseURLUsesPublicGatewayPort(t *testing.T) {
 	t.Setenv("APP_GATEWAY_LOGIN_URL", "")
 	t.Setenv("ENTRANCE_URL", "")
 	t.Setenv("ENTRANCE_DOMAIN", "")
@@ -74,20 +219,9 @@ func TestNormalize_MicrosoftSSORedirectURLUsesPublicGatewayPort(t *testing.T) {
 	}}
 	c.Normalize()
 
-	const want = "https://edge.example.com:8443/api/core/auth/sso/microsoft/callback"
-	if c.MicrosoftSSO.RedirectURL != want {
-		t.Fatalf("Microsoft SSO redirect URL = %q, want %q", c.MicrosoftSSO.RedirectURL, want)
-	}
-}
-
-func TestNormalize_MicrosoftSSORedirectURLAllowsExplicitProxyOverride(t *testing.T) {
-	t.Setenv("MICROSOFT_SSO_REDIRECT_URL", "https://login.example.com/tier0/microsoft/callback")
-	c := Config{AppGateway: AppGatewayConfig{LoginURL: "https://edge.example.com/login"}}
-	c.Normalize()
-
-	const want = "https://login.example.com/tier0/microsoft/callback"
-	if c.MicrosoftSSO.RedirectURL != want {
-		t.Fatalf("Microsoft SSO redirect URL = %q, want explicit override %q", c.MicrosoftSSO.RedirectURL, want)
+	const want = "https://edge.example.com:8443"
+	if got := ExternalSSOBaseURL(c.AppGateway); got != want {
+		t.Fatalf("callback origin = %q, want %q", got, want)
 	}
 }
 
@@ -232,16 +366,22 @@ func TestNormalize_AppGatewayCanonicalEnv(t *testing.T) {
 }
 
 func TestValidateAppGatewayConfig(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
 	tests := []struct {
 		name string
 		conf AppGatewayConfig
 		ok   bool
 	}{
+		{name: "path default", conf: AppGatewayConfig{DefaultAccessMode: "path"}, ok: true},
+		{name: "path with port mode disabled", conf: AppGatewayConfig{DefaultAccessMode: "path", PortModeEnabled: boolPtr(false)}, ok: true},
 		{name: "port default", conf: AppGatewayConfig{DefaultAccessMode: "port"}, ok: true},
+		{name: "port with port mode enabled", conf: AppGatewayConfig{DefaultAccessMode: "port", PortModeEnabled: boolPtr(true)}, ok: true},
+		{name: "port with port mode disabled", conf: AppGatewayConfig{DefaultAccessMode: "port", PortModeEnabled: boolPtr(false)}},
 		{name: "port with public port", conf: AppGatewayConfig{DefaultAccessMode: "port", ExternalPort: 8443}, ok: true},
 		{name: "negative public port", conf: AppGatewayConfig{DefaultAccessMode: "port", ExternalPort: -1}},
 		{name: "out of range public port", conf: AppGatewayConfig{DefaultAccessMode: "port", ExternalPort: 70000}},
 		{name: "subdomain", conf: AppGatewayConfig{DefaultAccessMode: "subdomain", SubdomainSuffix: "apps.example.com"}, ok: true},
+		{name: "subdomain with port mode disabled", conf: AppGatewayConfig{DefaultAccessMode: "subdomain", SubdomainSuffix: "apps.example.com", PortModeEnabled: boolPtr(false)}, ok: true},
 		{name: "empty suffix", conf: AppGatewayConfig{DefaultAccessMode: "subdomain"}},
 		{name: "wildcard suffix", conf: AppGatewayConfig{DefaultAccessMode: "subdomain", SubdomainSuffix: "*.apps.example.com"}},
 		{name: "url suffix", conf: AppGatewayConfig{DefaultAccessMode: "subdomain", SubdomainSuffix: "https://apps.example.com"}},
@@ -257,6 +397,67 @@ func TestValidateAppGatewayConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNormalize_AppGatewayPathAndPortModeDisabled(t *testing.T) {
+	t.Run("explicit path and disabled port mode", func(t *testing.T) {
+		t.Setenv("APP_GATEWAY_ACCESS_MODE", "path")
+		t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "false")
+		c := Config{}
+		c.Normalize()
+		if c.AppGateway.DefaultAccessMode != "path" {
+			t.Fatalf("DefaultAccessMode = %q, want path", c.AppGateway.DefaultAccessMode)
+		}
+		if c.AppGateway.IsPortModeEnabled() {
+			t.Fatal("IsPortModeEnabled() = true, want false")
+		}
+		if err := ValidateAppGatewayConfig(c.AppGateway); err != nil {
+			t.Fatalf("ValidateAppGatewayConfig = %v", err)
+		}
+	})
+	t.Run("disabled port mode without explicit access mode defaults to path", func(t *testing.T) {
+		t.Setenv("APP_GATEWAY_ACCESS_MODE", "")
+		t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "false")
+		c := Config{}
+		c.Normalize()
+		if c.AppGateway.DefaultAccessMode != "path" {
+			t.Fatalf("DefaultAccessMode = %q, want path", c.AppGateway.DefaultAccessMode)
+		}
+		if c.AppGateway.IsPortModeEnabled() {
+			t.Fatal("IsPortModeEnabled() = true, want false")
+		}
+		if err := ValidateAppGatewayConfig(c.AppGateway); err != nil {
+			t.Fatalf("ValidateAppGatewayConfig = %v", err)
+		}
+	})
+	t.Run("explicit struct false survives Normalize without env override", func(t *testing.T) {
+		t.Setenv("APP_GATEWAY_ACCESS_MODE", "")
+		t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "")
+		disabled := false
+		full := Config{AppGateway: AppGatewayConfig{
+			DefaultAccessMode: "path",
+			PortModeEnabled:   &disabled,
+		}}
+		full.Normalize()
+		if full.AppGateway.IsPortModeEnabled() {
+			t.Fatal("explicit PortModeEnabled=false was overwritten to true")
+		}
+		if full.AppGateway.DefaultAccessMode != "path" {
+			t.Fatalf("DefaultAccessMode = %q, want path", full.AppGateway.DefaultAccessMode)
+		}
+	})
+	t.Run("default preserves backward-compatible port mode", func(t *testing.T) {
+		t.Setenv("APP_GATEWAY_ACCESS_MODE", "")
+		t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "")
+		c := Config{}
+		c.Normalize()
+		if !c.AppGateway.IsPortModeEnabled() {
+			t.Fatal("default IsPortModeEnabled() = false, want true")
+		}
+		if c.AppGateway.DefaultAccessMode != "port" {
+			t.Fatalf("DefaultAccessMode = %q, want port", c.AppGateway.DefaultAccessMode)
+		}
+	})
 }
 
 func TestNormalize_HttpsConfigDefaultsDisabled(t *testing.T) {
@@ -320,6 +521,70 @@ func TestNormalize_TrustProxyHeadersEnv(t *testing.T) {
 
 	if !c.Gateway.TrustProxyHeaders {
 		t.Fatal("Gateway.TrustProxyHeaders = false, want true")
+	}
+}
+
+func TestPrepareTrustedProxies(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		cidrs  string
+		trust  bool
+		k3s    bool
+		valid  bool
+		active bool
+	}{
+		{name: "K3s default", k3s: true, valid: true},
+		{name: "K3s with a known proxy", cidrs: "192.0.2.10/32, 2001:db8::/64", k3s: true, valid: true, active: true},
+		{name: "K3s blanket trust rejected", trust: true, k3s: true},
+		{name: "legacy trust retained", trust: true, valid: true, active: true},
+		{name: "malformed", cidrs: "edge.example.invalid"},
+		{name: "unrestricted IPv4", cidrs: "0.0.0.0/0"},
+		{name: "unrestricted IPv6", cidrs: "::/0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("GATEWAY_TRUSTED_PROXY_CIDRS", test.cidrs)
+			t.Setenv("GATEWAY_TRUST_PROXY_HEADERS", strconv.FormatBool(test.trust))
+			c := Config{}
+			c.Normalize()
+			err := c.Gateway.PrepareTrustedProxies(test.k3s)
+			if (err == nil) != test.valid {
+				t.Fatalf("PrepareTrustedProxies error = %v, want success %v", err, test.valid)
+			}
+			if err == nil && c.Gateway.TrustProxyHeaders != test.active {
+				t.Fatalf("TrustProxyHeaders = %v, want %v", c.Gateway.TrustProxyHeaders, test.active)
+			}
+		})
+	}
+}
+
+func TestNormalize_HSTSDisabledEnv(t *testing.T) {
+	t.Setenv("HTTPS_HSTS_DISABLED", "")
+	c := Config{}
+	c.Normalize()
+	if c.Gateway.HSTSDisabled {
+		t.Fatal("HSTS should be enabled by default")
+	}
+	t.Setenv("HTTPS_HSTS_DISABLED", "true")
+	c.Normalize()
+	if !c.Gateway.HSTSDisabled {
+		t.Fatal("HTTPS_HSTS_DISABLED did not enable revocation")
+	}
+}
+
+func TestNormalize_LegacyMQTTDataIngestOptIn(t *testing.T) {
+	t.Setenv("DATAINGEST_ENABLED", "true")
+	t.Setenv("DATAINGEST_MQTT_ENABLED", "")
+	var defaults Config
+	defaults.Normalize()
+	if !defaults.DataIngest.Enabled || defaults.DataIngest.MqttEnabled {
+		t.Fatalf("data ingest default enabled=%t, MQTT enabled=%t", defaults.DataIngest.Enabled, defaults.DataIngest.MqttEnabled)
+	}
+
+	t.Setenv("DATAINGEST_MQTT_ENABLED", "true")
+	var legacy Config
+	legacy.Normalize()
+	if !legacy.DataIngest.MqttEnabled {
+		t.Fatal("legacy MQTT ingestion should be enabled by explicit configuration")
 	}
 }
 
@@ -407,6 +672,18 @@ func TestValidateHTTPSListenerConflicts(t *testing.T) {
 	if err := ValidateHTTPSListener(c); err != nil {
 		t.Fatalf("ValidateHTTPSListener rejected valid port: %v", err)
 	}
+
+	disabled := false
+	cDisabled := Config{}
+	cDisabled.Port = 8080
+	cDisabled.Https.Port = 30001
+	cDisabled.Gateway.LaunchpadPort = "8089"
+	cDisabled.AppGateway.PortModeEnabled = &disabled
+	cDisabled.AppGateway.PortRangeStart = 30000
+	cDisabled.AppGateway.PortRangeEnd = 30099
+	if err := ValidateHTTPSListener(cDisabled); err != nil {
+		t.Fatalf("ValidateHTTPSListener should skip AppGateway port range when port mode is disabled: %v", err)
+	}
 }
 
 func TestValidateTLSCert_EmptyPaths(t *testing.T) {
@@ -475,18 +752,48 @@ func genTestCertificate(t *testing.T, dir string, names ...string) (string, stri
 	return certFile, keyFile
 }
 
-func TestNormalize_ExternalLoginDefaultOff(t *testing.T) {
-	t.Setenv("EXTERNAL_LOGIN_ENABLED", "")
-	t.Setenv("MICROSOFT_SSO_ENABLED", "true")
-	c := Config{}
-	c.Normalize()
-	if c.ExternalLogin.Enabled {
-		t.Fatal("provider opt-in must not enable third-party login")
+func TestNormalizeExternalLogin(t *testing.T) {
+	for _, tc := range []struct {
+		env    string
+		policy *ExternalLoginConf
+		want   bool
+	}{
+		{"", nil, false},
+		{"", &ExternalLoginConf{Enabled: true}, true},
+		{"", &ExternalLoginConf{Enabled: false}, false},
+		{"false", &ExternalLoginConf{Enabled: true}, false},
+		{"true", &ExternalLoginConf{Enabled: false}, true},
+	} {
+		t.Setenv("EXTERNAL_LOGIN_ENABLED", tc.env)
+		c := Config{ExternalLogin: tc.policy}
+		c.Normalize()
+		if got := c.ExternalLoginEnabled(); got != tc.want {
+			t.Fatalf("env=%q config=%v got %v, want %v", tc.env, tc.policy, got, tc.want)
+		}
 	}
-	t.Setenv("EXTERNAL_LOGIN_ENABLED", "true")
+}
+
+func TestShippedExternalLoginPolicy(t *testing.T) {
+	data, err := os.ReadFile("../../etc/backend.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range backendYamlEnvVars(t, strings.Split(string(data), "\n")) {
+		value := "test-value"
+		if strings.Contains(key, "PORT") {
+			value = "8080"
+		}
+		t.Setenv(key, value)
+	}
+	t.Setenv("LICENSE_DIR", t.TempDir())
+	t.Setenv("EXTERNAL_LOGIN_ENABLED", "")
+	var c Config
+	if err := conf.Load("../../etc/backend.yaml", &c); err != nil {
+		t.Fatal(err)
+	}
 	c.Normalize()
-	if !c.ExternalLogin.Enabled {
-		t.Fatal("explicit master opt-in must be retained")
+	if c.ExternalLoginEnabled() {
+		t.Fatal("Edge should leave external login disabled by default")
 	}
 }
 
@@ -507,5 +814,319 @@ func TestNormalize_FleetHTTPSConnectionDefaults(t *testing.T) {
 	c.Normalize()
 	if c.Cluster.NetworkBootstrapURL != "" {
 		t.Fatal("insecure automatic enrollment enabled")
+	}
+}
+func TestLoad_BackendYamlWithoutBootstrapBuckets(t *testing.T) {
+	data, err := os.ReadFile("../../etc/backend.yaml")
+	if err != nil {
+		t.Fatalf("read backend.yaml: %v", err)
+	}
+	// 模拟旧版本（如 2.2.4）的 backend.yaml：Storage.S3 下没有 BootstrapBuckets 字段。
+	lines := strings.Split(string(data), "\n")
+	kept := make([]string, 0, len(lines))
+	removed := 0
+	for _, line := range lines {
+		if strings.Contains(line, "BootstrapBuckets") {
+			removed++
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if removed == 0 {
+		t.Fatal("backend.yaml no longer declares BootstrapBuckets; update this test")
+	}
+
+	for _, env := range backendYamlEnvVars(t, kept) {
+		val := "test-value"
+		if strings.Contains(env, "PORT") {
+			val = "8080"
+		}
+		t.Setenv(env, val)
+	}
+	// Normalize persists the node identity beneath the license directory.
+	t.Setenv("LICENSE_DIR", t.TempDir())
+
+	yamlFile := filepath.Join(t.TempDir(), "backend.yaml")
+	if err := os.WriteFile(yamlFile, []byte(strings.Join(kept, "\n")), 0o600); err != nil {
+		t.Fatalf("write yaml: %v", err)
+	}
+
+	var c Config
+	if err := conf.Load(yamlFile, &c); err != nil {
+		t.Fatalf("load yaml without BootstrapBuckets: %v", err)
+	}
+	if c.Storage.S3.BootstrapBuckets {
+		t.Error("BootstrapBuckets should default to false when absent from yaml")
+	}
+
+	t.Setenv("FILESTORE_S3_BOOTSTRAP_BUCKETS", "true")
+	c.Normalize()
+	if !c.Storage.S3.BootstrapBuckets {
+		t.Error("FILESTORE_S3_BOOTSTRAP_BUCKETS=true should enable BootstrapBuckets")
+	}
+}
+
+func backendYamlEnvVars(t *testing.T, lines []string) []string {
+	t.Helper()
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range lines {
+		for _, match := range yamlEnvPattern.FindAllStringSubmatch(line, -1) {
+			if !seen[match[1]] {
+				seen[match[1]] = true
+				out = append(out, match[1])
+			}
+		}
+	}
+	return out
+}
+
+var yamlEnvPattern = regexp.MustCompile(`\$\{([A-Z0-9_]+)(?::-[^}]*)?\}`)
+
+func TestNormalizeSourceStreamExecutorConfig(t *testing.T) {
+	setExecutorEnv := func() {
+		t.Helper()
+		t.Setenv("STREAM_EXECUTOR_MODE", "")
+		t.Setenv("STREAM_EXECUTOR_BINARY", "")
+		t.Setenv("STREAM_EXECUTOR_SLOTS", "")
+		t.Setenv("STREAM_EXECUTOR_SOCKET", "")
+		t.Setenv("STREAM_EXECUTOR_SOCKETS", "")
+		t.Setenv("STREAM_EXECUTOR_HTTPS_URL", "")
+		t.Setenv("STREAM_EXECUTOR_SERVICE_SLOTS", "")
+		t.Setenv("STREAM_EXECUTOR_TLS_CA_FILE", "")
+		t.Setenv("STREAM_EXECUTOR_LOCAL_TOKEN", "")
+	}
+
+	t.Run("defaults to local without socket endpoints", func(t *testing.T) {
+		setExecutorEnv()
+		c := Config{}
+		c.Normalize()
+		if got := c.SourceStream.ResolvedExecutorMode(); got != "local" {
+			t.Fatalf("executor mode = %q, want local", got)
+		}
+		if c.SourceStream.ExecutorBinary != "/app/stream-executor" || c.SourceStream.ExecutorSlots != 8 || c.SourceStream.ExecutorServiceSlots != 1 {
+			t.Fatalf("unexpected local executor defaults: %+v", c.SourceStream)
+		}
+	})
+
+	t.Run("automatically preserves configured socket mode", func(t *testing.T) {
+		setExecutorEnv()
+		t.Setenv("STREAM_EXECUTOR_SOCKETS", "/run/stream-executor/one.sock,/run/stream-executor/two.sock")
+		c := Config{}
+		c.Normalize()
+		if got := c.SourceStream.ResolvedExecutorMode(); got != "socket" {
+			t.Fatalf("executor mode = %q, want socket", got)
+		}
+	})
+
+	t.Run("explicit local mode overrides socket endpoints", func(t *testing.T) {
+		setExecutorEnv()
+		t.Setenv("STREAM_EXECUTOR_MODE", "LOCAL")
+		t.Setenv("STREAM_EXECUTOR_SOCKET", "/run/stream-executor/executor.sock")
+		c := Config{}
+		c.Normalize()
+		if got := c.SourceStream.ResolvedExecutorMode(); got != "local" {
+			t.Fatalf("executor mode = %q, want local", got)
+		}
+	})
+
+	t.Run("launcher binary path is literal", func(t *testing.T) {
+		setExecutorEnv()
+		path := filepath.Join(t.TempDir(), "Tier0 $USER 客户端", "backend", "stream-executor")
+		t.Setenv("STREAM_EXECUTOR_BINARY", path)
+		c := Config{}
+		c.Normalize()
+		if c.SourceStream.ExecutorBinary != path {
+			t.Fatalf("executor binary = %q, want %q", c.SourceStream.ExecutorBinary, path)
+		}
+	})
+
+	t.Run("explicit socket mode retains its legacy default endpoint", func(t *testing.T) {
+		setExecutorEnv()
+		t.Setenv("STREAM_EXECUTOR_MODE", "socket")
+		c := Config{}
+		c.Normalize()
+		if got := c.SourceStream.ExecutorEndpoints(); got != "/run/stream-executor/executor.sock" {
+			t.Fatalf("socket endpoint = %q", got)
+		}
+	})
+
+	t.Run("slot count is capped", func(t *testing.T) {
+		setExecutorEnv()
+		t.Setenv("STREAM_EXECUTOR_SLOTS", "128")
+		c := Config{}
+		c.Normalize()
+		if c.SourceStream.ExecutorSlots != 64 {
+			t.Fatalf("executor slots = %d, want 64", c.SourceStream.ExecutorSlots)
+		}
+	})
+
+	t.Run("HTTPS service slot count is capped", func(t *testing.T) {
+		setExecutorEnv()
+		t.Setenv("STREAM_EXECUTOR_SERVICE_SLOTS", "128")
+		c := Config{}
+		c.Normalize()
+		if c.SourceStream.ExecutorServiceSlots != 128 {
+			t.Fatalf("executor service slots = %d, want 128", c.SourceStream.ExecutorServiceSlots)
+		}
+	})
+
+	t.Run("HTTPS has its explicit deployment credentials", func(t *testing.T) {
+		setExecutorEnv()
+		t.Setenv("STREAM_EXECUTOR_HTTPS_URL", "https://stream-executor:8443")
+		t.Setenv("STREAM_EXECUTOR_TLS_CA_FILE", "/run/executor/ca.crt")
+		t.Setenv("STREAM_EXECUTOR_LOCAL_TOKEN", strings.Repeat("t", 32))
+		c := Config{}
+		c.Normalize()
+		if c.SourceStream.ResolvedExecutorMode() != "https" || c.SourceStream.ExecutorTLSCAFile != "/run/executor/ca.crt" || c.SourceStream.ExecutorLocalToken != strings.Repeat("t", 32) {
+			t.Fatal("HTTPS deployment settings were not normalized")
+		}
+	})
+}
+
+func TestNormalizeFleetLegacyMQTTOptIn(t *testing.T) {
+	t.Setenv("LICENSE_DIR", t.TempDir())
+	t.Setenv("FLEET_LEGACY_MQTT_ENABLED", "")
+	var c Config
+	c.Normalize()
+	if c.Cluster.LegacyMQTTEnabled {
+		t.Fatal("legacy Fleet MQTT must be disabled by default")
+	}
+
+	t.Setenv("FLEET_LEGACY_MQTT_ENABLED", "true")
+	c.Normalize()
+	if !c.Cluster.LegacyMQTTEnabled {
+		t.Fatal("FLEET_LEGACY_MQTT_ENABLED=true must allow legacy Fleet MQTT")
+	}
+
+	t.Setenv("FLEET_LEGACY_MQTT_ENABLED", "false")
+	c.Normalize()
+	if c.Cluster.LegacyMQTTEnabled {
+		t.Fatal("FLEET_LEGACY_MQTT_ENABLED=false must disable legacy Fleet MQTT")
+	}
+}
+
+func TestLoad_AppGatewayPortModeDisabledAndDefaultAccessMode(t *testing.T) {
+	data, err := os.ReadFile("../../etc/backend.yaml")
+	if err != nil {
+		t.Fatalf("read backend.yaml: %v", err)
+	}
+	setShippedEnv := func(t *testing.T) {
+		t.Helper()
+		for _, key := range backendYamlEnvVars(t, strings.Split(string(data), "\n")) {
+			val := "test-value"
+			if strings.Contains(key, "PORT") {
+				val = "8080"
+			}
+			t.Setenv(key, val)
+		}
+		t.Setenv("LICENSE_DIR", t.TempDir())
+		t.Setenv("APP_GATEWAY_ACCESS_MODE", "")
+		t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "")
+	}
+
+	t.Run("shipped backend.yaml with only APP_GATEWAY_PORT_MODE_ENABLED=false normalizes to path", func(t *testing.T) {
+		setShippedEnv(t)
+		t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "false")
+		var c Config
+		if err := conf.Load("../../etc/backend.yaml", &c); err != nil {
+			t.Fatalf("conf.Load(backend.yaml): %v", err)
+		}
+		c.Normalize()
+		if c.AppGateway.IsPortModeEnabled() {
+			t.Fatal("IsPortModeEnabled() = true, want false")
+		}
+		if c.AppGateway.DefaultAccessMode != "path" {
+			t.Fatalf("DefaultAccessMode = %q, want path", c.AppGateway.DefaultAccessMode)
+		}
+		if err := ValidateAppGatewayConfig(c.AppGateway); err != nil {
+			t.Fatalf("ValidateAppGatewayConfig: %v", err)
+		}
+	})
+
+	t.Run("shipped backend.yaml with neither env set defaults to port", func(t *testing.T) {
+		setShippedEnv(t)
+		var c Config
+		if err := conf.Load("../../etc/backend.yaml", &c); err != nil {
+			t.Fatalf("conf.Load(backend.yaml): %v", err)
+		}
+		c.Normalize()
+		if !c.AppGateway.IsPortModeEnabled() {
+			t.Fatal("IsPortModeEnabled() = false, want true")
+		}
+		if c.AppGateway.DefaultAccessMode != "port" {
+			t.Fatalf("DefaultAccessMode = %q, want port", c.AppGateway.DefaultAccessMode)
+		}
+		if err := ValidateAppGatewayConfig(c.AppGateway); err != nil {
+			t.Fatalf("ValidateAppGatewayConfig: %v", err)
+		}
+	})
+
+	t.Run("yaml with only portModeEnabled false and no defaultAccessMode normalizes to path", func(t *testing.T) {
+		setShippedEnv(t)
+		// Replace the DefaultAccessMode line with PortModeEnabled: false (omitting DefaultAccessMode).
+		modified := strings.Replace(
+			string(data),
+			"  DefaultAccessMode: ${APP_GATEWAY_ACCESS_MODE}",
+			"  PortModeEnabled: false",
+			1,
+		)
+		yamlFile := filepath.Join(t.TempDir(), "backend-no-mode.yaml")
+		if err := os.WriteFile(yamlFile, []byte(modified), 0o600); err != nil {
+			t.Fatalf("write temp yaml: %v", err)
+		}
+		var c Config
+		if err := conf.Load(yamlFile, &c); err != nil {
+			t.Fatalf("conf.Load(yamlFile): %v", err)
+		}
+		c.Normalize()
+		if c.AppGateway.IsPortModeEnabled() {
+			t.Fatal("IsPortModeEnabled() = true, want false")
+		}
+		if c.AppGateway.DefaultAccessMode != "path" {
+			t.Fatalf("DefaultAccessMode = %q, want path", c.AppGateway.DefaultAccessMode)
+		}
+		if err := ValidateAppGatewayConfig(c.AppGateway); err != nil {
+			t.Fatalf("ValidateAppGatewayConfig: %v", err)
+		}
+	})
+
+	t.Run("legacy yaml placeholder DefaultAccessMode=${APP_GATEWAY_ACCESS_MODE:-port} with portModeEnabled=false normalizes to path", func(t *testing.T) {
+		setShippedEnv(t)
+		t.Setenv("APP_GATEWAY_PORT_MODE_ENABLED", "false")
+		legacy := strings.Replace(
+			string(data),
+			"  DefaultAccessMode: ${APP_GATEWAY_ACCESS_MODE}",
+			"  DefaultAccessMode: ${APP_GATEWAY_ACCESS_MODE:-port}",
+			1,
+		)
+		yamlFile := filepath.Join(t.TempDir(), "backend-legacy.yaml")
+		if err := os.WriteFile(yamlFile, []byte(legacy), 0o600); err != nil {
+			t.Fatalf("write legacy yaml: %v", err)
+		}
+		var c Config
+		if err := conf.Load(yamlFile, &c); err != nil {
+			t.Fatalf("conf.Load(legacy): %v", err)
+		}
+		c.Normalize()
+		if c.AppGateway.IsPortModeEnabled() {
+			t.Fatal("IsPortModeEnabled() = true, want false")
+		}
+		if c.AppGateway.DefaultAccessMode != "path" {
+			t.Fatalf("DefaultAccessMode = %q, want path", c.AppGateway.DefaultAccessMode)
+		}
+		if err := ValidateAppGatewayConfig(c.AppGateway); err != nil {
+			t.Fatalf("ValidateAppGatewayConfig: %v", err)
+		}
+	})
+}
+
+func TestNormalizeDoesNotSupplySharedSecrets(t *testing.T) {
+	t.Setenv("JWT_SECRET", "")
+	t.Setenv("ADMIN_INITIAL_PASSWORD", "")
+	var cfg Config
+	cfg.Normalize()
+	if cfg.Security.JwtSecret != "" || cfg.Security.InitialAdminPassword != "" {
+		t.Fatal("unexpected default credentials")
 	}
 }

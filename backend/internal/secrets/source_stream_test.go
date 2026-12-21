@@ -22,3 +22,17 @@ func TestLegacyDeploymentKeepsConfiguredMQTTIdentity(t *testing.T) {
 		t.Fatal("retirement must not modify existing legacy deployments")
 	}
 }
+
+func TestBrokerCredentialsRequireConfiguration(t *testing.T) {
+	for _, key := range []string{"MQTT_BACKEND_PASSWORD", "MQTT_SOURCEFLOW_PASSWORD", "MQTT_EVENTFLOW_PASSWORD", "EMQX_API_KEY", "EMQX_API_SECRET", "SOURCE_STREAM_NATS_URL"} {
+		t.Setenv(key, "")
+	}
+	for _, user := range []string{"backend", "sourceflow", "eventflow"} {
+		if InternalMQTTPassword(user) != "" || AllowInternalMQTTUser(user, "") {
+			t.Fatalf("unexpected fallback for %q", user)
+		}
+	}
+	if key, secret := EMQXAPIKey(); key != "" || secret != "" {
+		t.Fatal("unexpected broker API credentials")
+	}
+}

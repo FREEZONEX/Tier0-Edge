@@ -102,32 +102,20 @@
   justify-content: center;
 }
 
-.custom-menu-header-drawer-root {
-  top: var(--ui-bar-height, 52px);
-  height: calc(100vh - var(--ui-bar-height, 52px));
+.custom-menu-header .menu-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
   color: var(--ui-text-color);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
 }
 
-.custom-menu-header-drawer {
-  .ant-drawer-body {
-    padding: 0;
-
-    .ant-menu-item {
-      align-items: flex-start;
-    }
-
-    .ant-menu-submenu-title {
-      align-items: flex-start;
-    }
-  }
-
-  .ant-drawer-header {
-    display: none;
-  }
-
-  .ant-drawer-content-wrapper {
-    top: var(--ui-bar-height, 52px);
-  }
+.custom-menu-header-drawer .ant-drawer-body {
+  padding: 0;
 }
 
 .custom-menu-popover {

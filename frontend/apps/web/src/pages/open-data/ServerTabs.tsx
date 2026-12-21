@@ -4,6 +4,7 @@ import type { TabsProps } from 'antd';
 import { Api } from '@carbon/icons-react';
 import { ServerDemo, demoData, MqttDemo } from '@/components';
 import { useTranslate } from '@/hooks';
+import { useBaseStore } from '@/stores/base';
 import styles from './ServerTabs.module.scss';
 const I18N_NAME = 'OpenData';
 
@@ -14,7 +15,9 @@ interface PropsTypes {
 const ServerTabs = (props: PropsTypes) => {
   const { appSceretKey } = props;
   const formatMessage = useTranslate(I18N_NAME);
-  const [activeKey, setActiveKey] = useState('RestAPI');
+  const managedMqttEnabled = useBaseStore((state) => state.systemInfo?.managedMqttEnabled);
+  const [selectedKey, setSelectedKey] = useState('RestAPI');
+  const activeKey = selectedKey === 'MQTT' && !managedMqttEnabled ? 'RestAPI' : selectedKey;
 
   const items: TabsProps['items'] = [
     {
@@ -65,15 +68,14 @@ const ServerTabs = (props: PropsTypes) => {
       label: 'MCP Server',
       children: <ServerDemo {...(demoData.mcpServer as any)?.({})} className={styles.demoBox} />,
     },
-  ];
+  ].filter(({ key }) => key !== 'MQTT' || managedMqttEnabled);
 
   const onChange = (key: string) => {
-    console.log(key);
-    setActiveKey(key);
+    setSelectedKey(key);
   };
 
   const handleLink = () => {
-    window.open('/openapi/v1/swagger');
+    window.open('/openapi/v2/swagger');
   };
 
   const operations = useMemo(() => {

@@ -1842,7 +1842,7 @@ type SendNotificationReq struct {
 	IdempotencyKey  string              `json:"idempotencyKey"`    // ≤128，幂等键
 	Source          string              `json:"source,optional"`   // 已废弃：过渡期作 sender.name 别名（sender.name 优先）
 	Mode            string              `json:"mode,optional"`     // test/live，缺省 live；test 标题加 [Test] 前缀
-	Channels        []string            `json:"channels,optional"` // 元素 web/mobile；不传或空=静默消息（仅站内信）
+	Channels        []string            `json:"channels,optional"` // 兼容 web/mobile 元数据；不传或空=静默站内信；Enterprise 不执行浏览器或移动互联网推送
 	Sender          *NotificationSender `json:"sender,optional"`
 	Link            string              `json:"link,optional"` // 企业内网支持 http://、https:// 或 / 开头；≤500 字节，禁止凭据、空白、控制/不可见字符、反斜杠及 //host
 }
@@ -2061,11 +2061,12 @@ type SourceCredentialSaveReq struct {
 }
 
 type SourceDiscoverReq struct {
-	SourceId          int64  `path:"sourceId"`
-	ExpectedRevision  int64  `json:"expectedRevision"`
-	ParentResourceRef string `json:"parentResourceRef,optional"`
-	Cursor            string `json:"cursor,optional"`
-	Limit             int    `json:"limit,optional"`
+	SourceId          int64    `path:"sourceId"`
+	ExpectedRevision  int64    `json:"expectedRevision"`
+	ParentResourceRef string   `json:"parentResourceRef,optional"`
+	ResourceRefs      []string `json:"resourceRefs,optional"`
+	Cursor            string   `json:"cursor,optional"`
+	Limit             int      `json:"limit,optional"`
 }
 
 type SourceIDReq struct {
@@ -2832,146 +2833,6 @@ type UnsV2StreamProgramValidateReq struct {
 	ExpectedSourceRevision interface{} `json:"expectedSourceRevision,optional,omitempty"`
 }
 
-type PlatformV2CapabilitiesDiscoverReq struct {
-}
-
-type PlatformV2CapabilitiesDiscoverResponse struct {
-	Product             interface{}                      `json:"product"`
-	ProductVersion      string                           `json:"productVersion,optional"`
-	ContractVersion     interface{}                      `json:"contractVersion"`
-	ApiContractVersions []string                         `json:"apiContractVersions"`
-	SdkContractVersions []string                         `json:"sdkContractVersions"`
-	Capabilities        []PlatformV2DiscoveryCapability  `json:"capabilities"`
-	Deprecations        []PlatformV2DiscoveryDeprecation `json:"deprecations"`
-}
-
-type PlatformV2CompletedPart struct {
-	PartNumber int64  `json:"partNumber"`
-	Etag       string `json:"etag"`
-}
-
-type PlatformV2DiscoveryCapability struct {
-	ReleaseEnabled   bool                           `json:"releaseEnabled"`
-	Enabled          bool                           `json:"enabled"`
-	Allowed          bool                           `json:"allowed"`
-	State            interface{}                    `json:"state"`
-	Availability     interface{}                    `json:"availability"`
-	ReasonCode       string                         `json:"reasonCode,optional"`
-	CheckedAt        string                         `json:"checkedAt,optional"`
-	ValidUntil       string                         `json:"validUntil,optional"`
-	RetryAfterMs     int64                          `json:"retryAfterMs,optional"`
-	Code             string                         `json:"code"`
-	ContractVersions []string                       `json:"contractVersions"`
-	Operations       []PlatformV2DiscoveryOperation `json:"operations,optional"`
-}
-
-type PlatformV2DiscoveryDeprecation struct {
-	Contract    string `json:"contract"`
-	Replacement string `json:"replacement,optional"`
-	SunsetAt    string `json:"sunsetAt,optional"`
-}
-
-type PlatformV2DiscoveryOperation struct {
-	ReleaseEnabled        bool        `json:"releaseEnabled"`
-	Enabled               bool        `json:"enabled"`
-	Allowed               bool        `json:"allowed"`
-	State                 interface{} `json:"state"`
-	Availability          interface{} `json:"availability"`
-	ReasonCode            string      `json:"reasonCode,optional"`
-	CheckedAt             string      `json:"checkedAt,optional"`
-	ValidUntil            string      `json:"validUntil,optional"`
-	RetryAfterMs          int64       `json:"retryAfterMs,optional"`
-	Operation             string      `json:"operation"`
-	RequiresResourceCheck bool        `json:"requiresResourceCheck"`
-}
-
-type PlatformV2Envelope struct {
-	Code      int64       `json:"code"`
-	Msg       string      `json:"msg"`
-	RequestId string      `json:"requestId"`
-	Data      interface{} `json:"data"`
-}
-
-type PlatformV2FileDeleteReq struct {
-	FilePath string `json:"filePath"`
-}
-
-type PlatformV2FileDownloadCreateReq struct {
-	FilePath         string `json:"filePath"`
-	ExpiresInSeconds int64  `json:"expiresInSeconds,optional"`
-}
-
-type PlatformV2FileUploadCreateReq struct {
-	FileName    string `json:"fileName"`
-	ContentType string `json:"contentType,optional"`
-	SizeBytes   int64  `json:"sizeBytes"`
-	Visibility  string `json:"visibility,optional"`
-	SessionId   string `json:"sessionId,optional"`
-}
-
-type PlatformV2IdentityGetReq struct {
-}
-
-type PlatformV2InfoGetReq struct {
-}
-
-type PlatformV2MultipartAbortReq struct {
-	FilePath string `json:"filePath"`
-	UploadId string `json:"uploadId"`
-}
-
-type PlatformV2MultipartCompleteReq struct {
-	FilePath string                    `json:"filePath"`
-	UploadId string                    `json:"uploadId"`
-	Parts    []PlatformV2CompletedPart `json:"parts"`
-}
-
-type PlatformV2MultipartCreateReq struct {
-	FileName      string `json:"fileName"`
-	ContentType   string `json:"contentType,optional"`
-	SizeBytes     int64  `json:"sizeBytes"`
-	Visibility    string `json:"visibility,optional"`
-	SessionId     string `json:"sessionId,optional"`
-	PartSizeBytes int64  `json:"partSizeBytes,optional"`
-}
-
-type PlatformV2MultipartPartsReq struct {
-	FilePath    string  `json:"filePath"`
-	UploadId    string  `json:"uploadId"`
-	PartNumbers []int64 `json:"partNumbers"`
-}
-
-type PlatformV2NotificationSendReq struct {
-	RecipientUserId string   `json:"recipientUserId"`
-	Type            string   `json:"type,optional"`
-	Title           string   `json:"title"`
-	Content         string   `json:"content"`
-	IdempotencyKey  string   `json:"idempotencyKey"`
-	Mode            string   `json:"mode,optional"`
-	Link            string   `json:"link,optional"`
-	Channels        []string `json:"channels,optional"`
-}
-
-type PlatformV2NotificationStatusGetReq struct {
-	MessageId string `json:"messageId"`
-}
-
-type PlatformV2ProjectMembersListReq struct {
-	ProjectId string `json:"projectId"`
-	Page      int64  `json:"page,optional"`
-	Size      int64  `json:"size,optional"`
-}
-
-type PlatformV2UsersListReq struct {
-	Search         string   `json:"search,optional"`
-	Page           int64    `json:"page,optional"`
-	Size           int64    `json:"size,optional"`
-	RoleKeys       []string `json:"roleKeys,optional"`
-	Statuses       []string `json:"statuses,optional"`
-	UpdatedAtStart string   `json:"updatedAtStart,optional"`
-	UpdatedAtEnd   string   `json:"updatedAtEnd,optional"`
-}
-
 type SourceHIDPreviewReq struct {
 	Endpoint  string `json:"endpoint"`
 	TimeoutMs int    `json:"timeoutMs"`
@@ -3197,18 +3058,296 @@ type UnsV2SourceResourceScanReq struct {
 	TimeoutMs      interface{} `json:"timeoutMs,optional,omitempty"`
 }
 
+type MqttSessionDisconnectReq struct {
+	ClientID string `json:"clientID"`
+}
+
+type MqttSessionListReq struct {
+	Page    int    `form:"page,default=1,range=[1:100000]"`
+	Size    int    `form:"size,default=20,range=[1:100]"`
+	Keyword string `form:"keyword,optional"`
+}
+
+type MqttTopicObserverReq struct {
+	SourceIds []int64 `json:"sourceIds"`
+}
+
+type IdentityProviderReq struct {
+	Provider           string   `path:"provider,optional"`
+	Name               string   `json:"name"`
+	Issuer             string   `json:"issuer"`
+	ClientId           string   `json:"clientId"`
+	ClientSecret       string   `json:"clientSecret,optional"`
+	AuthMethod         string   `json:"authMethod"`
+	Scopes             []string `json:"scopes,optional"`
+	Enabled            bool     `json:"enabled"`
+	AllowRegistration  bool     `json:"allowRegistration,default=true"`
+	IconFileId         int64    `json:"iconFileId,optional"`
+	DefaultUserGroupId int64    `json:"defaultUserGroupId,optional"`
+	Revision           int64    `json:"revision,optional"`
+}
+
+type IdentityProviderPathReq struct {
+	Provider string `path:"provider"`
+}
+
+type PlatformV2CapabilitiesDiscoverReq struct {
+}
+
+type PlatformV2CapabilitiesDiscoverResponse struct {
+	Product             interface{}                      `json:"product"`
+	ProductVersion      string                           `json:"productVersion,optional"`
+	ContractVersion     interface{}                      `json:"contractVersion"`
+	ApiContractVersions []string                         `json:"apiContractVersions"`
+	SdkContractVersions []string                         `json:"sdkContractVersions"`
+	Capabilities        []PlatformV2DiscoveryCapability  `json:"capabilities"`
+	Deprecations        []PlatformV2DiscoveryDeprecation `json:"deprecations"`
+}
+
+type PlatformV2CloudAssetUploadReq struct {
+	FileName    string `json:"fileName"`
+	SizeBytes   int64  `json:"sizeBytes"`
+	ContentType string `json:"contentType,optional"`
+	Size        int64  `json:"size,optional"`
+	Sha256      string `json:"sha256,optional"`
+	StorageKey  string `json:"storageKey,optional"`
+	IsPublic    bool   `json:"isPublic,optional"`
+	Business    string `json:"business,optional"`
+	UseBy       string `json:"useBy,optional"`
+}
+
+type PlatformV2CloudFileDeleteReq struct {
+	FilePath string `json:"filePath"`
+}
+
+type PlatformV2CloudFileDownloadReq struct {
+	FilePath                   string `json:"filePath"`
+	ResponseContentDisposition string `json:"responseContentDisposition,optional"`
+}
+
+type PlatformV2CloudFileURLReq struct {
+	FilePath                   string `json:"filePath"`
+	ExpiredSec                 int64  `json:"expiredSec,optional"`
+	ResponseContentDisposition string `json:"responseContentDisposition,optional"`
+}
+
+type PlatformV2CloudFileUploadReq struct {
+	FileName      string `json:"fileName"`
+	ContentType   string `json:"contentType,optional"`
+	Size          int64  `json:"size"`
+	Visibility    string `json:"visibility,optional"`
+	Business      string `json:"business,optional"`
+	UseBy         string `json:"useBy,optional"`
+	AppInstanceId string `json:"appInstanceId,optional"`
+	SessionId     string `json:"sessionId,optional"`
+}
+
+type PlatformV2CloudInfoReq struct {
+}
+
+type PlatformV2CloudMQTTAuthCreateReq struct {
+	Name                        string `json:"name"`
+	Description                 string `json:"description,optional"`
+	ClientIDRandomSuffixEnabled bool   `json:"clientIDRandomSuffixEnabled,optional"`
+}
+
+type PlatformV2CloudMQTTAuthDeleteReq struct {
+	Id int64 `json:"id"`
+}
+
+type PlatformV2CloudMembersListAppReq struct {
+	AppId          string   `json:"appId"`
+	RoleKeys       []string `json:"roleKeys,optional"`
+	GrantedAtStart int64    `json:"grantedAtStart,optional"`
+	GrantedAtEnd   int64    `json:"grantedAtEnd,optional"`
+	Scope          string   `json:"scope,optional"`
+	Page           int64    `json:"page,optional"`
+	Size           int64    `json:"size,optional"`
+}
+
+type PlatformV2CloudMembersListWorkspaceReq struct {
+	Keyword        string   `json:"keyword,optional"`
+	RoleKey        string   `json:"roleKey,optional"`
+	Roles          []string `json:"roles,optional"`
+	Statuses       []string `json:"statuses,optional"`
+	UpdatedAtStart string   `json:"updatedAtStart,optional"`
+	UpdatedAtEnd   string   `json:"updatedAtEnd,optional"`
+	Page           int64    `json:"page,optional"`
+	Size           int64    `json:"size,optional"`
+}
+
+type PlatformV2CloudMultipartAbortReq struct {
+	FileKey  string `json:"fileKey"`
+	UploadId string `json:"uploadId"`
+}
+
+type PlatformV2CloudMultipartCompleteReq struct {
+	FileKey  string                    `json:"fileKey"`
+	UploadId string                    `json:"uploadId"`
+	Parts    []PlatformV2CompletedPart `json:"parts"`
+}
+
+type PlatformV2CloudMultipartInitReq struct {
+	FileName      string `json:"fileName"`
+	ContentType   string `json:"contentType,optional"`
+	Size          int64  `json:"size"`
+	Visibility    string `json:"visibility,optional"`
+	Business      string `json:"business,optional"`
+	UseBy         string `json:"useBy,optional"`
+	AppInstanceId string `json:"appInstanceId,optional"`
+	SessionId     string `json:"sessionId,optional"`
+	PartSize      int64  `json:"partSize,optional"`
+	BizId         string `json:"bizId,optional"`
+}
+
+type PlatformV2CloudMultipartPartURLsReq struct {
+	FileKey     string  `json:"fileKey"`
+	UploadId    string  `json:"uploadId"`
+	PartNumbers []int64 `json:"partNumbers"`
+}
+
+type PlatformV2CloudNotificationGetReq struct {
+	MessageId string `json:"messageId"`
+}
+
+type PlatformV2CloudNotificationListReq struct {
+	Page            int64  `json:"page,optional"`
+	Size            int64  `json:"size,optional"`
+	MessageId       string `json:"messageId,optional"`
+	RecipientUserId string `json:"recipientUserId,optional"`
+	Status          string `json:"status,optional"`
+}
+
+type PlatformV2CloudWhoamiReq struct {
+}
+
+type PlatformV2CompletedPart struct {
+	PartNumber int64  `json:"partNumber"`
+	Etag       string `json:"etag"`
+}
+
+type PlatformV2DiscoveryCapability struct {
+	State            interface{}                    `json:"state"`
+	ReasonCode       string                         `json:"reasonCode"`
+	CheckedAt        string                         `json:"checkedAt,optional"`
+	ValidUntil       string                         `json:"validUntil,optional"`
+	RetryAfterMs     int64                          `json:"retryAfterMs,optional"`
+	Code             string                         `json:"code"`
+	ContractVersions []string                       `json:"contractVersions"`
+	Operations       []PlatformV2DiscoveryOperation `json:"operations,optional"`
+}
+
+type PlatformV2DiscoveryDeprecation struct {
+	Contract    string `json:"contract"`
+	Replacement string `json:"replacement,optional"`
+	SunsetAt    string `json:"sunsetAt,optional"`
+}
+
+type PlatformV2DiscoveryOperation struct {
+	State                 interface{} `json:"state"`
+	ReasonCode            string      `json:"reasonCode"`
+	CheckedAt             string      `json:"checkedAt,optional"`
+	ValidUntil            string      `json:"validUntil,optional"`
+	RetryAfterMs          int64       `json:"retryAfterMs,optional"`
+	Operation             string      `json:"operation"`
+	RequiresResourceCheck bool        `json:"requiresResourceCheck"`
+}
+
+type PlatformV2Envelope struct {
+	Code      int64       `json:"code"`
+	Msg       string      `json:"msg"`
+	RequestId string      `json:"requestId"`
+	Data      interface{} `json:"data"`
+}
+
+type PlatformV2FileDeleteReq struct {
+	FilePath string `json:"filePath"`
+}
+
+type PlatformV2FileDownloadCreateReq struct {
+	FilePath         string `json:"filePath"`
+	ExpiresInSeconds int64  `json:"expiresInSeconds,optional"`
+}
+
+type PlatformV2FileUploadCreateReq struct {
+	FileName    string `json:"fileName"`
+	ContentType string `json:"contentType,optional"`
+	SizeBytes   int64  `json:"sizeBytes"`
+	Visibility  string `json:"visibility,optional"`
+	SessionId   string `json:"sessionId,optional"`
+}
+
+type PlatformV2IdentityGetReq struct {
+}
+
+type PlatformV2InfoGetReq struct {
+}
+
+type PlatformV2MultipartAbortReq struct {
+	FilePath string `json:"filePath"`
+	UploadId string `json:"uploadId"`
+}
+
+type PlatformV2MultipartCompleteReq struct {
+	FilePath string                    `json:"filePath"`
+	UploadId string                    `json:"uploadId"`
+	Parts    []PlatformV2CompletedPart `json:"parts"`
+}
+
+type PlatformV2MultipartCreateReq struct {
+	FileName      string `json:"fileName"`
+	ContentType   string `json:"contentType,optional"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	Visibility    string `json:"visibility,optional"`
+	SessionId     string `json:"sessionId,optional"`
+	PartSizeBytes int64  `json:"partSizeBytes,optional"`
+}
+
+type PlatformV2MultipartPartsReq struct {
+	FilePath    string  `json:"filePath"`
+	UploadId    string  `json:"uploadId"`
+	PartNumbers []int64 `json:"partNumbers"`
+}
+
+type PlatformV2NotificationSendReq struct {
+	RecipientUserId string      `json:"recipientUserId"`
+	Type            string      `json:"type,optional"`
+	Title           string      `json:"title"`
+	Content         string      `json:"content"`
+	IdempotencyKey  string      `json:"idempotencyKey"`
+	Mode            string      `json:"mode,optional"`
+	Link            string      `json:"link,optional"`
+	Channels        []string    `json:"channels,optional"`
+	Source          string      `json:"source,optional"`
+	WechatEventRef  string      `json:"wechatEventRef,optional"`
+	Sender          interface{} `json:"sender,optional"`
+}
+
+type PlatformV2NotificationStatusGetReq struct {
+	MessageId string `json:"messageId"`
+}
+
+type PlatformV2ProjectMembersListReq struct {
+	ProjectId string `json:"projectId"`
+	Page      int64  `json:"page,optional"`
+	Size      int64  `json:"size,optional"`
+}
+
+type PlatformV2UsersListReq struct {
+	Search         string   `json:"search,optional"`
+	Page           int64    `json:"page,optional"`
+	Size           int64    `json:"size,optional"`
+	RoleKeys       []string `json:"roleKeys,optional"`
+	Statuses       []string `json:"statuses,optional"`
+	UpdatedAtStart string   `json:"updatedAtStart,optional"`
+	UpdatedAtEnd   string   `json:"updatedAtEnd,optional"`
+}
+
 type FleetV2AccessSave struct {
 	AllowControl       bool  `json:"allowControl,optional"`
 	AllowSSH           bool  `json:"allowSSH"`
 	AllowMetadataWrite bool  `json:"allowMetadataWrite"`
 	ExpectedRevision   int64 `json:"expectedRevision"`
-}
-
-type FleetV2AuditRequest struct {
-	NodeId  string `json:"nodeId"`
-	AuditId int64  `json:"auditId,optional"`
-	Page    int64  `json:"page,optional"`
-	Size    int64  `json:"size,optional"`
 }
 
 type FleetV2CollectionScopeSave struct {
@@ -3229,25 +3368,6 @@ type FleetV2Configure struct {
 	NetworkNodeId  string `json:"networkNodeId,optional"`
 }
 
-type FleetV2ConnectionBootstrap struct {
-	Action    string                 `json:"action"`
-	ClientId  string                 `json:"clientId"`
-	Proof     FleetV2ConnectionProof `json:"proof"`
-	Signature string                 `json:"signature"`
-}
-
-type FleetV2ConnectionProof struct {
-	TlsFingerprint string `json:"tlsFingerprint,optional"`
-	InstallationId string `json:"installationId"`
-	NodeId         string `json:"nodeId"`
-	EnrollmentCode string `json:"enrollmentCode,optional"`
-	PublicKey      string `json:"publicKey"`
-	Endpoint       string `json:"endpoint,optional"`
-	NetworkNodeId  string `json:"networkNodeId,optional"`
-	Timestamp      int64  `json:"timestamp"`
-	Nonce          string `json:"nonce"`
-}
-
 type FleetV2ControlGrant struct {
 	AllowAutomatic    bool        `json:"allowAutomatic,optional"`
 	CenterId          string      `json:"centerId"`
@@ -3260,46 +3380,7 @@ type FleetV2ControlGrant struct {
 	Enabled           bool        `json:"enabled,optional"`
 }
 
-type FleetV2ControlIntent struct {
-	NodeId            string      `json:"nodeId,optional"`
-	ControlCode       string      `json:"controlCode,optional"`
-	CapabilityVersion string      `json:"capabilityVersion,optional"`
-	GrantId           string      `json:"grantId,optional"`
-	GrantRevision     int64       `json:"grantRevision,optional"`
-	DeviceParameter   string      `json:"deviceParameter,optional"`
-	DeviceId          string      `json:"deviceId,optional"`
-	Input             interface{} `json:"input,optional"`
-	ExpiresAt         int64       `json:"expiresAt,optional"`
-	IdempotencyKey    string      `json:"idempotencyKey,optional"`
-	InvocationId      string      `json:"invocationId,optional"`
-	ExpectedRevision  int64       `json:"expectedRevision,optional"`
-	Page              int64       `json:"page,optional"`
-	Size              int64       `json:"size,optional"`
-}
-
-type FleetV2CreateNode struct {
-	Name        string `json:"name"`
-	Description string `json:"description,optional"`
-}
-
 type FleetV2CurrentRequest struct {
-}
-
-type FleetV2EnrollRequest struct {
-	Proof     FleetV2EnrollmentProof `json:"proof"`
-	Signature string                 `json:"signature"`
-}
-
-type FleetV2EnrollmentProof struct {
-	TlsFingerprint string `json:"tlsFingerprint,optional"`
-	InstallationId string `json:"installationId"`
-	NodeId         string `json:"nodeId"`
-	EnrollmentCode string `json:"enrollmentCode"`
-	PublicKey      string `json:"publicKey"`
-	Endpoint       string `json:"endpoint"`
-	NetworkNodeId  string `json:"networkNodeId,optional"`
-	Timestamp      int64  `json:"timestamp"`
-	Nonce          string `json:"nonce"`
 }
 
 type FleetV2Envelope struct {
@@ -3310,90 +3391,39 @@ type FleetV2Envelope struct {
 	Error     interface{} `json:"error,optional"`
 }
 
-type FleetV2ExchangeProof struct {
-	ConsumerId string `json:"consumerId,optional"`
-	NodeId     string `json:"nodeId"`
-	Scope      string `json:"scope"`
-	ResourceId string `json:"resourceId"`
-	Timestamp  int64  `json:"timestamp"`
-	Nonce      string `json:"nonce"`
+type FleetV2LocalAlarmRuleRequest struct {
+	StreamId         string      `json:"streamId,optional"`
+	SourceId         string      `json:"sourceId,optional"`
+	ExpectedRevision int64       `json:"expectedRevision"`
+	Rule             interface{} `json:"rule"`
 }
 
-type FleetV2ExchangeRequest struct {
-	Proof     FleetV2ExchangeProof `json:"proof"`
-	Signature string               `json:"signature"`
-}
-
-type FleetV2ListNodes struct {
-	Page int64 `json:"page,optional"`
-	Size int64 `json:"size,optional"`
-}
-
-type FleetV2NetworkBootstrap struct {
-	Inspect       bool        `json:"inspect,optional"`
-	NodeId        string      `json:"nodeId"`
-	ClientId      string      `json:"clientId"`
-	NetworkNodeId string      `json:"networkNodeId,optional"`
-	NeedKey       bool        `json:"needKey"`
-	Ssh           interface{} `json:"ssh,optional"`
-}
-
-type FleetV2NodeRequest struct {
-	NodeId string `json:"nodeId"`
-}
-
-type FleetV2RuntimeRequest struct {
-	NodeId    string      `json:"nodeId"`
-	Operation string      `json:"operation"`
-	Data      interface{} `json:"data"`
-}
-
-type FleetV2SSHRequest struct {
-	NodeId           string      `json:"nodeId"`
-	Profile          interface{} `json:"profile,optional"`
-	ExpectedRevision int64       `json:"expectedRevision,optional"`
-	ExecutionId      string      `json:"executionId,optional"`
-	Script           string      `json:"script,optional"`
-	TimeoutSeconds   int64       `json:"timeoutSeconds,optional"`
-	Cursor           int64       `json:"cursor,optional"`
-}
-
-type FleetV2SSHSetupRequest struct {
-	NodeId           string      `json:"nodeId"`
-	ExpectedRevision int64       `json:"expectedRevision,optional"`
-	Username         string      `json:"username,optional"`
-	Port             int64       `json:"port,optional"`
-	Enabled          bool        `json:"enabled,optional"`
-	ConnectionMode   string      `json:"connectionMode,optional"`
-	AuthType         string      `json:"authType,optional"`
-	Reset            bool        `json:"reset,optional"`
-	Credentials      interface{} `json:"credentials,optional"`
+type FleetV2LocalAlarmRulesGetRequest struct {
+	StreamId string      `json:"streamId,optional"`
+	SourceId string      `json:"sourceId,optional"`
+	Points   interface{} `json:"points,optional"`
 }
 
 type FleetV2StorageRequest struct {
-	NodeId string `json:"nodeId,optional"`
-}
-
-type FleetV2StorageSaveRequest struct {
-	NodeId           string `json:"nodeId,optional"`
-	ExpectedRevision int64  `json:"expectedRevision"`
-	Mode             string `json:"mode"`
-}
-
-type FleetV2TerminalRequest struct {
-	NodeId      string `json:"nodeId"`
-	SessionId   string `json:"sessionId"`
-	ContainerId string `json:"containerId,optional"`
-	Input       string `json:"input,optional"`
-	Sequence    int64  `json:"sequence,optional"`
-	Cursor      int64  `json:"cursor,optional"`
-	Rows        int64  `json:"rows,optional"`
-	Cols        int64  `json:"cols,optional"`
+	NodeId             string `json:"nodeId,optional"`
+	TargetCollectionId string `json:"targetCollectionId,optional"`
 }
 
 type FleetV2TransportRequest struct {
 	ResourceId string      `json:"resourceId"`
 	Payload    interface{} `json:"payload"`
+}
+
+type CloudAutoIndexDisableReq struct {
+	CollectionId interface{} `json:"collectionId,optional,omitempty"`
+	Fields       interface{} `json:"fields,optional,omitempty"`
+	Action       interface{} `json:"action,optional,omitempty"`
+}
+
+type CloudAutoIndexPinReq struct {
+	CollectionId interface{} `json:"collectionId,optional,omitempty"`
+	IndexId      interface{} `json:"indexId,optional,omitempty"`
+	Action       interface{} `json:"action,optional,omitempty"`
 }
 
 type CloudEdgeSourceStateUpdateReq struct {
@@ -3541,6 +3571,29 @@ type CloudStreamProgramListReq struct {
 	Model    interface{} `json:"model,optional,omitempty"`
 	Status   interface{} `json:"status,optional,omitempty"`
 	Archived interface{} `json:"archived,optional,omitempty"`
+}
+
+type UnsV2AppCollectionAliasReq struct {
+	Alias interface{} `json:"alias,optional,omitempty"`
+}
+
+type UnsV2AppCollectionsEnsureReq struct {
+	AppId       interface{} `json:"appId,optional,omitempty"`
+	DryRun      interface{} `json:"dryRun,optional,omitempty"`
+	Collections interface{} `json:"collections,optional,omitempty"`
+}
+
+type UnsV2AppCollectionsListReq struct {
+	AppId interface{} `json:"appId,optional,omitempty"`
+}
+
+type UnsV2AppCollectionsSchemaReplaceReq struct {
+	Alias            interface{} `json:"alias,optional,omitempty"`
+	RecordSchema     interface{} `json:"recordSchema,optional,omitempty"`
+	Indexes          interface{} `json:"indexes,optional,omitempty"`
+	Description      interface{} `json:"description,optional,omitempty"`
+	ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+	DryRun           interface{} `json:"dryRun,optional,omitempty"`
 }
 
 type UnsV2AppContextReq struct {
@@ -3719,6 +3772,29 @@ type UnsV2DiscoverySearchReq struct {
 	Size   interface{} `json:"size,optional,omitempty"`
 }
 
+type UnsV2EdgeCollectionSyncValidateReq struct {
+	CollectionId interface{} `json:"collectionId,optional,omitempty"`
+}
+
+type UnsV2EdgeConfigGetReq struct {
+	Section interface{} `json:"section,optional,omitempty"`
+}
+
+type UnsV2EdgeConfigUpdateReq struct {
+	Section                    interface{} `json:"section,optional,omitempty"`
+	ExpectedRevision           interface{} `json:"expectedRevision,optional,omitempty"`
+	Config                     interface{} `json:"config,optional,omitempty"`
+	CollectionId               interface{} `json:"collectionId,optional,omitempty"`
+	ExpectedCollectionRevision interface{} `json:"expectedCollectionRevision,optional,omitempty"`
+}
+
+type UnsV2EdgeNodesListReq struct {
+	Page    interface{} `json:"page,optional,omitempty"`
+	Size    interface{} `json:"size,optional,omitempty"`
+	Keyword interface{} `json:"keyword,optional,omitempty"`
+	Status  interface{} `json:"status,optional,omitempty"`
+}
+
 type UnsV2Envelope struct {
 	Code      int         `json:"code"`
 	Msg       string      `json:"msg"`
@@ -3847,6 +3923,28 @@ type UnsV2MetadataRestoreReq struct {
 	Items          interface{} `json:"items,optional,omitempty"`
 	DryRun         interface{} `json:"dryRun,optional,omitempty"`
 	IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
+}
+
+type UnsV2MetadataRevisionsDiffReq struct {
+	Kind         interface{} `json:"kind,optional,omitempty"`
+	Id           interface{} `json:"id,optional,omitempty"`
+	FromRevision interface{} `json:"fromRevision,optional,omitempty"`
+	ToRevision   interface{} `json:"toRevision,optional,omitempty"`
+}
+
+type UnsV2MetadataRevisionsListReq struct {
+	Kind interface{} `json:"kind,optional,omitempty"`
+	Id   interface{} `json:"id,optional,omitempty"`
+	Page interface{} `json:"page,optional,omitempty"`
+	Size interface{} `json:"size,optional,omitempty"`
+}
+
+type UnsV2MetadataRevisionsRollbackReq struct {
+	Kind             interface{} `json:"kind,optional,omitempty"`
+	Id               interface{} `json:"id,optional,omitempty"`
+	TargetRevision   interface{} `json:"targetRevision,optional,omitempty"`
+	ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+	ChangeReason     interface{} `json:"changeReason,optional,omitempty"`
 }
 
 type UnsV2MetadataTransactReq struct {
@@ -3994,6 +4092,7 @@ type UnsV2RecordAggregatePipelineReq struct {
 	Pipeline     interface{} `json:"pipeline,optional,omitempty"`
 	Limit        interface{} `json:"limit,optional,omitempty"`
 	Page         interface{} `json:"page,optional,omitempty"`
+	Count        interface{} `json:"count,optional,omitempty"`
 }
 
 type UnsV2RecordAggregateReq struct {
@@ -4080,6 +4179,8 @@ type UnsV2RecordExplainReq struct {
 	Sort         interface{} `json:"sort,optional,omitempty"`
 	Op           interface{} `json:"op,optional,omitempty"`
 	Limit        interface{} `json:"limit,optional,omitempty"`
+	Pipeline     interface{} `json:"pipeline,optional,omitempty"`
+	Page         interface{} `json:"page,optional,omitempty"`
 }
 
 type UnsV2RecordFilter struct {
@@ -4095,6 +4196,7 @@ type UnsV2RecordFindReq struct {
 	Projection   interface{} `json:"projection,optional,omitempty"`
 	Limit        interface{} `json:"limit,optional,omitempty"`
 	Cursor       interface{} `json:"cursor,optional,omitempty"`
+	Count        interface{} `json:"count,optional,omitempty"`
 }
 
 type UnsV2RecordGetReq struct {
@@ -4134,6 +4236,7 @@ type UnsV2RecordOrder struct {
 
 type UnsV2RecordQueryBatchReq struct {
 	Queries interface{} `json:"queries,optional,omitempty"`
+	Scope   interface{} `json:"scope,optional,omitempty"`
 }
 
 type UnsV2RecordRenewReq struct {
@@ -4205,6 +4308,15 @@ type UnsV2RecordUnlockReq struct {
 	Force        interface{} `json:"force,optional,omitempty"`
 }
 
+type UnsV2RecordUpdateManyAtomicReq struct {
+	CollectionId   interface{} `json:"collectionId,optional,omitempty"`
+	Filter         interface{} `json:"filter,optional,omitempty"`
+	Update         interface{} `json:"update,optional,omitempty"`
+	ArrayFilters   interface{} `json:"arrayFilters,optional,omitempty"`
+	IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
+	DryRun         interface{} `json:"dryRun,optional,omitempty"`
+}
+
 type UnsV2RecordUpdateManyReq struct {
 	CollectionId     interface{} `json:"collectionId,optional,omitempty"`
 	ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
@@ -4260,6 +4372,8 @@ type UnsV2ResultBinding struct {
 	Path       string `json:"path"`
 	Ref        string `json:"ref"`
 	ResultPath string `json:"resultPath"`
+	Format     string `json:"format,optional,omitempty"`
+	JSONPath   string `json:"jsonPath,optional,omitempty"`
 }
 
 type UnsV2SampleAggregateReq struct {
@@ -4270,6 +4384,7 @@ type UnsV2SampleAggregateReq struct {
 	Pipeline     interface{} `json:"pipeline,optional,omitempty"`
 	Limit        interface{} `json:"limit,optional,omitempty"`
 	Page         interface{} `json:"page,optional,omitempty"`
+	ResultFormat interface{} `json:"resultFormat,optional,omitempty"`
 }
 
 type UnsV2SampleAppendBatchReq struct {
@@ -4292,10 +4407,16 @@ type UnsV2SampleAppendReq struct {
 }
 
 type UnsV2SampleBatchItem struct {
-	Id      string      `json:"id,optional"`
 	Time    int64       `json:"time"`
 	Quality string      `json:"quality,optional"`
 	Data    interface{} `json:"data"`
+}
+
+type UnsV2SampleDeleteExactReq struct {
+	CollectionId   interface{} `json:"collectionId,optional,omitempty"`
+	Samples        interface{} `json:"samples,optional,omitempty"`
+	DryRun         interface{} `json:"dryRun,optional,omitempty"`
+	IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
 }
 
 type UnsV2SampleDeleteRangeReq struct {
@@ -4342,6 +4463,27 @@ type UnsV2SelectedRecord struct {
 	History  *UnsV2History `json:"history,optional"`
 }
 
+type UnsV2SourceCertificateActivateReq struct {
+	DryRun                  interface{} `json:"dryRun,optional,omitempty"`
+	IdempotencyKey          interface{} `json:"idempotencyKey,optional,omitempty"`
+	Id                      interface{} `json:"id,optional,omitempty"`
+	ExpectedRevision        interface{} `json:"expectedRevision,optional,omitempty"`
+	Credentials             interface{} `json:"credentials,optional,omitempty"`
+	ProbeToken              interface{} `json:"probeToken,optional,omitempty"`
+	ConfirmedImpactRevision interface{} `json:"confirmedImpactRevision,optional,omitempty"`
+}
+
+type UnsV2SourceCertificateProbeCandidateReq struct {
+	Id               interface{} `json:"id,optional,omitempty"`
+	ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+	Credentials      interface{} `json:"credentials,optional,omitempty"`
+}
+
+type UnsV2SourceCertificateStatusReq struct {
+	Id               interface{} `json:"id,optional,omitempty"`
+	ExpectedRevision interface{} `json:"expectedRevision,optional,omitempty"`
+}
+
 type UnsV2SourceCredentialsListReq struct {
 	Id interface{} `json:"id,optional,omitempty"`
 }
@@ -4352,6 +4494,12 @@ type UnsV2SourceDocumentDeleteReq struct {
 	Id                      interface{} `json:"id,optional,omitempty"`
 	ExpectedRevision        interface{} `json:"expectedRevision,optional,omitempty"`
 	ConfirmedImpactRevision interface{} `json:"confirmedImpactRevision,optional,omitempty"`
+}
+
+type UnsV2SourceHistoryReq struct {
+	Id             interface{} `json:"id,optional,omitempty"`
+	BeforeRevision interface{} `json:"beforeRevision,optional,omitempty"`
+	Size           interface{} `json:"size,optional,omitempty"`
 }
 
 type UnsV2SourceNativeCredentialsUpdateReq struct {
@@ -4376,6 +4524,20 @@ type UnsV2SourceNativeOAuthStartReq struct {
 	IdempotencyKey interface{} `json:"idempotencyKey,optional,omitempty"`
 	Id             interface{} `json:"id,optional,omitempty"`
 	RedirectUri    interface{} `json:"redirectUri,optional,omitempty"`
+}
+
+type UnsV2SourceOpcuaEndpointsReq struct {
+	Endpoint interface{} `json:"endpoint,optional,omitempty"`
+}
+
+type UnsV2SourceOpcuaPointsDiscoverReq struct {
+	IdempotencyKey    interface{} `json:"idempotencyKey,optional,omitempty"`
+	DryRun            interface{} `json:"dryRun,optional,omitempty"`
+	Id                interface{} `json:"id,optional,omitempty"`
+	ExpectedRevision  interface{} `json:"expectedRevision,optional,omitempty"`
+	ParentResourceRef interface{} `json:"parentResourceRef,optional,omitempty"`
+	SelectionOnly     interface{} `json:"selectionOnly,optional,omitempty"`
+	ResourceRefs      interface{} `json:"resourceRefs,optional,omitempty"`
 }
 
 type UnsV2SourceProbeReq struct {
@@ -4418,6 +4580,16 @@ type UnsV2StreamCreateReq struct {
 	AllowPartial   interface{} `json:"allowPartial,optional,omitempty"`
 	Mode           interface{} `json:"mode,optional,omitempty"`
 	Items          interface{} `json:"items,optional,omitempty"`
+}
+
+type UnsV2StreamDiagnosticRecordsReq struct {
+	Id        interface{} `json:"id,optional,omitempty"`
+	VersionId interface{} `json:"versionId,optional,omitempty"`
+	Bucket    interface{} `json:"bucket,optional,omitempty"`
+	Scope     interface{} `json:"scope,optional,omitempty"`
+	Page      interface{} `json:"page,optional,omitempty"`
+	Size      interface{} `json:"size,optional,omitempty"`
+	Group     interface{} `json:"group,optional,omitempty"`
 }
 
 type UnsV2StreamDraftUpdateReq struct {
@@ -4553,6 +4725,9 @@ type UnsV2StreamRequestGrantSetReq struct {
 	Active                interface{} `json:"active,optional,omitempty"`
 	Actions               interface{} `json:"actions,optional,omitempty"`
 	ExpectedSnapshotToken interface{} `json:"expectedSnapshotToken,optional,omitempty"`
+	ExpectedCodeRevision  interface{} `json:"expectedCodeRevision,optional,omitempty"`
+	ExpectedBindingDigest interface{} `json:"expectedBindingDigest,optional,omitempty"`
+	TargetRevisions       interface{} `json:"targetRevisions,optional,omitempty"`
 }
 
 type UnsV2StreamRunGetReq struct {
@@ -4564,10 +4739,19 @@ type UnsV2StreamRunsListReq struct {
 	Page     interface{} `json:"page,optional,omitempty"`
 	Size     interface{} `json:"size,optional,omitempty"`
 	Search   interface{} `json:"search,optional,omitempty"`
+	Cursor   interface{} `json:"cursor,optional,omitempty"`
 	Status   interface{} `json:"status,optional,omitempty"`
+	EntryId  interface{} `json:"entryId,optional,omitempty"`
+	RunId    interface{} `json:"runId,optional,omitempty"`
 	SourceId interface{} `json:"sourceId,optional,omitempty"`
 	TopicId  interface{} `json:"topicId,optional,omitempty"`
 	Model    interface{} `json:"model,optional,omitempty"`
+}
+
+type UnsV2StreamSampleTestReq struct {
+	Document interface{} `json:"document,optional,omitempty"`
+	EntryId  interface{} `json:"entryId,optional,omitempty"`
+	Input    interface{} `json:"input,optional,omitempty"`
 }
 
 type UnsV2StreamUpdateReq struct {
@@ -4603,4 +4787,126 @@ type UnsV2TransactionValidateReq struct {
 	Atomic         *bool         `json:"atomic,optional"`
 	DryRun         bool          `json:"dryRun,optional"`
 	Items          []UnsV2Change `json:"items"`
+}
+
+type StreamTraceReadReq struct {
+	StreamId int64  `path:"streamId"`
+	Cursor   string `json:"cursor,optional"`
+}
+
+type OpenLineageSettingsReq struct {
+	Enabled          bool   `json:"enabled"`
+	Endpoint         string `json:"endpoint,optional"`
+	AuthType         string `json:"authType,optional"`
+	Token            string `json:"token,optional"`
+	Path             string `json:"path,optional"`
+	Profile          string `json:"profile,optional"`
+	JobNamespace     string `json:"jobNamespace,optional"`
+	DatasetNamespace string `json:"datasetNamespace,optional"`
+	IntervalSeconds  int64  `json:"intervalSeconds,optional"`
+	IncludeApps      bool   `json:"includeApps,default=true"`
+	Revision         int64  `json:"revision,optional"`
+}
+
+type OpenLineageSyncReq struct {
+	Full bool `json:"full,optional"`
+}
+
+type UnstemplateEmpty struct {
+}
+
+type UnstemplateExportReq struct {
+	IncludeRecords bool     `json:"includeRecords,optional"`
+	All            bool     `json:"all,optional"`
+	NodeIds        []string `json:"nodeIds,optional"`
+	CollectionIds  []string `json:"collectionIds,optional"`
+	Name           string   `json:"name,optional"`
+}
+
+type UnstemplatePreviewReq struct {
+	FileId       string `json:"fileId"`
+	TargetRootId string `json:"targetRootId,optional"`
+}
+
+type UnstemplateImportReq struct {
+	FileId         string   `json:"fileId"`
+	TargetRootId   string   `json:"targetRootId,optional"`
+	IdempotencyKey string   `json:"idempotencyKey"`
+	NodeIds        []string `json:"nodeIds,optional"`
+	CollectionIds  []string `json:"collectionIds,optional"`
+}
+
+type UnsV2SampleSubscribeReq struct {
+	SubscriptionId  interface{} `json:"subscriptionId,optional,omitempty"`
+	CollectionId    interface{} `json:"collectionId,optional,omitempty"`
+	RecordIds       interface{} `json:"recordIds,optional,omitempty"`
+	IncludeSnapshot interface{} `json:"includeSnapshot,optional,omitempty"`
+	FreshnessMs     interface{} `json:"freshnessMs,optional,omitempty"`
+}
+
+type UnsV2SampleSubscriptionCreateReq struct {
+}
+
+type UnsV2SampleSubscriptionIDReq struct {
+	SubscriptionId interface{} `json:"subscriptionId,optional,omitempty"`
+}
+
+type UnsV2SampleSubscriptionUpdateReq struct {
+	SubscriptionId  interface{} `json:"subscriptionId,optional,omitempty"`
+	CollectionId    interface{} `json:"collectionId,optional,omitempty"`
+	RecordIds       interface{} `json:"recordIds,optional,omitempty"`
+	ExpectedVersion interface{} `json:"expectedVersion,optional,omitempty"`
+}
+
+type FleetV2LocalAlarmAckRequest struct {
+	StreamId   string `json:"streamId"`
+	InstanceId string `json:"instanceId"`
+}
+
+type FleetV2LocalAlarmListRequest struct {
+	Page         int64  `json:"page,optional"`
+	Size         int64  `json:"size,optional"`
+	Kind         string `json:"kind,optional"`
+	Severity     string `json:"severity,optional"`
+	State        string `json:"state,optional"`
+	Acknowledged bool   `json:"acknowledged,optional"`
+	Search       string `json:"search,optional"`
+	InstanceId   string `json:"instanceId,optional"`
+	SourceId     string `json:"sourceId,optional"`
+	StreamId     string `json:"streamId"`
+	CollectionId string `json:"collectionId,optional"`
+	RecordId     string `json:"recordId,optional"`
+	Field        string `json:"field,optional"`
+	From         int64  `json:"from,optional"`
+	To           int64  `json:"to,optional"`
+}
+
+type StreamPointListReq struct {
+	StreamId      int64  `path:"streamId"`
+	ActiveVersion string `json:"activeVersion"`
+	EntryId       string `json:"entryId"`
+	Page          int    `json:"page"`
+	Size          int    `json:"size"`
+	Search        string `json:"search,optional"`
+}
+
+type StreamPointSubscribeReq struct {
+	StreamId      int64    `path:"streamId"`
+	ActiveVersion string   `json:"activeVersion"`
+	EntryId       string   `json:"entryId"`
+	Keys          []string `json:"keys"`
+}
+
+type UnsV2SourceOpcdaPointsDiscoverReq struct {
+	Id                interface{} `json:"id,optional,omitempty"`
+	ExpectedRevision  interface{} `json:"expectedRevision,optional,omitempty"`
+	ParentResourceRef interface{} `json:"parentResourceRef,optional,omitempty"`
+}
+
+type UnsV2SourceOpcdaServersReq struct {
+	Id        interface{} `json:"id,optional,omitempty"`
+	Endpoint  interface{} `json:"endpoint,optional,omitempty"`
+	Username  interface{} `json:"username,optional,omitempty"`
+	Secret    interface{} `json:"secret,optional,omitempty"`
+	TimeoutMs interface{} `json:"timeoutMs,optional,omitempty"`
 }

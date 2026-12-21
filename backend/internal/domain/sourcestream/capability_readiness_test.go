@@ -46,14 +46,15 @@ func TestCapabilityReadinessEvidenceTTLAndOwner(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return s.CapabilityReadiness().ExecutorReady }, time.Second, time.Millisecond)
 	evidence := s.CapabilityReadiness()
-	require.WithinDuration(t, evidence.CheckedAt.Add(programOwnerHeartbeat), evidence.ValidUntil, time.Nanosecond)
+	require.Greater(t, evidence.ValidUntil.Sub(evidence.CheckedAt), programOwnerHeartbeat+time.Second)
+	require.WithinDuration(t, evidence.CheckedAt.Add(capabilityEvidenceTTL), evidence.ValidUntil, time.Nanosecond)
 	require.False(t, evidence.ProgramExecution, "reachability is not owner admission")
 	cancel()
 	<-done
 	require.False(t, s.CapabilityReadiness().ExecutorReady)
 	s.executionEvidence.mu.Lock()
 	s.executionEvidence.ready = true
-	s.executionEvidence.checkedAt = time.Now().Add(-2 * programOwnerHeartbeat)
+	s.executionEvidence.checkedAt = time.Now().Add(-capabilityEvidenceTTL)
 	s.executionEvidence.mu.Unlock()
 	require.False(t, s.CapabilityReadiness().ExecutorReady, "discovery cannot extend expired evidence")
 	epochCtx, epochCancel := context.WithCancelCause(context.Background())
@@ -100,13 +101,13 @@ func TestCapabilityReadinessSourceUsesBoundedWorkerObservation(t *testing.T) {
 	first := s.CapabilityReadiness()
 	require.False(t, first.ExecutorSupported)
 	require.True(t, first.CheckedAt.IsZero())
-	require.WithinDuration(t, first.SourceCheckedAt.Add(programOwnerHeartbeat), first.SourceValidUntil, time.Nanosecond)
+	require.WithinDuration(t, first.SourceCheckedAt.Add(capabilityEvidenceTTL), first.SourceValidUntil, time.Nanosecond)
 	cancel()
 	<-done
 	require.False(t, s.CapabilityReadiness().SourceReady)
 	s.executionEvidence.mu.Lock()
 	s.executionEvidence.sourceReady = true
-	s.executionEvidence.sourceCheckedAt = time.Now().Add(-2 * programOwnerHeartbeat)
+	s.executionEvidence.sourceCheckedAt = time.Now().Add(-capabilityEvidenceTTL)
 	s.executionEvidence.mu.Unlock()
 	require.False(t, s.CapabilityReadiness().SourceReady)
 }

@@ -2,6 +2,7 @@ package unsv2
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"backend/internal/contextx"
@@ -121,8 +122,16 @@ func (s *Service) DescribeCollection(ctx context.Context, input DescribeCollecti
 		}
 	}
 	result["indexes"], result["indexStatus"] = indexes, visibleStates
+	autoIndexes, err := s.collectionAutoIndexes(ctx, []string{row.ID}, consoleSlowShapes)
+	if err != nil {
+		return nil, err
+	}
+	result["autoIndexes"], result["slowShapes"], result["disabledAutoIndexSpecs"] = autoIndexes[row.ID].AutoIndexes, autoIndexes[row.ID].SlowShapes, autoIndexes[row.ID].DisabledSpecs
 	if sampleAllowed && doc.SampleSchema != nil {
 		result["sampleSchema"] = doc.SampleSchema
+		if doc.SampleSchemaMode != "" {
+			result["sampleSchemaMode"] = doc.SampleSchemaMode
+		}
 		flattenDiscoveryFields(doc.SampleSchema, "sample", "data", true, doc.Semantics, &fields)
 	}
 	relations := []unsmeta.CollectionRelationship{}
@@ -153,6 +162,17 @@ func (s *Service) DescribeCollection(ctx context.Context, input DescribeCollecti
 // optional relationship metadata was introduced. It preserves their envelope.
 func CollectionProjection(ctx context.Context, row repo.UnsMeta) map[string]any {
 	view := projection(row)
+	if row.Kind == "source" && len(repo.HiddenStreams(ctx)) > 0 {
+		data, _ := view["data"].(map[string]any)
+		config, _ := data["config"].(map[string]any)
+		bindings, _ := config["streams"].(map[string]any)
+		for key, value := range bindings {
+			binding, _ := value.(map[string]any)
+			if sourceBindingHidden(ctx, key, fmt.Sprint(binding["streamId"])) {
+				delete(bindings, key)
+			}
+		}
+	}
 	if row.Kind != "collection" {
 		return view
 	}
@@ -162,6 +182,7 @@ func CollectionProjection(ctx context.Context, row repo.UnsMeta) map[string]any 
 	}
 	if appCollectionAccess(ctx, row.ID, "sample:read") != nil {
 		delete(data, "sampleSchema")
+		delete(data, "sampleSchemaMode")
 		if indexes, ok := data["indexes"].([]any); ok {
 			visible := []any{}
 			for _, index := range indexes {

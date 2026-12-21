@@ -8,6 +8,7 @@ import (
 	"errors"
 	assert "github.com/stretchr/testify/require"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,13 +107,19 @@ func TestRecordSubscribeCursorScopeRetentionAndDatabase(t *testing.T) {
 
 func TestRecordSubscribeWakeRevocationAndCancellation(t *testing.T) {
 	_, s, ctx := subscribeFixture(t)
+	// A failed step must not leave a waiter polling after the fixture's database closes.
+	ctx, stop := context.WithCancel(ctx)
+	var waiters sync.WaitGroup
+	t.Cleanup(func() { stop(); waiters.Wait() })
 	cursor := subscribeHead(t, s, ctx, "data")
 	type response struct {
 		out RecordSubscribeResponse
 		err error
 	}
-	done := make(chan response, 1)
+	done := make(chan response, 3)
+	waiters.Add(1)
 	go func() {
+		defer waiters.Done()
 		out, err := s.RecordSubscribe(ctx, RecordSubscribeRequest{CollectionIDs: []string{"data"}, Cursor: cursor, WaitMS: 10000})
 		done <- response{out, err}
 	}()
@@ -134,7 +141,9 @@ func TestRecordSubscribeWakeRevocationAndCancellation(t *testing.T) {
 		}
 		return actor, nil
 	}
+	waiters.Add(1)
 	go func() {
+		defer waiters.Done()
 		out, err := s.RecordSubscribe(ctx, RecordSubscribeRequest{CollectionIDs: []string{"data"}, Cursor: cursor, WaitMS: 10000})
 		done <- response{out, err}
 	}()
@@ -151,7 +160,9 @@ func TestRecordSubscribeWakeRevocationAndCancellation(t *testing.T) {
 	}
 	revoked.Store(false)
 	cancelCtx, cancel := context.WithCancel(ctx)
+	waiters.Add(1)
 	go func() {
+		defer waiters.Done()
 		out, err := s.RecordSubscribe(cancelCtx, RecordSubscribeRequest{CollectionIDs: []string{"data"}, Cursor: cursor, WaitMS: 10000})
 		done <- response{out, err}
 	}()

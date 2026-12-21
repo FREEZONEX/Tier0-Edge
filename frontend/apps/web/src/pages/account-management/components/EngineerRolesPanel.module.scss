@@ -1,0 +1,108 @@
+.sections {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+
+  > section + section {
+    margin-top: 24px;
+  }
+
+  h2 {
+    margin: 0;
+    color: var(--ui-text-color);
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 24px;
+  }
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.search {
+  width: min(240px, 100%);
+}
+
+.dialog :global(.ant-modal-body) {
+  max-height: max(160px, calc(100dvh - 200px));
+  overflow-y: auto;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.assignments {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  > legend {
+    margin-bottom: 8px;
+    padding: 0;
+    border: 0;
+    color: inherit;
+    font: inherit;
+  }
+
+  > button {
+    justify-self: start;
+  }
+}
+
+.assignment {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  grid-template-areas: 'principal site remove' 'scope scope scope' 'streams streams streams';
+  gap: 8px 12px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--ui-border-color);
+
+  > :global(.ant-form-item) {
+    min-width: 0;
+    margin: 0;
+  }
+}
+
+.principal {
+  grid-area: principal;
+}
+
+.site {
+  grid-area: site;
+}
+
+.scope {
+  grid-area: scope;
+}
+
+.streams {
+  grid-area: streams;
+}
+
+.remove {
+  grid-area: remove;
+  align-self: end;
+}
+
+@media (width <= 640px) {
+  .actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .assignment {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'principal remove' 'site site' 'scope scope' 'streams streams';
+  }
+}

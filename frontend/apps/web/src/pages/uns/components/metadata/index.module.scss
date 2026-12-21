@@ -53,6 +53,40 @@
   overflow-wrap: anywhere;
 }
 
+.preview-table {
+  overflow-x: auto;
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-variant-numeric: tabular-nums;
+  }
+
+  th,
+  td {
+    padding: 8px 12px;
+    max-width: 180px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    border-bottom: 1px solid var(--ui-line-color);
+  }
+
+  th {
+    background: var(--ui-bg-color);
+    font-weight: 500;
+  }
+
+  td:first-child {
+    max-width: 108px;
+  }
+
+  tr:last-child td {
+    border-bottom: none;
+  }
+}
+
 .preview-fields {
   display: flex;
   flex-wrap: wrap;
@@ -84,6 +118,12 @@
 
 .data-value {
   overflow-wrap: anywhere;
+}
+
+.bad-value {
+  color: var(--ant-color-error, #da1e28);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .value-unit {
@@ -557,6 +597,32 @@
   :global(.ant-tabs-tab-btn) {
     display: flex;
     align-items: center;
+    color: var(--ui-description-card-color);
+  }
+  :global(.ant-tabs-tab-active .ant-tabs-tab-btn) {
+    color: var(--ui-text-color);
+  }
+}
+.namespace-loading {
+  display: grid;
+  height: 100%;
+  place-content: center;
+}
+.workspace-body > .table-tree {
+  max-width: 45%;
+  &:only-child {
+    flex: 1;
+    max-width: none;
+  }
+  @media (width <= 640px) {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    border-radius: 0;
+    box-shadow: none;
+    :global(.title-close) {
+      display: none;
+    }
   }
 }
 .tree-toolbar {
@@ -565,7 +631,10 @@
   gap: 8px;
   padding: 16px 16px 8px;
   > :global(.ant-input-affix-wrapper) {
+    flex: 1;
+    height: 32px;
     min-width: 0;
+    margin-right: 8px;
     font-size: 12px;
   }
   > :global(.ant-btn) {
@@ -576,22 +645,101 @@
   }
 }
 .recycle-toggle {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 16px;
   border-top: 1px solid var(--ui-line-color);
-  padding: 6px 12px;
   > :global(.ant-btn) {
     width: 100%;
+    padding: 0;
     text-align: left;
     justify-content: flex-start;
+    gap: 4px;
+    font-weight: 500;
+
+    > svg:last-child {
+      margin-left: auto;
+    }
   }
 }
 .namespace-tree {
   :global(.uns-tree-node-count) {
     display: none;
   }
-  :global(.ant-tree-title) {
-    font-size: 13px;
+  :global(.pro-tree-special .ant-tree .ant-tree-treenode) {
+    padding: 0 16px;
+  }
+  :global(.pro-tree-special .ant-tree .ant-tree-treenode .custom-tree-node .custom-tree-node-title) {
+    font-weight: 400;
+    font-size: 14px;
+  }
+  :global(.ant-tree-indent-unit) {
+    width: 21.5px;
+    position: relative;
+
+    &::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 4.5px;
+      border-left: 1px solid var(--ui-border-color);
+    }
+  }
+  :global(.ant-tree-switcher) {
+    margin-right: 8px;
   }
 }
+.tree-empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  text-align: center;
+  gap: 4px;
+  color: var(--ui-description-card-color);
+  font-size: 12px;
+  strong {
+    font-size: 14px;
+    font-weight: 500;
+  }
+}
+
+.namespace-tree[data-connect-namespace] {
+  :global(.ant-tree-treenode):has(.dimmed-node) {
+    opacity: 0.2;
+  }
+
+  :global(.ant-tree-treenode.ant-tree-treenode-selected) {
+    background: transparent;
+
+    &::before {
+      display: none;
+    }
+  }
+
+  :global(.ant-tree .ant-tree-treenode .ant-tree-node-content-wrapper) {
+    margin-block: 2px;
+    padding-inline: 8px;
+    border-radius: 6px;
+
+    :global(.custom-tree-node) {
+      height: 28px;
+    }
+
+    &:has(.related-node) {
+      background: var(--ui-primary-bg-hover);
+    }
+
+    &:global(.ant-tree-node-selected) {
+      color: var(--ui-primary-button-text);
+      background: var(--ui-primary-button-bg);
+      box-shadow: inset 0 0 0 1px var(--ui-theme-color);
+    }
+  }
+}
+
 .overview {
   display: flex;
   flex-direction: column;
@@ -648,4 +796,11 @@
   align-items: center;
   gap: 10px;
   font-size: 20px;
+}
+
+.flow-notice {
+  display: block;
+  padding-inline: 12px 16px;
+  color: var(--ui-description-card-color);
+  font-size: 12px;
 }

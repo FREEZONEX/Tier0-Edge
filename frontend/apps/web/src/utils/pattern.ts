@@ -16,6 +16,9 @@ export const sqlKeywordsRegex = new RegExp(`^(?!.*\\b(${sqlKeywords.join('|')})\
 
 // passwordRegex
 export const passwordRegex = /^[A-Za-z\d!@#$%^&*()_+\-=$$$${};':"\\|,.<>/?]+$/;
-export const passwordStrengthRegex = /^(?=.*[A-Za-z])(?=.*\d).{8,20}$/;
+export const passwordLength = { min: 8, max: 32 } as const;
+export const passwordStrengthRegex = new RegExp(
+  `^(?=.*[A-Za-z])(?=.*\\d).{${passwordLength.min},${passwordLength.max}}$`
+);
 
 export const phoneRegex = /^\d{11}$/;

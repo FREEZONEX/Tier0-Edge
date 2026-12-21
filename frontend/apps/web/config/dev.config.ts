@@ -12,8 +12,6 @@ export interface DevInfo {
   VITE_ENABLE_LOCAL_REMOTE?: string;
   VITE_ENABLE_HOST: boolean;
   VITE_ALLOWED_HOSTS?: string;
-  LAUNCHPAD_PORT?: string;
-  VITE_LAUNCHPAD_PORT?: string;
 }
 
 /**
@@ -40,16 +38,29 @@ export const proxyList = [
   'agent-svc',
 ];
 
+const shouldChangeOrigin = (target?: string) => {
+  if (!target) return true;
+  try {
+    const parsed = new URL(target);
+    const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname.toLowerCase());
+    // 本地 HTTP 代理保留浏览器原始 Host，匹配后端 CheckBrowserOrigin 的同源端口校验。
+    return !(parsed.protocol === 'http:' && isLoopback);
+  } catch {
+    return true;
+  }
+};
+
 export const getProxy = (baseUrl?: string, singleList?: string, singleUrl?: string, secure?: boolean) => {
   const proxyConfig: any = {};
   const resolveSecure = (target?: string) => (target?.startsWith('https://') ? (secure ?? false) : undefined);
 
   if (singleList) {
     const targetUrl = singleUrl || baseUrl;
+    const changeOrigin = shouldChangeOrigin(targetUrl);
     singleList?.split(',')?.forEach?.((name) => {
       proxyConfig[`/${name}`] = {
         target: targetUrl,
-        changeOrigin: true,
+        changeOrigin,
         ws: true,
         secure: resolveSecure(targetUrl),
       };
@@ -57,10 +68,11 @@ export const getProxy = (baseUrl?: string, singleList?: string, singleUrl?: stri
   }
 
   if (baseUrl) {
+    const changeOrigin = shouldChangeOrigin(baseUrl);
     proxyList.forEach((name) => {
       proxyConfig[`/${name}`] = {
         target: baseUrl,
-        changeOrigin: true,
+        changeOrigin,
         ws: true,
         secure: resolveSecure(baseUrl),
         // vpn代理
@@ -95,11 +107,6 @@ export const getDevInfo = (): DevInfo => {
   const envConfig = parseConfig(result.parsed || {});
   const defaultApiProxyUrl = isProdCli ? undefined : 'http://127.0.0.1:8088';
   const defaultAssetPrefix = isProdCli ? undefined : `http://127.0.0.1:${explicitEnv.PORT || '5173'}`;
-  const launchpadPort =
-    explicitEnv.LAUNCHPAD_PORT ||
-    explicitEnv.VITE_LAUNCHPAD_PORT ||
-    envConfig.LAUNCHPAD_PORT ||
-    envConfig.VITE_LAUNCHPAD_PORT;
   const mergedConfig = {
     ...envConfig,
     API_PROXY_URL: explicitEnv.API_PROXY_URL || envConfig.API_PROXY_URL || defaultApiProxyUrl,
@@ -111,8 +118,6 @@ export const getDevInfo = (): DevInfo => {
     VITE_ENABLE_LOCAL_REMOTE: explicitEnv.VITE_ENABLE_LOCAL_REMOTE || envConfig.VITE_ENABLE_LOCAL_REMOTE,
     VITE_ENABLE_HOST: explicitEnv.VITE_ENABLE_HOST || envConfig.VITE_ENABLE_HOST,
     VITE_ALLOWED_HOSTS: explicitEnv.VITE_ALLOWED_HOSTS || envConfig.VITE_ALLOWED_HOSTS,
-    LAUNCHPAD_PORT: launchpadPort,
-    VITE_LAUNCHPAD_PORT: launchpadPort,
   };
   if (isProdCli && !explicitEnv.VITE_ASSET_PREFIX) {
     mergedConfig.VITE_ASSET_PREFIX = '/';
@@ -132,8 +137,6 @@ export const logDevInfo = (info: DevInfo) => {
     VITE_REMOTE_PREFIX,
     VITE_ENABLE_LOCAL_REMOTE,
     VITE_ENABLE_HOST,
-    LAUNCHPAD_PORT,
-    VITE_LAUNCHPAD_PORT,
   } = info;
   console.log('---------- 开发信息 ----------');
   console.log(colors.gray('接口代理'), API_PROXY_URL, '\n');
@@ -144,8 +147,6 @@ export const logDevInfo = (info: DevInfo) => {
   console.log(colors.gray('remote-dev地址'), VITE_REMOTE_PREFIX, '\n');
   console.log(colors.gray('是否启用本地模块联邦'), VITE_ENABLE_LOCAL_REMOTE, '\n');
   console.log(colors.gray('代理host开启'), VITE_ENABLE_HOST, '\n');
-  console.log(colors.gray('Launchpad独立端口'), LAUNCHPAD_PORT, '\n');
-  console.log(colors.gray('Launchpad浏览器端口'), VITE_LAUNCHPAD_PORT, '\n');
 
   if (!VITE_ASSET_PREFIX) {
     console.error(colors.red('VITE_ASSET_PREFIX 未配置'));

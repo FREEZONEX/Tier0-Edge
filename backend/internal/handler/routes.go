@@ -5,9 +5,13 @@ package handler
 
 import (
 	corecapabilities "backend/internal/handler/core/capabilities"
+	corecluster "backend/internal/handler/core/cluster"
+	coreconnectors "backend/internal/handler/core/connectors"
+	coredatacatalog "backend/internal/handler/core/datacatalog"
 	coredataquality "backend/internal/handler/core/dataquality"
 	corefleet "backend/internal/handler/core/fleet"
 	corefleetv2 "backend/internal/handler/core/fleetv2"
+	coreidentityprovider "backend/internal/handler/core/identityprovider"
 	coreloginlog "backend/internal/handler/core/loginlog"
 	coremcp "backend/internal/handler/core/mcp"
 	coremcpoauth "backend/internal/handler/core/mcpoauth"
@@ -16,8 +20,10 @@ import (
 	corenotify "backend/internal/handler/core/notify"
 	coresourcestream "backend/internal/handler/core/sourcestream"
 	corestreamrequests "backend/internal/handler/core/streamrequests"
+	coreunstemplate "backend/internal/handler/core/unstemplate"
 	coreunsv2 "backend/internal/handler/core/unsv2"
 	nodefleetexecution "backend/internal/handler/node/fleetexecution"
+	openapiv1connectors "backend/internal/handler/openapi/v1/connectors"
 	openapiv1notifications "backend/internal/handler/openapi/v1/notifications"
 	openapiv1operationresource "backend/internal/handler/openapi/v1/operationresource"
 	openapiv1sourcestream "backend/internal/handler/openapi/v1/sourcestream"
@@ -58,6 +64,20 @@ import (
 )
 
 func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					Method:  http.MethodGet,
+					Path:    "/sync-logs",
+					Handler: corecluster.ClusterSyncLogListHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/cluster"),
+	)
 
 	server.AddRoutes(
 		rest.WithMiddlewares(
@@ -1213,6 +1233,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: corenotifications.ReadAllHandler(serverCtx),
 				},
 				{
+					// 标记当前用户消息未读
+					Method:  http.MethodPost,
+					Path:    "/notifications/unread",
+					Handler: corenotifications.UnreadHandler(serverCtx),
+				},
+				{
 					// 查询当前用户未读消息数量
 					Method:  http.MethodGet,
 					Path:    "/notifications/unread-count",
@@ -1232,12 +1258,6 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodGet,
 					Path:    "/notify/message-history/list",
 					Handler: corenotify.MessageHistoryListHandler(serverCtx),
-				},
-				{
-					// 通知收件人候选（用户与用户组）
-					Method:  http.MethodGet,
-					Path:    "/notify/recipient-options",
-					Handler: corenotify.NotificationRecipientOptionsHandler(serverCtx),
 				},
 				{
 					// 删除通知
@@ -1287,6 +1307,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Path:    "/notify/notification/send",
 					Handler: corenotify.NotificationSendHandler(serverCtx),
 				},
+				{
+					// 通知收件人候选（用户与用户组）
+					Method:  http.MethodGet,
+					Path:    "/notify/recipient-options",
+					Handler: corenotify.NotificationRecipientOptionsHandler(serverCtx),
+				},
 			}...,
 		),
 		rest.WithPrefix("/api/core"),
@@ -1303,6 +1329,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: corenotify.PromptListHandler(serverCtx),
 				},
 				{
+					// 发信应用图标
+					Method:  http.MethodGet,
+					Path:    "/notify/user-message/:id/sender-icon",
+					Handler: corenotify.UserMessageSenderIconHandler(serverCtx),
+				},
+				{
 					// 删除消息
 					Method:  http.MethodPost,
 					Path:    "/notify/user-message/delete",
@@ -1313,12 +1345,6 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodGet,
 					Path:    "/notify/user-message/detail",
 					Handler: corenotify.UserMessageDetailHandler(serverCtx),
-				},
-				{
-					// 发信应用图标
-					Method:  http.MethodGet,
-					Path:    "/notify/user-message/:id/sender-icon",
-					Handler: corenotify.UserMessageSenderIconHandler(serverCtx),
 				},
 				{
 					// 消息已处理（Modal/Banner 关闭）
@@ -1401,6 +1427,11 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodPost,
 				Path:    "/sso/:provider/complete",
 				Handler: coreauth.ExternalSSOCompleteHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/sso/:provider/icon",
+				Handler: coreauth.ExternalSSOIconHandler(serverCtx),
 			},
 			{
 				Method:  http.MethodPost,
@@ -1722,6 +1753,18 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/streams/:streamId/invoke",
 					Handler: coresourcestream.StreamInvokeHandler(serverCtx),
+				},
+				{
+					// 查看 Stream 订阅点位
+					Method:  http.MethodPost,
+					Path:    "/streams/:streamId/points/list",
+					Handler: coresourcestream.StreamPointListHandler(serverCtx),
+				},
+				{
+					// 短时追踪 Stream 执行
+					Method:  http.MethodPost,
+					Path:    "/streams/:streamId/trace/read",
+					Handler: coresourcestream.StreamTraceReadHandler(serverCtx),
 				},
 				{
 					// 查询 Stream 版本
@@ -2151,196 +2194,147 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
 			[]rest.Route{
 				{
+					// NativeAppList
 					Method:  http.MethodGet,
 					Path:    "/app-runtime/apps",
 					Handler: corenativeapp.NativeAppListHandler(serverCtx),
 				},
 				{
+					// NativeAppAction
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/apps/:appId/actions",
 					Handler: corenativeapp.NativeAppActionHandler(serverCtx),
 				},
 				{
+					// NativeAppConfigurationGet
+					Method:  http.MethodGet,
+					Path:    "/app-runtime/apps/:appId/configuration",
+					Handler: corenativeapp.NativeAppConfigurationGetHandler(serverCtx),
+				},
+				{
+					// NativeAppLogs
 					Method:  http.MethodGet,
 					Path:    "/app-runtime/apps/:appId/logs",
 					Handler: corenativeapp.NativeAppLogsHandler(serverCtx),
 				},
 				{
+					// Read application image
+					Method:  http.MethodGet,
+					Path:    "/app-runtime/apps/:appId/media/:kind",
+					Handler: corenativeapp.NativeAppMediaGetHandler(serverCtx),
+				},
+				{
+					// NativeAppOpen
+					Method:  http.MethodGet,
+					Path:    "/app-runtime/apps/:appId/open",
+					Handler: corenativeapp.NativeAppOpenHandler(serverCtx),
+				},
+				{
+					// NativeAppPurge
+					Method:  http.MethodPost,
+					Path:    "/app-runtime/apps/:appId/purge",
+					Handler: corenativeapp.NativeAppPurgeHandler(serverCtx),
+				},
+				{
+					// NativeAppTrash
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/apps/:appId/trash",
 					Handler: corenativeapp.NativeAppTrashHandler(serverCtx),
 				},
 				{
+					// NativeAppTrashImpact
+					Method:  http.MethodGet,
+					Path:    "/app-runtime/apps/:appId/trash-impact",
+					Handler: corenativeapp.NativeAppTrashImpactHandler(serverCtx),
+				},
+				{
+					// NativeAppWorkUpdate
+					Method:  http.MethodPut,
+					Path:    "/app-runtime/apps/:appId/work",
+					Handler: corenativeapp.NativeAppWorkUpdateHandler(serverCtx),
+				},
+				{
+					// NativeAppRoleAssignment
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/business-role-assignments/update",
 					Handler: corenativeapp.NativeAppRoleAssignmentHandler(serverCtx),
 				},
 				{
+					// NativeAppRoleOptions
 					Method:  http.MethodGet,
 					Path:    "/app-runtime/business-role-options",
 					Handler: corenativeapp.NativeAppRoleOptionsHandler(serverCtx),
 				},
 				{
+					// NativeAppRoles
 					Method:  http.MethodGet,
 					Path:    "/app-runtime/business-roles",
 					Handler: corenativeapp.NativeAppRolesHandler(serverCtx),
 				},
 				{
+					// NativeAppRoleCreate
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/business-roles/create",
 					Handler: corenativeapp.NativeAppRoleCreateHandler(serverCtx),
 				},
 				{
+					// NativeAppRoleDelete
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/business-roles/delete",
 					Handler: corenativeapp.NativeAppRoleDeleteHandler(serverCtx),
 				},
 				{
+					// NativeAppRoleUpdate
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/business-roles/update",
 					Handler: corenativeapp.NativeAppRoleUpdateHandler(serverCtx),
 				},
 				{
+					// NativeAppInstall
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/install",
 					Handler: corenativeapp.NativeAppInstallHandler(serverCtx),
 				},
 				{
+					// NativeAppJob
 					Method:  http.MethodGet,
 					Path:    "/app-runtime/jobs/:jobId",
 					Handler: corenativeapp.NativeAppJobHandler(serverCtx),
 				},
 				{
+					// NativeAppLaunchpad
+					Method:  http.MethodGet,
+					Path:    "/app-runtime/launchpad",
+					Handler: corenativeapp.NativeAppLaunchpadHandler(serverCtx),
+				},
+				{
+					// NativeAppLaunchpadView
+					Method:  http.MethodPost,
+					Path:    "/app-runtime/launchpad/apps/:appId/view",
+					Handler: corenativeapp.NativeAppLaunchpadViewHandler(serverCtx),
+				},
+				{
+					// NativeAppLaunchpadPreferences
+					Method:  http.MethodPut,
+					Path:    "/app-runtime/launchpad/preferences",
+					Handler: corenativeapp.NativeAppLaunchpadPreferencesHandler(serverCtx),
+				},
+				{
+					// NativeAppPreview
 					Method:  http.MethodPost,
 					Path:    "/app-runtime/preview",
 					Handler: corenativeapp.NativeAppPreviewHandler(serverCtx),
+				},
+				{
+					// NativeAppWorkList
+					Method:  http.MethodGet,
+					Path:    "/app-runtime/work",
+					Handler: corenativeapp.NativeAppWorkListHandler(serverCtx),
 				},
 			}...,
 		),
 		rest.WithPrefix("/api/core"),
 		rest.WithTimeout(300000*time.Millisecond),
-	)
-
-	server.AddRoutes(
-		rest.WithMiddlewares(
-			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
-			[]rest.Route{
-				{
-					// 发现当前会话的可用能力
-					Method:  http.MethodPost,
-					Path:    "/capabilities/discover",
-					Handler: corecapabilities.PlatformV2CapabilitiesDiscoverHandler(serverCtx),
-				},
-			}...,
-		),
-		rest.WithPrefix("/api/core/v2"),
-		rest.WithMaxBytes(9223372036854775807),
-	)
-
-	server.AddRoutes(
-		rest.WithMiddlewares(
-			[]rest.Middleware{serverCtx.ApiKeyAuth},
-			[]rest.Route{
-				{
-					// 删除文件
-					Method:  http.MethodPost,
-					Path:    "/files/delete",
-					Handler: openapiv2platform.PlatformV2FileDeleteHandler(serverCtx),
-				},
-				{
-					// 申请文件下载链接
-					Method:  http.MethodPost,
-					Path:    "/files/downloads/create",
-					Handler: openapiv2platform.PlatformV2FileDownloadCreateHandler(serverCtx),
-				},
-				{
-					// 申请文件上传凭据
-					Method:  http.MethodPost,
-					Path:    "/files/uploads/create",
-					Handler: openapiv2platform.PlatformV2FileUploadCreateHandler(serverCtx),
-				},
-				{
-					// 取消分片上传
-					Method:  http.MethodPost,
-					Path:    "/files/uploads/multipart/abort",
-					Handler: openapiv2platform.PlatformV2MultipartAbortHandler(serverCtx),
-				},
-				{
-					// 完成分片上传
-					Method:  http.MethodPost,
-					Path:    "/files/uploads/multipart/complete",
-					Handler: openapiv2platform.PlatformV2MultipartCompleteHandler(serverCtx),
-				},
-				{
-					// 初始化分片上传
-					Method:  http.MethodPost,
-					Path:    "/files/uploads/multipart/create",
-					Handler: openapiv2platform.PlatformV2MultipartCreateHandler(serverCtx),
-				},
-				{
-					// 申请分片上传链接
-					Method:  http.MethodPost,
-					Path:    "/files/uploads/multipart/parts",
-					Handler: openapiv2platform.PlatformV2MultipartPartsHandler(serverCtx),
-				},
-				{
-					// 发送站内通知
-					Method:  http.MethodPost,
-					Path:    "/notifications/send",
-					Handler: openapiv2platform.PlatformV2NotificationSendHandler(serverCtx),
-				},
-				{
-					// 读取通知发送状态
-					Method:  http.MethodPost,
-					Path:    "/notifications/status/get",
-					Handler: openapiv2platform.PlatformV2NotificationStatusGetHandler(serverCtx),
-				},
-				{
-					// 读取当前调用身份
-					Method:  http.MethodPost,
-					Path:    "/platform/identity/get",
-					Handler: openapiv2platform.PlatformV2IdentityGetHandler(serverCtx),
-				},
-				{
-					// 读取平台信息
-					Method:  http.MethodPost,
-					Path:    "/platform/info/get",
-					Handler: openapiv2platform.PlatformV2InfoGetHandler(serverCtx),
-				},
-				{
-					// 查询项目成员
-					Method:  http.MethodPost,
-					Path:    "/platform/projects/members/list",
-					Handler: openapiv2platform.PlatformV2ProjectMembersListHandler(serverCtx),
-				},
-				{
-					// 分页查找平台用户
-					Method:  http.MethodPost,
-					Path:    "/platform/users/list",
-					Handler: openapiv2platform.PlatformV2UsersListHandler(serverCtx),
-				},
-			}...,
-		),
-		rest.WithPrefix("/openapi/v2"),
-		rest.WithTimeout(30000*time.Millisecond),
-		rest.WithMaxBytes(1048576),
-	)
-
-	server.AddRoutes(
-		rest.WithMiddlewares(
-			[]rest.Middleware{serverCtx.ApiKeyAuth},
-			[]rest.Route{
-				{
-					// 发现当前身份可用能力
-					Method:  http.MethodPost,
-					Path:    "/capabilities/discover",
-					Handler: openapiv2platform.PlatformV2CapabilitiesDiscoverHandler(serverCtx),
-				},
-			}...,
-		),
-		rest.WithPrefix("/openapi/v2"),
-		rest.WithTimeout(30000*time.Millisecond),
-		rest.WithMaxBytes(9223372036854775807),
 	)
 
 	server.AddRoutes(
@@ -2402,7 +2396,307 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 	)
 
 	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					Method:  http.MethodGet,
+					Path:    "/sessions",
+					Handler: coremqtt.MqttSessionListHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPost,
+					Path:    "/sessions/disconnect",
+					Handler: coremqtt.MqttSessionDisconnectHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPost,
+					Path:    "/topic-observer",
+					Handler: coremqtt.MqttTopicObserverHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/mqtt"),
+	)
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					Method:  http.MethodGet,
+					Path:    "/identity-providers",
+					Handler: coreidentityprovider.IdentityProviderListHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPost,
+					Path:    "/identity-providers",
+					Handler: coreidentityprovider.IdentityProviderCreateHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPut,
+					Path:    "/identity-providers/:provider",
+					Handler: coreidentityprovider.IdentityProviderUpdateHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodDelete,
+					Path:    "/identity-providers/:provider",
+					Handler: coreidentityprovider.IdentityProviderDeleteHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPost,
+					Path:    "/identity-providers/:provider/test",
+					Handler: coreidentityprovider.IdentityProviderTestHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/iam"),
+	)
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					// 发现当前会话的可用能力
+					Method:  http.MethodPost,
+					Path:    "/capabilities/discover",
+					Handler: corecapabilities.PlatformV2CapabilitiesDiscoverHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/v2"),
+		rest.WithMaxBytes(9223372036854775807),
+	)
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.ApiKeyAuth},
+			[]rest.Route{
+				{
+					// 查询 App 访问成员
+					Method:  http.MethodPost,
+					Path:    "/apps/access-members/list",
+					Handler: openapiv2platform.PlatformV2CloudMembersListAppHandler(serverCtx),
+				},
+				{
+					// 申请 SDK 文件上传
+					Method:  http.MethodPost,
+					Path:    "/assets/files",
+					Handler: openapiv2platform.PlatformV2CloudFileUploadHandler(serverCtx),
+				},
+				{
+					// 删除 SDK 文件
+					Method:  http.MethodPost,
+					Path:    "/assets/files/delete",
+					Handler: openapiv2platform.PlatformV2CloudFileDeleteHandler(serverCtx),
+				},
+				{
+					// 下载 SDK 文件
+					Method:  http.MethodGet,
+					Path:    "/assets/files/download",
+					Handler: openapiv2platform.PlatformV2CloudFileDownloadHandler(serverCtx),
+				},
+				{
+					// 取消 SDK 分片上传
+					Method:  http.MethodPost,
+					Path:    "/assets/files/multipart/abort",
+					Handler: openapiv2platform.PlatformV2CloudMultipartAbortHandler(serverCtx),
+				},
+				{
+					// 完成 SDK 分片上传
+					Method:  http.MethodPost,
+					Path:    "/assets/files/multipart/complete",
+					Handler: openapiv2platform.PlatformV2CloudMultipartCompleteHandler(serverCtx),
+				},
+				{
+					// 初始化 SDK 分片上传
+					Method:  http.MethodPost,
+					Path:    "/assets/files/multipart/init",
+					Handler: openapiv2platform.PlatformV2CloudMultipartInitHandler(serverCtx),
+				},
+				{
+					// 读取 SDK 分片上传链接
+					Method:  http.MethodPost,
+					Path:    "/assets/files/multipart/part-urls",
+					Handler: openapiv2platform.PlatformV2CloudMultipartPartURLsHandler(serverCtx),
+				},
+				{
+					// 读取 SDK 文件 URL
+					Method:  http.MethodGet,
+					Path:    "/assets/files/url",
+					Handler: openapiv2platform.PlatformV2CloudFileURLHandler(serverCtx),
+				},
+				{
+					// 申请 SDK 资源上传
+					Method:  http.MethodPost,
+					Path:    "/assets/upload",
+					Handler: openapiv2platform.PlatformV2CloudAssetUploadHandler(serverCtx),
+				},
+				{
+					// 读取 SDK 调用身份
+					Method:  http.MethodPost,
+					Path:    "/auth/whoami",
+					Handler: openapiv2platform.PlatformV2CloudWhoamiHandler(serverCtx),
+				},
+				{
+					// 删除文件
+					Method:  http.MethodPost,
+					Path:    "/files/delete",
+					Handler: openapiv2platform.PlatformV2FileDeleteHandler(serverCtx),
+				},
+				{
+					// 申请文件下载链接
+					Method:  http.MethodPost,
+					Path:    "/files/downloads/create",
+					Handler: openapiv2platform.PlatformV2FileDownloadCreateHandler(serverCtx),
+				},
+				{
+					// 申请文件上传凭据
+					Method:  http.MethodPost,
+					Path:    "/files/uploads/create",
+					Handler: openapiv2platform.PlatformV2FileUploadCreateHandler(serverCtx),
+				},
+				{
+					// 取消分片上传
+					Method:  http.MethodPost,
+					Path:    "/files/uploads/multipart/abort",
+					Handler: openapiv2platform.PlatformV2MultipartAbortHandler(serverCtx),
+				},
+				{
+					// 完成分片上传
+					Method:  http.MethodPost,
+					Path:    "/files/uploads/multipart/complete",
+					Handler: openapiv2platform.PlatformV2MultipartCompleteHandler(serverCtx),
+				},
+				{
+					// 初始化分片上传
+					Method:  http.MethodPost,
+					Path:    "/files/uploads/multipart/create",
+					Handler: openapiv2platform.PlatformV2MultipartCreateHandler(serverCtx),
+				},
+				{
+					// 申请分片上传链接
+					Method:  http.MethodPost,
+					Path:    "/files/uploads/multipart/parts",
+					Handler: openapiv2platform.PlatformV2MultipartPartsHandler(serverCtx),
+				},
+				{
+					// 创建普通 MQTT 凭据
+					Method:  http.MethodPost,
+					Path:    "/mqtt-auth/create",
+					Handler: openapiv2platform.PlatformV2CloudMQTTAuthCreateHandler(serverCtx),
+				},
+				{
+					// 删除普通 MQTT 凭据
+					Method:  http.MethodPost,
+					Path:    "/mqtt-auth/delete",
+					Handler: openapiv2platform.PlatformV2CloudMQTTAuthDeleteHandler(serverCtx),
+				},
+				{
+					// 读取 SDK 通知发送状态
+					Method:  http.MethodPost,
+					Path:    "/notifications/get",
+					Handler: openapiv2platform.PlatformV2CloudNotificationGetHandler(serverCtx),
+				},
+				{
+					// 查询 SDK 通知发送记录
+					Method:  http.MethodPost,
+					Path:    "/notifications/list",
+					Handler: openapiv2platform.PlatformV2CloudNotificationListHandler(serverCtx),
+				},
+				{
+					// 发送站内通知
+					Method:  http.MethodPost,
+					Path:    "/notifications/send",
+					Handler: openapiv2platform.PlatformV2NotificationSendHandler(serverCtx),
+				},
+				{
+					// 读取通知发送状态
+					Method:  http.MethodPost,
+					Path:    "/notifications/status/get",
+					Handler: openapiv2platform.PlatformV2NotificationStatusGetHandler(serverCtx),
+				},
+				{
+					// 查询工作区成员
+					Method:  http.MethodPost,
+					Path:    "/platform/getMembers",
+					Handler: openapiv2platform.PlatformV2CloudMembersListWorkspaceHandler(serverCtx),
+				},
+				{
+					// 读取当前调用身份
+					Method:  http.MethodPost,
+					Path:    "/platform/identity/get",
+					Handler: openapiv2platform.PlatformV2IdentityGetHandler(serverCtx),
+				},
+				{
+					// 读取平台信息
+					Method:  http.MethodPost,
+					Path:    "/platform/info/get",
+					Handler: openapiv2platform.PlatformV2InfoGetHandler(serverCtx),
+				},
+				{
+					// 查询项目成员
+					Method:  http.MethodPost,
+					Path:    "/platform/projects/members/list",
+					Handler: openapiv2platform.PlatformV2ProjectMembersListHandler(serverCtx),
+				},
+				{
+					// 分页查找平台用户
+					Method:  http.MethodPost,
+					Path:    "/platform/users/list",
+					Handler: openapiv2platform.PlatformV2UsersListHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/openapi/v2"),
+		rest.WithTimeout(30000*time.Millisecond),
+		rest.WithMaxBytes(1048576),
+	)
+
+	server.AddRoutes(
 		[]rest.Route{
+			{
+				// 读取 SDK 平台信息
+				Method:  http.MethodPost,
+				Path:    "/info",
+				Handler: openapiv2platform.PlatformV2CloudInfoHandler(serverCtx),
+			},
+		},
+		rest.WithPrefix("/openapi/v2"),
+		rest.WithTimeout(30000*time.Millisecond),
+		rest.WithMaxBytes(1048576),
+	)
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.ApiKeyAuth},
+			[]rest.Route{
+				{
+					// 发现当前身份可用能力
+					Method:  http.MethodPost,
+					Path:    "/capabilities/discover",
+					Handler: openapiv2platform.PlatformV2CapabilitiesDiscoverHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/openapi/v2"),
+		rest.WithTimeout(30000*time.Millisecond),
+		rest.WithMaxBytes(9223372036854775807),
+	)
+
+	server.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodPost,
+				Path:    "/alarms/rules/get",
+				Handler: nodefleetexecution.FleetNodeAlarmsRulesGetHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodPost,
+				Path:    "/alarms/rules/put",
+				Handler: nodefleetexecution.FleetNodeAlarmsRulesPutHandler(serverCtx),
+			},
 			{
 				Method:  http.MethodPost,
 				Path:    "/capabilities/get",
@@ -2413,7 +2707,6 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 				Path:    "/collections/catalog",
 				Handler: nodefleetexecution.FleetNodeCollectionsCatalogHandler(serverCtx),
 			},
-
 			{
 				Method:  http.MethodPost,
 				Path:    "/infrastructure/detail",
@@ -2451,17 +2744,6 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 			},
 			{
 				Method:  http.MethodPost,
-				Path:    "/storage/save",
-				Handler: nodefleetexecution.FleetNodeStorageSaveHandler(serverCtx),
-			},
-			{
-				Method:  http.MethodPost,
-				Path:    "/storage/target",
-				Handler: nodefleetexecution.FleetNodeStorageTargetHandler(serverCtx),
-			},
-
-			{
-				Method:  http.MethodPost,
 				Path:    "/users/apply",
 				Handler: nodefleetexecution.FleetNodeUsersApplyHandler(serverCtx),
 			},
@@ -2486,6 +2768,30 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 		rest.WithMiddlewares(
 			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
 			[]rest.Route{
+				{
+					// Acknowledge a local point alarm instance
+					Method:  http.MethodPost,
+					Path:    "/fleet/alarms/local/records/ack",
+					Handler: corefleetv2.FleetV2AlarmsLocalRecordsAckHandler(serverCtx),
+				},
+				{
+					// List local point alarm instances for one Stream
+					Method:  http.MethodPost,
+					Path:    "/fleet/alarms/local/records/list",
+					Handler: corefleetv2.FleetV2AlarmsLocalRecordsListHandler(serverCtx),
+				},
+				{
+					// Read locally applied alarm rules for one Source or Stream
+					Method:  http.MethodPost,
+					Path:    "/fleet/alarms/local/rules/get",
+					Handler: corefleetv2.FleetV2AlarmsLocalRulesGetHandler(serverCtx),
+				},
+				{
+					// Apply a validated alarm rule for one local Source or Stream
+					Method:  http.MethodPost,
+					Path:    "/fleet/alarms/local/rules/put",
+					Handler: corefleetv2.FleetV2AlarmsLocalRulesPutHandler(serverCtx),
+				},
 				{
 					// Read native Edge Collections and storage definition status: catalog
 					Method:  http.MethodPost,
@@ -2517,16 +2823,10 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: corefleetv2.FleetV2ConnectionConfigureHandler(serverCtx),
 				},
 				{
-					// Read or edit local global storage policy with revision checking: get
+					// Read local Collection synchronization status
 					Method:  http.MethodPost,
 					Path:    "/fleet/connection/storage/get",
 					Handler: corefleetv2.FleetV2LocalStorageGetHandler(serverCtx),
-				},
-				{
-					// Read or edit local global storage policy with revision checking: save
-					Method:  http.MethodPost,
-					Path:    "/fleet/connection/storage/save",
-					Handler: corefleetv2.FleetV2LocalStorageSaveHandler(serverCtx),
 				},
 				{
 					// Read users mapped from the connected center without credentials
@@ -2552,7 +2852,6 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Path:    "/fleet/control-grants/save",
 					Handler: corefleetv2.FleetV2ControlGrantsSaveHandler(serverCtx),
 				},
-
 				{
 					// Read this installation identity
 					Method:  http.MethodPost,
@@ -2587,6 +2886,42 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/app-stream-policy/update",
 					Handler: openapiv2unsv2.UnsV2AppStreamPolicyUpdateHandler(serverCtx),
+				},
+				{
+					// UNS appCollectionsArchive
+					Method:  http.MethodPost,
+					Path:    "/uns/app/collections/archive",
+					Handler: openapiv2unsv2.UnsV2AppCollectionsArchiveHandler(serverCtx),
+				},
+				{
+					// UNS appCollectionsEnsure
+					Method:  http.MethodPost,
+					Path:    "/uns/app/collections/ensure",
+					Handler: openapiv2unsv2.UnsV2AppCollectionsEnsureHandler(serverCtx),
+				},
+				{
+					// UNS appCollectionsList
+					Method:  http.MethodPost,
+					Path:    "/uns/app/collections/list",
+					Handler: openapiv2unsv2.UnsV2AppCollectionsListHandler(serverCtx),
+				},
+				{
+					// UNS appCollectionsRestore
+					Method:  http.MethodPost,
+					Path:    "/uns/app/collections/restore",
+					Handler: openapiv2unsv2.UnsV2AppCollectionsRestoreHandler(serverCtx),
+				},
+				{
+					// UNS appCollectionsSchemaReplace
+					Method:  http.MethodPost,
+					Path:    "/uns/app/collections/schema:replace",
+					Handler: openapiv2unsv2.UnsV2AppCollectionsSchemaReplaceHandler(serverCtx),
+				},
+				{
+					// UNS dataAppContext
+					Method:  http.MethodPost,
+					Path:    "/uns/app/context",
+					Handler: openapiv2unsv2.UnsV2DataAppContextHandler(serverCtx),
 				},
 				{
 					// UNS appReplace
@@ -2671,6 +3006,18 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/apps/update",
 					Handler: openapiv2unsv2.UnsV2AppUpdateHandler(serverCtx),
+				},
+				{
+					// UNS autoIndexDisable
+					Method:  http.MethodPost,
+					Path:    "/uns/auto-indexes/disable",
+					Handler: openapiv2unsv2.UnsV2AutoIndexDisableHandler(serverCtx),
+				},
+				{
+					// UNS autoIndexPin
+					Method:  http.MethodPost,
+					Path:    "/uns/auto-indexes/pin",
+					Handler: openapiv2unsv2.UnsV2AutoIndexPinHandler(serverCtx),
 				},
 				{
 					// UNS transactionStatus
@@ -2799,6 +3146,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: openapiv2unsv2.UnsV2SampleDeleteRangeHandler(serverCtx),
 				},
 				{
+					// UNS sampleDeleteExact
+					Method:  http.MethodPost,
+					Path:    "/uns/collections/:collectionId/samples:deleteExact",
+					Handler: openapiv2unsv2.UnsV2SampleDeleteExactHandler(serverCtx),
+				},
+				{
 					// UNS sampleFind
 					Method:  http.MethodPost,
 					Path:    "/uns/collections/:collectionId/samples:find",
@@ -2821,6 +3174,30 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/discovery/search",
 					Handler: openapiv2unsv2.UnsV2DataDiscoverHandler(serverCtx),
+				},
+				{
+					// UNS edgeCollectionSyncValidate
+					Method:  http.MethodPost,
+					Path:    "/uns/edges/collection-sync/validate",
+					Handler: openapiv2unsv2.UnsV2EdgeCollectionSyncValidateHandler(serverCtx),
+				},
+				{
+					// UNS edgeConfigGet
+					Method:  http.MethodPost,
+					Path:    "/uns/edges/config/get",
+					Handler: openapiv2unsv2.UnsV2EdgeConfigGetHandler(serverCtx),
+				},
+				{
+					// UNS edgeConfigUpdate
+					Method:  http.MethodPost,
+					Path:    "/uns/edges/config/update",
+					Handler: openapiv2unsv2.UnsV2EdgeConfigUpdateHandler(serverCtx),
+				},
+				{
+					// UNS edgeNodesList
+					Method:  http.MethodPost,
+					Path:    "/uns/edges/list",
+					Handler: openapiv2unsv2.UnsV2EdgeNodesListHandler(serverCtx),
 				},
 				{
 					// UNS jobs
@@ -2937,10 +3314,46 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: openapiv2unsv2.UnsV2RecordTransactionExecuteHandler(serverCtx),
 				},
 				{
+					// UNS recordUpdateManyAtomic
+					Method:  http.MethodPost,
+					Path:    "/uns/records:updateManyAtomic",
+					Handler: openapiv2unsv2.UnsV2RecordUpdateManyAtomicHandler(serverCtx),
+				},
+				{
 					// UNS references
 					Method:  http.MethodPost,
 					Path:    "/uns/references/query",
 					Handler: openapiv2unsv2.UnsV2ReferencesHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionCreate
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions",
+					Handler: openapiv2unsv2.UnsV2SampleSubscriptionCreateHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionDelete
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:delete",
+					Handler: openapiv2unsv2.UnsV2SampleSubscriptionDeleteHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionGet
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:get",
+					Handler: openapiv2unsv2.UnsV2SampleSubscriptionGetHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionRegister
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:register",
+					Handler: openapiv2unsv2.UnsV2SampleSubscriptionRegisterHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionUnregister
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:unregister",
+					Handler: openapiv2unsv2.UnsV2SampleSubscriptionUnregisterHandler(serverCtx),
 				},
 				{
 					// UNS sourceReplace
@@ -3021,6 +3434,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: openapiv2unsv2.UnsV2SourceDocumentUpdateHandler(serverCtx),
 				},
 				{
+					// UNS sourceHistory
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/history",
+					Handler: openapiv2unsv2.UnsV2SourceHistoryHandler(serverCtx),
+				},
+				{
 					// UNS sourceImpact
 					Method:  http.MethodPost,
 					Path:    "/uns/sources/impact",
@@ -3031,6 +3450,30 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/sources/observations/get",
 					Handler: openapiv2unsv2.UnsV2SourceObservationsGetHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcdaPointsDiscover
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcda/points/discover",
+					Handler: openapiv2unsv2.UnsV2SourceOpcdaPointsDiscoverHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcdaServers
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcda/servers",
+					Handler: openapiv2unsv2.UnsV2SourceOpcdaServersHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcuaEndpoints
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcua/endpoints",
+					Handler: openapiv2unsv2.UnsV2SourceOpcuaEndpointsHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcuaPointsDiscover
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcua/points/discover",
+					Handler: openapiv2unsv2.UnsV2SourceOpcuaPointsDiscoverHandler(serverCtx),
 				},
 				{
 					// UNS sourceProbe
@@ -3249,6 +3692,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: openapiv2unsv2.UnsV2StreamRunsListHandler(serverCtx),
 				},
 				{
+					// UNS streamSampleTest
+					Method:  http.MethodPost,
+					Path:    "/uns/streams/sample/test",
+					Handler: openapiv2unsv2.UnsV2StreamSampleTestHandler(serverCtx),
+				},
+				{
 					// UNS streamUpdate
 					Method:  http.MethodPost,
 					Path:    "/uns/streams/update",
@@ -3288,6 +3737,18 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/app-stream-policy/update",
 					Handler: coreunsv2.UnsV2AppStreamPolicyUpdateHandler(serverCtx),
+				},
+				{
+					// UNS appCollectionsEnsure
+					Method:  http.MethodPost,
+					Path:    "/uns/app/collections/ensure",
+					Handler: coreunsv2.UnsV2AppCollectionsEnsureHandler(serverCtx),
+				},
+				{
+					// UNS appCollectionsList
+					Method:  http.MethodPost,
+					Path:    "/uns/app/collections/list",
+					Handler: coreunsv2.UnsV2AppCollectionsListHandler(serverCtx),
 				},
 				{
 					// UNS appReplace
@@ -3366,6 +3827,18 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/apps/update",
 					Handler: coreunsv2.UnsV2AppUpdateHandler(serverCtx),
+				},
+				{
+					// UNS autoIndexDisable
+					Method:  http.MethodPost,
+					Path:    "/uns/auto-indexes/disable",
+					Handler: coreunsv2.UnsV2AutoIndexDisableHandler(serverCtx),
+				},
+				{
+					// UNS autoIndexPin
+					Method:  http.MethodPost,
+					Path:    "/uns/auto-indexes/pin",
+					Handler: coreunsv2.UnsV2AutoIndexPinHandler(serverCtx),
 				},
 				{
 					// UNS transactionStatus
@@ -3494,6 +3967,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: coreunsv2.UnsV2SampleDeleteRangeHandler(serverCtx),
 				},
 				{
+					// UNS sampleDeleteExact
+					Method:  http.MethodPost,
+					Path:    "/uns/collections/:collectionId/samples:deleteExact",
+					Handler: coreunsv2.UnsV2SampleDeleteExactHandler(serverCtx),
+				},
+				{
 					// UNS sampleFind
 					Method:  http.MethodPost,
 					Path:    "/uns/collections/:collectionId/samples:find",
@@ -3516,6 +3995,24 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/discovery/search",
 					Handler: coreunsv2.UnsV2DataDiscoverHandler(serverCtx),
+				},
+				{
+					// UNS edgeCollectionSyncValidate
+					Method:  http.MethodPost,
+					Path:    "/uns/edges/collection-sync/validate",
+					Handler: coreunsv2.UnsV2EdgeCollectionSyncValidateHandler(serverCtx),
+				},
+				{
+					// UNS edgeConfigGet
+					Method:  http.MethodPost,
+					Path:    "/uns/edges/config/get",
+					Handler: coreunsv2.UnsV2EdgeConfigGetHandler(serverCtx),
+				},
+				{
+					// UNS edgeConfigUpdate
+					Method:  http.MethodPost,
+					Path:    "/uns/edges/config/update",
+					Handler: coreunsv2.UnsV2EdgeConfigUpdateHandler(serverCtx),
 				},
 				{
 					// UNS graph
@@ -3608,6 +4105,24 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: coreunsv2.UnsV2MetadataUpdateOneHandler(serverCtx),
 				},
 				{
+					// UNS metadataRevisionsDiff
+					Method:  http.MethodPost,
+					Path:    "/uns/metadata/revisions/diff",
+					Handler: coreunsv2.UnsV2MetadataRevisionsDiffHandler(serverCtx),
+				},
+				{
+					// UNS metadataRevisionsList
+					Method:  http.MethodPost,
+					Path:    "/uns/metadata/revisions/list",
+					Handler: coreunsv2.UnsV2MetadataRevisionsListHandler(serverCtx),
+				},
+				{
+					// UNS metadataRevisionsRollback
+					Method:  http.MethodPost,
+					Path:    "/uns/metadata/revisions/rollback",
+					Handler: coreunsv2.UnsV2MetadataRevisionsRollbackHandler(serverCtx),
+				},
+				{
 					// UNS namespaceCopy
 					Method:  http.MethodPost,
 					Path:    "/uns/namespace:copy",
@@ -3638,16 +4153,70 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: coreunsv2.UnsV2RecordTransactionExecuteHandler(serverCtx),
 				},
 				{
+					// UNS recordUpdateManyAtomic
+					Method:  http.MethodPost,
+					Path:    "/uns/records:updateManyAtomic",
+					Handler: coreunsv2.UnsV2RecordUpdateManyAtomicHandler(serverCtx),
+				},
+				{
 					// UNS references
 					Method:  http.MethodPost,
 					Path:    "/uns/references/query",
 					Handler: coreunsv2.UnsV2ReferencesHandler(serverCtx),
 				},
 				{
+					// UNS sampleSubscriptionCreate
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions",
+					Handler: coreunsv2.UnsV2SampleSubscriptionCreateHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionDelete
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:delete",
+					Handler: coreunsv2.UnsV2SampleSubscriptionDeleteHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionGet
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:get",
+					Handler: coreunsv2.UnsV2SampleSubscriptionGetHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionRegister
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:register",
+					Handler: coreunsv2.UnsV2SampleSubscriptionRegisterHandler(serverCtx),
+				},
+				{
+					// UNS sampleSubscriptionUnregister
+					Method:  http.MethodPost,
+					Path:    "/uns/sample-subscriptions:unregister",
+					Handler: coreunsv2.UnsV2SampleSubscriptionUnregisterHandler(serverCtx),
+				},
+				{
 					// UNS sourceReplace
 					Method:  http.MethodPost,
 					Path:    "/uns/sources:replace",
 					Handler: coreunsv2.UnsV2SourceReplaceHandler(serverCtx),
+				},
+				{
+					// UNS sourceCertificateActivate
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/certificates/activate",
+					Handler: coreunsv2.UnsV2SourceCertificateActivateHandler(serverCtx),
+				},
+				{
+					// UNS sourceCertificateProbeCandidate
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/certificates/probe-candidate",
+					Handler: coreunsv2.UnsV2SourceCertificateProbeCandidateHandler(serverCtx),
+				},
+				{
+					// UNS sourceCertificateStatus
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/certificates/status",
+					Handler: coreunsv2.UnsV2SourceCertificateStatusHandler(serverCtx),
 				},
 				{
 					// UNS sourceCredentialsList
@@ -3722,6 +4291,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: coreunsv2.UnsV2SourceDocumentUpdateHandler(serverCtx),
 				},
 				{
+					// UNS sourceHistory
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/history",
+					Handler: coreunsv2.UnsV2SourceHistoryHandler(serverCtx),
+				},
+				{
 					// UNS sourceImpact
 					Method:  http.MethodPost,
 					Path:    "/uns/sources/impact",
@@ -3732,6 +4307,30 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/sources/observations/get",
 					Handler: coreunsv2.UnsV2SourceObservationsGetHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcdaPointsDiscover
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcda/points/discover",
+					Handler: coreunsv2.UnsV2SourceOpcdaPointsDiscoverHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcdaServers
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcda/servers",
+					Handler: coreunsv2.UnsV2SourceOpcdaServersHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcuaEndpoints
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcua/endpoints",
+					Handler: coreunsv2.UnsV2SourceOpcuaEndpointsHandler(serverCtx),
+				},
+				{
+					// UNS sourceOpcuaPointsDiscover
+					Method:  http.MethodPost,
+					Path:    "/uns/sources/opcua/points/discover",
+					Handler: coreunsv2.UnsV2SourceOpcuaPointsDiscoverHandler(serverCtx),
 				},
 				{
 					// UNS sourceProbe
@@ -3804,6 +4403,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/uns/streams/create",
 					Handler: coreunsv2.UnsV2StreamCreateHandler(serverCtx),
+				},
+				{
+					// UNS streamDiagnosticRecords
+					Method:  http.MethodPost,
+					Path:    "/uns/streams/diagnostics/records",
+					Handler: coreunsv2.UnsV2StreamDiagnosticRecordsHandler(serverCtx),
 				},
 				{
 					// UNS streamDocumentCreate
@@ -3950,6 +4555,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: coreunsv2.UnsV2StreamRunsListHandler(serverCtx),
 				},
 				{
+					// UNS streamSampleTest
+					Method:  http.MethodPost,
+					Path:    "/uns/streams/sample/test",
+					Handler: coreunsv2.UnsV2StreamSampleTestHandler(serverCtx),
+				},
+				{
 					// UNS streamUpdate
 					Method:  http.MethodPost,
 					Path:    "/uns/streams/update",
@@ -3967,5 +4578,151 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 		rest.WithTimeout(75000*time.Millisecond),
 		rest.WithMaxBytes(16777216),
 	)
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					Method:  http.MethodGet,
+					Path:    "/openlineage",
+					Handler: coredatacatalog.OpenLineageGetHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPut,
+					Path:    "/openlineage",
+					Handler: coredatacatalog.OpenLineageUpdateHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPost,
+					Path:    "/openlineage/sync",
+					Handler: coredatacatalog.OpenLineageSyncHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/datacatalog"),
+	)
+
+	server.AddRoutes(
+		[]rest.Route{
+			{
+				Method:  http.MethodPost,
+				Path:    "/storage/target",
+				Handler: nodefleetexecution.FleetNodeStorageTargetHandler(serverCtx),
+			},
+		},
+		rest.WithPrefix("/api/node/v1/fleet/execution"),
+		rest.WithTimeout(30000*time.Millisecond),
+		rest.WithMaxBytes(8388608),
+	)
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{Method: http.MethodGet, Path: "/uns/templates/exportable", Handler: coreunstemplate.UnstemplateSummaryHandler(serverCtx)},
+				{Method: http.MethodPost, Path: "/uns/templates/export", Handler: coreunstemplate.UnstemplateExportHandler(serverCtx)},
+				{Method: http.MethodPost, Path: "/uns/templates/preview", Handler: coreunstemplate.UnstemplatePreviewHandler(serverCtx)},
+				{Method: http.MethodPost, Path: "/uns/templates/import", Handler: coreunstemplate.UnstemplateImportHandler(serverCtx)},
+			}...,
+		),
+		rest.WithPrefix("/api/core"),
+		rest.WithTimeout(75*time.Second),
+		rest.WithMaxBytes(16<<20),
+	)
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					// 订阅 Stream 点位输出
+					Method:  http.MethodPost,
+					Path:    "/:streamId/points/subscribe",
+					Handler: coresourcestream.StreamPointSubscribeHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/uns/streams"),
+		rest.WithTimeout(960000*time.Millisecond),
+		rest.WithSSE(),
+	)
+
+	server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission}, []rest.Route{{Method: http.MethodGet, Path: "/uns/samples:subscribe", Handler: coreunsv2.UnsV2SampleSubscribeHandler(serverCtx)}}...), rest.WithPrefix("/api/core/v2"), rest.WithTimeout(16*time.Minute), rest.WithMaxBytes(16777216))
+
+	server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{serverCtx.ApiKeyAuth}, []rest.Route{{Method: http.MethodGet, Path: "/uns/samples:subscribe", Handler: openapiv2unsv2.UnsV2SampleSubscribeHandler(serverCtx)}}...), rest.WithPrefix("/openapi/v2"), rest.WithTimeout(16*time.Minute), rest.WithMaxBytes(16777216))
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					// 删除连接器
+					Method:  http.MethodPost,
+					Path:    "/delete",
+					Handler: coreconnectors.ConnectorDeleteHandler(serverCtx),
+				},
+				{
+					// 最近的连接器投递记录
+					Method:  http.MethodGet,
+					Path:    "/history",
+					Handler: coreconnectors.ConnectorHistoryHandler(serverCtx),
+				},
+				{
+					// 列出连接器配置（不返回凭据）
+					Method:  http.MethodGet,
+					Path:    "/list",
+					Handler: coreconnectors.ConnectorListHandler(serverCtx),
+				},
+				{
+					// 列出可发送的目标
+					Method:  http.MethodGet,
+					Path:    "/options",
+					Handler: coreconnectors.ConnectorOptionsHandler(serverCtx),
+				},
+				{
+					// 创建或更新连接器
+					Method:  http.MethodPost,
+					Path:    "/save",
+					Handler: coreconnectors.ConnectorSaveHandler(serverCtx),
+				},
+				{
+					// 向已配置目标投递消息
+					Method:  http.MethodPost,
+					Path:    "/send",
+					Handler: coreconnectors.ConnectorSendHandler(serverCtx),
+				},
+				{
+					// 测试已保存的连接器或试发机器人及 Webhook 草稿
+					Method:  http.MethodPost,
+					Path:    "/test",
+					Handler: coreconnectors.ConnectorTestHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/connectors"),
+		rest.WithMaxBytes(131072),
+	)
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.ApiKeyAuth},
+			[]rest.Route{
+				{
+					// 列出已启用的连接器（需要 system.connector.send）
+					Method:  http.MethodPost,
+					Path:    "/options",
+					Handler: openapiv1connectors.OpenConnectorOptionsHandler(serverCtx),
+				},
+				{
+					// 向固定目标异步投递，返回 deliveryId（需要 system.connector.send）
+					Method:  http.MethodPost,
+					Path:    "/send",
+					Handler: openapiv1connectors.OpenConnectorSendHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/openapi/v1/connectors"),
+		rest.WithMaxBytes(131072),
+	)
+
 	serverCtx.RegisterPublicRoutes(server.Routes())
 }

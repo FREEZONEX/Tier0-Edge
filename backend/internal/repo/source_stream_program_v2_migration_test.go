@@ -24,7 +24,25 @@ func TestFreshMigrationUsesMetadataOnly(t *testing.T) {
 		require.NoError(t, store.UnsDB().Raw("SELECT relkind::text FROM pg_class WHERE oid=to_regclass(?)", name).Scan(&kind).Error)
 		require.Equal(t, "v", kind, name)
 	}
+	checkRolloutSchema := func() {
+		t.Helper()
+		for _, name := range []string{"public.uns_stream_release_intent", "public.uns_stream_rollout_binding", "public.uns_stream_rollout_sample", "public.uns_stream_dependency"} {
+			var exists bool
+			require.NoError(t, store.UnsDB().Raw("SELECT to_regclass(?) IS NOT NULL", name).Scan(&exists).Error)
+			require.True(t, exists, name)
+		}
+		for _, column := range []string{"input_received_at", "input_resource_ref", "rollout_binding_identity"} {
+			var exists bool
+			require.NoError(t, store.UnsDB().Raw(`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema='public' AND table_name='uns_stream_run' AND column_name=?
+			)`, column).Scan(&exists).Error)
+			require.True(t, exists, "uns_stream_run."+column)
+		}
+	}
+	checkRolloutSchema()
 	require.NoError(t, store.Migrate(context.Background()))
+	checkRolloutSchema()
 }
 
 // Retirement must survive restart: baseline DDL must not recreate retired models.
@@ -128,7 +146,8 @@ func TestFleetSchemaRetirementPreservesQueueBudget(t *testing.T) {
 	require.EqualValues(t, 123, maxEvents)
 	// Current storage guard still applies to direct writes.
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if e := tx.Exec("INSERT INTO uns_global_storage_policy VALUES ('edge','center',1,'test',1)").Error; e != nil {
+		if e := tx.Exec(`INSERT INTO uns_storage_policy(id,destination_mode,destination_revision,center_id,destination_updated_at,scope_mode,collection_ids,scope_revision)
+			VALUES ('edge','both',1,'test',1,'all','[]',0)`).Error; e != nil {
 			return e
 		}
 		return tx.Exec("INSERT INTO uns_record(collection_id,id,data) VALUES ('test','test','{}')").Error

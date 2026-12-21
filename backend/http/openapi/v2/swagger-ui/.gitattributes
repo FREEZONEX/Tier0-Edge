@@ -1,0 +1,3 @@
+# Keep the upstream asset bytes intact for Subresource Integrity.
+swagger-ui-bundle.js -text
+swagger-ui.css -text

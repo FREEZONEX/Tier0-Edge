@@ -9,8 +9,13 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"backend/internal/contextx"
@@ -195,4 +200,137 @@ func TestOAuthUserInfo(t *testing.T) {
 
 	_, err = svc.UserInfo(ctx, 999999)
 	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestNormalizeRedirectURIsRejectsUnsafeSchemesAndForms(t *testing.T) {
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"ftp://example.com/cb",
+		"//evil.example.com/cb",
+		"https:///no-host",
+		"https://user:pass@example.com/cb",
+		"https://example.com/cb#fragment",
+		"https://example.com/cb#",
+		"https://example.com/cb\r\nX-Injected: 1",
+		"https://example.com/cb\nfoo",
+		"https://example.com/cb\x00",
+	} {
+		_, err := normalizeRedirectURIs([]string{bad})
+		require.ErrorIs(t, err, ErrInvalidRedirect, "redirect %q must be rejected", bad)
+	}
+}
+
+func TestOAuthPKCEVerificationAndSingleUse(t *testing.T) {
+	svc, ctx := newTestOAuth(t)
+	redirect := "https://pkce.example.com/cb"
+
+	created, err := svc.CreateClient(ctx, ClientCommand{
+		ClientName:   "pkce-app",
+		RedirectURIs: []string{redirect},
+		UserID:       1,
+	})
+	require.NoError(t, err)
+	client := created["client"].(repo.OAuthClient)
+
+	// Method without challenge is rejected.
+	_, err = svc.Authorize(ctx, AuthorizeCommand{
+		ResponseType: "code", ClientID: client.ClientID, RedirectURI: redirect,
+		CodeChallengeMethod: "S256", UserID: 1,
+	})
+	require.ErrorIs(t, err, ErrInvalid)
+
+	// Unsupported challenge method is rejected.
+	_, err = svc.Authorize(ctx, AuthorizeCommand{
+		ResponseType: "code", ClientID: client.ClientID, RedirectURI: redirect,
+		CodeChallenge: strings.Repeat("a", 43), CodeChallengeMethod: "MD5", UserID: 1,
+	})
+	require.ErrorIs(t, err, ErrInvalid)
+
+	// S256 PKCE pass + wrong verifier / missing verifier / short verifier rejection.
+	verifier := "abcdefghijklmnopqrstuvwxyz0123456789-._~ABCD"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	authResp, err := svc.Authorize(ctx, AuthorizeCommand{
+		ResponseType: "code", ClientID: client.ClientID, RedirectURI: redirect,
+		Scope: "openid", CodeChallenge: challenge, CodeChallengeMethod: "S256", UserID: 1,
+	})
+	require.NoError(t, err)
+	code := authResp["code"].(string)
+
+	for _, badVerifier := range []string{"", "too-short", strings.Repeat("x", 129), strings.Repeat("b", 43)} {
+		_, err = svc.Token(ctx, TokenCommand{
+			GrantType: "authorization_code", ClientID: client.ClientID,
+			Code: code, RedirectURI: redirect, CodeVerifier: badVerifier,
+		})
+		require.ErrorIs(t, err, ErrInvalidCode)
+	}
+
+	// Correct verifier succeeds.
+	tokResp, err := svc.Token(ctx, TokenCommand{
+		GrantType: "authorization_code", ClientID: client.ClientID,
+		Code: code, RedirectURI: redirect, CodeVerifier: verifier,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, tokResp["accessToken"])
+
+	// Replay fails even with the correct verifier.
+	_, err = svc.Token(ctx, TokenCommand{
+		GrantType: "authorization_code", ClientID: client.ClientID,
+		Code: code, RedirectURI: redirect, CodeVerifier: verifier,
+	})
+	require.ErrorIs(t, err, ErrInvalidCode)
+
+	// Plain PKCE with default empty method normalized to "plain".
+	plainVerifier := strings.Repeat("p", 50)
+	plainAuth, err := svc.Authorize(ctx, AuthorizeCommand{
+		ResponseType: "code", ClientID: client.ClientID, RedirectURI: redirect,
+		CodeChallenge: plainVerifier, CodeChallengeMethod: "", UserID: 1,
+	})
+	require.NoError(t, err)
+	plainCode := plainAuth["code"].(string)
+
+	_, err = svc.Token(ctx, TokenCommand{
+		GrantType: "authorization_code", ClientID: client.ClientID,
+		Code: plainCode, RedirectURI: redirect, CodeVerifier: strings.Repeat("q", 50),
+	})
+	require.ErrorIs(t, err, ErrInvalidCode)
+
+	plainTok, err := svc.Token(ctx, TokenCommand{
+		GrantType: "authorization_code", ClientID: client.ClientID,
+		Code: plainCode, RedirectURI: redirect, CodeVerifier: plainVerifier,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, plainTok["accessToken"])
+
+	// Concurrent token exchange for the same code must mint at most one token.
+	concAuth, err := svc.Authorize(ctx, AuthorizeCommand{
+		ResponseType: "code", ClientID: client.ClientID, RedirectURI: redirect,
+		CodeChallenge: challenge, CodeChallengeMethod: "S256", UserID: 1,
+	})
+	require.NoError(t, err)
+	concCode := concAuth["code"].(string)
+
+	const workers = 6
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	var succeeded atomic.Int32
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, e := svc.Token(ctx, TokenCommand{
+				GrantType: "authorization_code", ClientID: client.ClientID,
+				Code: concCode, RedirectURI: redirect, CodeVerifier: verifier,
+			}); e == nil {
+				succeeded.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	require.Equal(t, int32(1), succeeded.Load(), "authorization code must be consumed atomically at most once")
 }

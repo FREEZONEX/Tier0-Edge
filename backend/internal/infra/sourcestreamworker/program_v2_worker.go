@@ -106,6 +106,7 @@ func watchSpecs(plans []sourcestream.ExecutionPlan) (map[int64]sourceWatchSpec, 
 		}
 		spec.Revision = plan.SourceRevision
 		spec.Refs = append(spec.Refs, refs...)
+		spec.Targets = append(spec.Targets, plan.ExecutionRef)
 		if qos > spec.QoS {
 			spec.QoS = qos
 		}
@@ -127,6 +128,16 @@ func watchSpecs(plans []sourcestream.ExecutionPlan) (map[int64]sourceWatchSpec, 
 		keys[id] = strings.Join(list, ",")
 	}
 	for id, spec := range specs {
+		sort.Slice(spec.Targets, func(i, j int) bool {
+			a, b := spec.Targets[i], spec.Targets[j]
+			if a.StreamID != b.StreamID {
+				return a.StreamID < b.StreamID
+			}
+			if a.VersionID != b.VersionID {
+				return a.VersionID < b.VersionID
+			}
+			return a.EntryID < b.EntryID
+		})
 		specs[id] = normalizeWatchSpec(spec)
 	}
 	return specs, keys
@@ -142,7 +153,7 @@ func (w *Worker) publishProgramIntervals(ctx context.Context, plans []sourcestre
 		if err != nil {
 			return err
 		}
-		if _, err = r.ScheduleProgramInterval(ctx, repo.ProgramIntervalSchedule{StreamID: plan.StreamID, VersionID: plan.VersionID, EntryID: plan.EntryID, IntervalMs: int64(plan.Entry.IntervalMs), FirstDueAt: version.ActivatedAt + int64(plan.Entry.IntervalMs), Now: now.UnixMilli(), MaxSlots: 16}); err != nil {
+		if _, err = r.ScheduleProgramInterval(ctx, repo.ProgramIntervalSchedule{StreamID: plan.StreamID, VersionID: plan.VersionID, EntryID: plan.EntryID, IntervalMs: int64(plan.Entry.IntervalMs), FirstDueAt: version.ActivatedAt + int64(plan.Entry.IntervalMs), Now: now.UnixMilli(), MaxSlots: 16, MessageMaxAge: w.policy.maxAge}); err != nil {
 			return err
 		}
 	}

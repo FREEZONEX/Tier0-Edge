@@ -96,11 +96,25 @@
   margin: 0;
 }
 
+.branchLinkGrid,
 .branchMetaGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px 32px;
   min-width: 0;
+}
+
+.branchLinkGrid {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  column-gap: 20px;
+  .branchInfoValue {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :global(.ant-tag) {
+    max-width: 100%;
+    white-space: normal;
+  }
 }
 
 .branchInfoField {
@@ -302,6 +316,43 @@
   margin-top: 16px;
 }
 
+.connection-form {
+  display: grid;
+  gap: 16px;
+  margin-block: 16px 24px;
+}
+
+.connection-section {
+  padding: 12px 16px;
+  border: 1px solid var(--ui-line-color);
+  border-radius: 6px;
+
+  :global(.ant-form-item) {
+    margin-bottom: 0;
+  }
+}
+
+.connection-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 32px;
+}
+
+.connection-token {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+
+  :global(.ant-tag) {
+    margin-inline-end: 0;
+  }
+}
+
 .accountDrawer {
   :global(.ant-drawer-header) {
     padding: 24px 40px 0;
@@ -322,6 +373,7 @@
 
 @container (max-width: 900px) {
   .metrics,
+  .branchLinkGrid,
   .branchMetaGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -329,6 +381,7 @@
 
 @container (max-width: 720px) {
   .metrics,
+  .branchLinkGrid,
   .branchMetaGrid {
     grid-template-columns: 1fr;
   }

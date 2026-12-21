@@ -1,0 +1,224 @@
+{
+  "operations": [
+    {
+      "name": "streamRequestDiscover",
+      "handler": "StreamRequestDiscover",
+      "suffix": "/stream-requests/discover",
+      "request": "StreamRequestDiscoverReq",
+      "response": "StreamRequestDiscoverResp",
+      "summary": "需要 stream.requests.read 或 stream.requests.manage。只返回当前可见的活动 request 合同，先按 App 授权过滤再分页和计数；返回平铺的 {total,list}。 Content-Type: application/json；Body 为合法 UTF-8 单个对象，最多 1 MiB；不接受未知/重复字段或 Query 参数。错误平铺为 {errorCode,message}。"
+    },
+    {
+      "name": "streamRequestDescribe",
+      "handler": "StreamRequestDescribe",
+      "suffix": "/stream-requests/:requestCode/describe",
+      "request": "StreamRequestDescribeReq",
+      "response": "PublicStreamRequest",
+      "summary": "需要 stream.requests.read 或 stream.requests.manage。requestCode 仅在 URL 路径；Body 传 {}。返回活动公开合同本身，不含内部 Stream 绑定。 Content-Type: application/json；Body 为合法 UTF-8 单个对象，最多 1 MiB；不接受未知/重复字段或 Query 参数。错误平铺为 {errorCode,message}。",
+      "pathParams": [
+        "requestCode"
+      ]
+    },
+    {
+      "name": "streamRequestInvoke",
+      "handler": "StreamRequestInvoke",
+      "suffix": "/stream-requests/:requestCode/invoke",
+      "request": "StreamRequestInvokeReq",
+      "response": "StreamRequestInvokeResp",
+      "summary": "需要 stream.requests.invoke，write 合同另需 stream.requests.write；无需发现权限。requestCode 仅在 URL 路径。input 必填，无业务输入传 null；遵循合同幂等策略。成功平铺返回，status 仅 succeeded。HTTP 504 / STREAM_REQUEST_RESULT_UNKNOWN 表示结果未知，不能视为执行失败或自动更换幂等键重试。 Content-Type: application/json；Body 为合法 UTF-8 单个对象，最多 1 MiB；不接受未知/重复字段或 Query 参数。错误平铺为 {errorCode,message}。",
+      "pathParams": [
+        "requestCode"
+      ]
+    }
+  ],
+  "schemas": {
+    "StreamRequestDiscoverReq": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "maximum": 100000,
+          "default": 1,
+          "description": "省略或 0 使用第 1 页。"
+        },
+        "size": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "maximum": 200,
+          "default": 20,
+          "description": "省略或 0 使用 20。"
+        },
+        "search": {
+          "type": "string",
+          "description": "最多 256 个 UTF-8 字节。"
+        }
+      }
+    },
+    "PublicStreamRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "contractVersion": {
+          "type": "string"
+        },
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "sideEffect": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "idempotency": {
+          "type": "string",
+          "enum": [
+            "none",
+            "optional",
+            "required"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 30000
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "description",
+        "contractVersion",
+        "inputSchema",
+        "outputSchema",
+        "sideEffect",
+        "idempotency",
+        "timeoutMs",
+        "status"
+      ]
+    },
+    "StreamRequestDiscoverResp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "list": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/PublicStreamRequest"
+          }
+        }
+      },
+      "required": [
+        "total",
+        "list"
+      ]
+    },
+    "StreamRequestDescribeReq": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "StreamRequestInvokeReq": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "nullable": true,
+          "description": "必填，任意 JSON 值须符合合同 inputSchema；无业务输入传 null。"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "最多 128 个 UTF-8 字节，无首尾空白。write/required 合同必须提供非空持久键；重放保留同一键与输入。"
+        }
+      },
+      "required": [
+        "input"
+      ]
+    },
+    "StreamRequestInvokeResp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "contractVersion": {
+          "type": "string"
+        },
+        "result": {
+          "nullable": true,
+          "description": "符合合同 outputSchema 的业务结果，可为 null。"
+        },
+        "runID": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "succeeded"
+          ]
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "contractVersion",
+        "result",
+        "runID",
+        "status",
+        "replayed"
+      ]
+    },
+    "StreamRequestError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "errorCode",
+        "message"
+      ],
+      "properties": {
+        "errorCode": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

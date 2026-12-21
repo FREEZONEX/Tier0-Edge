@@ -7,12 +7,9 @@
       "stream",
       "openapi",
       "mcp",
-      "app",
       "fleetEdge",
       "runtime",
-      "containerConsole",
-      "audit",
-      "launchpad"
+      "containerConsole"
     ],
     "components": [
       "backend",
@@ -21,7 +18,10 @@
       "executor",
       "modbus",
       "opcua",
-      "mqtt"
+      "mqtt",
+      "s7",
+      "knxnet",
+      "bacnet"
     ],
     "adapters": {
       "cache": "memory",
@@ -76,6 +76,14 @@
         "app"
       ]
     },
+    "appCatalog": {
+      "resources": [
+        "uns.app."
+      ],
+      "pages": [
+        "uns/apps"
+      ]
+    },
     "fleetEdge": {
       "resources": [],
       "pages": [
@@ -116,7 +124,24 @@
         "launchpad."
       ],
       "pages": [
-        "launchpad"
+        "launchpad",
+        "mini-app"
+      ]
+    },
+    "platformSettings": {
+      "resources": [
+        "ai.gateway.config.manage",
+        "system.session.manage",
+        "oauth.client.manage",
+        "system.audit."
+      ],
+      "pages": [
+        "settings/ai-settings",
+        "settings/system-configuration",
+        "settings/oauth-clients",
+        "settings/audit-log",
+        "oauth-clients",
+        "audit-log"
       ]
     },
     "anchor": {
@@ -135,10 +160,18 @@
         "vision"
       ]
     },
+    "uns.agent": {
+      "licenseFeature": "unsAgent",
+      "resources": [
+        "uns.agent.session:use",
+        "uns.agent.config:manage",
+        "uns.agent.trusted-hosts:manage"
+      ],
+      "pages": []
+    },
     "aiAgent": {
       "resources": [
-        "unsagent.",
-        "uns.agent."
+        "unsagent."
       ],
       "pages": [
         "agent-svc"
@@ -223,7 +256,6 @@
     },
     "opcua": {
       "dependencies": [
-        "node",
         "backend"
       ]
     },
@@ -232,10 +264,35 @@
         "node",
         "backend"
       ]
+    },
+    "s7": {
+      "dependencies": [
+        "backend"
+      ]
+    },
+    "knxnet": {
+      "dependencies": [
+        "backend"
+      ]
+    },
+    "bacnet": {
+      "dependencies": [
+        "backend"
+      ]
     }
   },
   "targets": {
     "linux/amd64/native": {
+      "editions": [
+        "edge"
+      ],
+      "packageBackend": "linux-native",
+      "unavailable": {
+        "containerConsole": "CONTAINER_CONSOLE_NOT_APPLICABLE",
+        "fleetCenter": "CENTER_RUNTIME_NOT_IMPLEMENTED"
+      }
+    },
+    "linux/arm64/native": {
       "editions": [
         "edge"
       ],
@@ -256,6 +313,16 @@
       }
     },
     "darwin/arm64/native": {
+      "editions": [
+        "edge"
+      ],
+      "packageBackend": "macos-native",
+      "unavailable": {
+        "containerConsole": "CONTAINER_CONSOLE_NOT_APPLICABLE",
+        "fleetCenter": "CENTER_RUNTIME_NOT_IMPLEMENTED"
+      }
+    },
+    "darwin/amd64/native": {
       "editions": [
         "edge"
       ],

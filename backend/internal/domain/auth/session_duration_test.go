@@ -45,23 +45,23 @@ func TestIsLoginSessionDuration(t *testing.T) {
 	}
 }
 
-func TestMicrosoftUsernameValidationAndSuggestion(t *testing.T) {
+func TestOIDCUsernameValidationAndSuggestion(t *testing.T) {
 	for _, valid := range []string{"alice", "Alice.Smith", "张三_01", "user@example"} {
-		if err := validateMicrosoftUsername(valid); err != nil {
-			t.Fatalf("validateMicrosoftUsername(%q) = %v, want nil", valid, err)
+		if err := validateOIDCUsername(valid); err != nil {
+			t.Fatalf("validateOIDCUsername(%q) = %v, want nil", valid, err)
 		}
 	}
 	for _, invalid := range []string{"ab", "has space", "user/one", ""} {
-		if err := validateMicrosoftUsername(invalid); err == nil {
-			t.Fatalf("validateMicrosoftUsername(%q) = nil, want error", invalid)
+		if err := validateOIDCUsername(invalid); err == nil {
+			t.Fatalf("validateOIDCUsername(%q) = nil, want error", invalid)
 		}
 	}
-	if got := suggestMicrosoftUsername("alice.smith@example.com", "Alice Smith"); got != "alice.smith" {
-		t.Fatalf("suggestMicrosoftUsername() = %q, want alice.smith", got)
+	if got := suggestOIDCUsername("alice.smith@example.com", "Alice Smith"); got != "alice.smith" {
+		t.Fatalf("suggestOIDCUsername() = %q, want alice.smith", got)
 	}
 }
 
-func TestNormalizeMicrosoftRedirect(t *testing.T) {
+func TestNormalizeOIDCRedirect(t *testing.T) {
 	for input, want := range map[string]string{
 		"/project/42?tab=apps":  "/project/42?tab=apps",
 		"https://evil.example":  "",
@@ -71,33 +71,23 @@ func TestNormalizeMicrosoftRedirect(t *testing.T) {
 		"/tier0-login":          "",
 		"":                      "",
 	} {
-		if got := normalizeMicrosoftRedirect(input); got != want {
-			t.Fatalf("normalizeMicrosoftRedirect(%q) = %q, want %q", input, got, want)
+		if got := normalizeOIDCRedirect(input); got != want {
+			t.Fatalf("normalizeOIDCRedirect(%q) = %q, want %q", input, got, want)
 		}
 	}
 }
 
-func TestMicrosoftPendingBinding(t *testing.T) {
+func TestOIDCPendingBinding(t *testing.T) {
 	binding := "browser-secret"
-	if !validMicrosoftBinding(hashMicrosoftBinding(binding), binding) {
+	if !validOIDCBinding(hashOIDCBinding(binding), binding) {
 		t.Fatal("valid browser binding was rejected")
 	}
-	if validMicrosoftBinding(hashMicrosoftBinding(binding), "other-browser") {
+	if validOIDCBinding(hashOIDCBinding(binding), "other-browser") {
 		t.Fatal("mismatched browser binding was accepted")
 	}
 }
 
-func TestMicrosoftCommonAuthorityAndTenantHint(t *testing.T) {
-	if got := normalizeMicrosoftAuthority(" COMMON "); got != microsoftCommonAuthority {
-		t.Fatalf("normalizeMicrosoftAuthority() = %q, want %q", got, microsoftCommonAuthority)
-	}
-	if got := normalizeMicrosoftAuthority(""); got != microsoftCommonAuthority {
-		t.Fatalf("normalizeMicrosoftAuthority(empty) = %q, want %q", got, microsoftCommonAuthority)
-	}
-	if got := normalizeMicrosoftAuthority("tenant-id"); got != "tenant-id" {
-		t.Fatalf("normalizeMicrosoftAuthority() = %q, want tenant-id", got)
-	}
-
+func TestMicrosoftTenantIDHint(t *testing.T) {
 	tenantID := "9188040d-6c67-4c5b-b112-36a304b66dad"
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"tid":"` + tenantID + `"}`))
 	got, err := microsoftTenantIDHint("header." + payload + ".signature")

@@ -12,6 +12,7 @@ import { formatTimestamp } from '@/utils';
 import { copyToClipboard } from '@/utils/common';
 import { createDeleteConfirmOptions } from '@/utils/modal-confirm';
 import McpGuide from './mcp-guide';
+import OpenLineageCard from './OpenLineageCard';
 const I18N_NAME = 'OpenData';
 
 interface dataItemTypes {
@@ -249,11 +250,6 @@ const OpenData = () => {
                 value: 'uns.stream',
                 disabled: !mcp.availableScopes.includes('uns.stream'),
               },
-              {
-                label: mcpT('scopeApp'),
-                value: 'uns.app.read',
-                disabled: !mcp.availableScopes.includes('uns.app.read'),
-              },
             ]}
           />
         </Form.Item>
@@ -324,14 +320,10 @@ const OpenData = () => {
     </div>
   );
 
-  const apiExample = `curl -X POST "${window.location.origin}/openapi/v1/uns/browse" \\
+  const apiExample = `curl -X POST "${window.location.origin}/openapi/v2/platform/info/get" \\
 -H "Content-Type: application/json" \\
--H "x-api-key: <API_KEY>" \\
--d '{"path":"/"}'`;
-
-  const cliInstallCommand = 'npx @tier0/cli@latest install';
-  const cliAgentPrompt =
-    'help me to install tier0 cli : https://raw.githubusercontent.com/FREEZONEX/Tier0-skill/main/README.md';
+-H "X-API-Key: <API_KEY>" \\
+-d '{}'`;
 
   const renderAccessCards = () => (
     <div className={styles.accessCards}>
@@ -344,21 +336,12 @@ const OpenData = () => {
         </div>
         <p>{formatMessage('apiKeyAccessDesc')}</p>
         {renderCodeBox(apiExample)}
-        <Button type="link" className={styles.apiListLink} onClick={() => window.open('/openapi/v1/swagger')}>
+        <Button type="link" className={styles.apiListLink} onClick={() => window.open('/openapi/v2/swagger')}>
           {formatMessage('apiList')}
         </Button>
       </section>
-      <section className={styles.accessCard}>
-        <div className={styles.accessCardTitle}>
-          <span className={styles.accessIconText}>KEY</span>
-          <strong>{formatMessage('cliAccess')}</strong>
-        </div>
-        <p>{formatMessage('cliAccessDesc')}</p>
-        <div className={styles.accessHint}>{formatMessage('cliInstallHint')}</div>
-        {renderCodeBox(cliInstallCommand)}
-        <div className={styles.accessHint}>{formatMessage('cliAgentPromptHint')}</div>
-        {renderCodeBox(cliAgentPrompt)}
-      </section>
+      <McpGuide onCreateKey={(availableScopes) => handleAdd({ availableScopes })} />
+      <OpenLineageCard />
     </div>
   );
 
@@ -423,7 +406,6 @@ const OpenData = () => {
             },
           }}
         />
-        <McpGuide onCreateKey={(availableScopes) => handleAdd({ availableScopes })} />
         {renderAccessCards()}
       </ComContent>
     </ComLayout>

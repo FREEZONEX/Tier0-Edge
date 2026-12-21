@@ -305,3 +305,34 @@ func TestRealModbusWatchAndSDKOperationsReuseSourceConnection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 4, fixture.count(), "connection revision creates a new transport")
 }
+
+// 临时扫描计入连接池上限，取消时回收，停用 Source 时也必须一起释放。
+func TestMQTTScanLeaseLifecycle(t *testing.T) {
+	pool := newSourceConnectionPool()
+	defer pool.close()
+	pool.limit = 2
+	ctx := context.Background()
+	def := sourcestream.SourceDefinition{Protocol: sourcestream.MQTT, MQTT: &sourcestream.MQTTOptions{ClientID: "scan"}}
+	shared, err := pool.entry(WithSourceRevision(ctx, 1), 81, def, sourcestream.Credential{})
+	require.NoError(t, err)
+	def.MQTT.Ephemeral = true
+	scan, err := pool.entry(ctx, 81, def, sourcestream.Credential{})
+	require.NoError(t, err)
+	require.NoError(t, shared.ctx.Err())
+	_, err = pool.entry(ctx, 81, def, sourcestream.Credential{})
+	require.ErrorIs(t, err, sourcestream.ErrUnavailable)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	<-scan.gate
+	_, err = pool.withEntry(cancelled, scan, nil, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, scan.ctx.Err(), context.Canceled)
+	require.NoError(t, shared.ctx.Err())
+	scan, err = pool.entry(ctx, 81, def, sourcestream.Credential{})
+	require.NoError(t, err)
+	pool.releaseSource(81)
+	require.ErrorIs(t, shared.ctx.Err(), context.Canceled)
+	require.ErrorIs(t, scan.ctx.Err(), context.Canceled)
+	require.Empty(t, pool.entries)
+}

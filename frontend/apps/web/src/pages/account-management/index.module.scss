@@ -53,27 +53,44 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 
-  :global(.ant-select) {
-    min-width: 150px;
+  > :global(.ant-dropdown-button) {
+    width: auto;
   }
 }
 
 .user-search {
-  width: min(320px, 28vw);
+  flex: 1 1 200px;
+  max-width: 320px;
+  margin-inline-end: auto;
 }
 
-.filter-select {
-  width: 180px;
-}
+.filterSections {
+  display: grid;
+  gap: 12px;
+  max-height: min(45vh, 360px);
+  overflow: auto;
+  color: var(--ui-description-card-color);
 
-.group-filter-select {
-  width: 220px;
-}
+  fieldset {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
 
-.toolbar-spacer {
-  flex: 1;
+  legend {
+    margin-bottom: 4px;
+    font-size: 12px;
+  }
+
+  :global(.ant-checkbox-wrapper) {
+    overflow-wrap: anywhere;
+  }
 }
 
 .batch-summary {
@@ -321,21 +338,6 @@
   opacity: 0.38;
 }
 
-@media (width <= 1180px) {
-  .user-toolbar {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-
-  .user-search {
-    width: 100%;
-  }
-
-  .toolbar-spacer {
-    display: none;
-  }
-}
-
 @media (width <= 900px) {
   :global([class*='embedded-page']) .accountContent .managementTabs {
     margin-inline: -20px;
@@ -347,6 +349,20 @@
 }
 
 @media (width <= 640px) {
+  .managementTabs {
+    :global(.ant-tabs-nav-list) {
+      gap: 12px;
+    }
+
+    :global(.ant-tabs-tab + .ant-tabs-tab) {
+      margin-inline-start: 0;
+    }
+  }
+
+  .section-tab-label svg {
+    display: none;
+  }
+
   .empty-group-state {
     align-items: flex-start;
     flex-direction: column;

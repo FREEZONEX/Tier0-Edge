@@ -3,15 +3,20 @@ package sourcestreamworker
 import (
 	"context"
 	"sync"
+	"time"
 
 	"backend/internal/domain/sourcestream"
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 type observedWatch struct {
-	ctx    context.Context
-	spec   sourceWatchSpec
-	state  string
-	closed bool
+	ctx            context.Context
+	spec           sourceWatchSpec
+	state          string
+	closed         bool
+	interruptedAt  time.Time
+	failedAttempts int
+	countedFailure bool
 }
 
 // A watch attempt owns its observation. Delayed callbacks from a canceled
@@ -36,33 +41,71 @@ func (r *watchReadiness) beginScope(ctx context.Context, id int64, key string, s
 	if r.entries == nil {
 		r.entries = make(map[watchScope]*observedWatch)
 	}
+	if prior := r.entries[owner]; prior != nil && prior.ctx.Err() == nil && prior.spec.Revision == spec.Revision {
+		entry.interruptedAt, entry.failedAttempts = prior.interruptedAt, prior.failedAttempts
+	}
 	r.entries[owner] = entry
 	r.mu.Unlock()
 	observe := func(ready bool) {
 		r.mu.Lock()
-		defer r.mu.Unlock()
 		if r.entries[owner] != entry || entry.closed {
+			r.mu.Unlock()
 			return
 		}
+		lostReady := entry.state == "ready" && !ready && ctx.Err() == nil
 		entry.state = "starting"
 		if ready && ctx.Err() == nil {
 			entry.state = "ready"
+			started, failures := entry.interruptedAt, entry.failedAttempts
+			entry.interruptedAt, entry.failedAttempts, entry.countedFailure = time.Time{}, 0, false
+			r.mu.Unlock()
+			if !started.IsZero() {
+				logx.WithContext(ctx).Infow("SourceStream watch recovered", logx.Field("source_id", id),
+					logx.Field("revision", spec.Revision), logx.Field("duration_ms", time.Since(started).Milliseconds()), logx.Field("failures", failures))
+			}
+			return
+		}
+		first := lostReady && entry.recordFailure()
+		r.mu.Unlock()
+		if first {
+			logx.WithContext(ctx).Errorw("SourceStream watch interrupted", logx.Field("source_id", id), logx.Field("revision", spec.Revision))
 		}
 	}
 	finish := func(state string) {
 		r.mu.Lock()
-		defer r.mu.Unlock()
 		if r.entries[owner] != entry {
+			r.mu.Unlock()
 			return
 		}
+		first := false
 		entry.closed = true
 		if ctx.Err() != nil {
 			delete(r.entries, owner)
 		} else {
 			entry.state = state
+			first = state == "source-watch-failed" && entry.recordFailure()
+		}
+		r.mu.Unlock()
+		if first {
+			logx.WithContext(ctx).Errorw("SourceStream watch interrupted", logx.Field("source_id", id), logx.Field("revision", spec.Revision))
 		}
 	}
 	return observe, finish
+}
+
+// A lost-ready callback and the return from the same attempt are one failure.
+// Carry the incident across retries of this subscription until it is ready.
+func (entry *observedWatch) recordFailure() bool {
+	if entry.countedFailure {
+		return false
+	}
+	entry.countedFailure = true
+	entry.failedAttempts++
+	if !entry.interruptedAt.IsZero() {
+		return false
+	}
+	entry.interruptedAt = time.Now()
+	return true
 }
 
 func (r *watchReadiness) state(query sourcestream.WatchQuery) string {

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,6 +25,94 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/dns/dnsmessage"
 )
+
+func TestOPCUADataCheckValidatesReturnedQuality(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.source": {}}})
+	runtime := &writebackStubRuntime{}
+	service := New(runtime, nil, "")
+	t.Cleanup(service.Close)
+	def := SourceDefinition{Name: "Point quality", Protocol: OPCUA, RuntimeLocation: "local",
+		Endpoint: "opc.tcp://fixture:4840", OPCUA: &OPCUAOptions{SecurityMode: "None", SecurityPolicy: "None", NodeIDs: []string{"ns=1;s=Level"}}}
+	created, err := service.CreateSource(ctx, def, 0)
+	require.NoError(t, err)
+	id := created["id"].(int64)
+	for _, tc := range []struct {
+		point any
+		code  string
+	}{
+		{map[string]any{"value": 42.5, "statusCode": "BadSensorFailure", "good": false}, "SOURCE_POINT_BAD_QUALITY"},
+		{map[string]any{"value": nil, "statusCode": "Good", "good": true}, "SOURCE_POINT_READ_FAILED"},
+		{map[string]any{"value": 0, "statusCode": "Good", "good": true}, ""},
+	} {
+		runtime.result = tc.point
+		result, err := service.CheckSource(ctx, id, sourcehealth.Data, 3000)
+		require.NoError(t, err)
+		require.Equal(t, tc.code, result.ErrorCode)
+		if tc.code == "" {
+			require.Equal(t, "healthy", result.Health)
+		} else {
+			require.Equal(t, "unhealthy", result.Health)
+			require.Equal(t, "pointRead", result.Stage)
+		}
+		stored, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, result, *stored.DataCheck)
+	}
+}
+
+func TestOPCUAClientTuningRoundTrip(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.source": {}}})
+	service := New(&writebackStubRuntime{}, nil, "")
+	t.Cleanup(service.Close)
+	def := SourceDefinition{Name: "WinCC", Protocol: OPCUA, RuntimeLocation: "local", Endpoint: "opc.tcp://fixture:4840",
+		OPCUA: &OPCUAOptions{SecurityMode: "None", SecurityPolicy: "None", RequestTimeoutMs: 20000, ReadBatchSize: 128, SessionTimeoutMs: 30000}}
+	created, err := service.CreateSource(ctx, def, 0)
+	require.NoError(t, err)
+	view, err := service.Source(ctx, created["id"].(int64))
+	require.NoError(t, err)
+	opts := view["document"].(map[string]any)["opcua"].(map[string]any)
+	require.Equal(t, float64(20000), opts["requestTimeoutMs"])
+	require.Equal(t, float64(128), opts["readBatchSize"])
+	require.Equal(t, float64(30000), opts["sessionTimeoutMs"])
+	def.OPCUA.ReadBatchSize = -1
+	assertFieldError(t, def.Validate(), "opcua.readBatchSize")
+	def.OPCUA.ReadBatchSize = 0
+	def.OPCUA.RequestTimeoutMs = -1
+	assertFieldError(t, def.Validate(), "opcua.requestTimeoutMs")
+	def.OPCUA.RequestTimeoutMs = 0
+	def.OPCUA.SessionTimeoutMs = -1
+	assertFieldError(t, def.Validate(), "opcua.sessionTimeoutMs")
+	def.OPCUA.SessionTimeoutMs = 30000
+	def.Role = ServerRole
+	def.Endpoint = "opc.tcp://managed"
+	assertFieldError(t, def.Validate(), "opcua")
+}
+
+func TestOPCUAHealthFailurePublishesOnlyKnownSafeReasons(t *testing.T) {
+	for _, test := range []struct {
+		name, nativeCode, stage, publicCode string
+	}{
+		{"untrusted", "BadCertificateUntrusted", "tls", "SOURCE_CERT_UNTRUSTED"},
+		{"expired", "BadCertificateTimeInvalid", "tls", "SOURCE_TLS_FAILED"},
+		{"secure channel", "BadSecurityChecksFailed", "tls", "SOURCE_TLS_FAILED"},
+		{"identity rejected", "BadUserAccessDenied", "authentication", "SOURCE_AUTH_FAILED"},
+		{"anonymous token unavailable", "OPCUA_ANONYMOUS_TOKEN_UNAVAILABLE", "authentication", "SOURCE_AUTH_FAILED"},
+		{"unknown native code", "VendorPrivateError", "protocol", "SOURCE_CHECK_FAILED"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original := WithNativeError(ErrDeviceSession, &NativeErrorDetail{Code: test.nativeCode, Message: "private-device.example:4840 secret"})
+			result := sourcehealth.New(sourcehealth.Connection, "protocol", time.Now(), opcuaHealthFailure(original))
+			require.Equal(t, "unhealthy", result.Health)
+			require.Equal(t, test.stage, result.Stage)
+			require.Equal(t, test.publicCode, result.ErrorCode)
+			require.NotContains(t, result.Message, "private-device.example")
+			require.NotContains(t, result.Message, "secret")
+		})
+	}
+	require.NoError(t, opcuaHealthFailure(nil))
+}
 
 func sqlTransportFailureEndpoints(t *testing.T) map[string]string {
 	t.Helper()
@@ -112,10 +199,8 @@ func assertSQLTransportDiagnostic(t *testing.T, kind string, err error) *RunErro
 	want := map[string]string{"dns": "SOURCE_DNS_FAILED", "tls": "SOURCE_TLS_FAILED"}[kind]
 	require.Equal(t, want, diagnostic.Code)
 	require.Equal(t, "source_"+kind, diagnostic.Stage)
-	for current := err; current != nil; current = errors.Unwrap(current) {
-		require.NotContains(t, current.Error(), "private")
-		require.NotContains(t, current.Error(), "127.0.0.1")
-	}
+	require.NotContains(t, diagnostic.Message, "private", "health classification retains its existing message")
+	require.Contains(t, NativeErrorInfo(err).Message, "private", "runtime diagnostics preserve the driver's connection detail")
 	return diagnostic
 }
 
@@ -171,7 +256,7 @@ func TestSQLTransportFailureHealthAndRunsPostgres(t *testing.T) {
 				}
 				limit := 1
 				_, readErr := service.EdgeResourceRead(ctx, id, saved["configRevision"].(int64), ref, EdgeResourceReadParams{Limit: &limit}, 3000)
-				diagnostic := assertSQLTransportDiagnostic(t, kind, readErr)
+				assertSQLTransportDiagnostic(t, kind, readErr)
 				run := repo.StreamRun{ID: fmt.Sprintf("%s-%t", kind, named), StreamID: id, VersionID: id + 100, EntryID: "run", Model: "program", Status: "processing", Summary: `{}`}
 				reserved, err := repo.NewSourceStreamRepo(ctx).ReserveRun(ctx, run)
 				require.NoError(t, err)
@@ -186,11 +271,15 @@ func TestSQLTransportFailureHealthAndRunsPostgres(t *testing.T) {
 				require.NoError(t, err)
 				view := runView(storedRun)
 				require.Equal(t, "EXECUTION_FAILED", view["error"].(*RunError).Code)
-				require.Equal(t, diagnostic.Code, view["diagnostics"].(map[string]any)["hostError"].(*RunError).Code)
-				require.Equal(t, "source_"+kind, view["diagnostics"].(map[string]any)["hostError"].(*RunError).Stage)
-				encoded, err := json.Marshal(view)
-				require.NoError(t, err)
-				require.NotContains(t, string(encoded), "private")
+				diagnostic := NativeErrorInfo(readErr)
+				code := diagnostic.Code
+				if code == "" {
+					code = "SOURCE_ERROR"
+				}
+				hostError := view["diagnostics"].(map[string]any)["hostError"].(*RunError)
+				require.Equal(t, code, hostError.Code)
+				require.Equal(t, diagnostic.Message, hostError.Message)
+				require.Equal(t, "source_read", hostError.Stage)
 			})
 		}
 	}

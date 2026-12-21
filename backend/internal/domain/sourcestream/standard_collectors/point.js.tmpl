@@ -1,0 +1,16 @@
+module.exports = function (api) {
+  const source = api.sources.use("points");
+{{outputs}}
+  const names = {{names}};
+  api.stream.onMessage({id: "collect", source: source, resourceRefs: {{resources}}}, async function (context) {
+    const point = context.input;
+    const value = point.value;
+    if (!point.recordId) return;
+    const field = Number.isFinite(value) ? "numberValue" : typeof value === "boolean" ? "booleanValue" : typeof value === "string" ? "textValue" : null;
+    if (point.good && !field) return;
+    const key = JSON.stringify([point.namespaceUri, point.nodeId.replace(/^ns=\d+;/, "")]);
+    const sample = point.good ? {[field]: value} : {};
+    const record = {name: names[key] || point.nodeId, nodeId: point.nodeId, namespaceUri: point.namespaceUri, unit: point.engineeringUnit?.symbol || ""};
+    await output.write({recordId: point.recordId, mode: "upsert", unset: ["current"], record, sample, time: point.sampleTime, quality: point.statusCode || (point.good ? "Good" : "Bad")});
+  });
+};

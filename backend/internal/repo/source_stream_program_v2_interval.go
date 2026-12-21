@@ -38,6 +38,7 @@ type ProgramIntervalSchedule struct {
 	StreamID, VersionID         int64
 	EntryID                     string
 	IntervalMs, FirstDueAt, Now int64
+	MessageMaxAge               time.Duration
 	MaxSlots                    int
 }
 
@@ -98,8 +99,14 @@ func (r *SourceStreamRepo) ScheduleProgramInterval(ctx context.Context, request 
 				EntryID   string `json:"entryId"`
 				DueAt     int64  `json:"dueAt"`
 			}{request.StreamID, request.VersionID, request.EntryID, cursor.NextDueAt})
-			item := StreamProgramIntervalOutbox{ID: programIdentity("program-interval-v2", request.StreamID, request.VersionID, request.EntryID, cursor.NextDueAt),
-				StreamID: request.StreamID, VersionID: request.VersionID, EntryID: request.EntryID, DueAt: cursor.NextDueAt, Payload: string(payload), CreatedAt: time.Now().UnixMilli()}
+			item := StreamProgramIntervalOutbox{StreamID: request.StreamID, VersionID: request.VersionID, EntryID: request.EntryID,
+				DueAt: cursor.NextDueAt, Payload: string(payload), CreatedAt: time.Now().UnixMilli()}
+			if request.MessageMaxAge > 0 {
+				digest := programIdentityDigest("program-interval-v2", request.StreamID, request.VersionID, request.EntryID, cursor.NextDueAt)
+				item.ID = StreamRawMessageID(digest[:], time.UnixMilli(cursor.NextDueAt).Add(request.MessageMaxAge))
+			} else {
+				item.ID = programIdentity("program-interval-v2", request.StreamID, request.VersionID, request.EntryID, cursor.NextDueAt)
+			}
 			if err := insertRuntimeIgnore(tx, &item).Error; err != nil {
 				return err
 			}

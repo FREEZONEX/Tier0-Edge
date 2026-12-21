@@ -1,7 +1,15 @@
 package sourcestream
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+
+	"backend/internal/repo"
 	"testing"
 
 	"backend/internal/streamexec"
@@ -96,6 +104,70 @@ func TestVendorK3QueryErrorEnvelopes(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, example.expected, vendorBusinessError("kingdee-k3cloud", value))
 			require.Empty(t, vendorBusinessError("sap-odata", value), "another vendor must not borrow K3 error semantics")
+		})
+	}
+}
+
+// SAP 与普通 HTTP 共用原始传输错误；业务失败仍作为响应返回，不改变成功判定或自动重试。
+func TestVendorNativeOriginalFailure(t *testing.T) {
+	for _, name := range []string{"disconnect", "business_error", "bounded_business_error", "success"} {
+		t.Run(name, func(t *testing.T) {
+			var attempts atomic.Int32
+			message := strings.Repeat("原生业务错误 SELECT 工单;\n", 600)
+			body, err := json.Marshal(map[string]any{"error": map[string]string{"code": "FutureVendorCode47", "message": message}})
+			require.NoError(t, err)
+			if name == "success" {
+				body = []byte(`{"value":[{"id":1}]}`)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				if name == "disconnect" {
+					c, _, e := w.(http.Hijacker).Hijack()
+					if e == nil {
+						_ = c.Close()
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+			s := New(nil, nil, "")
+			httpTestManager(t, s.httpManager, server)
+			d := SourceDefinition{SourceType: "sap-odata", Protocol: HTTP, Endpoint: "http://fixture.internal/service/", HTTP: &HTTPConnection{Authentication: "none"}}
+			if name == "bounded_business_error" {
+				var result any
+				err := s.boundedBusinessCall(context.Background(), repo.Source{ID: 1, ConfigRevision: 1}, d, "entity:Materials", map[string]any{}, &result)
+				require.ErrorIs(t, err, ErrVendorResponse)
+				detail := NativeErrorInfo(err)
+				require.Equal(t, "FutureVendorCode47", detail.Code)
+				require.JSONEq(t, string(body), detail.Message)
+				require.EqualValues(t, 1, attempts.Load())
+				return
+			}
+			raw, err := s.vendorNativeCall(context.Background(), repo.Source{ID: 1, ConfigRevision: 1}, d, streamexec.ProgramCall{Kind: "source.read", ResourceRef: "vendor:sap-odata:entity:Materials", Options: json.RawMessage(`{}`)}, "", "")
+			require.EqualValues(t, 1, attempts.Load())
+			if name == "disconnect" {
+				require.ErrorIs(t, err, ErrHTTPRequest)
+				var original *url.Error
+				require.ErrorAs(t, err, &original)
+				require.Equal(t, original.Error(), NativeErrorInfo(err).Message)
+				return
+			}
+			require.NoError(t, err)
+			var response struct {
+				Error *NativeErrorDetail `json:"error"`
+				Data  json.RawMessage    `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &response))
+			require.JSONEq(t, string(body), string(response.Data))
+			if name == "business_error" {
+				require.NotNil(t, response.Error)
+				require.Equal(t, "FutureVendorCode47", response.Error.Code)
+				require.JSONEq(t, string(body), response.Error.Message)
+			} else {
+				require.Nil(t, response.Error)
+			}
 		})
 	}
 }

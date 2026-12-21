@@ -48,16 +48,17 @@ func TestStreamRuntimeTablesFrozenResultAndHistory(t *testing.T) {
 	var finishedAt int64
 	require.NoError(t, store.UnsDB().Raw("SELECT finished_at FROM public.uns_stream_run WHERE id=?", run.ID).Scan(&finishedAt).Error)
 	require.Positive(t, finishedAt)
-	var history []string
-	require.NoError(t, store.UnsDB().Raw("SELECT row_to_json(h)::text FROM public.uns_stream_run_history h WHERE run_id=? ORDER BY state_revision", run.ID).Scan(&history).Error)
-	require.Len(t, history, 2)
-	for _, item := range history {
+	var minutes []string
+	require.NoError(t, store.UnsDB().Raw("SELECT row_to_json(m)::text FROM public.uns_stream_diagnostic_minute m WHERE stream_id=?", stream.ID).Scan(&minutes).Error)
+	require.Len(t, minutes, 2)
+	for _, item := range minutes {
 		require.NotContains(t, item, "private-key")
 		require.NotContains(t, item, "private-code")
 		require.NotContains(t, item, "requestHash")
 	}
 	var count int64
 	for _, sql := range []string{
+		"SELECT count(*) FROM public.uns_stream_run_history",
 		"SELECT count(*) FROM public.uns_meta WHERE id LIKE 'tier0.system.stream.%'",
 		"SELECT count(*) FROM public.uns_record WHERE collection_id LIKE 'tier0.system.stream.%'",
 		"SELECT count(*) FROM public.uns_sample WHERE collection_id LIKE 'tier0.system.stream.%'",
@@ -123,22 +124,16 @@ func TestStreamRuntimeTablesConcurrentHistory(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, created)
 	}
-	tx := store.UnsDB().WithContext(ctx).Begin()
-	require.NoError(t, tx.Error)
-	defer tx.Rollback()
-	require.NoError(t, tx.Exec("UPDATE public.uns_stream_run SET status='succeeded' WHERE id='concurrent-a'").Error)
-	done := make(chan error, 1)
-	go func() { done <- r.FinishRun(ctx, "concurrent-b", "succeeded", `{}`, 1) }()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	done := make(chan error, 2)
+	for _, id := range []string{"concurrent-a", "concurrent-b"} {
+		go func() { done <- r.FinishRun(ctx, id, "succeeded", `{}`, 1) }()
 	}
-	require.NoError(t, tx.Commit().Error)
-	var count int64
-	require.NoError(t, store.UnsDB().Raw("SELECT count(*) FROM public.uns_stream_run_history WHERE stream_id=71").Scan(&count).Error)
-	require.EqualValues(t, 4, count)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	var totals struct{ Inputs, Occurrences int64 }
+	require.NoError(t, store.UnsDB().Raw("SELECT sum(inputs) AS inputs,sum(occurrences) AS occurrences FROM public.uns_stream_diagnostic_minute WHERE stream_id=71").Scan(&totals).Error)
+	require.EqualValues(t, 2, totals.Inputs)
+	require.EqualValues(t, 2, totals.Occurrences)
 }
 
 func TestStreamRuntimeTablesForwardMigrationPreservesExecution(t *testing.T) {
@@ -148,18 +143,23 @@ func TestStreamRuntimeTablesForwardMigrationPreservesExecution(t *testing.T) {
 	// Reconstruct the pre-015 state only inside this testkit-owned database.
 	require.NoError(t, db.Exec(`DROP TRIGGER reject_legacy_stream_meta_task ON public.uns_meta;
  DROP FUNCTION public.reject_legacy_stream_meta_task();
- DROP TRIGGER stream_runtime_history ON public.uns_stream_run;
+ DROP TRIGGER stream_diagnostic_insert ON public.uns_stream_run;
+ DROP TRIGGER stream_diagnostic_update ON public.uns_stream_run;
+ DROP TRIGGER stream_diagnostic_receipts ON public.uns_stream_commit_receipt;
+ DROP FUNCTION public.capture_stream_run_diagnostic(),public.capture_stream_receipt_diagnostics();
+ DROP FUNCTION public.add_stream_diagnostic_minute(bigint,bigint,text,text,text,bigint,bigint,bigint,bigint,bigint,bigint,text,bigint,bigint);
+ DROP FUNCTION public.stream_diagnostic_error_code(text,jsonb);
+ DROP TABLE public.uns_stream_diagnostic_minute,public.uns_stream_diagnostic_retention;
+ DROP INDEX public.idx_stream_discarded_interval_expiry,public.idx_stream_sealed_sent_interval_prune,public.idx_stream_diagnostic_run_prune;
  DROP TRIGGER stream_run_lifecycle ON public.uns_stream_run;
  DROP TRIGGER stream_task_lifecycle ON public.uns_stream_task;
- DROP FUNCTION public.capture_stream_runtime_history();
  DROP FUNCTION public.stamp_stream_runtime_state();
  DROP FUNCTION public.protect_stream_runtime_storage();
- DROP TABLE public.uns_stream_checkpoint,public.uns_stream_commit_receipt,public.uns_metadata_event_outbox,
-  public.uns_stream_meta_task_archive,public.uns_stream_run_history;
+ DROP TABLE public.uns_stream_checkpoint,public.uns_stream_commit_receipt,public.uns_stream_run_history;
  DROP INDEX public.idx_stream_result_active,public.idx_stream_run_terminal;
  ALTER TABLE public.uns_stream_run DROP COLUMN updated_at,DROP COLUMN finished_at,DROP COLUMN state_revision;
  ALTER TABLE public.uns_stream_task DROP COLUMN updated_at,DROP COLUMN finished_at,DROP COLUMN payload_compacted_at;
- DELETE FROM public.sys_schema_migration WHERE scope='sink' AND version='3.0.0' AND sequence IN (15,16);`).Error)
+ DELETE FROM public.sys_schema_migration WHERE scope='sink' AND version='3.0.0' AND sequence IN (15,16,70,72);`).Error)
 	run := repo.StreamRun{ID: "legacy-run", StreamID: 73, VersionID: 19, EntryID: "poll", Model: "program", Status: "processing", Summary: `{}`, CreatedAt: 1730000000000}
 	task := repo.StreamTask{ID: run.ID, StreamID: run.StreamID, VersionID: run.VersionID, EntryID: run.EntryID, Model: "program", Output: `{"data":{"large":9007199254740993123},"outputs":[]}`, Status: "pending", ReceivedAt: run.CreatedAt, CreatedAt: run.CreatedAt}
 	require.NoError(t, db.Create(&run).Error)
@@ -185,10 +185,13 @@ func TestStreamRuntimeTablesForwardMigrationPreservesExecution(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Raw("SELECT count(*) FROM public.uns_stream_checkpoint WHERE id=? AND revision=4", identity).Scan(&count).Error)
 	require.EqualValues(t, 1, count)
-	require.NoError(t, db.Raw("SELECT count(*) FROM public.uns_metadata_event_outbox").Scan(&count).Error)
-	require.EqualValues(t, 5000, count)
-	require.NoError(t, db.Raw("SELECT count(*) FROM public.uns_stream_meta_task_archive").Scan(&count).Error)
-	require.EqualValues(t, 5001, count)
+	// V3.0.0_072 removes the retired metadata outbox and the task archive
+	// that V3.0.0_015 filled, so no moved runtime row remains in uns_meta.
+	var retired []string
+	require.NoError(t, db.Raw("SELECT to_regclass(name)::text FROM unnest(ARRAY['public.uns_metadata_event_outbox','public.uns_stream_meta_task_archive']) name WHERE to_regclass(name) IS NOT NULL").Scan(&retired).Error)
+	require.Empty(t, retired)
+	require.NoError(t, db.Raw("SELECT count(*) FROM public.uns_meta WHERE kind='task' AND data->>'type'='metadataEventOutbox'").Scan(&count).Error)
+	require.Zero(t, count)
 	require.NoError(t, db.Raw("SELECT count(*) FROM public.uns_meta WHERE kind='task' AND id='unrelated'").Scan(&count).Error)
 	require.EqualValues(t, 1, count)
 	require.NoError(t, db.Raw("SELECT count(*) FROM public.uns_stream_run_history").Scan(&count).Error)

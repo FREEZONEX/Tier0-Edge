@@ -3,16 +3,15 @@ package fleetapi
 
 import (
 	"backend/internal/contextx"
+	"backend/internal/domain/audit"
 	"backend/internal/domain/cluster"
 	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsv2"
-	"backend/internal/mcpaccess"
 	"backend/internal/repo"
 	"bytes"
 	"context"
 
 	"errors"
-	"strings"
 )
 
 var ErrInvalid = errors.New("invalid Fleet request")
@@ -22,52 +21,42 @@ type Service struct {
 	Cluster      *cluster.Service
 	Uns          *unsv2.Service
 	SourceStream *sourcestream.Service
+	Audit        *audit.Service
 }
 
 func (s *Service) Execute(ctx context.Context, op string, raw []byte) (any, error) {
+	value, err := s.execute(ctx, op, raw)
+	s.recordOperationAudit(ctx, op, raw, value, err)
+	return value, err
+}
+
+func (s *Service) execute(ctx context.Context, op string, raw []byte) (any, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, ErrInvalid
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
-	if !ok || subject.UserID <= 0 {
-		return nil, cluster.ErrUnauthorized
-	}
-	permission, scope := OperationAccess(op, subject)
-	if !contextx.HasResource(subject, permission) || subject.APIKeyAppID != "" {
-		return nil, cluster.ErrUnauthorized
-	}
-	if subject.MCPRestricted && !mcpaccess.Has(subject, scope) {
+	if !ok || !OperationAllowed(op, subject) {
 		return nil, cluster.ErrUnauthorized
 	}
 
-	if op != "currentGet" && !strings.HasPrefix(op, "localStorage") && !s.Cluster.CollaborationEnabled() {
+	if op != "currentGet" && op != "localStorageGet" && !s.Cluster.CollaborationEnabled() {
 		return nil, ErrUnavailable
 	}
 
-	if strings.HasPrefix(op, "localStorage") {
+	if op == "localStorageGet" {
 		var req cluster.FleetStorageRequest
 		if unsv2.Decode(raw, &req) != nil {
 			return nil, ErrInvalid
 		}
-		action := strings.ToLower(strings.TrimPrefix(op, "localStorage"))
-		if !contextx.HasResource(subject, "uns.read") || action == "save" && !contextx.HasResource(subject, "uns.write") {
+		action := "get"
+		if !contextx.HasResource(subject, "uns.read") {
 			return nil, cluster.ErrUnauthorized
 		}
 		if req.NodeID != "" {
 			return nil, ErrInvalid
 		}
 		return s.Cluster.FleetStorage(ctx, action, req)
-	}
-	if strings.HasPrefix(op, "collectionSync") {
-		var req cluster.FleetCollectionSyncRequest
-		if unsv2.Decode(raw, &req) != nil {
-			return nil, ErrInvalid
-		}
-		if !contextx.HasResource(subject, "uns.read") || op == "collectionSyncSave" && !contextx.HasResource(subject, "uns.write") {
-			return nil, cluster.ErrUnauthorized
-		}
-		return s.Cluster.FleetCollectionSync(ctx, strings.ToLower(strings.TrimPrefix(op, "collectionSync")), req)
 	}
 	switch op {
 	case "controlGrantsCatalog":

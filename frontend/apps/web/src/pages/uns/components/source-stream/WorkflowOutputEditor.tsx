@@ -1,22 +1,35 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, AutoComplete, Collapse, Segmented, Select } from 'antd';
 import { Add, Close } from '@carbon/icons-react';
 import ComButton from '@/components/com-button';
 import HelpTooltip from '@/components/help-tooltip';
 import { ButtonPermission } from '@/common-types/button-permission';
-import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
+import { metadataApi, type UnsMetadata, type UnsRecord } from '@/apis/core-api/uns-metadata';
 import { useTranslate } from '@/hooks';
+import { useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
+import { sampleSchemaForRecord } from '../metadata/data-values';
+import CollectionPreview from '../metadata/collection-preview';
 import MetadataEditor from '../metadata/metadata-editor';
 import { fieldPaths } from '../metadata/schema-editor';
-import WorkflowValueEditor from './WorkflowValueEditor';
+import { schemaFieldType } from '../metadata/schema-field-model';
+import WorkflowValueEditor, { type WorkflowFieldTest } from './WorkflowValueEditor';
 import WorkflowDataView from './WorkflowDataView';
 import { outputAt } from './workflow-data';
-import type { WorkflowAction, WorkflowTrace, WorkflowValue } from './program-workflow';
+import {
+  literalFieldTypeMismatch,
+  usesGeneratedRecordId,
+  recordIdIssue,
+  type WorkflowAction,
+  type WorkflowTrace,
+  type WorkflowValue,
+} from './program-workflow';
 import styles from './workflow.module.scss';
-import WorkflowBatchOutput from './WorkflowBatchOutput';
+import WorkflowBatchOutput, { WorkflowBatchIdentity } from './WorkflowBatchOutput';
 import { recordLists } from './workflow-records';
 
 type WriteAction = Extract<WorkflowAction, { kind: 'write' }>;
+const EMPTY_TEXT: WorkflowValue = { kind: 'text', value: '' };
+
 function previewValue(value: WorkflowValue, results: WorkflowTrace[]): unknown {
   if (value.kind === 'text') return value.value;
   if (value.kind === 'field') return outputAt(results.find((item) => item.id === value.step)?.output, value.path);
@@ -27,7 +40,12 @@ function previewValue(value: WorkflowValue, results: WorkflowTrace[]): unknown {
   }
 }
 
+function isEmptyText(value: WorkflowValue): boolean {
+  return value.kind === 'text' && value.value === '';
+}
+
 export default function WorkflowOutputEditor({
+  tagOutput,
   action,
   collection,
   items,
@@ -35,8 +53,9 @@ export default function WorkflowOutputEditor({
   onChange,
   steps,
   results,
-  onTestStep,
+  fieldTest,
 }: {
+  tagOutput?: boolean;
   action: WriteAction;
   collection?: UnsMetadata;
   items: UnsMetadata[];
@@ -44,140 +63,239 @@ export default function WorkflowOutputEditor({
   onChange: (patch: Partial<WriteAction>) => void;
   steps: { value: string; label: string }[];
   results: WorkflowTrace[];
-  onTestStep: (id: string) => void;
+  fieldTest: WorkflowFieldTest;
 }) {
   const t = useTranslate();
+  const { nodeId } = useSourceStreamScope();
   const [namespace, setNamespace] = useState(false);
-  const properties = collection?.data.recordSchema?.properties || {};
-  const fields = action.fields;
+  const [existingRecords, setExistingRecords] = useState<UnsRecord[]>([]);
   const mode = action.mode || 'replace';
+  const generatedId = usesGeneratedRecordId(action);
+  const collectionId = mode !== 'create' && !action.each && !nodeId ? collection?.id : undefined;
+
+  useEffect(() => {
+    if (!collectionId) {
+      setExistingRecords([]);
+      return;
+    }
+    const controller = new AbortController();
+    metadataApi
+      .records(collectionId, { page: 1, size: 50 }, controller.signal)
+      .then((page) => {
+        if (!controller.signal.aborted) setExistingRecords(page.list ?? []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setExistingRecords([]);
+      });
+    return () => controller.abort();
+  }, [collectionId]);
+
+  const recordSuggestions = useMemo(
+    () =>
+      existingRecords.map((rec) => {
+        const previewPairs = Object.entries(rec.data || {})
+          .filter(([, v]) => v !== null && v !== undefined && typeof v !== 'object')
+          .slice(0, 2)
+          .map(([k, v]) => `${k}=${String(v).slice(0, 24)}`);
+        return {
+          value: rec.id,
+          label: previewPairs.length ? `${rec.id} · ${previewPairs.join(', ')}` : rec.id,
+        };
+      }),
+    [existingRecords]
+  );
+
+  const sampleOnly = mode === 'sample';
+  const recordId = previewValue(action.recordId, results);
+  const schema = sampleOnly
+    ? sampleSchemaForRecord(
+        collection?.data,
+        existingRecords.find((row) => row.id === String(recordId))
+      )
+    : collection?.data.recordSchema;
+  const optionalBindings = sampleOnly ? (['time', 'quality'] as const) : (['sample', 'time', 'quality'] as const);
+  const properties = schema?.properties || {};
+  const schemaKeys = Object.keys(properties);
+  const schemaKeySet = new Set(schemaKeys);
+  const requiredSet = new Set(schema?.required || []);
+  const fields = action.fields;
+  const modeHelp = mode === 'create' && !generatedId ? 'Output.customRecordIdHelp' : `Output.modeHelp.${mode}`;
   const partial = mode === 'upsert' || mode === 'update';
   const missing =
-    fields && !partial
-      ? collection?.data.recordSchema?.required?.filter((key) => !fields.some((field) => field.key === key)) || []
+    fields && mode !== 'update'
+      ? (schema?.required || []).filter((key) => !fields.some((field) => field.key === key))
       : [];
-  const recordId = previewValue(action.recordId, results);
+  const idIssue = generatedId ? undefined : recordIdIssue(action.recordId);
   const values = fields?.map((field) => [field.key, previewValue(field.value, results)] as const);
   const preview = values
-    ? values.every(([, value]) => value !== undefined)
+    ? values.length > 0 && values.every(([, value]) => value !== undefined)
       ? Object.fromEntries(values)
       : undefined
     : previewValue(action.record, results);
-  const bind = (label: string, value: WorkflowValue, onChange: (value: WorkflowValue) => void) => (
+
+  const setSchemaFieldValue = (key: string, nextValue: WorkflowValue) => {
+    const current = fields ?? [];
+    if (isEmptyText(nextValue)) {
+      onChange({ fields: current.filter((item) => item.key !== key) });
+      return;
+    }
+    const exists = current.some((item) => item.key === key);
+    onChange({
+      fields: exists
+        ? current.map((item) => (item.key === key ? { key, value: nextValue } : item))
+        : [...current, { key, value: nextValue }],
+    });
+  };
+
+  const extraFields = (fields ?? [])
+    .map((field, idx) => ({ field, idx }))
+    .filter(({ field }) => !schemaKeySet.has(field.key));
+
+  const bind = (label: string, value: WorkflowValue, change: (value: WorkflowValue) => void) => (
     <div className={styles.field}>
       <span>{label}</span>
       <WorkflowValueEditor
         label={label}
         value={value}
-        onChange={onChange}
+        onChange={change}
         steps={steps}
         results={results}
-        onTestStep={onTestStep}
+        fieldTest={fieldTest}
       />
     </div>
   );
-  const defaultValue = (key: string): WorkflowValue =>
-    action.record.kind === 'field'
-      ? { ...action.record, path: [action.record.path, key].filter(Boolean).join('.') }
-      : { kind: 'text', value: '' };
+
+  const advancedCount = (action.unset?.length ? 1 : 0) + optionalBindings.filter((key) => Boolean(action[key])).length;
+
+  const advancedLabel = advancedCount
+    ? `${t('Output.advanced', {}, 'Advanced')} (${advancedCount})`
+    : t('Output.advanced', {}, 'Advanced');
+
   return (
     <div className={styles['form-stack']}>
       <label className={styles.field}>
         <span>
-          {t('Output.writeMode')} <HelpTooltip title={t(`Output.modeHelp.${mode}`)} />
+          {t('Output.writeMode')} <HelpTooltip title={t(modeHelp)} />
         </span>
         <Select
           aria-label={t('Output.writeMode')}
           value={mode}
-          options={(['upsert', 'create', 'update', 'replace'] as const).map((value) => ({
+          options={(['create', 'update', 'upsert', 'replace', 'sample'] as const).map((value) => ({
             value,
-            label: t(`Output.mode.${value}`),
+            label:
+              tagOutput && ['create', 'upsert', 'sample'].includes(value)
+                ? t(`TagTable.mode.${value}`)
+                : t(`Output.mode.${value}`),
+            disabled:
+              value === 'sample' &&
+              !!collection &&
+              !collection.data.sampleSchema &&
+              collection.data.sampleSchemaMode !== 'record',
           }))}
-          onChange={(mode) => onChange({ mode, unset: ['upsert', 'update'].includes(mode) ? action.unset : undefined })}
+          onChange={(nextMode) =>
+            onChange({
+              mode: nextMode,
+              ...(nextMode === 'sample' &&
+                action.sample && { record: action.sample, fields: undefined, sample: undefined }),
+              unset: ['upsert', 'update'].includes(nextMode) ? action.unset : undefined,
+              ...(nextMode === 'create' && {
+                recordId: EMPTY_TEXT,
+                ...(action.each && { each: { ...action.each, identityPath: '' } }),
+              }),
+            })
+          }
         />
       </label>
-      {mode === 'replace' && <Alert type="warning" showIcon message={t('Output.replaceWarning')} />}
-      <Segmented
-        block
-        value={action.each ? 'list' : 'single'}
-        options={[
-          { value: 'list', label: t('Ingest.listMode') },
-          { value: 'single', label: t('Ingest.singleMode') },
-        ]}
-        onChange={(mode) => {
-          const previous = steps[steps.length - 1]?.value || 'trigger';
-          const list = recordLists(results.find((trace) => trace.id === previous)?.output)[0];
-          onChange({
-            each:
-              mode === 'list'
-                ? { records: { kind: 'field', step: previous, path: list?.path || '' }, identityPath: '' }
-                : undefined,
-          });
-        }}
-      />
+
       {action.each ? (
         <WorkflowBatchOutput
           action={action}
           onChange={onChange}
           steps={steps}
           results={results}
-          onTestStep={onTestStep}
+          fieldTest={fieldTest}
         />
       ) : (
-        <>
-          <div className={styles.field}>
+        <div className={styles.field}>
+          <div className={styles['field-heading']}>
             <span>
-              {t('Output.recordIdentity')} <HelpTooltip title={t('Output.recordIdentityHelp')} />
+              {t(fields !== undefined ? 'Output.mapFields' : sampleOnly ? 'Workflow.sample' : 'Output.wholeRecord')}{' '}
+              <HelpTooltip title={t('Output.mapFieldsHelp')} />
             </span>
-            <WorkflowValueEditor
-              label={t('Output.recordIdentity')}
-              value={action.recordId}
-              onChange={(recordId) => onChange({ recordId })}
-              steps={steps}
-              results={results}
-              onTestStep={onTestStep}
-            />
+            <ComButton
+              type="link"
+              size="small"
+              onClick={() =>
+                onChange({
+                  fields: fields !== undefined ? undefined : schemaKeys.length ? [] : [{ key: '', value: EMPTY_TEXT }],
+                })
+              }
+            >
+              {fields !== undefined
+                ? t('Output.useWholeObject', {}, 'Pass whole object')
+                : t('Output.useFieldList', {}, 'Map by column')}
+            </ComButton>
           </div>
-          <Segmented
-            block
-            value={fields ? 'fields' : 'object'}
-            options={[
-              { value: 'object', label: t('Output.wholeRecord') },
-              { value: 'fields', label: t('Output.mapFields') },
-            ]}
-            onChange={(mode) =>
-              onChange({
-                fields:
-                  mode === 'fields'
-                    ? Object.keys(properties).map((key) => ({ key, value: defaultValue(key) }))
-                    : undefined,
-              })
-            }
-          />
-          {fields ? (
-            <>
-              {fields.map((field, index) => (
-                <div className={styles['mapping-field']} key={index}>
+
+          {fields !== undefined ? (
+            <div className={styles['column-field-list']}>
+              {schemaKeys.map((colKey) => {
+                const currentField = fields.find((item) => item.key === colKey);
+                const fieldSchema = properties[colKey];
+                const typeMismatch = currentField && literalFieldTypeMismatch(currentField.value, fieldSchema);
+                const isRequired = requiredSet.has(colKey) && !partial;
+                return (
+                  <div className={styles['column-field-row']} key={colKey}>
+                    <div className={styles['column-field-head']}>
+                      <span className={styles['column-field-name']}>
+                        {colKey}
+                        {isRequired && <span className={styles['required-mark']}> *</span>}
+                      </span>
+                      <span className={styles['column-type-meta']}>
+                        {schemaFieldType(fieldSchema)}
+                        {fieldSchema.unit ? ` · ${fieldSchema.unit}` : ''}
+                      </span>
+                    </div>
+                    <WorkflowValueEditor
+                      label={colKey}
+                      invalid={typeMismatch}
+                      value={currentField?.value ?? EMPTY_TEXT}
+                      placeholder={
+                        partial ? t('Output.leaveBlankToKeep', {}, 'Leave blank to keep existing') : undefined
+                      }
+                      steps={steps}
+                      results={results}
+                      fieldTest={fieldTest}
+                      onChange={(nextVal) => setSchemaFieldValue(colKey, nextVal)}
+                    />
+                    {typeMismatch && (
+                      <span className={styles['field-error']} role="alert">
+                        {t('Output.mappedTypeError', { type: schemaFieldType(fieldSchema) })}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+
+              {extraFields.map(({ field, idx }) => (
+                <div className={styles['mapping-field']} key={idx}>
                   <div className={styles['inline-row']}>
                     <AutoComplete
-                      aria-label={`${t('Workflow.outputField')} ${index + 1}`}
+                      aria-label={`${t('Workflow.outputField')} ${idx + 1}`}
                       style={{ flex: 1 }}
                       value={field.key}
                       placeholder={t('Workflow.outputField')}
-                      options={Object.keys(properties).map((key) => ({ value: key }))}
+                      options={schemaKeys.map((key) => ({ value: key }))}
                       onChange={(key) =>
-                        onChange({ fields: fields.map((item, i) => (i === index ? { ...item, key } : item)) })
+                        onChange({ fields: fields.map((item, i) => (i === idx ? { ...item, key } : item)) })
                       }
                     />
-                    <small>
-                      {properties[field.key]?.type}
-                      {collection?.data.recordSchema?.required?.includes(field.key) ? ' *' : ''}
-                    </small>
                     <ComButton
                       type="text"
+                      size="small"
                       aria-label={`${t('Workflow.removeField')} ${field.key}`}
                       icon={<Close />}
-                      onClick={() => onChange({ fields: fields.filter((_, i) => i !== index) })}
+                      onClick={() => onChange({ fields: fields.filter((_, i) => i !== idx) })}
                     />
                   </div>
                   <WorkflowValueEditor
@@ -185,109 +303,199 @@ export default function WorkflowOutputEditor({
                     value={field.value}
                     steps={steps}
                     results={results}
-                    onTestStep={onTestStep}
+                    fieldTest={fieldTest}
                     onChange={(value) =>
-                      onChange({ fields: fields.map((item, i) => (i === index ? { ...item, value } : item)) })
+                      onChange({ fields: fields.map((item, i) => (i === idx ? { ...item, value } : item)) })
                     }
                   />
                 </div>
               ))}
-              <ComButton
-                icon={<Add />}
-                onClick={() => onChange({ fields: [...fields, { key: '', value: { kind: 'text', value: '' } }] })}
-              >
-                {t('Workflow.addField')}
-              </ComButton>
-              {!!missing.length && (
-                <Alert type="warning" message={t('Output.missingRequired', { fields: missing.join(', ') })} />
+
+              {(schema?.additionalProperties !== false || !schemaKeys.length) && (
+                <ComButton
+                  type="text"
+                  size="small"
+                  className={styles['add-custom-field']}
+                  icon={<Add size={14} />}
+                  onClick={() => onChange({ fields: [...fields, { key: '', value: EMPTY_TEXT }] })}
+                >
+                  {t('Output.addCustomField', {}, 'Add custom field')}
+                </ComButton>
               )}
-            </>
+
+              {!!missing.length && (
+                <Alert
+                  type="warning"
+                  message={t(mode === 'upsert' ? 'Output.requiredOnInsert' : 'Output.missingRequired', {
+                    fields: missing.join(', '),
+                  })}
+                />
+              )}
+            </div>
           ) : (
-            bind(t('Workflow.record'), action.record, (record) => onChange({ record }))
+            <WorkflowValueEditor
+              label={t(sampleOnly ? 'Workflow.sample' : 'Workflow.record')}
+              value={action.record}
+              onChange={(record) => onChange({ record })}
+              steps={steps}
+              results={results}
+              fieldTest={fieldTest}
+            />
           )}
-          <Collapse
-            ghost
-            items={[
-              {
-                key: 'sample',
-                label: t('Output.appendSamples'),
-                children: (
-                  <div className={styles['form-stack']}>
-                    {(['sample', 'time', 'quality'] as const).map((key) => (
-                      <div key={key}>
-                        {action[key] ? (
-                          <>
-                            {bind(t(`Workflow.${key}`), action[key]!, (value) => onChange({ [key]: value }))}
-                            <ComButton type="text" onClick={() => onChange({ [key]: undefined })}>
-                              {t('Workflow.removeField')}
-                            </ComButton>
-                          </>
-                        ) : (
-                          <ComButton
-                            icon={<Add />}
-                            onClick={() =>
-                              onChange({
-                                [key]: {
-                                  kind: 'json',
-                                  value: key === 'sample' ? '{}' : key === 'time' ? '0' : '"good"',
-                                },
-                              })
-                            }
-                          >
-                            {t(`Workflow.${key}`)}
-                          </ComButton>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ),
-              },
-              {
-                key: 'preview',
-                label: t('Output.preview'),
-                children:
-                  preview === undefined ? (
-                    <span className={styles['muted-text']}>{t('Output.testForPreview')}</span>
-                  ) : (
-                    <WorkflowDataView value={{ recordId: recordId ?? null, record: preview }} />
-                  ),
-              },
-            ]}
-          />
-        </>
+        </div>
       )}
-      {partial && (
+
+      {mode === 'replace' && <Alert type="warning" showIcon message={t('Output.replaceWarning')} />}
+      {!generatedId &&
+        (action.each ? (
+          <WorkflowBatchIdentity action={action} onChange={onChange} results={results} />
+        ) : (
+          <div className={styles.field}>
+            <div className={styles['field-heading']}>
+              <span>
+                {t(mode === 'create' ? 'Output.customRecordId' : 'Output.matchRecord')}
+                {mode !== 'create' && <span className={styles['required-mark']}> *</span>}{' '}
+                <HelpTooltip title={t(mode === 'create' ? 'Output.customRecordIdHelp' : 'Output.recordIdentityHelp')} />
+              </span>
+            </div>
+            <WorkflowValueEditor
+              label={t(mode === 'create' ? 'Output.customRecordId' : 'Output.matchRecord')}
+              value={action.recordId}
+              onChange={(nextRecordId) => onChange({ recordId: nextRecordId })}
+              steps={steps}
+              results={results}
+              fieldTest={fieldTest}
+              suggestions={recordSuggestions}
+              placeholder={t('Output.identityPlaceholder')}
+              invalid={!!idIssue}
+            />
+            {idIssue && (
+              <span className={styles['field-error']} role="alert">
+                {t(`Workflow.issue.${idIssue}`)}
+              </span>
+            )}
+          </div>
+        ))}
+
+      <div className={styles['request-options']}>
         <Collapse
           ghost
+          size="small"
           items={[
             {
-              key: 'unset',
-              label: t('Output.removeFields'),
+              key: 'advanced',
+              label: advancedLabel,
               children: (
-                <label className={styles.field}>
-                  <span>
-                    {t('Output.removeFields')} <HelpTooltip title={t('Output.removeFieldsHelp')} />
-                  </span>
-                  <Select
-                    mode="multiple"
-                    aria-label={t('Output.removeFields')}
-                    value={action.unset || []}
-                    options={Object.keys(properties)
-                      .filter((key) => !collection?.data.recordSchema?.required?.includes(key))
-                      .map((value) => ({ value }))}
-                    onChange={(unset) => onChange({ unset })}
-                  />
-                </label>
+                <div className={styles['form-stack']}>
+                  <div className={styles.field}>
+                    <span>{t('Output.granularity', {}, 'Records')}</span>
+                    <Segmented
+                      value={action.each ? 'list' : 'single'}
+                      options={[
+                        { value: 'single', label: t('Ingest.singleMode') },
+                        { value: 'list', label: t('Ingest.listMode') },
+                      ]}
+                      onChange={(nextGranularity) => {
+                        const previous = steps[steps.length - 1]?.value || 'trigger';
+                        const list = recordLists(results.find((trace) => trace.id === previous)?.output)[0];
+                        onChange({
+                          each:
+                            nextGranularity === 'list'
+                              ? { records: { kind: 'field', step: previous, path: list?.path || '' }, identityPath: '' }
+                              : undefined,
+                        });
+                      }}
+                    />
+                  </div>
+
+                  {partial && (
+                    <label className={styles.field}>
+                      <span>
+                        {t('Output.removeFields')} <HelpTooltip title={t('Output.removeFieldsHelp')} />
+                      </span>
+                      <Select
+                        mode="multiple"
+                        aria-label={t('Output.removeFields')}
+                        value={action.unset || []}
+                        options={schemaKeys.filter((key) => !requiredSet.has(key)).map((value) => ({ value }))}
+                        onChange={(unset) => onChange({ unset })}
+                      />
+                    </label>
+                  )}
+
+                  {!action.each && (
+                    <>
+                      <div className={styles.field}>
+                        <span>{t(sampleOnly ? 'Output.sampleOptions' : 'Output.appendSamples')}</span>
+                        <div className={styles['inline-row']} style={{ flexWrap: 'wrap' }}>
+                          {optionalBindings.map((key) =>
+                            action[key] ? null : (
+                              <ComButton
+                                key={key}
+                                size="small"
+                                icon={<Add size={14} />}
+                                onClick={() =>
+                                  onChange({
+                                    [key]: {
+                                      kind: 'json',
+                                      value: key === 'sample' ? '{}' : key === 'time' ? '0' : '"good"',
+                                    },
+                                  })
+                                }
+                              >
+                                {t(`Workflow.${key}`)}
+                              </ComButton>
+                            )
+                          )}
+                        </div>
+                        {optionalBindings.map((key) =>
+                          action[key] ? (
+                            <div key={key} className={styles['form-stack']}>
+                              {bind(t(`Workflow.${key}`), action[key]!, (value) => onChange({ [key]: value }))}
+                              <ComButton type="text" size="small" onClick={() => onChange({ [key]: undefined })}>
+                                {t('Workflow.removeField')}
+                              </ComButton>
+                            </div>
+                          ) : null
+                        )}
+                      </div>
+
+                      <div className={styles.field}>
+                        <span>{t('Output.preview')}</span>
+                        {preview === undefined ? (
+                          <span className={styles['muted-text']}>{t('Output.testForPreview')}</span>
+                        ) : (
+                          <WorkflowDataView
+                            value={
+                              generatedId
+                                ? { record: preview }
+                                : { recordId: recordId ?? null, [sampleOnly ? 'sample' : 'record']: preview }
+                            }
+                          />
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {!sampleOnly && !nodeId && collection && (
+                    <>
+                      <CollectionPreview collection={collection} />
+                      <ComButton
+                        size="small"
+                        auth={ButtonPermission['uns.metadataWrite']}
+                        onClick={() => setNamespace(true)}
+                      >
+                        {t('Output.addNamespace')}
+                      </ComButton>
+                    </>
+                  )}
+                </div>
               ),
             },
           ]}
         />
-      )}
-      {collection && (
-        <ComButton auth={ButtonPermission['uns.metadataWrite']} onClick={() => setNamespace(true)}>
-          {t('Output.addNamespace')}
-        </ComButton>
-      )}
+      </div>
+
       {namespace && collection && (
         <MetadataEditor
           kind="topic"

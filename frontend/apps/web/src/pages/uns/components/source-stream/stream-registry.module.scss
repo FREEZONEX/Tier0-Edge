@@ -1,0 +1,307 @@
+.filterGroup {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  background: var(--ui-switchwrap-bg-color);
+  border: 1px solid var(--ui-line-color);
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.filterPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ui-description-card-color);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+
+  &:hover {
+    color: var(--ui-text-color);
+  }
+
+  &[data-active='true'] {
+    background: var(--ui-switchwrap-active-bg-color);
+    color: var(--ui-switchwrap-active-text-color);
+    border-color: var(--ui-line-color);
+    font-weight: 500;
+  }
+}
+
+.pillCount {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--ui-description-card-color);
+
+  &[data-alert='true'] {
+    color: var(--ui-error-color);
+    font-weight: 500;
+  }
+}
+
+.nameCell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nameLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nameLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-text-color);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+
+  &:hover {
+    color: var(--ui-theme-color);
+  }
+}
+
+.versionTag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--ui-tag-color);
+  color: var(--ui-description-card-color);
+  font-family: var(--ui-font-mono);
+  font-size: 11px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.attentionTag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1;
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &[data-tone='muted'] {
+    background: var(--ui-status-idle-bg);
+    color: var(--ui-status-idle-color);
+  }
+
+  &[data-tone='info'] {
+    background: var(--ui-status-starting-bg);
+    color: var(--ui-status-starting-color);
+  }
+
+  &[data-tone='warning'] {
+    background: var(--ui-status-warning-bg);
+    color: var(--ui-status-warning-color);
+  }
+
+  &[data-tone='error'] {
+    background: var(--ui-status-error-bg);
+    color: var(--ui-status-error-color);
+  }
+}
+
+.flowLine {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ui-description-card-color);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.runTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 4px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid currentColor;
+  }
+}
+
+.runStrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.granularityTag {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ui-description-card-color);
+  white-space: nowrap;
+}
+
+.runBar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 8px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  flex-shrink: 0;
+
+  &[data-status='succeeded'] {
+    background: var(--ui-status-running-bg);
+  }
+
+  &[data-status='failed'] {
+    background: var(--ui-error-color);
+    color: var(--ui-primary-button-text);
+  }
+
+  &[data-status='unknown'] {
+    background: var(--ui-status-warning-bg);
+    color: var(--ui-status-warning-color);
+    border: 1px solid var(--ui-status-warning-color);
+  }
+
+  &[data-status='pending'] {
+    background: var(--ui-status-starting-bg);
+    color: var(--ui-status-starting-color);
+  }
+
+  &[data-status='dropped'] {
+    background: var(--ui-status-idle-bg);
+    border: 1px solid var(--ui-line-color);
+  }
+}
+
+.emptyRuns {
+  font-size: 13px;
+  color: var(--ui-description-card-color);
+}
+
+.countMuted {
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  color: var(--ui-description-card-color);
+}
+
+.failureTags {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+
+  button {
+    border: 0;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+}
+
+.failureLine {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: 4px;
+
+  button:first-child {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.statusSwitch {
+  margin-right: 4px;
+
+  &:global(.ant-switch-checked) {
+    background: var(--ui-text-color);
+
+    &:hover:not(:disabled) {
+      background: var(--ui-text-color);
+      opacity: 0.85;
+    }
+
+    :global(.ant-switch-handle::before) {
+      background: var(--ui-bg-color);
+    }
+  }
+}
+
+.actionIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--ui-description-card-color);
+
+  &:hover:not(:disabled) {
+    color: var(--ui-text-color);
+  }
+
+  &:disabled {
+    color: var(--ui-icon-disabled-color);
+  }
+}
+
+.deleteIconBtn:hover:not(:disabled) {
+  color: var(--ui-error-color);
+}

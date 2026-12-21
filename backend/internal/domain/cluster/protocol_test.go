@@ -2,9 +2,12 @@
 // 同步令牌编解码（parseSyncToken/splitTokenMetadata/appendTokenMetadata）、
 // MQTT 主题构造、URL/MQTT broker 归一化、路径与枚举归一化等。
 // 正常路径：令牌各分段格式（裸 authID / id&pwd / workspace&authID&pwd /
-//           带元数据后缀）与元数据往返、标准 URL/broker/路径输入。
+//
+//	带元数据后缀）与元数据往返、标准 URL/broker/路径输入。
+//
 // 异常情况：空令牌、非法 workspace/authID、非法元数据、含通配符主题段、
-//           非法 scheme 的 URL、未知枚举名、超长 eventID 等。
+//
+//	非法 scheme 的 URL、未知枚举名、超长 eventID 等。
 package cluster
 
 import (
@@ -15,6 +18,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestStoredCloudEndpoint(t *testing.T) {
+	cloud := storageConnection{CenterType: "cloud", CenterURL: "https://studio.tier0.cn", BusinessEndpoint: "https://api.tier0.cn"}
+	assert.Equal(t, cloud.BusinessEndpoint, cloud.endpoint())
+	cloud.BusinessEndpoint = ""
+	assert.Equal(t, cloud.CenterURL, cloud.endpoint())
+	cloud.CenterURL = "https://studio.tier0.app"
+	assert.Equal(t, cloud.CenterURL, cloud.endpoint())
+}
 
 func TestParseSyncToken_BareAuthID(t *testing.T) {
 	parsed, err := parseSyncToken("  mqtt-9  ")
@@ -60,14 +72,14 @@ func TestParseSyncToken_Invalid(t *testing.T) {
 	cases := []string{
 		"",
 		"   ",
-		"42&",             // workspace 无 authID
-		"0&mqtt&pwd",      // workspace <= 0
-		"-3&mqtt&pwd",     // workspace <= 0
-		"abc&mqtt&pwd",    // workspace 非数字
-		"&pwd",            // authID 段为空
-		"mqtt&  ",         // 密码段为空
-		"mqtt/id&pwd",     // authID 含非法字符
-		"mqtt+id&pwd",     // authID 含 +
+		"42&",          // workspace 无 authID
+		"0&mqtt&pwd",   // workspace <= 0
+		"-3&mqtt&pwd",  // workspace <= 0
+		"abc&mqtt&pwd", // workspace 非数字
+		"&pwd",         // authID 段为空
+		"mqtt&  ",      // 密码段为空
+		"mqtt/id&pwd",  // authID 含非法字符
+		"mqtt+id&pwd",  // authID 含 +
 		// 注意：# 是 metadata 分隔符（splitTokenMetadata），不是 authID 非法字符；
 		// authID 含 # 的语义由 metadata 用例覆盖，此处不重复。
 	}
@@ -79,16 +91,16 @@ func TestParseSyncToken_Invalid(t *testing.T) {
 
 func TestParseSyncToken_MetadataDriven(t *testing.T) {
 	meta := tokenMetadata{
-		Version:   1,
-		SyncMode:  "cloudEdge",
-		NodeID:    "edge.fn_abc",
-		NodeName:  "edge-1",
-		ClientID:  "42&mqtt-9",
-		Username:  "u",
-		Password:  "p",
+		Version:     1,
+		SyncMode:    "cloudEdge",
+		NodeID:      "edge.fn_abc",
+		NodeName:    "edge-1",
+		ClientID:    "42&mqtt-9",
+		Username:    "u",
+		Password:    "p",
 		HTTPBaseURL: "https://c.example.com",
-		MqttURL:   "broker.example.com:8883",
-		TopicRoot: "/root/",
+		MqttURL:     "broker.example.com:8883",
+		TopicRoot:   "/root/",
 	}
 	token := appendTokenMetadata("anything", meta)
 	parsed, err := parseSyncToken(token)

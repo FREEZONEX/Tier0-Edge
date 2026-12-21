@@ -106,3 +106,28 @@ func TestGatewaySystemRouteReadonly(t *testing.T) {
 	// 删除 → 只读
 	require.ErrorIs(t, svc.DeleteRoute(ctx, "sys-route", 1), ErrSystemRouteReadonly)
 }
+
+func TestGatewayRouteRejectsInvalidTargetURLScheme(t *testing.T) {
+	svc, ctx := newTestGateway(t)
+
+	for _, bad := range []repo.GatewayRoute{
+		{RouteKey: "bad-file", TargetType: "reverseProxy", PathPattern: "/f/**", TargetUrl: "file:///etc/passwd"},
+		{RouteKey: "bad-ftp", TargetType: "reverseProxy", PathPattern: "/f/**", TargetUrl: "ftp://example.com/a"},
+		{RouteKey: "bad-gopher", TargetType: "reverseProxy", PathPattern: "/f/**", TargetUrl: "gopher://127.0.0.1:6379/_INFO"},
+		{RouteKey: "bad-empty-proxy", TargetType: "reverseProxy", PathPattern: "/f/**", TargetUrl: ""},
+	} {
+		require.ErrorIs(t, svc.CreateRoute(ctx, bad), ErrInvalidTargetURL, bad.RouteKey)
+	}
+
+	// Valid route created, then UpdateRoute with invalid scheme must fail.
+	okRoute := repo.GatewayRoute{
+		RouteKey:    "valid-proxy",
+		Name:        "Valid",
+		TargetType:  "reverseProxy",
+		PathPattern: "/ok/**",
+		TargetUrl:   "https://example.com",
+	}
+	require.NoError(t, svc.CreateRoute(ctx, okRoute))
+	okRoute.TargetUrl = "file:///etc/shadow"
+	require.ErrorIs(t, svc.UpdateRoute(ctx, okRoute), ErrInvalidTargetURL)
+}

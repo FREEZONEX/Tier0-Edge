@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	auditdomain "backend/internal/domain/audit"
-	domainlaunchpad "backend/internal/domain/launchpad"
 	domainlicense "backend/internal/domain/license"
 	"backend/internal/infra/outbox"
 	"backend/internal/repo"
@@ -17,12 +17,11 @@ import (
 )
 
 type Service struct {
-	repo      *repo.IAMRepo
-	groups    *repo.UserGroupRepo
-	jobs      *repo.AsyncJobRepo
-	outbox    *outbox.Service
-	launchpad *domainlaunchpad.Service
-	audit     *auditdomain.Service
+	repo   *repo.IAMRepo
+	groups *repo.UserGroupRepo
+	jobs   *repo.AsyncJobRepo
+	outbox *outbox.Service
+	audit  *auditdomain.Service
 }
 
 // BindAudit 注入审计服务,用于用户启停用等状态翻转的审计记录。
@@ -99,11 +98,10 @@ type ResourceSaveCommand struct {
 
 func New(ctx context.Context) *Service {
 	return &Service{
-		repo:      repo.NewIAMRepo(ctx),
-		groups:    repo.NewUserGroupRepo(ctx),
-		jobs:      repo.NewAsyncJobRepo(ctx),
-		outbox:    outbox.New(),
-		launchpad: domainlaunchpad.New(ctx, nil),
+		repo:   repo.NewIAMRepo(ctx),
+		groups: repo.NewUserGroupRepo(ctx),
+		jobs:   repo.NewAsyncJobRepo(ctx),
+		outbox: outbox.New(),
 	}
 }
 
@@ -141,27 +139,57 @@ func (s *Service) Users(ctx context.Context) ([]map[string]any, error) {
 	for _, user := range users {
 		userID, _ := user["userId"].(int64)
 		user["groupList"] = groupsByUser[userID]
-		preferred, _ := user["homePage"].(string)
-		resolved, matched, err := s.resolveLaunchpadAppHomePage(ctx, userID, preferred)
-		if err != nil {
-			return nil, err
-		}
-		if matched {
-			user["homePage"] = resolved
-		}
 	}
 	return users, nil
 }
 
+func containsAdminRole(roles []UserRoleCommand) bool {
+	for _, r := range roles {
+		if r.RoleID == repo.SystemRoleAdminID {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	passwordMinLength = 8
+	passwordMaxLength = 32
+)
+
+// Apply the policy only to newly chosen passwords. Existing credentials may
+// have been provisioned by an installer or an earlier release.
+func validateNewPassword(password string) error {
+	if n := utf8.RuneCountInString(password); n < passwordMinLength || n > passwordMaxLength {
+		return fmt.Errorf("%w: use %d to %d characters", ErrInvalidPassword, passwordMinLength, passwordMaxLength)
+	}
+	if len(password) > 72 { // bcrypt counts UTF-8 bytes.
+		return fmt.Errorf("%w: %s", ErrInvalidPassword, bcrypt.ErrPasswordTooLong)
+	}
+	return nil
+}
+
 func (s *Service) CreateUser(ctx context.Context, cmd UserSaveCommand) (map[string]any, error) {
+	return s.createUser(ctx, cmd, "")
+}
+
+func (s *Service) createUser(ctx context.Context, cmd UserSaveCommand, importDefault string) (map[string]any, error) {
 	username := strings.TrimSpace(cmd.Username)
 	password := strings.TrimSpace(cmd.Password)
 	roleID := int64(0)
 	if len(cmd.RoleList) > 0 {
 		roleID = cmd.RoleList[0].RoleID
 	}
-	if username == "" || password == "" || roleID <= 0 {
+	if username == "" || (password == "" && importDefault == "") || roleID <= 0 {
 		return nil, ErrInvalidUser
+	}
+	if containsAdminRole(cmd.RoleList) && !s.IsAdmin(ctx, cmd.UserID) {
+		return nil, ErrForbidden
+	}
+	if password == "" {
+		password = importDefault
+	} else if err := validateNewPassword(password); err != nil {
+		return nil, err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -192,6 +220,12 @@ func (s *Service) UpdateUser(ctx context.Context, cmd UserUpdateCommand) (map[st
 	hasRole := len(cmd.RoleList) > 0
 	if hasRole {
 		roleID = cmd.RoleList[0].RoleID
+	}
+	actorIsAdmin := s.IsAdmin(ctx, cmd.UserID)
+	if !actorIsAdmin {
+		if containsAdminRole(cmd.RoleList) || s.IsAdmin(ctx, cmd.ID) {
+			return nil, ErrForbidden
+		}
 	}
 	status := int64(0)
 	if cmd.Enabled {
@@ -254,6 +288,9 @@ func (s *Service) recordUserStatusAudit(ctx context.Context, actorID, userID, fr
 }
 
 func (s *Service) DeleteUser(ctx context.Context, userID, actorID int64) error {
+	if s.IsAdmin(ctx, userID) && !s.IsAdmin(ctx, actorID) {
+		return ErrForbidden
+	}
 	return s.repo.DeleteUser(ctx, userID, actorID)
 }
 
@@ -261,6 +298,12 @@ func (s *Service) ResetUserPassword(ctx context.Context, cmd UserPasswordResetCo
 	password := strings.TrimSpace(cmd.Password)
 	if cmd.UserID <= 0 || password == "" {
 		return ErrInvalidUser
+	}
+	if s.IsAdmin(ctx, cmd.UserID) && !s.IsAdmin(ctx, cmd.ActorID) {
+		return ErrForbidden
+	}
+	if err := validateNewPassword(password); err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -284,6 +327,9 @@ func (s *Service) ChangeCurrentUserPassword(ctx context.Context, cmd CurrentUser
 	}
 	if newPassword == oldPassword {
 		return ErrInvalidPassword
+	}
+	if err := validateNewPassword(newPassword); err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -376,9 +422,6 @@ func (s *Service) ResourceActions(ctx context.Context, resourceID int64) ([]repo
 }
 
 func (s *Service) ResolveUserHomePage(ctx context.Context, userID int64, preferred string) (string, error) {
-	if resolved, matched, err := s.resolveLaunchpadAppHomePage(ctx, userID, preferred); matched || err != nil {
-		return resolved, err
-	}
 	keys, err := s.repo.ResourceKeysForUser(ctx, userID)
 	if err != nil {
 		return "", err
@@ -444,6 +487,17 @@ func (s *Service) BatchUpdateUsers(ctx context.Context, cmd UserBatchUpdateComma
 			return nil, ErrInvalidUser
 		}
 	}
+	actorIsAdmin := s.IsAdmin(ctx, cmd.ActorID)
+	if !actorIsAdmin {
+		if containsAdminRole(cmd.RoleList) {
+			return nil, ErrForbidden
+		}
+		for _, userID := range cmd.UserIDs {
+			if userID > 0 && s.IsAdmin(ctx, userID) {
+				return nil, ErrForbidden
+			}
+		}
+	}
 
 	var targetRole *repo.Role
 	if hasHomePage && hasRole {
@@ -506,9 +560,6 @@ func (s *Service) BatchUpdateUsers(ctx context.Context, cmd UserBatchUpdateComma
 }
 
 func (s *Service) resolveUserHomePageForRole(ctx context.Context, userID int64, preferred string, role repo.Role) (string, error) {
-	if resolved, matched, err := s.resolveLaunchpadAppHomePage(ctx, userID, preferred); matched || err != nil {
-		return resolved, err
-	}
 	allowed, ordered := allowedRoleHomePages(role.ResourceList)
 	if page, ok := allowed[strings.ToLower(strings.TrimSpace(preferred))]; ok {
 		return page, nil
@@ -525,32 +576,6 @@ func userIDsFromBatchResults(results []UserBatchUpdateResult) []int64 {
 		userIDs = append(userIDs, result.UserID)
 	}
 	return userIDs
-}
-
-func (s *Service) resolveLaunchpadAppHomePage(ctx context.Context, userID int64, preferred string) (string, bool, error) {
-	value := strings.TrimSpace(preferred)
-	if !strings.HasPrefix(strings.ToLower(value), repo.DefaultOperatorHomePage+"/") {
-		return "", false, nil
-	}
-
-	path := strings.TrimSuffix(strings.SplitN(value, "?", 2)[0], "/")
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	if len(parts) != 3 || !strings.EqualFold(parts[0], "launchpad") {
-		return repo.DefaultOperatorHomePage, true, nil
-	}
-	projectID, projectErr := strconv.ParseInt(parts[1], 10, 64)
-	appID, appErr := strconv.ParseInt(parts[2], 10, 64)
-	if projectErr != nil || appErr != nil || projectID <= 0 || appID <= 0 {
-		return repo.DefaultOperatorHomePage, true, nil
-	}
-
-	if _, err := s.launchpad.App(ctx, userID, projectID, appID); err != nil {
-		if errors.Is(err, domainlaunchpad.ErrNotFound) {
-			return repo.DefaultOperatorHomePage, true, nil
-		}
-		return "", true, err
-	}
-	return fmt.Sprintf("%s/%d/%d", repo.DefaultOperatorHomePage, projectID, appID), true, nil
 }
 
 func (s *Service) filterRolesByLicense(roles []repo.Role) []repo.Role {

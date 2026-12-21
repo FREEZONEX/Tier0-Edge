@@ -7,7 +7,7 @@ const array=(items,min=0,max=10000)=>({type:'array',items,minItems:min,maxItems:
 export function novaContract(schemas){
  const operations=[];
  const filter=ref('UnsV2DataFilter'),sort=ref('UnsV2PipelineSort');
- const guard={expectedRevision:{type:'integer',minimum:1},dryRun:{type:'boolean',default:false},idempotencyKey:{type:'string',minLength:1,maxLength:96}};
+ const guard={expectedRevision:{type:'integer',minimum:1},dryRun:{type:'boolean',default:false},idempotencyKey:{type:'string',minLength:1,maxLength:128}};
  const update={update:{type:'object',minProperties:1,description:'Nova update operators: $set/$unset/$inc/$mul/$min/$max/$rename/$currentDate/$setOnInsert/$push/$addToSet/$pop/$pull/$pullAll. Business paths omit data.; _id and _meta are read-only.'},arrayFilters:array({type:'object'},0,8)};
  const insert=object({id,data:{type:'object',additionalProperties:true}},['data']);
  const counts=object({matchedCount:{type:'integer'},modifiedCount:{type:'integer'},deletedCount:{type:'integer'},insertedCount:{type:'integer'},upsertedCount:{type:'integer'},upsertedId:id,upsertedIds:array(id),insertedIds:array(id),document:{type:'object',nullable:true},writeErrors:array({type:'object'}),hasMore:{type:'boolean'},resumeAfter:id,status:text,replayed:{type:'boolean'}},['matchedCount','modifiedCount','deletedCount','insertedCount','upsertedCount']);
@@ -30,7 +30,7 @@ export function novaContract(schemas){
  for(const action of ['deleteOne','findOneAndDelete'])add(action,{filter,sort},['filter'],true);
  for(const action of ['updateMany','deleteMany'])add(action,{filter,...(action==='updateMany'?update:{}),maxDocs:{type:'integer',minimum:1,maximum:10000,description:'Default 1000; atomic requests default to 200.'},resumeAfter:text,atomic:{type:'boolean',default:false,description:'All selected writes commit together; maxDocs must be <= 200 and the complete match set must fit.'},ordered:{type:'boolean',default:true}},['filter',...(action==='updateMany'?['update']:[])],true);
  const bulkEntry={oneOf:[object({insertOne:insert},['insertOne']),...['updateOne','replaceOne','deleteOne'].map(action=>object({[action]:object({filter,sort,...(action==='updateOne'?update:action==='replaceOne'?{replacement:{type:'object',additionalProperties:true}}:{}),...(action!=='deleteOne'?{upsert:{type:'boolean'}}:{})},['filter',...(action==='updateOne'?['update']:action==='replaceOne'?['replacement']:[])])},[action]))]};
- add('bulkWrite',{operations:array(bulkEntry,1),ordered:{type:'boolean',default:true},atomic:{type:'boolean',default:false}},['operations'],true);
+ add('bulkWrite',{operations:array(bulkEntry,1),ordered:{type:'boolean',default:true},atomic:{type:'boolean',default:false,description:'Enterprise atomic bulk writes support up to 2048 operations. Non-atomic requests support up to 10000.'}},['operations'],true);
  const sampleBase={collectionId:id,recordIds:array(id,1,20)};
  for(const [action,fields,required,write] of [
   ['querySeries',{...sampleBase,from:{type:'integer',minimum:0},to:{type:'integer',minimum:1},bucket:{type:'string',description:'Fixed UTC duration, e.g. 5m/1h/1d; 1ms to 365d.'},fields:array(text,0,8),quality:array({type:'string',maxLength:64},0,32),limit:{type:'integer',minimum:1,maximum:200},cursors:{type:'object',maxProperties:20,additionalProperties:text}},['collectionId','recordIds','from','to'],false],

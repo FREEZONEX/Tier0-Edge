@@ -10,35 +10,43 @@ import (
 	"strings"
 
 	"backend/internal/domain/common"
+	"backend/internal/domain/sourcestream"
 	"backend/internal/domain/unsmeta"
 )
 
 const (
-	SyncItems             = 200
-	MaxItems              = 10000
-	MaxBodyBytes          = 16 << 20
-	MaxQueries            = 20
-	MaxQueryResponseBytes = 8 << 20
+	SyncItems                 = 200
+	RecordBulkSyncItems       = 2048
+	SampleAppendSyncItems     = 8192
+	MaxItems                  = 10000
+	RecordTransactionMaxItems = 50000
+	ResultBindingMaxItems     = 512
+	MaxBodyBytes              = 16 << 20
+	MaxQueries                = 20
+	MaxQueryResponseBytes     = 8 << 20
 )
 
 var Kinds = []string{"directory", "topic", "collection", "source", "stream", "source_state", "app", "task", "source_plan", "source_version", "subscription"}
 
 type Fault struct {
-	Data           any              `json:"-"`
-	RetryAdvice    *RetryAdvice     `json:"retryAdvice,omitempty"`
-	Code           string           `json:"code"`
-	Message        string           `json:"-"`
-	QueryID        string           `json:"queryId,omitempty"`
-	OpID           string           `json:"opId,omitempty"`
-	Path           string           `json:"path,omitempty"`
-	Retryable      bool             `json:"retryable"`
-	Reason         string           `json:"reason,omitempty"`
-	Repair         string           `json:"repair,omitempty"`
-	ObjectKind     string           `json:"objectKind,omitempty"`
-	ObjectID       string           `json:"objectId,omitempty"`
-	Candidates     []map[string]any `json:"candidates,omitempty"`
-	RolledBack     bool             `json:"rolledBack,omitempty"`
-	ConditionIndex *int             `json:"conditionIndex,omitempty"`
+	Execution      string                          `json:"execution,omitempty"`
+	Diagnostic     *sourcestream.NativeErrorDetail `json:"-"`
+	Data           any                             `json:"-"`
+	Details        []map[string]any                `json:"details,omitempty"`
+	RetryAdvice    *RetryAdvice                    `json:"retryAdvice,omitempty"`
+	Code           string                          `json:"code"`
+	Message        string                          `json:"-"`
+	QueryID        string                          `json:"queryId,omitempty"`
+	OpID           string                          `json:"opId,omitempty"`
+	Path           string                          `json:"path,omitempty"`
+	Retryable      bool                            `json:"retryable"`
+	Reason         string                          `json:"reason,omitempty"`
+	Repair         string                          `json:"repair,omitempty"`
+	ObjectKind     string                          `json:"objectKind,omitempty"`
+	ObjectID       string                          `json:"objectId,omitempty"`
+	Candidates     []map[string]any                `json:"candidates,omitempty"`
+	RolledBack     bool                            `json:"rolledBack,omitempty"`
+	ConditionIndex *int                            `json:"conditionIndex,omitempty"`
 }
 
 func (f *Fault) Error() string { return f.Message }
@@ -169,6 +177,8 @@ type ResultBinding struct {
 	Path       string `json:"path"`
 	Ref        string `json:"ref"`
 	ResultPath string `json:"resultPath"`
+	Format     string `json:"format,omitempty"`
+	JSONPath   string `json:"jsonPath,omitempty"`
 }
 type Batch struct {
 	AssertLocks    []RecordLockAssertion `json:"assertLocks,omitempty"`
@@ -219,6 +229,9 @@ func (c Change) validate() error {
 			return invalid("recordId", "Record identity required")
 		}
 		creation = c.Action == "record.create" || c.Action == "sample.append"
+		if c.Action == "sample.append" && (c.ID.Ref != "" || c.Time <= 0 || c.Time > 253402300799999) {
+			return invalid("time", "Sample requires a valid Unix millisecond time")
+		}
 	default:
 		candidates := []map[string]any{}
 		seen := map[string]bool{}
@@ -276,7 +289,9 @@ type Result struct {
 	OpID         string                  `json:"opId"`
 	Action       string                  `json:"action"`
 	Kind         string                  `json:"kind,omitempty"`
-	ID           string                  `json:"id"`
+	ID           string                  `json:"id,omitempty"`
+	RecordID     string                  `json:"recordId,omitempty"`
+	Time         int64                   `json:"time,omitempty"`
 	CollectionID string                  `json:"collectionId,omitempty"`
 	Revision     int64                   `json:"revision,omitempty"`
 	Release      int                     `json:"release,omitempty"`
@@ -284,6 +299,8 @@ type Result struct {
 	Status       string                  `json:"status"`
 	Data         json.RawMessage         `json:"data,omitempty"`
 	Document     *RecordDocument         `json:"document,omitempty"`
+	// Successful checks/reads expose the same database transaction timestamp.
+	TransactionTime *int64 `json:"transactionTime,omitempty"`
 }
 
 // RecordDocument is the public query document shape, independent of storage
@@ -496,4 +513,14 @@ type RecordOrder struct {
 }
 type Queries struct {
 	Queries []Query `json:"queries"`
+}
+
+// batchItemLimit applies the larger budget only to Record-only transactions.
+func batchItemLimit(batch Batch) int {
+	for _, item := range batch.Items {
+		if !strings.HasPrefix(item.Action, "record.") {
+			return MaxItems
+		}
+	}
+	return RecordTransactionMaxItems
 }

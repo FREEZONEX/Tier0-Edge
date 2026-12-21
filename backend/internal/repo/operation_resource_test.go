@@ -188,3 +188,35 @@ func TestOperationResourceAtomicRegistrationAndRemoval(t *testing.T) {
 	require.EqualValues(t, 1, total)
 	require.Len(t, rows, 1)
 }
+
+// The authenticated principal is a user/Key tuple. Ownerless workload Keys
+// remain separate from session, personal-Key and other workload receipts.
+func TestOperationInvocationSeparatesOwnerlessKeyIdentity(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	r := repo.NewSourceStreamRepo(store)
+	ctx := context.Background()
+	stream, version := stageOperation(t, r, repo.Stream{}, operationManifest("identity.call"), "identity")
+	_, err := r.ActivateStagedProgramV2(ctx, stream.ID, stream.Revision, version.ID)
+	require.NoError(t, err)
+	seen := map[string]bool{}
+	for _, ids := range [][2]int64{{1, 0}, {1, 10}, {0, 10}, {0, 11}} {
+		invocation, created, err := r.ClaimOperationInvocation(ctx, "identity.call", "same-intent", strings.Repeat("a", 64), ids[0], ids[1])
+		require.NoError(t, err)
+		require.True(t, created)
+		require.False(t, seen[invocation.Identity], "receipts must be isolated by authenticated identity")
+		seen[invocation.Identity] = true
+		replay, created, err := r.ClaimOperationInvocation(ctx, "identity.call", "same-intent", strings.Repeat("a", 64), ids[0], ids[1])
+		require.NoError(t, err)
+		require.False(t, created)
+		require.Equal(t, invocation.Identity, replay.Identity)
+		stored, err := r.OperationInvocation(ctx, "identity.call", "same-intent", ids[0], ids[1], "")
+		require.NoError(t, err)
+		require.Equal(t, invocation.Identity, stored.Identity)
+	}
+	for _, ids := range [][2]int64{{0, 0}, {-1, 0}, {-1, 10}, {1, -1}, {0, -1}} {
+		_, _, err := r.ClaimOperationInvocation(ctx, "identity.call", "same-intent", strings.Repeat("a", 64), ids[0], ids[1])
+		require.ErrorIs(t, err, repo.ErrInvalidArgument)
+		_, err = r.OperationInvocation(ctx, "identity.call", "same-intent", ids[0], ids[1], "")
+		require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	}
+}

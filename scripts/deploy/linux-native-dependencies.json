@@ -1,6 +1,52 @@
-[
-  {"name":"postgresql-17.11.tar.bz2","url":"https://ftp.postgresql.org/pub/source/v17.11/postgresql-17.11.tar.bz2","sha256":"dd27f2b3c59e73ed14aa3324901242bf69a032a6347805f274e6260322d42979"},
-  {"name":"timescaledb-2.20.0.tar.gz","url":"https://github.com/timescale/timescaledb/archive/refs/tags/2.20.0.tar.gz","sha256":"b6ac4c29ef29e93249fcc25bf193dab2637422797360b12e00fd73067138a953"},
-  {"name":"node-v22.23.1-linux-x64.tar.xz","url":"https://nodejs.org/dist/v22.23.1/node-v22.23.1-linux-x64.tar.xz","sha256":"9749e988f437343b7fa832c69ded82a312e41a03116d766797ac14f6f9eee578"},
-  {"name":"nats-server-v2.15.2-linux-amd64.tar.gz","url":"https://github.com/nats-io/nats-server/releases/download/v2.15.2/nats-server-v2.15.2-linux-amd64.tar.gz","sha256":"67cb8e10bc6f0c4b47f75a728529a20953dbae2a4f9a4a52ae8517d65ae303ff"}
-]
+{
+  "schemaVersion": 1,
+  "buildTarget": {
+    "distribution": "ubuntu",
+    "version": "24.04",
+    "minimumGlibc": "2.39"
+  },
+  "common": [
+    {
+      "name": "postgresql-17.11.tar.bz2",
+      "url": "https://ftp.postgresql.org/pub/source/v17.11/postgresql-17.11.tar.bz2",
+      "sha256": "dd27f2b3c59e73ed14aa3324901242bf69a032a6347805f274e6260322d42979",
+      "id": "postgres"
+    },
+    {
+      "name": "timescaledb-2.20.0.tar.gz",
+      "url": "https://github.com/timescale/timescaledb/archive/refs/tags/2.20.0.tar.gz",
+      "sha256": "b6ac4c29ef29e93249fcc25bf193dab2637422797360b12e00fd73067138a953",
+      "id": "timescale"
+    }
+  ],
+  "architectures": {
+    "amd64": [
+      {
+        "name": "node-v22.23.1-linux-x64.tar.xz",
+        "url": "https://nodejs.org/dist/v22.23.1/node-v22.23.1-linux-x64.tar.xz",
+        "sha256": "9749e988f437343b7fa832c69ded82a312e41a03116d766797ac14f6f9eee578",
+        "id": "node"
+      },
+      {
+        "name": "nats-server-v2.15.2-linux-amd64.tar.gz",
+        "url": "https://github.com/nats-io/nats-server/releases/download/v2.15.2/nats-server-v2.15.2-linux-amd64.tar.gz",
+        "sha256": "67cb8e10bc6f0c4b47f75a728529a20953dbae2a4f9a4a52ae8517d65ae303ff",
+        "id": "nats"
+      }
+    ],
+    "arm64": [
+      {
+        "id": "node",
+        "name": "node-v22.23.1-linux-arm64.tar.xz",
+        "url": "https://nodejs.org/dist/v22.23.1/node-v22.23.1-linux-arm64.tar.xz",
+        "sha256": "0294e8b915ab75f92c7513d2fcb830ae06e10684e6c603e99a87dbf8835389c1"
+      },
+      {
+        "id": "nats",
+        "name": "nats-server-v2.15.2-linux-arm64.tar.gz",
+        "url": "https://github.com/nats-io/nats-server/releases/download/v2.15.2/nats-server-v2.15.2-linux-arm64.tar.gz",
+        "sha256": "bc2c788dcbf2849af749564e06a0d48c19bced851f2d68a2e21c54d078949b28"
+      }
+    ]
+  }
+}

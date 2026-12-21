@@ -35,7 +35,7 @@ text("拖到 Applications", 280, 237, 200, 28, 14, .medium, muted, centered: tru
 color(245, 247, 248).setFill()
 NSBezierPath(roundedRect: rect(32, 315, 696, 146), xRadius: 16, yRadius: 16).fill()
 text("安装说明", 54, 332, 500, 24, 15, .semibold, ink)
-let steps = ["将左侧应用拖到右侧 Applications", "从 Applications 打开 Tier0 Edge", "首次启动选择数据目录，等待初始化完成"]
+let steps = ["将左侧应用拖到右侧 Applications", "从 Applications 打开 Tier0 Edge", "等待服务就绪，从菜单栏打开平台"]
 for (index, step) in steps.enumerated() {
     let y = CGFloat(366 + index * 27)
     color(227, 232, 235).setFill()

@@ -32,6 +32,13 @@ type SchemaMismatchError struct {
 func (e *SchemaMismatchError) Error() string        { return "schema mismatch at " + e.Path + ": " + e.Reason }
 func (e *SchemaMismatchError) Is(target error) bool { return target == ErrData }
 
+// TopicColumn selects a column for every row of a single Collection.
+type TopicColumn struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	FieldPath string `json:"fieldPath"`
+}
+
 type FieldBinding struct {
 	Name         string `json:"name"`
 	DisplayName  string `json:"displayName,omitempty"`
@@ -58,6 +65,7 @@ type Schema struct {
 	Maximum              *float64          `json:"maximum,omitempty"`
 }
 type Document struct {
+	Retired          *SchemaRetired       `json:"retired,omitempty"`
 	DirectoryTrashID string               `json:"directoryTrashId,omitempty"`
 	PurgeJobID       string               `json:"purgeJobId,omitempty"`
 	SchemaVersion    int                  `json:"schemaVersion,omitempty"`
@@ -67,17 +75,24 @@ type Document struct {
 	Description      string               `json:"description,omitempty"`
 	ParentID         string               `json:"parentId,omitempty"`
 	CollectionID     string               `json:"collectionId,omitempty"`
+	Columns          []TopicColumn        `json:"columns,omitempty"`
 	Fields           []FieldBinding       `json:"fields,omitempty"`
 	RecordSchema     *Schema              `json:"recordSchema,omitempty"`
+	SampleSchemaMode string               `json:"sampleSchemaMode,omitempty"`
 	SampleSchema     *Schema              `json:"sampleSchema,omitempty"`
+	SamplePolicy     *SamplePolicy        `json:"samplePolicy,omitempty"`
 	Indexes          []IndexSpec          `json:"indexes,omitempty"`
 	Semantics        *CollectionSemantics `json:"semantics,omitempty"`
 }
 
 func ValidID(id string) bool { return unsref.ValidMetadataID(id) }
+
+const maxMetadataInputBytes = 256 * 1024
+const maxSchemaDepth = 8
+
 func Parse(input any, target any) error {
 	raw, err := json.Marshal(input)
-	if err != nil || len(raw) > 256*1024 {
+	if err != nil || len(raw) > maxMetadataInputBytes {
 		return ErrInvalid
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -92,6 +107,27 @@ func Parse(input any, target any) error {
 	return nil
 }
 func (d Document) Validate(kind string) error {
+	if d.Columns != nil {
+		if kind != "topic" || d.ViewMode != "records" || len(d.Columns) == 0 || len(d.Columns) > 128 {
+			return ErrInvalid
+		}
+		names := make(map[string]bool)
+		paths := make(map[[2]string]bool)
+		for _, c := range d.Columns {
+			key := [2]string{c.Kind, c.FieldPath}
+			if (c.Kind != "record" && c.Kind != "sample") || !validFieldPath(c.FieldPath) ||
+				!validFieldPath(FormatFieldPath([]string{c.Name})) || strings.TrimSpace(c.Name) != c.Name || common.ExceedNameLimit(c.Name) || names[c.Name] || paths[key] {
+				return ErrInvalid
+			}
+			names[c.Name], paths[key] = true, true
+		}
+	}
+	if d.SamplePolicy != nil && (kind != "collection" || d.SampleSchema == nil || d.SamplePolicy.Validate() != nil) {
+		return ErrInvalid
+	}
+	if d.SampleSchemaMode != "" && (kind != "collection" || d.SampleSchemaMode != RecordSampleSchemaMode || d.SampleSchema == nil) {
+		return ErrSchema
+	}
 	if kind != "collection" && (len(d.Indexes) != 0 || d.Semantics != nil) {
 		return ErrSchema
 	}
@@ -171,7 +207,7 @@ func validFieldPath(path string) bool {
 func (s Schema) Accepts(value any) bool { return s.accepts(value) }
 func (s Schema) Validate() error        { return s.validate(0) }
 func (s Schema) validate(depth int) error {
-	if depth > 8 || len(s.Properties) > 128 || len(s.Enum) > 100 || len(s.Title) > 512 || len(s.Description) > 2048 || utf8.RuneCountInString(s.Unit) > 32 {
+	if depth > maxSchemaDepth || len(s.Properties) > 128 || len(s.Enum) > 100 || len(s.Title) > 512 || len(s.Description) > 2048 || utf8.RuneCountInString(s.Unit) > 32 {
 		return ErrSchema
 	}
 	switch s.Type {

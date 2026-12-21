@@ -10,14 +10,17 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"syscall"
 	"time"
 
 	"backend/internal/domain/sourcestream"
+	"backend/internal/infra/localipc"
 )
 
 const modbusWireLimit = 1024 * 1024
 
 type modbusRequest struct {
+	PollOnce    bool                          `json:"pollOnce,omitempty"`
 	SourceID    int64                         `json:"sourceId"`
 	Revision    int64                         `json:"configRevision"`
 	Definition  sourcestream.SourceDefinition `json:"definition"`
@@ -29,10 +32,12 @@ type modbusRequest struct {
 }
 
 type modbusFrame struct {
-	Data  json.RawMessage `json:"data,omitempty"`
-	Event *Input          `json:"event,omitempty"`
-	Ready bool            `json:"ready,omitempty"`
-	Error string          `json:"error,omitempty"`
+	RoundComplete bool                            `json:"roundComplete,omitempty"`
+	Data          json.RawMessage                 `json:"data,omitempty"`
+	Event         *Input                          `json:"event,omitempty"`
+	Ready         bool                            `json:"ready,omitempty"`
+	Error         string                          `json:"error,omitempty"`
+	Diagnostic    *sourcestream.NativeErrorDetail `json:"diagnostic,omitempty"`
 }
 
 func modbusErrorCode(err error) string {
@@ -48,8 +53,29 @@ func modbusErrorCode(err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
+	case errors.Is(err, ErrTransportDisconnected):
+		return "transportDisconnected"
+	case errors.Is(err, sourcestream.ErrSourcePointRejected):
+		return "pointRejected"
 	default:
 		return "protocol"
+	}
+}
+
+// Probe crosses a Unix socket. Preserve the typed failure for sourcehealth
+// without parsing driver messages or putting them in public health results.
+func modbusProbeCode(err error) string {
+	var dns *net.DNSError
+	var network net.Error
+	switch {
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "refused"
+	case errors.As(err, &network) && network.Timeout():
+		return "timeout"
+	default:
+		return modbusErrorCode(err)
 	}
 }
 
@@ -61,10 +87,18 @@ func modbusWireError(code string) error {
 		return sourcestream.ErrUnknownResult
 	case "unavailable":
 		return sourcestream.ErrUnavailable
+	case "dns":
+		return errors.Join(ErrProtocol, &net.DNSError{})
+	case "refused":
+		return errors.Join(ErrProtocol, syscall.ECONNREFUSED)
 	case "timeout":
 		return context.DeadlineExceeded
 	case "canceled":
 		return context.Canceled
+	case "transportDisconnected":
+		return modbusTransportFailure{}
+	case "pointRejected":
+		return errors.Join(ErrProtocol, sourcestream.ErrSourcePointRejected)
 	default:
 		return ErrProtocol
 	}
@@ -153,10 +187,20 @@ func (s *ModbusRuntime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
-	write := func(frame modbusFrame) error {
+	var writeMu sync.Mutex
+	var streamClosed bool
+	writeFrame := func(frame modbusFrame, closeAfter bool) error {
 		raw, err := json.Marshal(frame)
 		if err != nil || len(raw) > modbusWireLimit {
 			return ErrProtocol
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if streamClosed {
+			return context.Canceled
+		}
+		if closeAfter {
+			streamClosed = true
 		}
 		_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if _, err = w.Write(append(raw, '\n')); err != nil {
@@ -167,9 +211,43 @@ func (s *ModbusRuntime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		return nil
 	}
+	write := func(frame modbusFrame) error {
+		return writeFrame(frame, false)
+	}
 	if watch {
+		var readDeadlineMu sync.Mutex
+		var readClosed bool
+		setReadDeadline := func(deadline time.Time) error {
+			readDeadlineMu.Lock()
+			defer readDeadlineMu.Unlock()
+			if readClosed || ctx.Err() != nil {
+				return context.Canceled
+			}
+			_ = controller.SetReadDeadline(deadline)
+			return nil
+		}
+		stopRead := context.AfterFunc(ctx, func() {
+			readDeadlineMu.Lock()
+			if !readClosed {
+				_ = controller.SetReadDeadline(time.Now())
+			}
+			readDeadlineMu.Unlock()
+		})
+		defer func() {
+			stopRead()
+			readDeadlineMu.Lock()
+			readClosed = true
+			readDeadlineMu.Unlock()
+			writeMu.Lock()
+			streamClosed = true
+			writeMu.Unlock()
+		}()
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		_ = controller.SetReadDeadline(time.Time{})
+		_ = setReadDeadline(time.Time{})
+		if input.PollOnce {
+			input.Definition.WatchOnce = true
+			w.Header().Set("X-Tier0-Poll-Once", "1")
+		}
 		ctx = sourcestream.WithWatchObserver(ctx, func(ready bool) {
 			if ready {
 				_ = write(modbusFrame{Ready: true})
@@ -181,14 +259,15 @@ func (s *ModbusRuntime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			// One event in flight: next device read waits for durable acceptance
 			// by Backend, not merely a successful Unix socket write.
-			_ = controller.SetReadDeadline(time.Now().Add(30 * time.Second))
+			if err := setReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+				return err
+			}
 			if !scanner.Scan() || string(scanner.Bytes()) != "{\"ack\":true}" {
 				return ErrProtocol
 			}
-			_ = controller.SetReadDeadline(time.Time{})
-			return nil
+			return setReadDeadline(time.Time{})
 		})
-		_ = write(modbusFrame{Error: modbusErrorCode(err)})
+		_ = writeFrame(modbusFrame{RoundComplete: input.PollOnce && err == nil, Error: modbusErrorCode(err), Diagnostic: sourcestream.NativeErrorInfo(err)}, true)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -197,6 +276,8 @@ func (s *ModbusRuntime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch req.URL.Path {
 	case "/probe":
 		err = s.runtime.Probe(ctx, input.SourceID, input.Definition, input.Credential)
+		_ = write(modbusFrame{Error: modbusProbeCode(err), Diagnostic: sourcestream.NativeErrorInfo(err)})
+		return
 	case "/discover":
 		result, err = s.runtime.Discover(ctx, input.SourceID, input.Definition, input.Credential, input.Parent)
 	case "/invoke":
@@ -206,7 +287,7 @@ func (s *ModbusRuntime) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if marshalErr != nil {
 		err = ErrProtocol
 	}
-	_ = write(modbusFrame{Data: raw, Error: modbusErrorCode(err)})
+	_ = write(modbusFrame{Data: raw, Error: modbusErrorCode(err), Diagnostic: sourcestream.NativeErrorInfo(err)})
 }
 
 // RemoteModbusDriver never dials devices and never falls back to a local driver.
@@ -218,7 +299,7 @@ type RemoteModbusDriver struct {
 func NewRemoteModbus(socket string) *RemoteModbusDriver {
 	return &RemoteModbusDriver{http: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			return localipc.Dial(ctx, socket)
 		},
 		MaxConnsPerHost: sourcePoolLimit + 32, IdleConnTimeout: time.Minute,
 	}}}
@@ -227,10 +308,10 @@ func NewRemoteModbus(socket string) *RemoteModbusDriver {
 func (d *RemoteModbusDriver) Ready(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://source-modbus/readyz", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://source-runtime/modbus/readyz", nil)
 	resp, err := d.http.Do(req)
 	if err != nil {
-		return sourcestream.ErrUnavailable
+		return sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnavailable, err), sourcestream.NativeErrorInfo(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -240,8 +321,8 @@ func (d *RemoteModbusDriver) Ready(ctx context.Context) error {
 }
 
 func modbusInput(ctx context.Context, id int64, def sourcestream.RuntimeSource, credential sourcestream.Credential) modbusRequest {
-	revision, _ := ctx.Value(sourceRevisionKey{}).(int64)
-	input := modbusRequest{SourceID: id, Revision: revision, Definition: def, Credential: credential}
+	revision := connectionConfigRevision(ctx)
+	input := modbusRequest{PollOnce: def.WatchOnce, SourceID: id, Revision: revision, Definition: def, Credential: credential}
 	if deadline, ok := ctx.Deadline(); ok {
 		input.Deadline = deadline.UnixMilli()
 	}
@@ -255,13 +336,13 @@ func (d *RemoteModbusDriver) call(ctx context.Context, path string, input modbus
 	if err != nil || len(raw) > modbusWireLimit {
 		return ErrProtocol
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://source-modbus"+path, bytes.NewReader(append(raw, '\n')))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://source-runtime/modbus"+path, bytes.NewReader(append(raw, '\n')))
 	resp, err := d.http.Do(req)
 	if err != nil {
 		if path == "/invoke" && modbusMutation(input.Input) {
-			return sourcestream.ErrUnknownResult
+			return sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnknownResult, err), sourcestream.NativeErrorInfo(err))
 		}
-		return sourcestream.ErrUnavailable
+		return sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnavailable, err), sourcestream.NativeErrorInfo(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -269,20 +350,25 @@ func (d *RemoteModbusDriver) call(ctx context.Context, path string, input modbus
 	}
 	raw, err = io.ReadAll(io.LimitReader(resp.Body, modbusWireLimit+1))
 	var frame modbusFrame
-	if err != nil || len(raw) > modbusWireLimit || json.Unmarshal(raw, &frame) != nil {
-		if path == "/invoke" && modbusMutation(input.Input) {
-			return sourcestream.ErrUnknownResult
-		}
-		return ErrProtocol
+	if err == nil && len(raw) <= modbusWireLimit {
+		err = json.Unmarshal(raw, &frame)
 	}
-	if err = modbusWireError(frame.Error); err != nil {
+	if err != nil || len(raw) > modbusWireLimit {
+		if path == "/invoke" && modbusMutation(input.Input) {
+			return sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnknownResult, err), sourcestream.NativeErrorInfo(err))
+		}
+		return sourcestream.WithNativeError(errors.Join(ErrProtocol, err), sourcestream.NativeErrorInfo(err))
+	}
+	if err = sourcestream.WithNativeError(modbusWireError(frame.Error), frame.Diagnostic); err != nil {
 		return err
 	}
 	if input.SourceID > 0 && path != "/release" {
 		d.sources.Store(input.SourceID, struct{}{})
 	}
-	if output != nil && json.Unmarshal(frame.Data, output) != nil {
-		return ErrProtocol
+	if output != nil {
+		if err := json.Unmarshal(frame.Data, output); err != nil {
+			return sourcestream.WithNativeError(errors.Join(ErrProtocol, err), sourcestream.NativeErrorInfo(err))
+		}
 	}
 	return nil
 }
@@ -336,15 +422,26 @@ func (d *RemoteModbusDriver) Watch(ctx context.Context, id int64, def sourcestre
 	defer writer.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://source-modbus/watch", reader)
+	// net/http can wait for the streaming request body to finish before
+	// Do returns. Unblock its pipe read even if the first device response
+	// never arrives and therefore no acknowledgement can be written.
+	stopPipe := context.AfterFunc(ctx, func() { _ = writer.CloseWithError(ctx.Err()) })
+	defer stopPipe()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://source-runtime/modbus/watch", reader)
 	initial := make(chan error, 1)
 	go func() { _, err := writer.Write(append(raw, '\n')); initial <- err }()
 	resp, err := d.http.Do(req)
 	if err != nil {
-		return sourcestream.ErrUnavailable
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnavailable, err), sourcestream.NativeErrorInfo(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/x-ndjson" {
+		return sourcestream.ErrUnavailable
+	}
+	if def.WatchOnce && resp.Header.Get("X-Tier0-Poll-Once") != "1" {
 		return sourcestream.ErrUnavailable
 	}
 	if err := <-initial; err != nil {
@@ -355,11 +452,17 @@ func (d *RemoteModbusDriver) Watch(ctx context.Context, id int64, def sourcestre
 	scanner.Buffer(make([]byte, 4096), modbusWireLimit+1)
 	for scanner.Scan() {
 		var frame modbusFrame
-		if len(scanner.Bytes()) > modbusWireLimit || json.Unmarshal(scanner.Bytes(), &frame) != nil {
+		if len(scanner.Bytes()) > modbusWireLimit {
 			return ErrProtocol
 		}
+		if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
+			return sourcestream.WithNativeError(errors.Join(ErrProtocol, err), sourcestream.NativeErrorInfo(err))
+		}
 		if frame.Error != "" {
-			return modbusWireError(frame.Error)
+			return sourcestream.WithNativeError(modbusWireError(frame.Error), frame.Diagnostic)
+		}
+		if def.WatchOnce && frame.RoundComplete {
+			return nil
 		}
 		if frame.Ready {
 			sourcestream.ReportWatchReady(ctx, true)
@@ -379,5 +482,5 @@ func (d *RemoteModbusDriver) Watch(ctx context.Context, id int64, def sourcestre
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return sourcestream.ErrUnavailable
+	return sourcestream.WithNativeError(errors.Join(sourcestream.ErrUnavailable, scanner.Err()), sourcestream.NativeErrorInfo(scanner.Err()))
 }

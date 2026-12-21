@@ -29,6 +29,9 @@ func FenceCollectionPurge(ctx context.Context, id, jobID string, dryRun bool) (b
 	if err := repo.RequireLocalCollectionPurge(ctx, id); err != nil {
 		return false, err
 	}
+	if err := checkAppTrash(ctx, row); err != nil {
+		return false, err
+	}
 	if row.DeletedAt == 0 {
 		return false, repo.ErrConflict
 	}
@@ -76,7 +79,7 @@ func PurgeCollectionBatch(ctx context.Context, id, jobID string) (bool, error) {
 		return false, err
 	}
 	tx := repo.GetUnsConn(ctx)
-	result := tx.Exec("DELETE FROM public.uns_sample WHERE (collection_id,record_id,id,time) IN (SELECT collection_id,record_id,id,time FROM public.uns_sample WHERE collection_id=? LIMIT ?)", id, collectionPurgeBatchSize)
+	result := tx.Exec("DELETE FROM public.uns_sample WHERE (collection_id,record_id,time) IN (SELECT collection_id,record_id,time FROM public.uns_sample WHERE collection_id=? LIMIT ?)", id, collectionPurgeBatchSize)
 	if result.Error != nil || result.RowsAffected > 0 {
 		return false, result.Error
 	}

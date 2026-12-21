@@ -47,13 +47,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/connection/access/get": {
@@ -96,13 +90,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/connection/access/save": {
@@ -145,13 +133,155 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
+        }
+      }
+    },
+    "/api/core/v2/fleet/alarms/local/rules/get": {
+      "post": {
+        "operationId": "fleetV2AlarmsLocalRulesGet",
+        "tags": [
+          "Fleet"
         ],
-        "x-audience": "platform-management"
+        "summary": "Read locally applied alarm rules for one Source or Stream",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetV2LocalAlarmRulesGetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/FleetV2Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/FleetV2AlarmRulesResult"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/core/v2/fleet/alarms/local/rules/put": {
+      "post": {
+        "operationId": "fleetV2AlarmsLocalRulesPut",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Apply a validated alarm rule for one local Source or Stream",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetV2LocalAlarmRuleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/FleetV2Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/FleetV2AppliedAlarmRule"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/core/v2/fleet/alarms/local/records/list": {
+      "post": {
+        "operationId": "fleetV2AlarmsLocalRecordsList",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "List local point alarm instances for one Stream",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetV2LocalAlarmListRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetV2Envelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/core/v2/fleet/alarms/local/records/ack": {
+      "post": {
+        "operationId": "fleetV2AlarmsLocalRecordsAck",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Acknowledge a local point alarm instance",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetV2LocalAlarmAckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetV2Envelope"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/core/v2/fleet/connection/storage/get": {
@@ -160,7 +290,7 @@
         "tags": [
           "Fleet"
         ],
-        "summary": "Read or edit local global storage policy with revision checking: get",
+        "summary": "Read local Collection synchronization status",
         "requestBody": {
           "required": true,
           "content": {
@@ -194,62 +324,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
-      }
-    },
-    "/api/core/v2/fleet/connection/storage/save": {
-      "post": {
-        "operationId": "fleetV2LocalStorageSave",
-        "tags": [
-          "Fleet"
-        ],
-        "summary": "Read or edit local global storage policy with revision checking: save",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FleetV2StorageSaveRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Operation result",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/FleetV2Envelope"
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "data": {
-                          "$ref": "#/components/schemas/FleetV2CollectionStorageResult"
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/collection-sync/catalog": {
@@ -280,13 +355,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/control-grants/catalog": {
@@ -317,13 +386,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/control-grants/get": {
@@ -354,13 +417,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/control-grants/save": {
@@ -391,13 +448,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/current/get": {
@@ -440,13 +491,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/connection/users": {
@@ -489,13 +534,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/core/v2/fleet/connection/configure": {
@@ -526,13 +565,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "Tier0Session": []
-          }
-        ],
-        "x-audience": "platform-management"
+        }
       }
     },
     "/api/node/v1/fleet/execution/infrastructure/snapshot": {
@@ -547,7 +580,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -569,8 +602,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/infrastructure/detail": {
@@ -585,7 +617,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -607,8 +639,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/infrastructure/logs": {
@@ -623,7 +654,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -645,8 +676,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/infrastructure/restart": {
@@ -661,7 +691,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -683,8 +713,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/infrastructure/runtime": {
@@ -699,7 +728,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -721,8 +750,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/storage/get": {
@@ -737,7 +765,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -759,46 +787,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
-      }
-    },
-    "/api/node/v1/fleet/execution/storage/save": {
-      "post": {
-        "operationId": "fleetNodeStorageSave",
-        "tags": [
-          "Fleet"
-        ],
-        "summary": "Target-side Fleet /storage/save",
-        "security": [
-          {
-            "FleetTask": []
-          }
-        ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FleetV2TransportRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Operation result",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FleetV2Envelope"
-                }
-              }
-            }
-          }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/storage/definition": {
@@ -813,7 +802,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -835,8 +824,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/storage/target": {
@@ -851,7 +839,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -873,8 +861,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/collections/catalog": {
@@ -889,7 +876,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -911,8 +898,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/users/apply": {
@@ -927,7 +913,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -949,8 +935,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/runtime/execute": {
@@ -965,7 +950,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -987,8 +972,7 @@
               }
             }
           }
-        },
-        "x-audience": "node-protocol"
+        }
       }
     },
     "/api/node/v1/fleet/execution/capabilities/get": {
@@ -1003,7 +987,7 @@
             "FleetTask": []
           }
         ],
-        "description": "Requires a scoped node/task token or signed enrollment proof; no user administrator fallback.",
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1025,8 +1009,81 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/node/v1/fleet/execution/alarms/rules/get": {
+      "post": {
+        "operationId": "fleetNodeAlarmsRulesGet",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Target-side Fleet /alarms/rules/get",
+        "security": [
+          {
+            "FleetTask": []
+          }
+        ],
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetV2TransportRequest"
+              }
+            }
+          }
         },
-        "x-audience": "node-protocol"
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetV2Envelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/node/v1/fleet/execution/alarms/rules/put": {
+      "post": {
+        "operationId": "fleetNodeAlarmsRulesPut",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Target-side Fleet /alarms/rules/put",
+        "security": [
+          {
+            "FleetTask": []
+          }
+        ],
+        "description": "Requires a scoped node/task token; no user administrator fallback.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetV2TransportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetV2Envelope"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -1163,19 +1220,134 @@
           "expectedRevision"
         ]
       },
-      "FleetV2AuditRequest": {
+      "FleetV2LocalAlarmRulesGetRequest": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "nodeId": {
+          "streamId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 128
+            "pattern": "^[1-9][0-9]{0,18}$"
           },
-          "auditId": {
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "points": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "collectionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "activeVersion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "sampleStatus": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "abnormal",
+                  "missing",
+                  "notGood"
+                ]
+              },
+              "hasRules": {
+                "type": "boolean"
+              },
+              "locateCollectionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "page": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000000
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "search": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "locate": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "required": [
+              "page",
+              "size"
+            ]
+          }
+        },
+        "required": [],
+        "oneOf": [
+          {
+            "required": [
+              "streamId"
+            ]
+          },
+          {
+            "required": [
+              "sourceId"
+            ]
+          }
+        ]
+      },
+      "FleetV2LocalAlarmRuleRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "streamId": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "expectedRevision": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 0
           },
+          "rule": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FleetV2AppliedAlarmRule"
+              }
+            ]
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "rule"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "streamId"
+            ]
+          },
+          {
+            "required": [
+              "sourceId"
+            ]
+          }
+        ]
+      },
+      "FleetV2LocalAlarmListRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
           "page": {
             "type": "integer",
             "minimum": 1
@@ -1184,35 +1356,104 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
-          }
-        },
-        "required": [
-          "nodeId"
-        ]
-      },
-      "FleetV2RuntimeRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "quality",
+              "threshold",
+              "state",
+              "rate",
+              "stale",
+              "flat",
+              "frequency",
+              "sourceWatch",
+              "streamExecution",
+              "streamWrite"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "critical"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "resolved"
+            ]
+          },
+          "acknowledged": {
+            "type": "boolean"
+          },
+          "search": {
+            "type": "string"
+          },
+          "instanceId": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128
           },
-          "operation": {
+          "sourceId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "description": "Exact native resource operation name from the shared UNS contract; Fleet does not keep a separate business-resource allowlist."
+            "maxLength": 128
           },
-          "data": {
-            "type": "object"
+          "streamId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "collectionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "recordId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "field": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
-          "nodeId",
-          "operation",
-          "data"
+          "streamId"
+        ]
+      },
+      "FleetV2LocalAlarmAckRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "streamId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instanceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "streamId",
+          "instanceId"
         ]
       },
       "FleetV2StorageRequest": {
@@ -1223,36 +1464,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
-          }
-        },
-        "required": []
-      },
-      "FleetV2StorageSaveRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
+          },
+          "targetCollectionId": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128
-          },
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "local",
-              "center",
-              "both"
-            ]
           }
         },
-        "required": [
-          "expectedRevision",
-          "mode"
-        ]
+        "required": []
       },
       "FleetV2CollectionSyncRequest": {
         "type": "object",
@@ -1271,76 +1490,6 @@
         "required": [
           "nodeId"
         ]
-      },
-      "FleetV2ControlIntent": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "controlCode": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "capabilityVersion": {
-            "type": "string",
-            "minLength": 64,
-            "maxLength": 64
-          },
-          "grantId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "grantRevision": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "deviceParameter": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "deviceId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "input": {
-            "type": "object"
-          },
-          "expiresAt": {
-            "type": "integer"
-          },
-          "idempotencyKey": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "invocationId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "page": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "size": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100
-          }
-        },
-        "required": []
       },
       "FleetV2ControlGrant": {
         "type": "object",
@@ -1391,265 +1540,6 @@
           "controlCode"
         ]
       },
-      "FleetV2TerminalRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "containerId": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
-          },
-          "input": {
-            "type": "string",
-            "maxLength": 16384
-          },
-          "sequence": {
-            "type": "integer"
-          },
-          "cursor": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "rows": {
-            "type": "integer",
-            "minimum": 2,
-            "maximum": 250
-          },
-          "cols": {
-            "type": "integer",
-            "minimum": 10,
-            "maximum": 500
-          }
-        },
-        "required": [
-          "nodeId",
-          "sessionId"
-        ]
-      },
-      "FleetV2SSHSetupRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "username": {
-            "type": "string"
-          },
-          "port": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "connectionMode": {
-            "type": "string",
-            "enum": [
-              "automatic",
-              "custom"
-            ]
-          },
-          "authType": {
-            "type": "string",
-            "enum": [
-              "password",
-              "key",
-              "certificate",
-              "ephemeralCertificate"
-            ]
-          },
-          "reset": {
-            "type": "boolean"
-          },
-          "credentials": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "password": {
-                "type": "string",
-                "maxLength": 16384,
-                "writeOnly": true
-              },
-              "privateKey": {
-                "type": "string",
-                "maxLength": 65536,
-                "writeOnly": true
-              },
-              "passphrase": {
-                "type": "string",
-                "maxLength": 16384,
-                "writeOnly": true
-              },
-              "certificate": {
-                "type": "string",
-                "maxLength": 32768,
-                "writeOnly": true
-              }
-            },
-            "required": [],
-            "writeOnly": true
-          }
-        },
-        "required": [
-          "nodeId"
-        ]
-      },
-      "FleetV2SSHRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "profile": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "nodeId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "host": {
-                "type": "string"
-              },
-              "port": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 65535
-              },
-              "username": {
-                "type": "string"
-              },
-              "authType": {
-                "type": "string",
-                "enum": [
-                  "key",
-                  "password",
-                  "certificate",
-                  "ephemeralCertificate"
-                ]
-              },
-              "credentialRef": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "hostKeyFingerprint": {
-                "type": "string"
-              },
-              "enabled": {
-                "type": "boolean"
-              },
-              "revision": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "host",
-              "port",
-              "username",
-              "authType",
-              "credentialRef",
-              "hostKeyFingerprint",
-              "enabled"
-            ]
-          },
-          "expectedRevision": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "executionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "script": {
-            "type": "string",
-            "maxLength": 65536
-          },
-          "timeoutSeconds": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 600
-          },
-          "cursor": {
-            "type": "integer",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "nodeId"
-        ]
-      },
-      "FleetV2NodeRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          }
-        },
-        "required": [
-          "nodeId"
-        ]
-      },
-      "FleetV2CreateNode": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 63
-          },
-          "description": {
-            "type": "string",
-            "maxLength": 512
-          }
-        },
-        "required": [
-          "name"
-        ]
-      },
-      "FleetV2ListNodes": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "page": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "size": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100
-          }
-        },
-        "required": []
-      },
       "FleetV2Configure": {
         "type": "object",
         "additionalProperties": false,
@@ -1675,230 +1565,6 @@
           "centerUrl",
           "nodeId",
           "enrollmentCode"
-        ]
-      },
-      "FleetV2ConnectionBootstrap": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "prepare",
-              "register",
-              "verify"
-            ]
-          },
-          "clientId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "proof": {
-            "$ref": "#/components/schemas/FleetV2ConnectionProof"
-          },
-          "signature": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "action",
-          "clientId",
-          "proof",
-          "signature"
-        ]
-      },
-      "FleetV2ConnectionBootstrapResult": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "centerType": {
-            "type": "string",
-            "enum": [
-              "enterprise",
-              "cloud"
-            ]
-          },
-          "networkMode": {
-            "type": "string",
-            "enum": [
-              "direct",
-              "tailscale"
-            ]
-          },
-          "centerId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "centerPublicKey": {
-            "type": "string"
-          },
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "keyId": {
-            "type": "string"
-          },
-          "registeredAt": {
-            "type": "integer"
-          },
-          "centerUrl": {
-            "type": "string"
-          },
-          "businessEndpoint": {
-            "type": "string"
-          },
-          "centerTlsFingerprint": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "centerType",
-          "networkMode",
-          "centerId",
-          "centerPublicKey",
-          "nodeId"
-        ]
-      },
-      "FleetV2NetworkBootstrap": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "inspect": {
-            "type": "boolean"
-          },
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "clientId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "networkNodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "needKey": {
-            "type": "boolean"
-          },
-          "ssh": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "hostPublicKey": {
-                "type": "string",
-                "maxLength": 16384
-              },
-              "username": {
-                "type": "string"
-              },
-              "port": {
-                "type": "integer"
-              },
-              "trustedCAFingerprint": {
-                "type": "string"
-              },
-              "errorCode": {
-                "type": "string"
-              }
-            },
-            "required": []
-          }
-        },
-        "required": [
-          "nodeId",
-          "clientId",
-          "needKey"
-        ]
-      },
-      "FleetV2NetworkBootstrapResult": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "centerType": {
-            "type": "string",
-            "enum": [
-              "enterprise",
-              "cloud"
-            ]
-          },
-          "networkMode": {
-            "type": "string",
-            "enum": [
-              "direct",
-              "tailscale"
-            ]
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "loginServer": {
-            "type": "string"
-          },
-          "networkNodeId": {
-            "type": "string"
-          },
-          "authKey": {
-            "type": "string",
-            "writeOnly": true
-          },
-          "expiresAt": {
-            "type": "integer"
-          },
-          "ssh": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "caPublicKey": {
-                "type": "string"
-              }
-            },
-            "required": []
-          }
-        },
-        "required": [
-          "centerType",
-          "networkMode",
-          "enabled"
-        ]
-      },
-      "FleetV2EnrollRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "proof": {
-            "$ref": "#/components/schemas/FleetV2EnrollmentProof"
-          },
-          "signature": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "proof",
-          "signature"
-        ]
-      },
-      "FleetV2ExchangeRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "proof": {
-            "$ref": "#/components/schemas/FleetV2ExchangeProof"
-          },
-          "signature": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "proof",
-          "signature"
         ]
       },
       "FleetV2TransportRequest": {
@@ -1952,130 +1618,6 @@
           "revision"
         ]
       },
-      "FleetV2TerminalResult": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "username": {
-            "type": "string",
-            "description": "Login account captured when this session was created; later profile edits do not change it."
-          },
-          "state": {
-            "type": "string"
-          },
-          "errorCode": {
-            "type": "string",
-            "description": "Stable SSH connection failure code, persisted with the terminal session; empty if no connection failure."
-          },
-          "data": {
-            "type": "string"
-          },
-          "cursor": {
-            "type": "integer"
-          },
-          "reset": {
-            "type": "boolean"
-          },
-          "sequence": {
-            "type": "integer"
-          },
-          "expiresAt": {
-            "type": "integer"
-          },
-          "remoteTerminationConfirmed": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "sessionId"
-        ]
-      },
-      "FleetV2SSHSetupResult": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "host": {
-            "type": "string"
-          },
-          "port": {
-            "type": "integer"
-          },
-          "username": {
-            "type": "string"
-          },
-          "hostKeyFingerprint": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "revision": {
-            "type": "integer"
-          },
-          "setupState": {
-            "type": "string"
-          },
-          "setupError": {
-            "type": "string",
-            "description": "Stable SSH failure code; includes SSH_PORT_BLOCKED, SSH_POLICY_UNAVAILABLE, SSH_TIMEOUT, SSH_PORT_REFUSED, SSH_AUTH_REJECTED, SSH_HOST_KEY_CHANGED, SSH_CREDENTIAL_INVALID, SSH_HANDSHAKE_FAILED, SSH_PROXY_UNAVAILABLE, SSH_ACCESS_UNAVAILABLE and SSH_CA_PENDING. No credentials or raw transport errors."
-          },
-          "lastCheckedAt": {
-            "type": "integer"
-          },
-          "connectionMode": {
-            "type": "string"
-          },
-          "authType": {
-            "type": "string"
-          },
-          "credentialConfigured": {
-            "type": "boolean"
-          },
-          "defaultUsername": {
-            "type": "string"
-          },
-          "defaultPort": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "nodeId",
-          "enabled",
-          "revision",
-          "setupState",
-          "setupError"
-        ]
-      },
-      "FleetV2CapabilitiesResult": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "protocolVersion": {
-            "type": "integer"
-          },
-          "businessStatus": {
-            "type": "string"
-          },
-          "access": {
-            "$ref": "#/components/schemas/FleetV2AccessResult"
-          }
-        },
-        "required": [
-          "protocolVersion",
-          "businessStatus",
-          "access"
-        ]
-      },
       "FleetV2AccessResult": {
         "type": "object",
         "additionalProperties": false,
@@ -2100,6 +1642,497 @@
           "allowMetadataWrite",
           "allowControl",
           "revision"
+        ]
+      },
+      "FleetV2AlarmRulesResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pointPage": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "collectionId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "latestSample": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        "quality": {
+                          "type": "string"
+                        },
+                        "time": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "data",
+                        "quality",
+                        "time"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "collectionId",
+                    "data"
+                  ]
+                }
+              },
+              "summary": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "activeVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "reported": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "abnormal": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "missing": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "notGood": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "activeVersion",
+                  "reported",
+                  "abnormal",
+                  "missing"
+                ]
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "page": {
+                "type": "integer"
+              },
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "list",
+              "total",
+              "page",
+              "size"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FleetV2AppliedAlarmRule"
+            }
+          },
+          "droppedObservations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "staleRuleIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "required": [
+          "items",
+          "droppedObservations",
+          "staleRuleIds"
+        ]
+      },
+      "FleetV2AppliedAlarmRule": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "quality",
+              "threshold",
+              "state",
+              "rate",
+              "stale",
+              "flat",
+              "frequency",
+              "sourceWatch",
+              "streamExecution",
+              "streamWrite"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "critical"
+            ]
+          },
+          "binding": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sourceId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "streamId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "versionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "entryId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "collectionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "recordId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "field": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "resourceRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "unit": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "generation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "required": []
+          },
+          "recipients": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "inherit",
+                  "custom"
+                ]
+              },
+              "userIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,18}$"
+                },
+                "maxItems": 100
+              },
+              "groupIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,18}$"
+                },
+                "maxItems": 100
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "description": "Stream point rules only. Omit to preserve the current directory selection. Inherit clears the override. Custom requires 1–100 user and group IDs in total, from the editing site."
+          },
+          "high": {
+            "type": "number"
+          },
+          "low": {
+            "type": "number"
+          },
+          "stateValue": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "string",
+                "maxLength": 128
+              }
+            ],
+            "description": "Exact match for a boolean, integer or string Sample field."
+          },
+          "rateLimit": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "description": "Maximum absolute change per second in the Sample field unit."
+          },
+          "frequencyTolerancePercent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Permitted percentage deviation from the deployed acquisition interval, used by frequency rules."
+          },
+          "delayMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400000,
+            "description": "For stale rules, maximum Sample age. For flat rules, minimum unchanged duration."
+          },
+          "recoveryMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400000
+          },
+          "expectedIntervalMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400000,
+            "description": "For flat and frequency rules, derived on Edge from the active timer or explicitly configured OPC UA polling interval."
+          },
+          "graceMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400000
+          },
+          "hysteresis": {
+            "type": "number",
+            "minimum": 0
+          },
+          "failCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "kind",
+          "enabled",
+          "severity",
+          "binding"
+        ]
+      },
+      "FleetV2CollectionStorageResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "both"
+                ]
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "centerId": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mode",
+              "revision",
+              "centerId",
+              "updatedAt"
+            ]
+          },
+          "effectiveRevision": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "effective"
+            ]
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "A pinned center connection is configured; this does not assert current network availability."
+          },
+          "definitions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "total": {
+                "type": "integer"
+              },
+              "synced": {
+                "type": "integer"
+              },
+              "pending": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "synced",
+              "pending",
+              "failed"
+            ]
+          },
+          "deliveryCenterId": {
+            "type": "string",
+            "description": "Identity of the currently saved center binding; empty when none is valid. Delivery counters refer only to this center, not a pending registration candidate."
+          },
+          "historicalDelivery": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "pending": {
+                "type": "integer",
+                "description": "Retained undelivered events for other or no-longer-bound centers, including unknown legacy destinations."
+              },
+              "failed": {
+                "type": "integer",
+                "description": "Historical failed deliveries, including retained rejections, blocked dependents and missing recovery copies."
+              },
+              "centers": {
+                "type": "integer",
+                "description": "Historical destinations with outstanding or failed deliveries, including unknown destinations."
+              }
+            },
+            "required": [
+              "pending",
+              "failed",
+              "centers"
+            ]
+          },
+          "delivery": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "received": {
+                "type": "integer",
+                "description": "Accepted events for the saved center binding only, including retained completed events."
+              },
+              "pending": {
+                "type": "integer",
+                "description": "Durable events not yet acknowledged as committed by the center."
+              },
+              "committed": {
+                "type": "integer",
+                "description": "Events acknowledged after the center transaction committed."
+              },
+              "failed": {
+                "type": "integer",
+                "description": "Failed deliveries, including retryable errors, rejected items, blocked dependents and missing recovery copies."
+              },
+              "rejected": {
+                "type": "integer",
+                "description": "Events rejected by the center with a definite data error."
+              },
+              "blocked": {
+                "type": "integer",
+                "description": "Events held behind a rejected Record."
+              },
+              "backfillPending": {
+                "type": "integer",
+                "description": "Locally committed Samples awaiting outbox admission."
+              },
+              "backfillMissing": {
+                "type": "integer",
+                "description": "Overflow Samples whose original local generation is missing."
+              },
+              "backfillOversized": {
+                "type": "integer",
+                "description": "Locally retained Samples whose stored representation exceeds the replay limits."
+              }
+            },
+            "required": [
+              "received",
+              "pending",
+              "committed",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "policy",
+          "effectiveRevision",
+          "state",
+          "connected",
+          "definitions",
+          "deliveryCenterId",
+          "delivery",
+          "historicalDelivery"
         ]
       },
       "FleetV2CurrentResult": {
@@ -2373,303 +2406,14 @@
           "list",
           "total"
         ]
-      },
-      "FleetV2CollectionStorageResult": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "policy": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "local",
-                  "center",
-                  "both"
-                ]
-              },
-              "revision": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "centerId": {
-                "type": "string"
-              },
-              "updatedAt": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "mode",
-              "revision",
-              "centerId",
-              "updatedAt"
-            ]
-          },
-          "effectiveRevision": {
-            "type": "integer"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "effective"
-            ]
-          },
-          "connected": {
-            "type": "boolean",
-            "description": "A pinned center connection is configured; this does not assert current network availability."
-          },
-          "defaultPending": {
-            "type": "boolean",
-            "description": "First-connection local-and-center default awaits definition synchronization and validation."
-          },
-          "definitions": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "total": {
-                "type": "integer"
-              },
-              "synced": {
-                "type": "integer"
-              },
-              "pending": {
-                "type": "integer"
-              },
-              "failed": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "total",
-              "synced",
-              "pending",
-              "failed"
-            ]
-          },
-          "deliveryCenterId": {
-            "type": "string",
-            "description": "Identity of the currently saved center binding; empty when none is valid. Delivery counters refer only to this center, not a pending registration candidate."
-          },
-          "historicalDelivery": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "pending": {
-                "type": "integer",
-                "description": "Retained undelivered events for other or no-longer-bound centers, including unknown legacy destinations."
-              },
-              "failed": {
-                "type": "integer",
-                "description": "Historical pending events whose last attempt failed."
-              },
-              "centers": {
-                "type": "integer",
-                "description": "Distinct historical destinations with pending events; an unknown destination counts as one."
-              }
-            },
-            "required": [
-              "pending",
-              "failed",
-              "centers"
-            ]
-          },
-          "delivery": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "received": {
-                "type": "integer",
-                "description": "Accepted events for the saved center binding only, including retained completed events."
-              },
-              "pending": {
-                "type": "integer",
-                "description": "Durable events not yet acknowledged as committed by the center."
-              },
-              "committed": {
-                "type": "integer",
-                "description": "Events acknowledged after the center transaction committed."
-              },
-              "failed": {
-                "type": "integer",
-                "description": "Pending events whose last attempt failed; retained and retried."
-              }
-            },
-            "required": [
-              "received",
-              "pending",
-              "committed",
-              "failed"
-            ]
-          }
-        },
-        "required": [
-          "policy",
-          "effectiveRevision",
-          "state",
-          "connected",
-          "defaultPending",
-          "definitions",
-          "deliveryCenterId",
-          "delivery",
-          "historicalDelivery"
-        ]
-      },
-      "FleetV2ConnectionProof": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "tlsFingerprint": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
-          },
-          "installationId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "enrollmentCode": {
-            "type": "string"
-          },
-          "publicKey": {
-            "type": "string"
-          },
-          "endpoint": {
-            "type": "string"
-          },
-          "networkNodeId": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "timestamp": {
-            "type": "integer"
-          },
-          "nonce": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "installationId",
-          "nodeId",
-          "publicKey",
-          "timestamp",
-          "nonce"
-        ]
-      },
-      "FleetV2EnrollmentProof": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "tlsFingerprint": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
-          },
-          "installationId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "enrollmentCode": {
-            "type": "string"
-          },
-          "publicKey": {
-            "type": "string"
-          },
-          "endpoint": {
-            "type": "string"
-          },
-          "networkNodeId": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "timestamp": {
-            "type": "integer"
-          },
-          "nonce": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "installationId",
-          "nodeId",
-          "enrollmentCode",
-          "publicKey",
-          "endpoint",
-          "timestamp",
-          "nonce"
-        ]
-      },
-      "FleetV2ExchangeProof": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "consumerId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "nodeId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "scope": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "resourceId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "timestamp": {
-            "type": "integer"
-          },
-          "nonce": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          }
-        },
-        "required": [
-          "nodeId",
-          "scope",
-          "resourceId",
-          "timestamp",
-          "nonce"
-        ]
       }
     },
     "securitySchemes": {
-      "FleetBootstrap": {
-        "type": "http",
-        "scheme": "basic",
-        "description": "Existing collaboration credential; never a user session."
-      },
       "FleetTask": {
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "EdDSA JWT",
-        "description": "Short-lived node/task identity, bound to target, exact operation and resource. Enrollment/exchange instead verify the signed request proof."
-      },
-      "Tier0Session": {
-        "type": "http",
-        "scheme": "bearer",
-        "bearerFormat": "JWT",
-        "description": "Tier0 session with operation-specific platform permission; not an external API key."
+        "description": "Short-lived node/task identity, bound to target, exact operation and resource."
       }
     }
   }

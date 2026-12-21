@@ -177,6 +177,20 @@ func (s *memoryStore) Del(ctx context.Context, keys ...string) error {
 	}
 	return nil
 }
+func (s *memoryStore) DeleteIfValue(ctx context.Context, key, value string, related ...string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ready(ctx); err != nil {
+		return err
+	}
+	if entry, ok := s.entry(key); ok && entry.value == value {
+		delete(s.entries, key)
+		for _, other := range related {
+			delete(s.entries, other)
+		}
+	}
+	return nil
+}
 func (s *memoryStore) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

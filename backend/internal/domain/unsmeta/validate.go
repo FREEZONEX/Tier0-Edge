@@ -40,8 +40,12 @@ func validateReferences(ctx context.Context, tx *gorm.DB, id string, doc Documen
 		}
 	}
 	if doc.CollectionID != "" {
-		if _, _, err := loadCollection(ctx, tx, doc.CollectionID); err != nil {
+		_, target, err := loadCollection(ctx, tx, doc.CollectionID)
+		if err != nil {
 			return err
+		}
+		if !doc.columnsMatch(target) {
+			return ErrSchema
 		}
 	}
 	for _, field := range doc.Fields {
@@ -49,18 +53,21 @@ func validateReferences(ctx context.Context, tx *gorm.DB, id string, doc Documen
 		if err != nil {
 			return err
 		}
+		record, err := r.Record(ctx, field.CollectionID, field.RecordID)
+		if err != nil {
+			return err
+		}
 		schema := target.RecordSchema
 		if field.Kind == "sample" {
-			schema = target.SampleSchema
+			schema, err = target.RecordSampleSchema(record.Data)
+			if err != nil {
+				return err
+			}
 		}
 		if !schemaField(schema, field.FieldPath) {
 			return ErrSchema
 		}
-		if _, err := r.Record(ctx, field.CollectionID, field.RecordID); err != nil {
-			return err
-		}
 	}
-
 	return nil
 }
 
@@ -94,4 +101,29 @@ func (s *Service) ValidateTopic(ctx context.Context, id string, revision int64, 
 		}
 		return validateReferences(ctx, tx, id, doc, false)
 	})
+}
+
+// Only table-level schemas are available before the first row arrives.
+func (d Document) columnsMatch(target Document) bool {
+	for _, c := range d.Columns {
+		schema := target.RecordSchema
+		if c.Kind == "sample" {
+			schema = target.SampleSchema
+		}
+		if !schemaField(schema, c.FieldPath) {
+			return false
+		}
+	}
+	return true
+}
+
+func boundSampleSchema(ctx context.Context, tx *gorm.DB, doc Document, field FieldBinding) (*Schema, error) {
+	if doc.SampleSchemaMode != RecordSampleSchemaMode {
+		return doc.SampleSchema, nil
+	}
+	row, err := repo.NewUnsMetaRepo(tx).Record(ctx, field.CollectionID, field.RecordID)
+	if err != nil {
+		return nil, err
+	}
+	return doc.RecordSampleSchema(row.Data)
 }

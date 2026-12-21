@@ -206,3 +206,58 @@ func TestAssetLocalStoreErrors(t *testing.T) {
 	require.ErrorIs(t, ErrPresignUnsupported, ErrPresignUnsupported)
 	_ = errors.Is
 }
+
+func TestAssetUploadStorageKeySecurity(t *testing.T) {
+	svc, ctx := newTestAsset(t)
+
+	// Traversal / invalid storage keys rejected with ErrInvalid.
+	for _, badKey := range []string{"../secret.bin", `dir\file.bin`, "/etc/passwd", "bad\x00key"} {
+		_, err := svc.Upload(ctx, UploadCommand{
+			FileName:   "test.bin",
+			StorageKey: badKey,
+			UserID:     1,
+		})
+		require.ErrorIs(t, err, ErrInvalid, badKey)
+	}
+
+	// Project-scoped asset cannot be hijacked via legacy Upload with same storageKey.
+	projectFile, err := svc.repo.CreateAssetFile(ctx, repo.AssetFile{
+		ProjectID:     42,
+		OriginalName:  "secret.glb",
+		StorageDriver: "local",
+		StorageKey:    "42/assets/secret.glb",
+		Status:        "active",
+	})
+	require.NoError(t, err)
+	require.Positive(t, projectFile.ID)
+
+	_, err = svc.Upload(ctx, UploadCommand{
+		FileName:   "hijack.glb",
+		StorageKey: "42/assets/secret.glb",
+		UserID:     1,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+
+	// Deployment-level (ProjectID=0) asset owned by user 1 cannot be claimed by user 2,
+	// while user 1 reusing their own storageKey still succeeds.
+	ownFile, err := svc.Upload(ctx, UploadCommand{
+		FileName:   "mine.glb",
+		StorageKey: "assets/20261126/mine.glb",
+		UserID:     1,
+	})
+	require.NoError(t, err)
+	reused, err := svc.Upload(ctx, UploadCommand{
+		FileName:   "mine.glb",
+		StorageKey: "assets/20261126/mine.glb",
+		UserID:     1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, ownFile["fileId"], reused["fileId"])
+
+	_, err = svc.Upload(ctx, UploadCommand{
+		FileName:   "steal.glb",
+		StorageKey: "assets/20261126/mine.glb",
+		UserID:     2,
+	})
+	require.ErrorIs(t, err, ErrForbidden)
+}

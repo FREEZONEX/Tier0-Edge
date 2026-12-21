@@ -9,7 +9,6 @@
 package auth
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -99,44 +98,34 @@ func TestLogin_LoginLogFailure(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "expected a failed login log row")
 }
 
-// The native-to-web handoff uses exactly the existing Launchpad authorization.
-// A granted ticket is consumed even if access is revoked before redemption.
-func TestMiniEntryRechecksAppAccess(t *testing.T) {
-	svc, ctx := newSvcEnv(t)
-	login, err := svc.App.Auth.Login(ctx, "tier0", "tier0")
+func TestLogin_BruteForceRateLimitAndResetOnSuccess(t *testing.T) {
+	svcCtx, ctx := newSvcEnv(t)
+	l := NewLoginLogic(ctx, svcCtx)
+
+	// 10 consecutive failed attempts for tier0 -> 11th must return 429 even with correct password.
+	for i := 0; i < loginMaxFailedPerUser; i++ {
+		_, err := l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
+		requireHTTPError(t, err, 401)
+	}
+	_, err := l.Login(&types.LoginReq{Username: "tier0", Password: "tier0"})
+	requireHTTPError(t, err, 429)
+
+	// Clearing cache lets a valid login succeed; partial failures followed by success reset counter.
+	require.NoError(t, svcCtx.App.Cache.Del(ctx, loginFailUserKeyPrefix+"tier0"))
+	for i := 0; i < loginMaxFailedPerUser-1; i++ {
+		_, err := l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
+		requireHTTPError(t, err, 401)
+	}
+	resp, err := l.Login(&types.LoginReq{Username: "tier0", Password: "tier0"})
 	require.NoError(t, err)
-	require.True(t, login.ForceChangePassword, "optional reminder must not bypass app permission checks")
-	projects := repo.NewProjectRepo(ctx)
-	project, err := projects.CreateProject(ctx, repo.Project{Name: "mini-entry-test", OwnerUserID: 1})
-	require.NoError(t, err)
-	role, err := projects.UpsertProjectRole(ctx, repo.ProjectRole{ProjectID: project.ID, RoleKey: "viewer", Name: "Viewer"})
-	require.NoError(t, err)
-	_, err = projects.UpsertProjectMember(ctx, repo.ProjectMemberSave{ProjectID: project.ID, UserID: 1, RoleIDs: []int64{role.ID}})
-	require.NoError(t, err)
-	app, err := projects.CreateProjectApp(ctx, repo.ProjectApp{ProjectID: project.ID, AppKey: "mini-entry-app", Name: "App", SiteType: "sameOriginStatic", ManifestJSON: json.RawMessage(`{"app_type":"web"}`), Status: "active"})
-	require.NoError(t, err)
-	require.NoError(t, projects.InsertProjectRoleApps(ctx, project.ID, role.ID, []int64{app.ID}))
-	logic := NewMiniEntryLogic(ctx, svc)
-	request := &types.MiniEntryTicketReq{ProjectId: project.ID, AppId: app.ID}
-	response, err := logic.Ticket(request, login.Token)
-	require.NoError(t, err)
-	ticket := response.Data.(map[string]any)["ticket"].(string)
-	grant, _, err := logic.Exchange(ticket)
-	require.NoError(t, err)
-	require.Equal(t, login.Token, grant.Token)
-	_, _, err = logic.Exchange(ticket)
+	require.Equal(t, 200, resp.Code)
+
+	// After reset, another failed attempt is 401 (not 429).
+	_, err = l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
 	requireHTTPError(t, err, 401)
-	// Clear just the short issuance throttle in this isolated test Redis.
-	require.NoError(t, svc.App.Cache.Del(ctx, "auth:mini-entry-rate:1"))
-	response, err = logic.Ticket(request, login.Token)
-	require.NoError(t, err)
-	ticket = response.Data.(map[string]any)["ticket"].(string)
-	_, err = projects.UpsertProjectMember(ctx, repo.ProjectMemberSave{ProjectID: project.ID, UserID: 1, RoleIDs: nil})
-	require.NoError(t, err)
-	_, _, err = logic.Exchange(ticket)
-	requireHTTPError(t, err, 403)
-	_, _, err = logic.Exchange(ticket)
+
+	// Nil cache must not panic.
+	svcCtx.App.Cache = nil
+	_, err = l.Login(&types.LoginReq{Username: "tier0", Password: "wrong"})
 	requireHTTPError(t, err, 401)
-	_, err = logic.Ticket(request, login.Token)
-	requireHTTPError(t, err, 403)
 }

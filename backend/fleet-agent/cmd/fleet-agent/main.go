@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -28,7 +30,7 @@ const (
 	shutdownTimeout = 10 * time.Second
 )
 
-var version = "dev"
+var version = runtimeenv.BuildVersion
 
 func main() {
 	if runtimeenv.IdentityQuery() {
@@ -83,6 +85,7 @@ func run(logger *slog.Logger, ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
+	cfg.AgentVersion = version
 	if cfg.HA.Enabled {
 		memberID, identityErr := store.EnsureHAMemberID(context.Background(), cfg.HA.MemberID)
 		if identityErr != nil {
@@ -126,6 +129,12 @@ func run(logger *slog.Logger, ctx context.Context) error {
 			return fmt.Errorf("initialize Fleet HA controller: %w", err)
 		}
 	}
+	listener, err := localListener(cfg)
+	if err != nil {
+		return fmt.Errorf("open local Fleet Agent listener: %w", err)
+	}
+	defer listener.Close()
+
 	server := httpserver.New(
 		cfg.HTTPAddr,
 		cfg.LocalTokenHash,
@@ -143,12 +152,12 @@ func run(logger *slog.Logger, ctx context.Context) error {
 	go func() {
 		logger.Info(
 			"fleet agent HTTP server starting",
-			"address", cfg.HTTPAddr,
+			"address", listener.Addr().String(),
 			"configured", cfg.CenterConfigured(),
 			"version", version,
 			"protocolVersion", fleetprotocol.ProtocolVersion,
 		)
-		errCh <- server.ListenAndServe()
+		errCh <- server.Serve(listener)
 	}()
 	go centerClient.Run(ctx)
 	go centerClient.RunNetwork(ctx)
@@ -179,4 +188,21 @@ func run(logger *slog.Logger, ctx context.Context) error {
 
 	logger.Info("fleet agent stopped")
 	return nil
+}
+
+func localListener(cfg config.Config) (net.Listener, error) {
+	if runtimeenv.IsK3s() && cfg.LocalProtocol != "http" {
+		certificate, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load Fleet Agent TLS key pair: %w", err)
+		}
+		listener, err := net.Listen("tcp", cfg.HTTPAddr)
+		if err != nil {
+			return nil, err
+		}
+		return tls.NewListener(listener, &tls.Config{
+			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate},
+		}), nil
+	}
+	return net.Listen("tcp", cfg.HTTPAddr)
 }

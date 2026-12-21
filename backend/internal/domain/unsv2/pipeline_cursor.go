@@ -19,8 +19,26 @@ const pipelineCursorMaxBytes = 32 << 10
 
 type pipelineSeekTerm struct {
 	sql, direction, cast string
+	collation            string
 	nullable             bool
 }
+
+func (t pipelineSeekTerm) comparisonSQL(expression string) string {
+	if t.collation != "" {
+		return "(" + expression + ") COLLATE " + t.collation
+	}
+	return expression
+}
+
+// orderSQL applies the same ordering to an expression or its projected page value.
+func (t pipelineSeekTerm) orderSQL(expression string) string {
+	nulls := ""
+	if t.nullable {
+		nulls = " NULLS LAST"
+	}
+	return t.comparisonSQL(expression) + " " + strings.ToUpper(t.direction) + nulls
+}
+
 type pipelineCursor struct {
 	Version int       `json:"v"`
 	Binding string    `json:"b"`
@@ -196,7 +214,7 @@ func pipelineSeekAfter(terms []pipelineSeekTerm, values []*string) (string, []an
 			if values[j] == nil {
 				parts = append(parts, terms[j].sql+" IS NULL")
 			} else {
-				parts = append(parts, terms[j].sql+" IS NOT DISTINCT FROM ?::"+terms[j].cast)
+				parts = append(parts, terms[j].comparisonSQL(terms[j].sql)+" IS NOT DISTINCT FROM ?::"+terms[j].cast)
 				args = append(args, *values[j])
 			}
 		}
@@ -204,7 +222,7 @@ func pipelineSeekAfter(terms []pipelineSeekTerm, values []*string) (string, []an
 		if t.direction == "desc" {
 			op = "<"
 		}
-		comparison := t.sql + " " + op + " ?::" + t.cast
+		comparison := t.comparisonSQL(t.sql) + " " + op + " ?::" + t.cast
 		if t.nullable {
 			comparison = "(" + comparison + " OR " + t.sql + " IS NULL)"
 		}
@@ -223,7 +241,7 @@ func pipelineSeekAfter(terms []pipelineSeekTerm, values []*string) (string, []an
 		if terms[0].direction == "desc" {
 			op = "<="
 		}
-		clause = "(" + terms[0].sql + " " + op + " ?::" + terms[0].cast + " AND " + clause + ")"
+		clause = "(" + terms[0].comparisonSQL(terms[0].sql) + " " + op + " ?::" + terms[0].cast + " AND " + clause + ")"
 		args = append([]any{*values[0]}, args...)
 	}
 	return clause, args

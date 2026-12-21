@@ -1,11 +1,17 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AutoComplete, Collapse, Input, Popover, Select, Tabs } from 'antd';
 import { Add, Close, DataReference } from '@carbon/icons-react';
 import { useTranslate } from '@/hooks';
 import ComButton from '@/components/com-button';
+import ProModal from '@/components/pro-modal';
 import { outputPaths, type WorkflowTrace, type WorkflowValue } from './program-workflow';
 import { displayValue, outputAt } from './workflow-data';
 import styles from './workflow.module.scss';
+
+export interface WorkflowFieldTest {
+  scope: object;
+  render: (stepId: string, onPassed: () => void) => ReactNode;
+}
 
 export default function WorkflowValueEditor({
   value,
@@ -13,18 +19,39 @@ export default function WorkflowValueEditor({
   steps,
   results = [],
   label,
-  onTestStep,
+  fieldTest,
+  suggestions,
+  placeholder,
+  invalid,
+  disabled = false,
+  allowJSON = true,
 }: {
   value: WorkflowValue;
   onChange: (value: WorkflowValue) => void;
-  steps: { value: string; label: string }[];
+  steps: { value: string; label: string; paths?: string[]; referenced?: boolean }[];
   results?: WorkflowTrace[];
   label: string;
-  onTestStep?: (id: string) => void;
+  fieldTest: WorkflowFieldTest;
+  suggestions?: { value: string; label: string }[];
+  placeholder?: string;
+  invalid?: boolean;
+  disabled?: boolean;
+  allowJSON?: boolean;
 }) {
   const t = useTranslate();
+  const inputRow = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [test, setTest] = useState<{ step: string; scope: object }>();
+  useLayoutEffect(() => {
+    if (!open || disabled) return;
+    // 测试结果展开后，原来的字段可能已经移出配置面板。
+    const revealInput = () => inputRow.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    revealInput();
+    window.addEventListener('resize', revealInput);
+    return () => window.removeEventListener('resize', revealInput);
+  }, [open, disabled]);
+  const testedStep = test?.scope === fieldTest.scope && steps.find((step) => step.value === test.step);
   const source = value.kind === 'field' ? steps.find((step) => step.value === value.step) : undefined;
   const trace = value.kind === 'field' ? results.find((step) => step.id === value.step) : undefined;
   const preview = value.kind === 'field' && trace ? outputAt(trace.output, value.path) : undefined;
@@ -35,16 +62,17 @@ export default function WorkflowValueEditor({
   const groups = steps
     .map((step) => {
       const result = results.find((item) => item.id === step.value);
-      const fields = result
-        ? ['', ...outputPaths(result.output)].filter((path) =>
-            `${step.label} ${path || t('Workflow.entireOutput')} ${displayValue(outputAt(result.output, path))}`
+      const paths = result ? outputPaths(result.output) : step.paths;
+      const fields = paths
+        ? ['', ...paths].filter((path) =>
+            `${step.label} ${path || t('Workflow.entireOutput')} ${result ? displayValue(outputAt(result.output, path)) : ''}`
               .toLowerCase()
               .includes(search.toLowerCase())
           )
         : [];
       return { step, result, fields };
     })
-    .filter(({ result, fields }) => !result || fields.length);
+    .filter(({ step, result, fields }) => (!result && !step.paths) || fields.length);
   const picker = (
     <div className={styles['data-picker']}>
       <div className={styles['picker-heading']}>
@@ -59,6 +87,7 @@ export default function WorkflowValueEditor({
             children: (
               <>
                 <Input.Search
+                  className={styles['picker-search']}
                   aria-label={t('Workflow.searchFields')}
                   placeholder={t('Workflow.searchFields')}
                   value={search}
@@ -69,39 +98,45 @@ export default function WorkflowValueEditor({
                   {groups.length ? (
                     <Collapse
                       ghost
-                      defaultActiveKey={steps.map((step) => step.value)}
+                      defaultActiveKey={source?.value ?? steps.at(-1)?.value}
                       items={groups.map(({ step, result, fields }) => ({
                         key: step.value,
                         label: step.label,
-                        children: result ? (
-                          fields.map((path) => (
-                            <button
-                              type="button"
-                              key={path}
-                              className={styles['data-option']}
-                              onClick={() => select(step.value, path)}
-                            >
-                              <span>{path || t('Workflow.entireOutput')}</span>
-                              <span className={styles['muted-text']}>
-                                {displayValue(outputAt(result.output, path))}
-                              </span>
-                            </button>
-                          ))
-                        ) : (
-                          <div className={styles['empty-data']}>
-                            <span>{t('Workflow.testToSeeFields')}</span>
-                            {onTestStep && (
-                              <ComButton
-                                size="small"
-                                onClick={() => {
-                                  setOpen(false);
-                                  onTestStep(step.value);
-                                }}
-                              >
-                                {t('Workflow.testStep')}
-                              </ComButton>
+                        children: (
+                          <>
+                            {!result && step.referenced && (
+                              <span className={styles['muted-text']}>{t('Workflow.referencedFields')}</span>
                             )}
-                          </div>
+                            {fields.map((path) => (
+                              <button
+                                type="button"
+                                key={path}
+                                className={styles['data-option']}
+                                onClick={() => select(step.value, path)}
+                              >
+                                <span>{path || t('Workflow.entireOutput')}</span>
+                                {result && (
+                                  <span className={styles['muted-text']}>
+                                    {displayValue(outputAt(result.output, path))}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                            {!result && (
+                              <div className={styles['empty-data']}>
+                                {!fields.length && <span>{t('Workflow.testToSeeFields')}</span>}
+                                <ComButton
+                                  size="small"
+                                  onClick={() => {
+                                    setOpen(false);
+                                    setTest({ step: step.value, scope: fieldTest.scope });
+                                  }}
+                                >
+                                  {t('Workflow.testStep')}
+                                </ComButton>
+                              </div>
+                            )}
+                          </>
                         ),
                       }))}
                     />
@@ -120,7 +155,7 @@ export default function WorkflowValueEditor({
                 <Select
                   aria-label={`${label} · ${t('Workflow.valueMode')}`}
                   value={value.kind}
-                  options={['text', 'json', 'field'].map((kind) => ({
+                  options={(allowJSON ? ['text', 'json', 'field'] : ['text', 'field']).map((kind) => ({
                     value: kind,
                     label: t(`Workflow.value.${kind}`),
                   }))}
@@ -162,10 +197,16 @@ export default function WorkflowValueEditor({
   );
   return (
     <div className={styles['value-editor']}>
-      <div className={styles['value-input']}>
+      <div className={styles['value-input']} ref={inputRow}>
         {value.kind === 'field' ? (
           <div className={styles['reference-value']}>
-            <button type="button" className={styles['reference-chip']} onClick={() => setOpen(true)}>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-invalid={invalid || undefined}
+              className={styles['reference-chip']}
+              onClick={() => setOpen(true)}
+            >
               <DataReference size={16} />
               <span>
                 {source?.label ?? value.step} / {value.path || t('Workflow.entireOutput')}
@@ -174,6 +215,7 @@ export default function WorkflowValueEditor({
             <ComButton
               type="text"
               size="small"
+              disabled={disabled}
               aria-label={`${label} · ${t('Workflow.clearValue')}`}
               icon={<Close />}
               onClick={() => onChange({ kind: 'text', value: '' })}
@@ -182,23 +224,66 @@ export default function WorkflowValueEditor({
         ) : value.kind === 'json' ? (
           <Input.TextArea
             aria-label={label}
+            disabled={disabled}
+            aria-invalid={invalid || undefined}
+            status={invalid ? 'error' : undefined}
             autoSize={{ minRows: 2, maxRows: 7 }}
             value={value.value}
             placeholder={t('Workflow.jsonValue')}
             onChange={(event) => onChange({ ...value, value: event.target.value })}
           />
+        ) : suggestions ? (
+          <AutoComplete
+            aria-label={label}
+            disabled={disabled}
+            aria-invalid={invalid || undefined}
+            status={invalid ? 'error' : undefined}
+            value={value.value}
+            placeholder={placeholder ?? t('Workflow.valuePlaceholder')}
+            options={suggestions}
+            filterOption={(input, option) => {
+              const q = input.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                String(option?.value ?? '')
+                  .toLowerCase()
+                  .includes(q) ||
+                String(option?.label ?? '')
+                  .toLowerCase()
+                  .includes(q)
+              );
+            }}
+            onChange={(next) => onChange({ ...value, value: next })}
+          />
         ) : (
           <Input
             aria-label={label}
+            disabled={disabled}
+            aria-invalid={invalid || undefined}
+            status={invalid ? 'error' : undefined}
             value={value.value}
-            placeholder={t('Workflow.valuePlaceholder')}
+            placeholder={placeholder ?? t('Workflow.valuePlaceholder')}
             onChange={(event) => onChange({ ...value, value: event.target.value })}
           />
         )}
-        <Popover open={open} onOpenChange={setOpen} trigger="click" placement="leftTop" content={picker}>
-          <ComButton aria-label={`${label} · ${t('Workflow.insertData')}`} icon={<Add />} />
+        <Popover open={!disabled && open} onOpenChange={setOpen} trigger="click" placement="left" content={picker}>
+          <ComButton disabled={disabled} aria-label={`${label} · ${t('Workflow.insertData')}`} icon={<Add />} />
         </Popover>
       </div>
+      {testedStep && !disabled && (
+        <ProModal
+          open
+          title={`${t('Workflow.test')} · ${testedStep.label}`}
+          footer={null}
+          onCancel={() => setTest(undefined)}
+        >
+          {fieldTest.render(testedStep.value, () => {
+            setTest(undefined);
+            setSearch('');
+            setOpen(true);
+          })}
+        </ProModal>
+      )}
       {value.kind === 'field' && (
         <span className={styles['muted-text']}>
           {!source

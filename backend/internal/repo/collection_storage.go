@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"gorm.io/gorm"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ResumeCollectionStorageDelivery only wakes unleased deliveries for the exact
@@ -16,11 +18,23 @@ func ResumeCollectionStorageDelivery(db *gorm.DB, centerID string) error {
 	}
 	now := time.Now().UnixMilli()
 	return db.Table("uns_collection_storage_outbox").
-		Where("status='pending' AND payload->'policy'->>'centerId'=? AND next_retry_time>? AND (locked_until_time=0 OR locked_until_time<?)", centerID, now, now).
+		Where("status='pending' AND (payload->'policy'->>'centerId'=? OR (event_type=? AND payload->'target'->>'centerId'=?)) AND next_retry_time>? AND (locked_until_time=0 OR locked_until_time<?)", centerID, ProgramCloudOutputEvent, centerID, now, now).
 		Update("next_retry_time", now).Error
 }
 
+// CollectionStorageDefinitionAggregate identifies a definition queued before
+// its initial records in the same destination FIFO. It is never a data batch member.
+const CollectionStorageDefinitionAggregate = "collection.definition"
+
 const CollectionStorageEvent = "collection.storage.deliver"
+
+// CollectionStorageWaitingForPriorDelivery is the persisted marker for an
+// event whose predecessor prevented a delivery attempt.
+const CollectionStorageWaitingForPriorDelivery = "WAITING_FOR_PRIOR_DELIVERY"
+
+// MaxCollectionStorageValueBytes is the complete Record/Sample JSON limit
+// accepted by both Enterprise and Cloud storage receivers.
+const MaxCollectionStorageValueBytes = 256 * 1024
 
 // CollectionStoragePolicy is the resolved policy snapshot carried by a delivery.
 // It is not a separate per-Collection configuration table.
@@ -33,24 +47,32 @@ type CollectionStoragePolicy struct {
 	UpdatedAt          int64  `gorm:"autoUpdateTime:milli" json:"updatedAt"`
 }
 
-// GlobalStoragePolicy is authoritative on the Edge. In-flight deliveries retain
-// the resolved policy and destination captured when they were accepted.
+// GlobalStoragePolicy stores the Edge destination and its connection revision.
+// The Collection sync scope determines which new writes use that destination.
 type GlobalStoragePolicy struct {
 	ID        string `gorm:"primaryKey" json:"-"`
-	Mode      string `json:"mode"`
-	Revision  int64  `json:"revision"`
+	Mode      string `gorm:"column:destination_mode" json:"mode"`
+	Revision  int64  `gorm:"column:destination_revision" json:"revision"`
 	CenterID  string `json:"centerId"`
-	UpdatedAt int64  `gorm:"autoUpdateTime:milli" json:"updatedAt"`
+	UpdatedAt int64  `gorm:"column:destination_updated_at;autoUpdateTime:milli" json:"updatedAt"`
 }
 
-func (GlobalStoragePolicy) TableName() string { return "uns_global_storage_policy" }
+func (GlobalStoragePolicy) TableName() string { return "uns_storage_policy" }
+
 func GlobalStorage(in any) (GlobalStoragePolicy, error) {
 	p := GlobalStoragePolicy{ID: "edge", Mode: "local"}
-	err := GetUnsConn(in).Where("id=?", "edge").Take(&p).Error
+	err := GetUnsConn(in).Where("id=? AND destination_mode IS NOT NULL", "edge").Take(&p).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = nil
 	}
 	return p, err
+}
+
+func SaveGlobalStorage(in any, policy GlobalStoragePolicy) error {
+	return GetUnsConn(in).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"destination_mode", "destination_revision", "center_id", "destination_updated_at"}),
+	}).Create(&policy).Error
 }
 
 type StorageCollectionMapping struct {
@@ -90,7 +112,7 @@ func CollectionStorage(in any, id string) (CollectionStoragePolicy, error) {
 func collectionStorage(in any, id string, includeDeleted bool) (CollectionStoragePolicy, error) {
 	p := CollectionStoragePolicy{CollectionID: id, Mode: "local"}
 	g, err := GlobalStorage(in)
-	if err != nil || g.Mode == "local" {
+	if err != nil || g.CenterID == "" {
 		return p, err
 	}
 	local := func() *gorm.DB { return LocalStorageCollections(in) }
@@ -106,7 +128,7 @@ func collectionStorage(in any, id string, includeDeleted bool) (CollectionStorag
 	if owned == 0 {
 		return p, nil
 	}
-	p.Mode, p.Revision, p.CenterID, p.UpdatedAt = g.Mode, g.Revision, g.CenterID, g.UpdatedAt
+	p.Mode, p.Revision, p.CenterID, p.UpdatedAt = "both", g.Revision, g.CenterID, g.UpdatedAt
 	var m StorageCollectionMapping
 	err = GetUnsConn(in).Where("collection_id=? AND center_id=?", id, g.CenterID).Take(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -134,6 +156,46 @@ func collectionStorage(in any, id string, includeDeleted bool) (CollectionStorag
 
 var ErrStorageOperation = errors.New("COLLECTION_STORAGE_UNSUPPORTED: this operation cannot preserve remote storage semantics")
 var ErrStorageUnavailable = errors.New("COLLECTION_STORAGE_UNAVAILABLE: center query failed; local history is not a fallback")
+var ErrReplicaDataReadOnly = errors.New("synchronized Collection data is read-only on the Center")
+
+type collectionReplicaWriterKey struct{}
+
+type collectionReplicaWriter struct {
+	nodeID       string
+	collectionID string
+}
+
+// WithCollectionReplicaWriter is used by Fleet storage after verifying the
+// inbound mapping under its transaction lock.
+func WithCollectionReplicaWriter(ctx context.Context, mapping StorageInboundCollection) context.Context {
+	return context.WithValue(ctx, collectionReplicaWriterKey{}, collectionReplicaWriter{
+		nodeID: mapping.NodeID, collectionID: mapping.TargetCollectionID,
+	})
+}
+
+func CheckCollectionDataWrite(ctx context.Context, collection UnsMeta) error {
+	if collection.OriginNodeID == "" {
+		return nil
+	}
+	writer, _ := ctx.Value(collectionReplicaWriterKey{}).(collectionReplicaWriter)
+	if writer.nodeID != collection.OriginNodeID || writer.collectionID != collection.ID {
+		return ErrReplicaDataReadOnly
+	}
+	return nil
+}
+
+func requireCollectionDataWrite(in any, id string) error {
+	db := GetUnsConn(in)
+	var row UnsMeta
+	err := db.Model(&UnsMeta{}).Select("id", "origin_node_id").Where("kind='collection' AND id=?", id).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return CheckCollectionDataWrite(db.Statement.Context, row)
+}
 
 type CollectionStorageDelivery struct {
 	EventID string                  `json:"eventId"`
@@ -142,8 +204,17 @@ type CollectionStorageDelivery struct {
 	Value   json.RawMessage         `json:"value"`
 }
 
-// Other writers must fail rather than bypass the policy and store locally.
+// Other writers must fail rather than bypass the policy or the origin mapping.
 func RequireLocalCollection(in any, id string) error {
+	if err := RequireLocalCollectionStorage(in, id); err != nil {
+		return err
+	}
+	return requireCollectionDataWrite(in, id)
+}
+
+// RequireLocalCollectionStorage checks storage placement only. The Fleet
+// receiver checks its exact inbound mapping separately.
+func RequireLocalCollectionStorage(in any, id string) error {
 	p, err := CollectionStorage(in, id)
 	if err != nil {
 		return err
@@ -247,25 +318,121 @@ func storageReadIdentity(result map[string]json.RawMessage, op, id string) {
 	}
 }
 
-// Reuse the Fleet installation queue budget and physical admission checks.
+// Bound pending uploads using the installation's logical queue budget.
 func CheckCollectionStorageAdmission(tx *gorm.DB, payloadBytes int64) error {
-	if err := CheckFleetStorageAdmission(tx); err != nil {
+	return checkCollectionStorageAdmission(tx, FleetQueueUsage{Events: 1, Bytes: payloadBytes + fleetQueueRowAllowance})
+}
+
+// MaxCollectionStorageWindowSamples bounds one staged window intent. Each entry
+// only carries an identity, so the intent stays far below the value limit.
+const MaxCollectionStorageWindowSamples = 20000
+
+// CollectionStorageRowAllowance is the per-row queue charge that mirrors the
+// outbox usage trigger, exposed for callers that size a batch before staging it.
+const CollectionStorageRowAllowance = fleetQueueRowAllowance
+
+// WindowStorageHeadroom checks windows and outbox against their shared budget.
+// A busy budget is treated as full so Sample ingestion can use durable backfill.
+func WindowStorageHeadroom(tx *gorm.DB, additional FleetQueueUsage) error {
+	if additional.Events <= 0 && additional.Bytes <= 0 {
+		return nil
+	}
+	var locked FleetQueueBudget
+	if err := tx.Raw(`SELECT * FROM public.uns_storage_queue_budget WHERE budget_id='collection-storage' FOR UPDATE SKIP LOCKED`).Scan(&locked).Error; err != nil {
 		return err
 	}
-	budget, err := lockFleetQueueBudget(tx, "uns_storage_queue_budget", "collection-storage")
+	if locked.BudgetID == "" {
+		var exists bool
+		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM public.uns_storage_queue_budget WHERE budget_id='collection-storage')`).Scan(&exists).Error; err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		return ErrFleetQueueFull
+	}
+	usage, err := collectionStoragePendingUsage(tx)
 	if err != nil {
 		return err
 	}
-	var usage FleetQueueUsage
-	if err := tx.Table("uns_collection_storage_outbox").Select("count(*) AS events,COALESCE(sum(octet_length(payload::text)+512),0) AS bytes").Where("status='pending'").Scan(&usage).Error; err != nil {
-		return err
-	}
-	usage.Events++
-	usage.Bytes += payloadBytes + fleetQueueRowAllowance
-	if usage.exceeds(budget) {
+	usage.Events += additional.Events
+	usage.Bytes += additional.Bytes
+	if usage.exceeds(locked) {
 		return ErrFleetQueueFull
 	}
 	return nil
+}
+
+func collectionStoragePendingUsage(tx *gorm.DB) (FleetQueueUsage, error) {
+	var usage FleetQueueUsage
+	result := tx.Raw(`WITH windows AS MATERIALIZED (
+	 SELECT COALESCE(sum(queued_events),0) AS events,COALESCE(sum(queued_bytes),0) AS bytes
+	 FROM public.uns_collection_storage_window WHERE status='pending'
+	) SELECT q.events+w.events AS events,q.bytes+w.bytes AS bytes
+	 FROM public.uns_collection_storage_outbox_usage q CROSS JOIN windows w WHERE q.singleton`).Scan(&usage)
+	if result.Error != nil {
+		return usage, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return usage, ErrNotFound
+	}
+	return usage, nil
+}
+
+// MaxCollectionStorageSampleBatch bounds the authenticated Fleet Sample wire batch.
+const MaxCollectionStorageSampleBatch = 16384
+
+// EarlierCollectionStorageDelivery checks both the current destination aggregate
+// and the source aggregate used by older installations.
+func EarlierCollectionStorageDelivery(ctx context.Context, aggregateID string, beforeID int64, policy CollectionStoragePolicy) (bool, error) {
+	var exists bool
+	db := GetUnsConn(ctx).WithContext(ctx)
+	err := db.Raw(`
+		SELECT EXISTS (
+			SELECT 1 FROM uns_collection_storage_outbox
+			WHERE aggregate_id=? AND id<? AND status='pending'
+			  AND payload->'policy'->>'centerId'=? AND payload->'policy'->>'targetCollectionId'=?
+		) OR EXISTS (
+			SELECT 1 FROM uns_collection_storage_outbox
+			WHERE aggregate_id=? AND id<? AND status='pending'
+			  AND payload->'policy'->>'centerId'=? AND payload->'policy'->>'targetCollectionId'=?
+		)`, aggregateID, beforeID, policy.CenterID, policy.TargetCollectionID,
+		policy.CollectionID, beforeID, policy.CenterID, policy.TargetCollectionID).Scan(&exists).Error
+	return exists, err
+}
+
+// Sample pages have their own delivery and never hold back a Record revision.
+func EarlierCollectionStorageRecordDelivery(ctx context.Context, aggregateID string, beforeID int64, policy CollectionStoragePolicy) (bool, error) {
+	var exists bool
+	err := GetUnsConn(ctx).WithContext(ctx).Raw(`
+		SELECT EXISTS (
+			SELECT 1 FROM public.uns_collection_storage_outbox
+			WHERE aggregate_id IN (?,?) AND id<? AND status='pending'
+			  AND payload->>'kind' IN ('create','upsert')
+			  AND payload #>> '{policy,centerId}'=? AND payload #>> '{policy,targetCollectionId}'=?
+		)`, aggregateID, policy.CollectionID, beforeID, policy.CenterID, policy.TargetCollectionID).Scan(&exists).Error
+	return exists, err
+}
+
+// A batch includes the stored JSONB representation of every new payload.
+func CheckCollectionStorageBatchAdmission(tx *gorm.DB, payloads []json.RawMessage) error {
+	raw, err := json.Marshal(payloads)
+	if err != nil {
+		return err
+	}
+	var bytes int64
+	if err := tx.Raw("SELECT COALESCE(sum(octet_length(value::text)),0) FROM jsonb_array_elements(?::jsonb)", string(raw)).Scan(&bytes).Error; err != nil {
+		return err
+	}
+	count := int64(len(payloads))
+	return checkCollectionStorageAdmission(tx, FleetQueueUsage{Events: count, Bytes: bytes + count*fleetQueueRowAllowance})
+}
+
+func checkCollectionStorageAdmission(tx *gorm.DB, additional FleetQueueUsage) error {
+	if _, err := lockFleetQueueBudget(tx, "uns_storage_queue_budget", "collection-storage"); err != nil {
+		return err
+	}
+	return WindowStorageHeadroom(tx, additional)
 }
 
 // Capture delivery identities inside the caller's existing write transaction.
@@ -291,5 +458,5 @@ func RequireLocalCollectionPurge(in any, id string) error {
 	if p.Mode != "local" {
 		return ErrStorageOperation
 	}
-	return nil
+	return requireCollectionDataWrite(in, id)
 }

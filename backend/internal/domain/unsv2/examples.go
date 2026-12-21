@@ -18,7 +18,7 @@ func LinkedExample() map[string]any {
 		map[string]any{"opId": "release", "action": "stream.publish", "streamId": ref("stream"), "expectedRevision": 1},
 		meta("app", "app", "example-dashboard", map[string]any{"schemaVersion": 1, "name": "Example dashboard", "collections": []any{map[string]any{"alias": "measurements", "collectionId": ref("collection"), "permissions": []string{"record:read", "sample:read"}}}, "navigation": map[string]any{"topicIds": []any{ref("topic")}}}),
 		map[string]any{"opId": "point", "action": "record.create", "collectionId": ref("collection"), "id": "point-1", "expectedRevision": 0, "data": map[string]any{"name": "Temperature", "unit": "C"}},
-		map[string]any{"opId": "sample", "action": "sample.append", "collectionId": ref("collection"), "recordId": ref("point"), "id": "sample-1", "time": 1735689600000, "quality": "Good", "data": map[string]any{"value": 82.6}},
+		map[string]any{"opId": "sample", "action": "sample.append", "collectionId": ref("collection"), "recordId": ref("point"), "time": 1735689600000, "quality": "Good", "data": map[string]any{"value": 82.6}},
 	}
 	return map[string]any{"idempotencyKey": "example-preview-key", "mode": "auto", "dryRun": true, "items": items}
 }

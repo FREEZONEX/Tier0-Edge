@@ -36,8 +36,15 @@ type CredentialCipher struct {
 	fingerprintKey []byte
 }
 
+// NewCredentialCipher accepts the 32-byte key as base64, which the installers
+// write, or as 64 hexadecimal digits, the same forms the Video and AI Gateway
+// keys accept.
 func NewCredentialCipher(encodedKey string) (*CredentialCipher, error) {
+	encodedKey = strings.TrimSpace(encodedKey)
 	key, err := base64.StdEncoding.DecodeString(encodedKey)
+	if err != nil || len(key) != 32 {
+		key, err = hex.DecodeString(encodedKey)
+	}
 	if err != nil || len(key) != 32 {
 		return nil, ErrCredentialKey
 	}

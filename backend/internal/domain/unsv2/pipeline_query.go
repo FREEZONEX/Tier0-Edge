@@ -17,19 +17,26 @@ type DataQueries struct {
 	Queries []DataQuery `json:"queries"`
 }
 type DataQuery struct {
-	projection   string
-	sampleScope  *sampleQueryScope
-	QueryID      string                       `json:"queryId"`
-	CollectionID string                       `json:"collectionId"`
-	RecordID     string                       `json:"recordId,omitempty"`
-	Pipeline     []map[string]json.RawMessage `json:"pipeline"`
-	ResultMode   string                       `json:"resultMode,omitempty"`
-	Page         *PipelinePage                `json:"page,omitempty"`
+	total                    *RecordTotalOption
+	projection               string
+	findProjection           []string
+	checkUnprojectedEnvelope bool
+	rawAggregateResult       bool
+	sampleScope              *sampleQueryScope
+	sampleSeries             bool
+	QueryID                  string                       `json:"queryId"`
+	CollectionID             string                       `json:"collectionId"`
+	RecordID                 string                       `json:"recordId,omitempty"`
+	Pipeline                 []map[string]json.RawMessage `json:"pipeline"`
+	ResultMode               string                       `json:"resultMode,omitempty"`
+	Page                     *PipelinePage                `json:"page,omitempty"`
 }
 type sampleQueryScope struct {
 	RecordIDs []string
 	From      int64
 	To        int64
+	// Series pagination narrows the SQL read while type checking uses every requested Record.
+	pageRecordIDs []string
 }
 
 func (q DataQuery) validateScope(kind string) error {
@@ -263,58 +270,71 @@ func (s *Service) ValidateDataQuery(ctx context.Context, kind string, request Da
 	return map[string]any{"valid": true, "queryCount": len(request.Queries), "snapshotScope": "thisRequestOnly"}, nil
 }
 
-func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i int, q DataQuery, bytes *int) (map[string]any, error) {
-	c := &pipelineCompiler{ctx: qctx}
-	p, err := c.source(kind, q.CollectionID, q.RecordID, q.sampleScope)
-	if err == nil {
-		var simple bool
-		p, simple, err = c.simple(p, kind, q.Pipeline)
-		if err == nil && !simple {
-			p, err = c.compile(p, q.Pipeline, 0)
-		}
+func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i int, q DataQuery, bytes *int) (out map[string]any, queryErr error) {
+	started := time.Now()
+	var capture *shapeCapture
+	if kind == "records" && unsmeta.AutoIndexModeOf(qctx) != unsmeta.AutoIndexModeOff {
+		capture = &shapeCapture{leading: true}
 	}
+	defer func() {
+		if capture != nil && capture.schema != nil {
+			if shape, ok := pipelineShape(kind, q, capture); ok {
+				s.observeShape(qctx, q.CollectionID, shape, time.Since(started), queryResultRows(out), queryErr)
+			}
+		}
+	}()
+	size, offset, _ := pipelinePagination(kind, q)
+	var seriesIDs []string
+	var seriesTotal int
+	if q.sampleSeries {
+		// Slice the requested identities before reading Samples. Each page
+		// aggregates only its Records and includes empty series for those IDs.
+		scope := *q.sampleScope
+		seriesTotal = len(scope.RecordIDs)
+		seriesIDs = scope.RecordIDs[min(offset, seriesTotal):min(offset+size, seriesTotal)]
+		scope.pageRecordIDs = seriesIDs
+		q.sampleScope = &scope
+	}
+	p, err := compileDataQueryPage(qctx, kind, q, capture)
 	if err != nil {
 		return nil, pipelineQueryFault(i, q.QueryID, err)
 	}
-	size, offset, _ := pipelinePagination(kind, q)
+	if q.sampleSeries {
+		result, err := sampleSeriesResult(tx, p, seriesIDs, size, offset, seriesTotal, bytes)
+		if err != nil {
+			return nil, pipelineQueryFault(i, q.QueryID, err)
+		}
+		return result, nil
+	}
 	pageMode, err := pipelinePageMode(q, p)
 	if err != nil {
 		return nil, pipelineQueryFault(i, q.QueryID, err)
 	}
-	binding := ""
-	var after []*string
-	if pageMode == "cursor" {
-		binding, err = pipelineCursorBinding(qctx, kind, q, p)
-		if err != nil {
-			return nil, pipelineQueryFault(i, q.QueryID, err)
+	var total any
+	if q.total != nil {
+		cap := q.total.Max
+		if cap == 0 {
+			cap = recordDefaultTotal
+		}
+		if cap < 1 || cap > recordMaximumTotal {
+			return nil, invalid("count.max", "must be 1 to 100000")
 		}
 		if q.Page != nil && q.Page.Cursor != "" {
-			after, err = s.readPipelineCursor(q.Page.Cursor, binding, p.seek)
-			if err != nil {
-				return nil, pipelineQueryFault(i, q.QueryID, err)
-			}
+			return nil, invalid("count", "total cannot be combined with a continuation cursor")
 		}
-	}
-	limit := size + 1
-	if q.ResultMode == "first" {
-		limit = 1
-	}
-	args := append(append([]any{}, p.args...), limit, offset)
-	statement := "SELECT p.doc FROM (" + p.sql + ") p ORDER BY p.ord LIMIT ? OFFSET ?"
-	if p.direct {
-		statement = p.sql + " LIMIT ? OFFSET ?"
-	}
-	if pageMode == "cursor" {
-		from := p.from
-		args = append([]any{}, p.args...)
-		if after != nil {
-			seekSQL, seekArgs := pipelineSeekAfter(p.seek, after)
-			from += " AND (" + seekSQL + ")"
-			args = append(args, seekArgs...)
+		var n int64
+		args := append(append([]any{}, p.args...), cap+1)
+		if err := tx.Raw("SELECT count(*) FROM ("+p.sql+" LIMIT ?) counted", args...).Scan(&n).Error; err != nil {
+			return nil, pipelineRuntimeError(err)
 		}
-		statement = "SELECT " + DataDocumentSQL(kind, "b") + " AS doc," + pipelineSeekColumns(p.seek) + " AS seek" + from + p.order + " LIMIT ?"
-		args = append(args, limit)
+		total = map[string]any{"count": min(n, int64(cap)), "capped": n > int64(cap)}
 	}
+	statement, args, binding, err := s.dataQueryPageStatement(qctx, kind, q, p, pageMode, size, offset)
+	if err != nil {
+		return nil, pipelineQueryFault(i, q.QueryID, err)
+	}
+	projectedFind := projectedRecordFind(kind, q, pageMode)
+	bytesBeforePage := *bytes
 	rows, err := tx.Raw(statement, args...).Rows()
 	if err != nil {
 		return nil, pipelineQueryFault(i, q.QueryID, pipelineRuntimeError(err))
@@ -325,9 +345,13 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 	for rows.Next() {
 		var raw []byte
 		var seekRaw []byte
-		if pageMode == "cursor" {
+		var rowBytes int
+		switch {
+		case projectedFind:
+			err = rows.Scan(&raw, &seekRaw, &rowBytes)
+		case pageMode == "cursor":
 			err = rows.Scan(&raw, &seekRaw)
-		} else {
+		default:
 			err = rows.Scan(&raw)
 		}
 		if err != nil {
@@ -335,7 +359,10 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 			return nil, pipelineQueryFault(i, q.QueryID, err)
 		}
 		count++
-		*bytes += len(raw)
+		if !projectedFind {
+			rowBytes = len(raw)
+		}
+		*bytes += rowBytes
 		if *bytes > MaxQueryResponseBytes {
 			rows.Close()
 			return nil, pipelineQueryFault(i, q.QueryID, problem("RESPONSE_TOO_LARGE", "query exceeds 8 MiB; reduce page size or projected fields"))
@@ -346,6 +373,10 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 					rows.Close()
 					return nil, err
 				}
+			}
+			if kind == "records" && q.rawAggregateResult && len(raw) > 0 && raw[0] == '{' {
+				items = append(items, json.RawMessage(raw))
+				continue
 			}
 			var item any
 			if err = decodeNumberJSON(raw, &item); err != nil {
@@ -360,7 +391,20 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 	if err != nil {
 		return nil, pipelineQueryFault(i, q.QueryID, pipelineRuntimeError(err))
 	}
+	// The legacy standalone read validates its encoded, unprojected envelope.
+	// Go JSON escaping expands bytes by at most sixfold. Replay a wide page
+	// inside the same snapshot when that conservative bound cannot prove its
+	// original envelope fits, leaving room for cursor and page metadata.
+	if projectedFind && q.checkUnprojectedEnvelope && *bytes-bytesBeforePage > MaxQueryResponseBytes/8 {
+		*bytes = bytesBeforePage
+		q.findProjection = nil
+		capture = nil // The successful replay records the one query shape.
+		return s.runDataQuery(qctx, tx, kind, i, q, bytes)
+	}
 	result := map[string]any{"queryId": q.QueryID}
+	if total != nil {
+		result["total"] = total
+	}
 	if q.ResultMode == "first" {
 		result["resultMode"] = "first"
 		result["item"] = nil
@@ -389,4 +433,82 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 		result["pageInfo"] = map[string]any{"mode": pageMode, "hasMore": hasMore, "nextCursor": next, "nextPage": nextPage, "snapshotScope": "thisRequestOnly"}
 	}
 	return result, nil
+}
+
+func compileDataQueryPage(ctx context.Context, kind string, q DataQuery, capture *shapeCapture) (pipelinePlan, error) {
+	c := &pipelineCompiler{ctx: ctx, capture: capture}
+	p, err := c.source(kind, q.CollectionID, q.RecordID, q.sampleScope)
+	if capture != nil {
+		capture.schema = p.schema
+	}
+	if err != nil {
+		return p, err
+	}
+	p, simple, err := c.simple(p, kind, q.Pipeline)
+	if err != nil || simple {
+		return p, err
+	}
+	stages := q.Pipeline
+	if kind == "records" {
+		p, stages, err = c.boundedRecordPrefix(p, stages)
+		if err != nil {
+			return p, err
+		}
+	}
+	return c.compile(p, stages, 0)
+}
+
+func (s *Service) dataQueryPageStatement(ctx context.Context, kind string, q DataQuery, p pipelinePlan, mode string, size, offset int) (string, []any, string, error) {
+	limit := size + 1
+	if q.ResultMode == "first" {
+		limit = 1
+	}
+	args := append([]any{}, p.args...)
+	if mode != "cursor" {
+		statement := "SELECT p.doc FROM (" + p.sql + ") p ORDER BY p.ord"
+		if p.direct {
+			statement = p.sql
+		}
+		return statement + " LIMIT ? OFFSET ?", append(args, limit, offset), "", nil
+	}
+	binding, err := pipelineCursorBinding(ctx, kind, q, p)
+	if err != nil {
+		return "", nil, "", err
+	}
+	from := p.from
+	if q.Page != nil && q.Page.Cursor != "" {
+		after, err := s.readPipelineCursor(q.Page.Cursor, binding, p.seek)
+		if err != nil {
+			return "", nil, "", err
+		}
+		if after != nil {
+			seekSQL, seekArgs := pipelineSeekAfter(p.seek, after)
+			from += " AND (" + seekSQL + ")"
+			args = append(args, seekArgs...)
+		}
+	}
+	if projectedRecordFind(kind, q, mode) {
+		statement := projectedFindPage(recordPageKeys(p.seek), from, p.order)
+		args = append([]any{q.findProjection}, args...)
+		return statement, append(args, limit), binding, nil
+	}
+	statement := "SELECT " + DataDocumentSQL(kind, "b") + " AS doc," + pipelineSeekColumns(p.seek) + " AS seek" + from + p.order + " LIMIT ?"
+	return statement, append(args, limit), binding, nil
+}
+
+func projectedRecordFind(kind string, q DataQuery, mode string) bool {
+	return kind == "records" && mode == "cursor" && len(q.findProjection) > 0
+}
+
+func queryResultRows(out map[string]any) int64 {
+	if items, ok := out["items"].([]any); ok {
+		return int64(len(items))
+	}
+	if count, ok := out["count"].(int); ok {
+		return int64(count)
+	}
+	if out["item"] != nil {
+		return 1
+	}
+	return 0
 }

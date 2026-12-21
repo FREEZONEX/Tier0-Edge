@@ -7,6 +7,7 @@ import ComRadio from '@/components/com-radio';
 import './index.scss';
 import ImportDom from '@/pages/uns/components/import-modal/ImportDom.tsx';
 import JsonDom from '@/pages/uns/components/import-modal/JsonDom.tsx';
+import TemplateImportDom from '@/pages/uns/components/import-modal/TemplateImportDom.tsx';
 import { Download } from '@/components/lucide-icon/carbon';
 import { downloadFn } from '@/utils/blob';
 import { template } from './data';
@@ -44,13 +45,14 @@ const Module: FC<ImportModalProps> = (props) => {
         open={open}
         onCancel={onCloseModal}
         title={formatMessage('common.import')}
-        width={type === 'json' ? 560 : 460}
+        width={type === 'json' ? 560 : type === 'template' ? 760 : 460}
         maskClosable={false}
         keyboard={false}
         destroyOnHidden
       >
         {(isFullscreen) => {
           const isJsonTab = type === 'json';
+          const isTemplateTab = type === 'template';
           const rootStyle = isFullscreen ? { height: '100%' } : isJsonTab ? { height: 580 } : undefined;
           const panelStyle =
             isFullscreen || isJsonTab ? { flex: 1, minHeight: 0, overflow: 'hidden' as const } : undefined;
@@ -68,6 +70,10 @@ const Module: FC<ImportModalProps> = (props) => {
                     {
                       value: 'document',
                       label: formatMessage('uns.importAllTab'),
+                    },
+                    {
+                      value: 'template',
+                      label: formatMessage('unsTemplate.tab'),
                     },
                   ]}
                   onChange={(e) => {
@@ -122,6 +128,9 @@ const Module: FC<ImportModalProps> = (props) => {
                 </div>
                 <div style={{ display: type === 'json' ? 'block' : 'none', height: '100%' }}>
                   <JsonDom {...importJob} onCloseModal={onCloseModal} />
+                </div>
+                <div style={{ display: isTemplateTab ? 'block' : 'none', height: '100%' }}>
+                  <TemplateImportDom onClose={onCloseModal} onImported={() => initTreeData({ reset: true })} />
                 </div>
               </div>
             </Flex>

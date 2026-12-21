@@ -14,6 +14,10 @@ import (
 
 func LoginHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if err := respx.CheckBrowserOrigin(r); err != nil {
+			respx.WriteError(w, err)
+			return
+		}
 		var req types.LoginReq
 		if err := gozerohttpx.Parse(r, &req); err != nil {
 			respx.WriteError(w, respx.NewHTTPError(http.StatusBadRequest, "invalid request: "+err.Error()))
@@ -23,6 +27,10 @@ func LoginHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := auth.NewLoginLogic(r.Context(), svcCtx)
 		resp, err := l.Login(&req)
 		if err != nil {
+			respx.WriteError(w, err)
+			return
+		}
+		if err := setLoginSession(w, r, svcCtx, resp); err != nil {
 			respx.WriteError(w, err)
 			return
 		}

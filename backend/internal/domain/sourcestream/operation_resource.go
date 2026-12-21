@@ -14,6 +14,7 @@ import (
 	"backend/internal/domain/common"
 	"backend/internal/mcpaccess"
 	"backend/internal/operationcontract"
+	"backend/internal/permission"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 	"github.com/google/uuid"
@@ -49,8 +50,8 @@ func (s *Service) operationAccess(ctx context.Context, permissions ...string) er
 		}
 		return nil
 	}
-	for _, permission := range permissions {
-		if !contextx.HasResource(subject, permission) {
+	for _, resource := range permissions {
+		if !permission.AllowsResource(subject, resource) {
 			return ErrForbidden
 		}
 		if subject.APIKeyUsageType == repo.APIKeyUsageAppData {
@@ -58,7 +59,7 @@ func (s *Service) operationAccess(ctx context.Context, permissions ...string) er
 			if s.controlAccess == nil {
 				return ErrForbidden
 			}
-			if err := s.controlAccess(ctx, permission); err != nil {
+			if err := s.controlAccess(ctx, resource); err != nil {
 				return err
 			}
 		}
@@ -151,6 +152,7 @@ func (s *Service) InvokeOperationResourceWithOptions(ctx context.Context, id, ke
 	if err := s.operationAccess(ctx, "control.read", "control.execute"); err != nil {
 		return nil, err
 	}
+	ctx = requestCallerContext(ctx, operationRequestEntry(ctx, false))
 	subject, _ := contextx.SubjectFrom(ctx)
 	if subject.FleetTask != nil {
 		if err := s.checkRemoteControlAccess(); err != nil {
@@ -190,13 +192,20 @@ func (s *Service) InvokeOperationResourceWithOptions(ctx context.Context, id, ke
 		}
 		if definition.DeclarationKind == "request" {
 			checked := repo.WithUnsTransaction(ctx, tx)
-			if err := s.checkRequestBindingPublisher(checked, repo.NewSourceStreamRepo(tx), definition.Binding); err != nil {
+			if err := s.checkRequestBinding(checked, repo.NewSourceStreamRepo(tx), definition.Binding); err != nil {
 				return err
 			}
 			streamID, _ := strconv.ParseInt(definition.Binding.StreamID, 10, 64)
 			versionID, _ := strconv.ParseInt(definition.Binding.DeploymentVersion, 10, 64)
 			version, err := repo.NewSourceStreamRepo(tx).Version(checked, streamID, versionID)
 			if err != nil {
+				return err
+			}
+			manifest, err := version.ProgramV2Manifest()
+			if err != nil {
+				return err
+			}
+			if err := s.checkRequestCaller(checked, manifest, definition.SideEffect == "write"); err != nil {
 				return err
 			}
 			actions := []string{"stream.requests.invoke"}
@@ -256,7 +265,7 @@ func (s *Service) InvokeOperationResourceWithOptions(ctx context.Context, id, ke
 		if err != nil {
 			return nil, err
 		}
-		ctx, err = s.withRequestPublisher(ctx, version, invocation.EntryID)
+		ctx, err = s.withRequestAuthority(ctx, version, invocation.EntryID, false)
 		if err != nil {
 			return nil, err
 		}
@@ -302,16 +311,16 @@ func (s *Service) InvokeOperationResourceWithOptions(ctx context.Context, id, ke
 		}
 		operationCtx = context.WithValue(operationCtx, controlExecutionGuardKey{}, guard)
 	}
-	// The public control grant is the authorization boundary. The shared Stream
-	// host still checks its legacy internal execution capability, so add only
-	// that capability to an execution-local copy of the authenticated subject.
-	executionSubject := subject
-	executionSubject.ResourceKeys = make(map[string]struct{}, len(subject.ResourceKeys)+1)
-	for key := range subject.ResourceKeys {
-		executionSubject.ResourceKeys[key] = struct{}{}
+	// 旧 Control 声明仍依赖内部执行能力。新版 Request 使用自己的复核规则。
+	if !hasRequestExecutionGuard(operationCtx) {
+		executionSubject := subject
+		executionSubject.ResourceKeys = make(map[string]struct{}, len(subject.ResourceKeys)+1)
+		for key := range subject.ResourceKeys {
+			executionSubject.ResourceKeys[key] = struct{}{}
+		}
+		executionSubject.ResourceKeys["uns.stream.execute"] = struct{}{}
+		operationCtx = contextx.WithSubject(operationCtx, executionSubject)
 	}
-	executionSubject.ResourceKeys["uns.stream.execute"] = struct{}{}
-	operationCtx = contextx.WithSubject(operationCtx, executionSubject)
 	view, err := s.invokeProgramV2(operationCtx, stream, version, invocation.EntryID, invocation.Identity, input, definition.TimeoutMs)
 	if err != nil {
 		// A lost terminal or an already dispatched effect takes precedence over

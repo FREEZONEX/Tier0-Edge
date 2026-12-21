@@ -4,9 +4,10 @@ import { Edit } from '@carbon/icons-react';
 import ComButton from '@/components/com-button';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useTranslate } from '@/hooks';
-import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
+import { metadataApi, type UnsMetadata } from '@/apis/core-api/uns-metadata';
 import { useIntegrationRoute } from '../source-stream/IntegrationTabs';
 import DataPanel, { SchemaView, displayTime } from './data-panel';
+import { columnReader, projectCollection } from './topic-composer-model';
 import TopicFields from './topic-fields';
 import DataSection from './data-section';
 
@@ -18,21 +19,32 @@ export default function TopicContent({
   topology,
   onSelect,
   onEditSchema,
+  api = metadataApi,
+  alarmAction,
 }: {
   meta: UnsMetadata;
   collection?: UnsMetadata;
   items: UnsMetadata[];
   path: string;
-  topology: ReactNode;
+  topology?: ReactNode;
   onSelect: (id: string) => void;
-  onEditSchema: () => void;
+  onEditSchema?: () => void;
+  api?: Pick<typeof metadataApi, 'records' | 'samples' | 'view' | 'latestSamples'>;
+  alarmAction?: (recordId: string) => ReactNode;
 }) {
   const t = useTranslate();
   const route = useIntegrationRoute();
+  const columns = meta.data.columns;
+  const source = collection && columns ? projectCollection(collection, columns) : collection;
+  const dataApi = columns ? { ...api, records: columnReader(api, columns) } : api;
   return (
     <Tabs
       activeKey={
-        route.detail === 'schema' || route.detail === 'details' || route.detail === 'topology' ? route.detail : 'data'
+        (collection && route.detail === 'schema') ||
+        route.detail === 'details' ||
+        (topology && route.detail === 'topology')
+          ? route.detail
+          : 'data'
       }
       onChange={(detail) => route.go({ view: 'namespace', metaId: meta.id, detail })}
       items={[
@@ -41,46 +53,50 @@ export default function TopicContent({
           label: t('NamespaceView.records'),
           children: (
             <>
-              {collection ? (
-                <DataPanel tableMode key={`${collection.id}-${collection.revision}`} collection={collection} />
+              {source ? (
+                <DataPanel
+                  tableMode
+                  key={`${meta.id}-${meta.revision}-${source.id}-${source.revision}`}
+                  collection={source}
+                  api={dataApi}
+                  alarmAction={alarmAction}
+                />
               ) : (
                 !meta.data.fields?.length && <Empty description={t('UnsMeta.noDefaultCollection')} />
               )}
-              {!!meta.data.fields?.length && <TopicFields meta={meta} items={items} onSelect={onSelect} />}
+              {!!meta.data.fields?.length && <TopicFields meta={meta} items={items} onSelect={onSelect} api={api} />}
             </>
           ),
         },
-        ...(collection
+        ...(source
           ? [
               {
                 key: 'schema',
                 label: t('NamespaceView.schema'),
                 children: (
-                  <>
-                    {collection && (
-                      <DataSection
-                        compact
-                        title={t('UnsUi.schema')}
-                        extra={
-                          !collection.mountId &&
-                          !meta.mountId && (
-                            <ComButton
-                              type="text"
-                              icon={<Edit />}
-                              auth={ButtonPermission['uns.metadataWrite']}
-                              aria-label={t('UnsUi.editSchema')}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onEditSchema();
-                              }}
-                            />
-                          )
-                        }
-                      >
-                        <SchemaView collection={collection} />
-                      </DataSection>
-                    )}
-                  </>
+                  <DataSection
+                    compact
+                    title={t('UnsUi.schema')}
+                    extra={
+                      !columns &&
+                      onEditSchema &&
+                      !source.mountId &&
+                      !meta.mountId && (
+                        <ComButton
+                          type="text"
+                          icon={<Edit />}
+                          auth={ButtonPermission['uns.metadataWrite']}
+                          aria-label={t('UnsUi.editSchema')}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onEditSchema();
+                          }}
+                        />
+                      )
+                    }
+                  >
+                    <SchemaView collection={source} />
+                  </DataSection>
                 ),
               },
             ]
@@ -103,7 +119,7 @@ export default function TopicContent({
             />
           ),
         },
-        { key: 'topology', label: t('UnsMeta.topology'), children: topology },
+        ...(topology ? [{ key: 'topology', label: t('UnsMeta.topology'), children: topology }] : []),
       ]}
     />
   );

@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { ApiWrapper, CustomAxiosConfigEnum } from '@/utils/request';
+import { ApiWrapper } from '@/utils/request';
 import { message } from 'antd';
 import { getIntl } from '@/stores/i18n-store';
 import type { UnsMetadata, UnsRecord, UnsSample, Page } from './uns-metadata';
@@ -31,36 +31,6 @@ export interface BatchOutcome {
   results?: ChangeResult[];
   replayed: boolean;
 }
-export type AppStreamPermission =
-  | 'stream.requests.read'
-  | 'stream.requests.invoke'
-  | 'stream.requests.write'
-  | 'stream.messages.publish'
-  | 'stream.messages.subscribe';
-export interface AppMessageTopicPermission {
-  topic: string;
-  publish: boolean;
-  subscribe: boolean;
-}
-export interface AppStreamPolicy {
-  appId: string;
-  revision: number;
-  version: 'cloud-hosted-app-stream/v1';
-  status: 'active' | 'disabled';
-  platformPermissions: AppStreamPermission[];
-  messageTopics?: AppMessageTopicPermission[];
-  authorityStatus: 'available' | 'notReady' | 'notFound' | 'unavailable';
-  appName: string;
-}
-export interface AppStreamPolicyUpdate {
-  appId: string;
-  expectedRevision: number;
-  status: AppStreamPolicy['status'];
-  platformPermissions: AppStreamPermission[];
-  messageTopics?: AppMessageTopicPermission[];
-  idempotencyKey: string;
-  dryRun: boolean;
-}
 export interface BatchJob<Result = BatchOutcome> {
   jobId: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed';
@@ -77,25 +47,107 @@ export interface MetadataOutcome {
   restoredCount?: number;
   results?: { opId: string; insertedId?: string }[];
 }
+export interface MetadataFieldDiff {
+  field: string;
+  before?: unknown;
+  after?: unknown;
+}
+export interface SchemaFieldChange {
+  field: string;
+  change: 'added' | 'removed' | 'modified';
+  beforeType?: string;
+  afterType?: string;
+  beforeRequired?: boolean;
+  afterRequired?: boolean;
+  beforeUnit?: string;
+  afterUnit?: string;
+  beforeTitle?: string;
+  afterTitle?: string;
+}
+export interface IndexChange {
+  change: 'added' | 'removed';
+  spec: string;
+}
+export interface MetadataDiff {
+  changedFields?: string[];
+  fieldChanges?: MetadataFieldDiff[];
+  recordSchemaChanges?: SchemaFieldChange[];
+  sampleSchemaChanges?: SchemaFieldChange[];
+  indexChanges?: IndexChange[];
+  semanticsChanged?: boolean;
+  fieldsChanged?: boolean;
+  rolledBackFrom?: number;
+  rolledBackTo?: number;
+}
+export interface MetadataRevisionItem {
+  kind: 'directory' | 'topic' | 'collection';
+  metaId: string;
+  revision: number;
+  action: 'create' | 'update' | 'archive' | 'restore' | 'rollback' | 'schema_replace' | 'backfill';
+  deletedAt: number;
+  document: Record<string, unknown>;
+  summary: MetadataDiff & { created?: boolean; deletedAt?: number };
+  operatorId: string;
+  operatorName: string;
+  changeReason: string;
+  createdAt: number;
+  synthesized?: boolean;
+}
+export interface MetadataRevisionPage {
+  kind: 'directory' | 'topic' | 'collection';
+  id: string;
+  currentRevision: number;
+  deletedAt: number;
+  total: number;
+  page: number;
+  size: number;
+  items: MetadataRevisionItem[];
+}
+export interface MetadataRevisionDiffResp {
+  kind: 'directory' | 'topic' | 'collection';
+  id: string;
+  fromRevision: number;
+  toRevision: number;
+  fromDocument: Record<string, unknown>;
+  toDocument: Record<string, unknown>;
+  diff: MetadataDiff;
+}
+export interface MetadataRevisionRollbackResp {
+  status: string;
+  rolledBackTo: number;
+  meta: UnsMetadata;
+  diff: MetadataDiff;
+}
 export function committedMetadata<T extends MetadataOutcome>(outcome: T): T {
   if (outcome.status !== 'committed') throw new Error('UnsV2.jobFailed');
   return outcome;
 }
 export const unsV2Api = {
-  appStreamPolicyGet: (appId: string, signal?: AbortSignal) =>
-    api.post(
-      '/app-stream-policy/get',
-      { appId },
-      { signal, [CustomAxiosConfigEnum.NoMessage]: true }
-    ) as Promise<AppStreamPolicy>,
-  appStreamPolicyUpdate: (request: AppStreamPolicyUpdate) =>
-    api.post('/app-stream-policy/update', request, {
-      [CustomAxiosConfigEnum.NoMessage]: true,
-    }) as Promise<BatchOutcome>,
   streamList: (options: { size?: number; page?: number }) =>
     api.post('/streams/list', options) as Promise<{ list: UnsMetadata[] }>,
   metadataAction: <T>(action: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
-    api.post(`/metadata${action === 'insertOne' ? '' : ':' + action}`, payload, { signal }) as Promise<T>,
+    api.post(`/metadata${action === 'insertOne' ? '' : ':' + action}`, payload, {
+      signal,
+      errorMessageKeys:
+        action === 'replaceOne' && payload.kind === 'collection'
+          ? { SCHEMA_INCOMPATIBLE: 'Collections.optionalField' }
+          : undefined,
+    }) as Promise<T>,
+  metadataRevisionsList: (
+    payload: { kind: 'directory' | 'topic' | 'collection'; id: string; page?: number; size?: number },
+    signal?: AbortSignal
+  ) => api.post('/metadata/revisions/list', payload, { signal }) as Promise<MetadataRevisionPage>,
+  metadataRevisionsDiff: (
+    payload: { kind: 'directory' | 'topic' | 'collection'; id: string; fromRevision: number; toRevision: number },
+    signal?: AbortSignal
+  ) => api.post('/metadata/revisions/diff', payload, { signal }) as Promise<MetadataRevisionDiffResp>,
+  metadataRevisionsRollback: (payload: {
+    kind: 'directory' | 'topic' | 'collection';
+    id: string;
+    targetRevision: number;
+    expectedRevision: number;
+    changeReason?: string;
+  }) => api.post('/metadata/revisions/rollback', payload) as Promise<MetadataRevisionRollbackResp>,
   metadataTransact: async (operations: Record<string, unknown>[]) =>
     committedMetadata(
       await unsV2Api.metadataAction<MetadataOutcome>('transact', {
@@ -123,7 +175,10 @@ export const unsV2Api = {
     api.post(
       `/collections/${encodeURIComponent(String(payload.collectionId))}/records${action === 'insert-one' ? '' : ':' + action.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())}`,
       payload,
-      { signal }
+      {
+        signal,
+        errorMessageKeys: action === 'insert-one' ? { VERSION_CONFLICT: 'Collections.recordIdTaken' } : undefined,
+      }
     ) as Promise<T>,
   query: <T>(operation: string, queries: Record<string, unknown>[], signal?: AbortSignal) =>
     api.post(`/${operation}`, { queries }, { signal }) as Promise<{ results: T[] }>,
@@ -296,10 +351,7 @@ export async function sampleHistory(
       'find',
       {
         ...scope,
-        sort: [
-          ['_meta.time', -1],
-          ['_id', -1],
-        ],
+        sort: [['_meta.time', -1]],
         page: { mode: 'offset', page, size },
       },
       signal

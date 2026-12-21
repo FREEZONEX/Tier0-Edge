@@ -1,7 +1,5 @@
 import { useEffect, useState, type FC } from 'react';
 import { App } from 'antd';
-import ComContent from '@/components/com-layout/ComContent';
-import ComLayout from '@/components/com-layout';
 import ComSelect from '@/components/com-select';
 import HelpTooltip from '@/components/help-tooltip';
 import { useTranslate } from '@/hooks';
@@ -70,28 +68,35 @@ const SystemConfiguration: FC<SystemConfigurationProps> = ({ title }) => {
   };
 
   return (
-    <ComLayout>
-      <ComContent title={title} hasBack={false} className={styles['system-configuration']}>
-        <section className={styles.section}>
+    <div className={styles['system-configuration']}>
+      <div className={styles['page-header']}>
+        <h1 className={styles['page-title']}>{title}</h1>
+      </div>
+      <section className={styles.section}>
+        <div className={styles['section-header']}>
           <h2 className={styles['section-title']}>{formatMessage('settings.login')}</h2>
+        </div>
+        <div className={styles['section-body']}>
           <div className={styles.row}>
             <div className={styles.label}>
               <span>{formatMessage('settings.sessionValidity')}</span>
               <HelpTooltip title={formatMessage('settings.sessionGlobalDesc')} />
             </div>
-            <ComSelect
-              className={styles.select}
-              value={sessionDuration}
-              options={sessionDurationOptions}
-              aria-label={formatMessage('settings.sessionValidity')}
-              loading={durationLoading}
-              disabled={durationLoading}
-              onChange={(value) => onSessionDurationChange(value as LoginSessionDurationValue)}
-            />
+            <div className={styles.control}>
+              <ComSelect
+                className={styles.select}
+                value={sessionDuration}
+                options={sessionDurationOptions}
+                aria-label={formatMessage('settings.sessionValidity')}
+                loading={durationLoading}
+                disabled={durationLoading}
+                onChange={(value) => onSessionDurationChange(value as LoginSessionDurationValue)}
+              />
+            </div>
           </div>
-        </section>
-      </ComContent>
-    </ComLayout>
+        </div>
+      </section>
+    </div>
   );
 };
 

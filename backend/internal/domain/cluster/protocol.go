@@ -124,7 +124,9 @@ type parsedSyncToken struct {
 
 type tokenMetadata struct {
 	CenterType          string `json:"centerType,omitempty"`
+	NetworkMode         string `json:"networkMode,omitempty"`
 	NetworkBootstrapURL string `json:"networkBootstrapURL,omitempty"`
+	FleetBootstrapURL   string `json:"fleetBootstrapURL,omitempty"`
 	Version             int64  `json:"version,omitempty"`
 	SyncMode            string `json:"syncMode,omitempty"`
 	NodeID              string `json:"nodeID,omitempty"`

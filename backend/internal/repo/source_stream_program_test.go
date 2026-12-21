@@ -99,7 +99,13 @@ func TestProgramPersistence_ZeroAndMultipleSources(t *testing.T) {
 	require.Zero(t, listed[0].SourceID)
 	_, err = r.ActivateProgram(ctx, stream.ID, stream.Revision, version.ID, version.Document, []int64{101, 102}, refs[:1])
 	require.Error(t, err, "rollback cannot change frozen grants")
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=?", b.ID).Update("config_revision", 2).Error)
+	current, err := r.Source(ctx, b.ID)
+	require.NoError(t, err)
+	_, err = r.ChangeSource(ctx, b.ID, current.Revision, func(_ *gorm.DB, source *repo.Source) error {
+		source.ConfigRevision++
+		return nil
+	})
+	require.NoError(t, err)
 	_, err = r.ProgramVersionSources(ctx, version)
 	require.ErrorIs(t, err, repo.ErrConflict)
 	_, err = r.ActivateProgram(ctx, stream.ID, stream.Revision, version.ID, version.Document, nil, refs)

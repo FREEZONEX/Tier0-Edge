@@ -37,7 +37,7 @@ func TestCloudNamespaceCollectionLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.SaveRecord(ctx, c.ID, "machine", 0, map[string]any{"value": 42})
 	require.NoError(t, err)
-	_, err = s.AppendSamples(ctx, c.ID, []unsmeta.SampleInput{{ID: "sample", RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{"value": 43}}})
+	_, err = s.AppendSamples(ctx, c.ID, []unsmeta.SampleInput{{RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{"value": 43}}})
 	require.NoError(t, err)
 	view, err := s.Save(ctx, "view", "topic", 0, unsmeta.Document{Name: "Outside", ViewMode: "records", CollectionID: c.ID})
 	require.NoError(t, err)
@@ -53,7 +53,7 @@ func TestCloudNamespaceCollectionLifecycle(t *testing.T) {
 	require.EqualValues(t, 1, rows["total"])
 	_, err = s.SaveRecord(ctx, c.ID, "blocked", 0, map[string]any{})
 	require.ErrorIs(t, err, repo.ErrNotFound)
-	_, err = s.AppendSamples(ctx, c.ID, []unsmeta.SampleInput{{ID: "blocked", RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{}}})
+	_, err = s.AppendSamples(ctx, c.ID, []unsmeta.SampleInput{{RecordID: "machine", Time: time.Now().UnixMilli(), Data: map[string]any{}}})
 	require.ErrorIs(t, err, repo.ErrNotFound)
 	_, err = repo.NewUnsMetaRepo(ctx).Get(ctx, view.ID, false, "topic")
 	require.NoError(t, err)
@@ -108,26 +108,23 @@ func TestCloudDirectoryCopyReferencesCollections(t *testing.T) {
 	require.True(t, found)
 }
 
-func TestRecycledCollectionKeepsCenterReadDestination(t *testing.T) {
+func TestRecycledCollectionKeepsLocalDataAndSyncProtection(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)
 	ctx := context.Background()
 	s := unsmeta.New()
 	c, err := s.Save(ctx, "center-data", "collection", 0, unsmeta.Document{Name: "Center", RecordSchema: &unsmeta.Schema{Type: "object"}})
 	require.NoError(t, err)
-	require.NoError(t, store.UnsDB().Create(&repo.GlobalStoragePolicy{ID: "edge", Mode: "center", CenterID: "center", Revision: 1}).Error)
+	_, err = s.SaveRecord(ctx, c.ID, "retained", 0, map[string]any{"value": 1})
+	require.NoError(t, err)
+	require.NoError(t, repo.SaveGlobalStorage(store.UnsDB(), repo.GlobalStoragePolicy{ID: "edge", Mode: "both", CenterID: "center", Revision: 1}))
+	require.NoError(t, repo.SaveStorageSyncScope(store.UnsDB(), repo.StorageSyncScope{ID: "edge", Mode: "selected", CollectionIDs: []string{c.ID}, Revision: 1}))
 	require.NoError(t, store.UnsDB().Create(&repo.StorageCollectionMapping{CollectionID: c.ID, CenterID: "center", TargetCollectionID: "remote-data", SourceRevision: c.Revision}).Error)
-	routed := false
-	require.NoError(t, repo.ConfigureCollectionStorageReader(store.UnsDB(), func(_ context.Context, p repo.CollectionStoragePolicy, operation string, _ json.RawMessage) (json.RawMessage, error) {
-		routed = true
-		require.Equal(t, "remote-data", p.TargetCollectionID)
-		require.Equal(t, "records", operation)
-		return json.RawMessage(`{"list":[],"total":0,"page":1,"size":20}`), nil
-	}))
 	c, err = s.State(ctx, c.ID, c.Revision, false, "collection")
 	require.NoError(t, err)
-	_, err = s.Records(ctx, c.ID, "", 1, 20)
+	require.Error(t, store.UnsDB().Exec("DELETE FROM public.uns_meta WHERE id=? AND kind='collection'", c.ID).Error)
+	rows, err := s.Records(ctx, c.ID, "", 1, 20)
 	require.NoError(t, err)
-	require.True(t, routed)
-	require.ErrorIs(t, repo.RequireLocalCollectionRead(ctx, c.ID), repo.ErrStorageOperation)
+	require.EqualValues(t, 1, rows["total"])
+	require.NoError(t, repo.RequireLocalCollectionRead(ctx, c.ID))
 	require.ErrorIs(t, repo.RequireLocalCollectionPurge(ctx, c.ID), repo.ErrStorageOperation)
 }

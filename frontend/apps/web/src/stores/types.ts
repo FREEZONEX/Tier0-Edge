@@ -85,7 +85,7 @@ export interface SystemInfoProps {
   isEdge?: boolean;
   licenseActivationRequired?: boolean;
   // Installation mode, independent of OS and license tier.
-  runtimeMode?: 'native' | 'docker';
+  runtimeMode?: 'native' | 'docker' | 'k3s';
   // 为false的话不进行鉴权
   authEnable?: boolean;
   // 语言
@@ -93,6 +93,7 @@ export interface SystemInfoProps {
   // 版本
   version?: string;
   productVersion?: string;
+  managedMqttEnabled?: boolean;
   // MQTT TCP 端口号
   mqttTcpPort?: string;
   // MQTT WebSocket 端口号
@@ -103,7 +104,7 @@ export interface SystemInfoProps {
   mqttWebsocketUrl?: string;
   // 登录地址
   loginPath?: string;
-  externalLoginProviders?: { id: string; name: string }[];
+  externalLoginProviders?: { id: string; name: string; iconUrl?: string }[];
   // title
   appTitle?: string;
   lazyTree?: boolean;

@@ -36,23 +36,34 @@ func (b *programCheckpointBuffer) result() *streamexec.ProgramCheckpoint {
 }
 
 func (b *programCheckpointBuffer) call(ctx context.Context, call streamexec.ProgramCall, runID, entryID string, dryRun bool) (json.RawMessage, error) {
+	return b.callWithLoader(call, func() (repo.ProgramCheckpoint, error) {
+		if dryRun {
+			return repo.ProgramCheckpoint{Value: json.RawMessage(`null`)}, nil
+		}
+		r := repo.NewSourceStreamRepo(ctx)
+		run, err := r.Run(ctx, runID)
+		if err != nil || run.EntryID != entryID {
+			return repo.ProgramCheckpoint{}, errInactivePlan
+		}
+		return r.ProgramCheckpoint(ctx, run.StreamID, entryID)
+	})
+}
+
+func (b *programCheckpointBuffer) callSource(ctx context.Context, call streamexec.ProgramCall, streamID int64, entryID string) (json.RawMessage, error) {
+	return b.callWithLoader(call, func() (repo.ProgramCheckpoint, error) {
+		return repo.NewSourceStreamRepo(ctx).ProgramCheckpoint(ctx, streamID, entryID)
+	})
+}
+
+func (b *programCheckpointBuffer) callWithLoader(call streamexec.ProgramCall, load func() (repo.ProgramCheckpoint, error)) (json.RawMessage, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.loaded {
-		if dryRun {
-			b.state.Value = json.RawMessage(`null`)
-		} else {
-			r := repo.NewSourceStreamRepo(ctx)
-			run, err := r.Run(ctx, runID)
-			if err != nil || run.EntryID != entryID {
-				return nil, errInactivePlan
-			}
-			state, err := r.ProgramCheckpoint(ctx, run.StreamID, entryID)
-			if err != nil {
-				return nil, err
-			}
-			b.state = state
+		state, err := load()
+		if err != nil {
+			return nil, err
 		}
+		b.state = state
 		b.loaded = true
 	}
 	if call.Kind == "checkpoint.get" {

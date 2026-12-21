@@ -294,6 +294,7 @@ export function useTabs() {
     tabs,
     setTabs: setKeepAliveTabs,
     activeTabRoutePath,
+    currentTabKey: matchRoute?.tabKey,
     onCloseTab,
     onRemoveTab,
     onRefreshTab,

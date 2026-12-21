@@ -119,7 +119,9 @@ export class SourceSessionPool {
       if (combined.aborted || entry.closed || entry.invalidated) throw unavailable();
       return await action(connection.session, combined);
     } catch (error) {
-      if (!watch || !signal.aborted) this.invalidate(entry);
+      // Capacity errors describe this selection. Other watches still own a healthy session.
+      const selectionLimit = error?.code === 'SourceStream.opcuaFolderLimit' || error?.code === 'SourceStream.opcuaRuleLimit';
+      if (!selectionLimit && (!watch || !signal.aborted)) this.invalidate(entry);
       throw error;
     } finally {
       unlock?.();

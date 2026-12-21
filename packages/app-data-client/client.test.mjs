@@ -48,7 +48,7 @@ test('Cloud requests reject incomplete success receipts', async () => {
 test('data requests use collection actions, canonical rows and explicit multi Record sample scope', async () => {
   const calls=[];
   const record={id:'sensor-1',collectionId:'readings',data:{temperature:25},revision:1,createdAt:1,updatedAt:1,sourceId:null,sourceTime:null};
-  const sample={id:'s1',collectionId:'readings',recordId:'sensor-1',time:1,receivedAt:2,quality:'good',data:{temperature:25},sourceId:null};
+  const sample={collectionId:'readings',recordId:'sensor-1',time:1,receivedAt:2,quality:'good',data:{temperature:25},sourceId:null};
   const api=createAppDataClient({apiBase:'https://example.test/openapi/v2',apiKey:'test-only',fetch:async (url,init)=>{
     const body=JSON.parse(init.body); calls.push({url:String(url),body});
     const pathname=new URL(url).pathname;
@@ -65,7 +65,7 @@ test('data requests use collection actions, canonical rows and explicit multi Re
   assert.deepEqual(await collection.get('sensor-1'),record);
   const samples=await collection.samplesFind({recordIds:['sensor-1','sensor-2'],from:0,to:3,filter:{temperature:{$gt:20}}});
   assert.deepEqual(samples.items,[sample]);
-  await collection.append('sensor-1',[{id:'sample',time:1,data:{value:2}}]);
+  await collection.append('sensor-1',[{time:1,data:{value:2}}]);
   assert.deepEqual((await collection.latest(['sensor-1','sensor-2']))[0].sample,sample);
   assert.deepEqual((await collection.findOneAndUpdate({_id:'sensor-1'},{$inc:{temperature:1}})).value,record);
   const bulk=await collection.bulkWrite([{insertOne:{data:{temperature:1}}}]);
@@ -91,6 +91,75 @@ test('data requests use collection actions, canonical rows and explicit multi Re
   const before=calls.length;
   assert.throws(()=>api.transact([{opId:'sample',action:'sample.append',collectionId:'readings',recordId:'sensor-1',time:1,data:{value:2}}]),/record operations only/);
   assert.equal(calls.length,before);
+});
+
+test('Sample subscription management and SSE preserve authentication and chunk boundaries', async () => {
+  const calls=[];
+  const encoder=new TextEncoder();
+  const client=createAppDataClient({apiBase:'https://example.test/openapi/v2',apiKey:'sample-key',fetch:async (url,init)=>{
+    calls.push({url:new URL(url),init});
+    if (init.method==='GET') {
+      const body=new ReadableStream({start(controller) {
+        for (const part of ['event: snap','shot\r\ndata: {"state":"missing","collectionId":"c","recordId":"r"}\r\n\r\n', 'event: change\ndata: {"collectionId":"c","recordId":"r","data":{"value":42},"quality":"Good","time":1,"receivedAt":2,"streamEpoch":"e","sequence":"1"}\n\n']) controller.enqueue(encoder.encode(part));
+        controller.close();
+      }});
+      return new Response(body,{headers:{'content-type':'text/event-stream; charset=utf-8'}});
+    }
+    return new Response(JSON.stringify({code:200,data:{subscriptionId:'s',collectionId:'c',recordIds:['r'],version:2,expiresAt:'2026-12-08T00:00:00Z'}}));
+  }});
+  await client.sampleSubscriptions.create();
+  await client.sampleSubscriptions.get('s');
+  await client.sampleSubscriptions.register({subscriptionId:'s',collectionId:'c',recordIds:['r'],expectedVersion:1});
+  await client.sampleSubscriptions.unregister({subscriptionId:'s',collectionId:'c',recordIds:['r'],expectedVersion:2});
+  await client.sampleSubscriptions.delete('s');
+  const events=[]; for await (const event of client.sampleSubscriptions.subscribe('s',{includeSnapshot:false,freshnessMs:1000})) events.push(event);
+  assert.deepEqual(calls.slice(0,5).map(call=>call.url.pathname),['/openapi/v2/uns/sample-subscriptions','/openapi/v2/uns/sample-subscriptions:get','/openapi/v2/uns/sample-subscriptions:register','/openapi/v2/uns/sample-subscriptions:unregister','/openapi/v2/uns/sample-subscriptions:delete']);
+  assert.equal(calls[5].url.searchParams.get('includeSnapshot'),'false');
+  assert.equal(calls[5].url.searchParams.get('freshnessMs'),'1000');
+  assert.equal(calls[5].init.headers['X-API-Key'],'sample-key');
+  assert.equal(calls[5].init.redirect,'error');
+  assert.deepEqual(events.map(event=>event.event),['snapshot','change']);
+  assert.equal(events[1].data.data.value,42);
+  assert.equal(events[1].data.quality,'Good');
+  const direct=[]; for await (const event of client.sampleSubscriptions.subscribe({collectionId:'c',recordIds:['r','s']})) direct.push(event);
+  assert.equal(calls[6].url.searchParams.get('collectionId'),'c');
+  assert.deepEqual(calls[6].url.searchParams.getAll('recordIds'),['r','s']);
+  assert.equal(calls[6].url.searchParams.has('subscriptionId'),false);
+  assert.deepEqual(direct.map(event=>event.event),['snapshot','change']);
+});
+
+test('Sample current reads realtime snapshots without querying history', async () => {
+  let calls=0;
+  const payload='event: snapshot\ndata: {"state":"present","collectionId":"c","recordId":"a","data":{"value":5},"quality":"Good","freshness":"fresh","time":1,"receivedAt":2,"streamEpoch":"e","sequence":"1"}\n\nevent: snapshot\ndata: {"state":"missing","collectionId":"c","recordId":"b","freshness":"unknown"}\n\n';
+  const client=createAppDataClient({apiBase:'https://example.test/openapi/v2',apiKey:'key',fetch:async (url,init)=>{
+    calls++;
+    assert.equal(init.method,'GET');
+    assert.equal(new URL(url).pathname,'/openapi/v2/uns/samples:subscribe');
+    return new Response(payload,{headers:{'content-type':'text/event-stream'}});
+  }});
+  const result=await client.samples.current('c',['a','b'],{freshnessMs:1000});
+  assert.equal(result.series[0].sample.data.value,5);
+  assert.equal(result.series[0].sample.freshness,'fresh');
+  assert.equal(result.series[1].sample,null);
+  assert.equal(calls,1);
+});
+
+test('Sample stream cancels the response on early exit', async () => {
+  let cancelled=false;
+  const signal=new AbortController().signal;
+  const client=createAppDataClient({apiBase:'https://example.test/openapi/v2',apiKey:'key',fetch:async (_url,init)=>{
+    assert.equal(init.signal,signal);
+    return new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('event: heartbeat\ndata: {"at":1}\n\n'));},cancel(){cancelled=true;}}),{headers:{'content-type':'text/event-stream'}});
+  }});
+  for await (const event of client.sampleSubscriptions.subscribe('s',{signal})) { assert.equal(event.event,'heartbeat'); break; }
+  assert.equal(cancelled,true);
+});
+
+test('Sample stream propagates authorization errors and rejects malformed streams', async () => {
+  const denied=createAppDataClient({apiBase:'https://example.test/openapi/v2',apiKey:'key',fetch:async()=>new Response(JSON.stringify({code:403,msg:'forbidden',error:{code:'FORBIDDEN'}}),{status:403})});
+  await assert.rejects(async()=>{for await (const _ of denied.sampleSubscriptions.subscribe('s')) {}}, error=>error.status===403 && error.code==='FORBIDDEN');
+  const invalid=createAppDataClient({apiBase:'https://example.test/openapi/v2',apiKey:'key',fetch:async()=>new Response('event: change\ndata: not-json\n\n',{headers:{'content-type':'text/event-stream'}})});
+  await assert.rejects(async()=>{for await (const _ of invalid.sampleSubscriptions.subscribe('s')) {}}, error=>error.code==='INVALID_RESPONSE');
 });
 
 test('client preserves non-JSON HTTP status without inferring write retry safety', async () => {

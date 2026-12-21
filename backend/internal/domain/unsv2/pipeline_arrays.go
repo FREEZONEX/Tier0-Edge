@@ -10,7 +10,8 @@ import (
 
 func (c *pipelineCompiler) fieldComparison(f pipelineExpr, op string, value any, depth int) (pipelineExpr, error) {
 	c.nodes++
-	if depth > 8 || c.nodes > 128 {
+	c.filterNodes++
+	if depth > pipelineExpressionMaxDepth || c.filterNodes > pipelineFilterMaxNodes || c.nodes > pipelineExpressionMaxNodes {
 		return f, pipelineError("filter exceeds 128 nodes or depth 8")
 	}
 	if op == "$not" {

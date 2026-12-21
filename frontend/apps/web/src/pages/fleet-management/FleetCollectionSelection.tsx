@@ -1,26 +1,33 @@
 import { useEffect, useState } from 'react';
 import { Alert, Checkbox, Select, Space } from 'antd';
 import { useTranslate } from '@/hooks';
-import HelpTooltip from '@/components/help-tooltip';
 import { unsV2Api } from '@/apis/core-api/uns-v2';
 import type { UnsMetadata } from '@/apis/core-api/uns-metadata';
 import type { FleetCollectionScope } from '@/apis/core-api/fleet-connection';
+import styles from './FleetDataSettings.module.scss';
 
 type Selection = Pick<FleetCollectionScope, 'mode' | 'collectionIds'>;
 export default function FleetCollectionSelection({
   value,
   onChange,
+  disabled = false,
+  allLabel,
+  'aria-labelledby': labelledBy,
 }: {
   value?: Selection;
   onChange?: (value: Selection) => void;
+  disabled?: boolean;
+  allLabel?: string;
+  'aria-labelledby'?: string;
 }) {
   const t = useTranslate();
   const [options, setOptions] = useState<{ label: string; value: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const all = !value || value.mode === 'all';
+  const all = value?.mode === 'all';
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     const load = async () => {
       setBusy(true);
       try {
@@ -28,11 +35,8 @@ export default function FleetCollectionSelection({
         for (let page = 1; ; page++) {
           const result = await unsV2Api.metadataAction<{ items: UnsMetadata[]; pageInfo: { hasMore: boolean } }>(
             'find',
-            {
-              kinds: ['collection'],
-              state: 'active',
-              page: { mode: 'offset', page, size: 200 },
-            }
+            { kinds: ['collection'], state: 'active', page: { mode: 'offset', page, size: 200 } },
+            controller.signal
           );
           if (!active) return;
           items.push(...result.items);
@@ -40,7 +44,7 @@ export default function FleetCollectionSelection({
         }
         setOptions(
           items
-            .filter((item) => !item.mountId && !item.originNodeId)
+            .filter((item) => item.kind === 'collection' && !item.mountId && !item.originNodeId)
             .map((item) => ({ label: item.data.name, value: item.id }))
         );
         setError(false);
@@ -53,6 +57,7 @@ export default function FleetCollectionSelection({
     void load();
     return () => {
       active = false;
+      controller.abort();
     };
   }, []);
   return (
@@ -60,22 +65,27 @@ export default function FleetCollectionSelection({
       <Space>
         <Checkbox
           checked={all}
-          onChange={(e) => onChange?.({ mode: e.target.checked ? 'all' : 'selected', collectionIds: [] })}
+          disabled={disabled || busy || error}
+          onChange={(e) =>
+            onChange?.({ mode: e.target.checked ? 'all' : 'selected', collectionIds: value?.collectionIds ?? [] })
+          }
         >
-          {t('fleet.collections.selectAll')}
+          {allLabel || t('fleet.collections.selectAll')}
         </Checkbox>
-        <HelpTooltip title={t('fleet.collections.scopeHelp')} />
       </Space>
       {!all && (
         <Select
+          aria-labelledby={labelledBy}
           mode="multiple"
           maxCount={2000}
+          maxTagCount="responsive"
           showSearch
           optionFilterProp="label"
           value={value?.collectionIds || []}
           loading={busy}
-          disabled={busy || error}
+          disabled={disabled || busy || error}
           options={options}
+          classNames={{ popup: { root: styles['collection-options'] } }}
           style={{ width: '100%' }}
           placeholder={t('fleet.collections.selectPlaceholder')}
           onChange={(collectionIds) => onChange?.({ mode: 'selected', collectionIds })}

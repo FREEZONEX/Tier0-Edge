@@ -23,11 +23,13 @@ export function applyResponseContract(source, openapi) {
   schemas.RecordDocument.description = '普通业务记录。业务字段位于 data；系统属性位于同级。filter/projection 使用业务裸字段名及 _id/_meta.*，不按本响应对象路径编写。lock 仅描述有效租约，不返回令牌。';
   schemas.CloudNullableRecordDocument = nullable(schemas.RecordDocument);
   schemas.TransactionQueryResult.properties.records = array(ref('RecordDocument'));
+  schemas.Result.required = schemas.Result.required.filter(field => field !== 'id');
+  Object.assign(schemas.Result.properties, {recordId: id, time: timestamp});
   schemas.Result.properties.data.description = '事务结果绑定使用的业务数据载荷；读取完整资源对象使用 document。';
-  schemas.SampleDocument = object({id, collectionId: id, recordId: id, time: timestamp, receivedAt: timestamp,
+  schemas.SampleDocument = object({id: {type: 'string', description: 'Sample ID，同一 Record 内唯一；Enterprise 由 time 派生（Unix 毫秒的十进制字符串）。'}, collectionId: id, recordId: id, time: timestamp, receivedAt: timestamp,
     quality: {type: 'string'}, data: document, sourceId: nullable(id), streamId: id, bindingId: id},
     ['id', 'collectionId', 'recordId', 'time', 'receivedAt', 'quality', 'data', 'sourceId']);
-  schemas.SampleDocument.description = '普通采样对象。业务字段位于 data；时间、质量、记录身份及可用来源信息位于同级。';
+  schemas.SampleDocument.description = '普通采样对象，由 collectionId、recordId、time 唯一标识；id 与 time 一一对应，供按 Cloud 的 {recordId,id,time} 三元组引用。业务字段位于 data；时间、质量、记录身份及可用来源信息位于同级。';
   schemas.CloudNullableSampleDocument = nullable(schemas.SampleDocument);
   schemas.CloudPageInfo = object({mode: {type: 'string', enum: ['cursor', 'offset']}, hasMore: {type: 'boolean'},
     nextCursor: nullable({type: 'string'}), nextPage: nullable({type: 'integer', minimum: 1}),
@@ -80,7 +82,8 @@ export function applyResponseContract(source, openapi) {
   setResponse('sampleLatestValues', object({series: array(object({recordId: id, sample: ref('CloudNullableSampleDocument')}))}));
   setResponse('sampleDeleteRange', object({deletedCount: count, dryRun: {type: 'boolean'}}));
   schemas.Outcome.properties.status.description = 'Local execution lifecycle. accepted means durable upload acceptance only; results with pendingUpload are not center commits.';
-  schemas.Result.properties.status.description = 'pendingUpload means durably accepted for remote delivery, not center storage confirmation.';
+  schemas.Result.properties.status.description = 'pendingUpload means durably accepted for remote delivery, not center storage confirmation. acceptedWithoutHistory means accepted for best-effort realtime processing without Sample history storage or delivery guarantee.';
+  schemas.WriteDelivery.properties.state.description = 'acceptedWithoutHistory means no Sample history was committed and realtime delivery is not guaranteed.';
   // 事务及 Sample 追加保留已有 Outcome 生命周期，document 引用同一 RecordDocument。
   source.cloudContractRevision = source.cloudContractRevision.replace(/data\/2$/, 'data/3');
   Object.assign(openapi.components.schemas, structuredClone(schemas));

@@ -150,5 +150,87 @@ export function applyMetadataContract(source, openapi) {
       `完整替换${label}配置`,'按当前领域规则整体替换配置；系统字段不可写，不能绕过凭证、发布版本、关联资源和授权校验。');
     if (resource === 'app') source.operations.at(-1).mcp=false;
   }
+  const revisionItem = object({
+    kind,
+    metaId: id,
+    revision: integer,
+    action: {type: 'string', enum: ['create', 'update', 'archive', 'restore', 'rollback', 'schema_replace', 'backfill']},
+    deletedAt: integer,
+    document: doc,
+    summary: doc,
+    operatorId: {type: 'string'},
+    operatorName: {type: 'string'},
+    changeReason: {type: 'string'},
+    createdAt: integer,
+    synthesized: {type: 'boolean'},
+  }, ['kind', 'metaId', 'revision', 'action', 'deletedAt', 'document', 'summary', 'operatorId', 'operatorName', 'changeReason', 'createdAt']);
+  const revOps = [
+    {
+      name: 'metadataRevisionsList',
+      handler: 'UnsV2MetadataRevisionsList',
+      suffix: '/uns/metadata/revisions/list',
+      request: 'UnsV2MetadataRevisionsListReq',
+      response: 'UnsV2MetadataRevisionsListResponse',
+      resourceId: 212,
+      permission: 'uns.read',
+      minPermission: 1,
+      coreOnly: true,
+      appAllowed: false,
+      summary: '查询元数据版本历史',
+      description: '分页读取目录、主题或数据表的只追加修订快照，包含操作人、变更原因与字段差异摘要。',
+      example: {kind: 'collection', id: 'collection-1', page: 1, size: 20},
+      reqSchema: object({kind, id, page: {type: 'integer', minimum: 1, default: 1}, size: {type: 'integer', minimum: 1, maximum: 200, default: 20}}, ['kind', 'id']),
+      resSchema: envelope(object({
+        kind, id, currentRevision: integer, deletedAt: integer, total: integer, page: integer, size: integer,
+        items: {type: 'array', items: revisionItem},
+      }, ['kind', 'id', 'currentRevision', 'deletedAt', 'total', 'page', 'size', 'items'])),
+    },
+    {
+      name: 'metadataRevisionsDiff',
+      handler: 'UnsV2MetadataRevisionsDiff',
+      suffix: '/uns/metadata/revisions/diff',
+      request: 'UnsV2MetadataRevisionsDiffReq',
+      response: 'UnsV2MetadataRevisionsDiffResponse',
+      resourceId: 212,
+      permission: 'uns.read',
+      minPermission: 1,
+      coreOnly: true,
+      appAllowed: false,
+      summary: '对比两个元数据版本差异',
+      description: '返回指定两个历史版本的完整快照与结构化字段/Schema/索引差异。',
+      example: {kind: 'collection', id: 'collection-1', fromRevision: 1, toRevision: 2},
+      reqSchema: object({kind, id, fromRevision: {type: 'integer', minimum: 1}, toRevision: {type: 'integer', minimum: 1}}, ['kind', 'id', 'fromRevision', 'toRevision']),
+      resSchema: envelope(object({
+        kind, id, fromRevision: integer, toRevision: integer, fromDocument: doc, toDocument: doc, diff: doc,
+      }, ['kind', 'id', 'fromRevision', 'toRevision', 'fromDocument', 'toDocument', 'diff'])),
+    },
+    {
+      name: 'metadataRevisionsRollback',
+      handler: 'UnsV2MetadataRevisionsRollback',
+      suffix: '/uns/metadata/revisions/rollback',
+      request: 'UnsV2MetadataRevisionsRollbackReq',
+      response: 'UnsV2MetadataRevisionsRollbackResponse',
+      resourceId: 214,
+      permission: 'uns.write',
+      minPermission: 2,
+      coreOnly: true,
+      appAllowed: false,
+      summary: '回滚元数据到历史版本',
+      description: '将目录、主题或数据表安全回滚到指定历史快照，校验乐观锁与已有数据/引用兼容性，并生成新的递增版本号与审计记录。',
+      example: {kind: 'collection', id: 'collection-1', targetRevision: 1, expectedRevision: 2, changeReason: '恢复上一版字段定义'},
+      reqSchema: object({kind, id, targetRevision: {type: 'integer', minimum: 1}, expectedRevision: {type: 'integer', minimum: 1}, changeReason: {type: 'string', maxLength: 512}}, ['kind', 'id', 'targetRevision', 'expectedRevision']),
+      resSchema: envelope(object({
+        status: {type: 'string'}, rolledBackTo: integer, meta: ref('MetadataDocument'), diff: doc,
+      }, ['status', 'rolledBackTo', 'meta', 'diff'])),
+    },
+  ];
+  for (const op of revOps) {
+    schemas[op.request] = op.reqSchema;
+    schemas[op.response] = op.resSchema;
+    openapi.components.schemas[op.request] = op.reqSchema;
+    openapi.components.schemas[op.response] = op.resSchema;
+    const {reqSchema, resSchema, ...meta} = op;
+    source.operations.push(meta);
+  }
   source.cloudContractRevision += '+metadata/1';
 }

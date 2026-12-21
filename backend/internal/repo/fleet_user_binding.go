@@ -19,6 +19,12 @@ const (
 	FleetUserSyncStatusPartial = "partial"
 )
 
+type FleetAssignedUserSnapshot struct {
+	FleetNodeID string                `json:"fleetNodeId"`
+	Revision    int64                 `json:"revision"`
+	Users       []ClusterUserSyncItem `json:"users"`
+}
+
 type FleetUserBinding struct {
 	ID                 int64     `gorm:"column:id;primaryKey" json:"id"`
 	CenterIdentity     string    `gorm:"column:center_identity" json:"centerIdentity"`

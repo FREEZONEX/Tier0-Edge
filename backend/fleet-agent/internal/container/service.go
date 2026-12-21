@@ -59,6 +59,7 @@ var (
 	ErrNotConfigured  = errors.New("fleet container discovery is not configured")
 	ErrUnavailable    = errors.New("docker engine is unavailable")
 	ErrUnsupported    = errors.New("container operations are not supported by this installation")
+	ErrK3sUnsupported = errors.New(fleetprotocol.ErrorCodeK3sRuntimeUnsupported)
 	ErrNotFound       = errors.New("fleet container not found")
 	ErrNotManaged     = errors.New("container is not managed by this installation")
 	ErrRestartDenied  = errors.New("container restart is not allowed")
@@ -144,7 +145,7 @@ type restartOperation struct {
 }
 
 type Service struct {
-	native         bool
+	deployment     string
 	installationID string
 	client         *dockerclient.Client
 	initErr        error
@@ -156,13 +157,13 @@ type Service struct {
 
 func New(installationID string, operationStore operation.Store) *Service {
 	service := &Service{
-		native:         runtimeenv.IsNative(),
+		deployment:     runtimeenv.Mode(),
 		installationID: strings.TrimSpace(installationID),
 		operations:     make(map[string]*restartOperation),
 		running:        make(map[string]string),
 		operationStore: operationStore,
 	}
-	if service.native {
+	if service.deployment != runtimeenv.Docker {
 		return service
 	}
 	if service.installationID == "" {
@@ -184,15 +185,20 @@ func (s *Service) Close() error {
 }
 
 func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
-	// Native installations have host processes, not managed Docker containers.
-	// An empty inventory must not prevent the host snapshot from reaching the center.
-	if s != nil && s.native {
-		return Snapshot{
+	// The legacy snapshot combines host and container observations. Keep
+	// carrying the host report when this installation has no Docker inventory.
+	if s != nil && s.deployment != "" && s.deployment != runtimeenv.Docker {
+		result := Snapshot{
 			SnapshotID: randomSnapshotID(), ObservedAt: time.Now().UTC().UnixMilli(),
 			InstallationID: s.installationID,
 			Engine:         EngineSummary{OS: runtime.GOOS, Arch: runtime.GOARCH},
 			Containers:     []Summary{}, Errors: []CollectionError{},
-		}, nil
+		}
+		if s.deployment == runtimeenv.K3s {
+			result.Partial = true
+			result.Errors = []CollectionError{{Code: fleetprotocol.ErrorCodeK3sRuntimeUnsupported}}
+		}
+		return result, nil
 	}
 	if err := s.ready(); err != nil {
 		return Snapshot{}, err
@@ -1115,7 +1121,10 @@ func (s *Service) ready() error {
 	if s == nil {
 		return ErrUnavailable
 	}
-	if s.native {
+	switch s.deployment {
+	case runtimeenv.K3s:
+		return ErrK3sUnsupported
+	case runtimeenv.Native:
 		return ErrUnsupported
 	}
 	if s.initErr != nil {
@@ -1260,6 +1269,8 @@ func classifyDockerError(err error) error {
 
 func errorCode(err error) string {
 	switch {
+	case errors.Is(err, ErrK3sUnsupported):
+		return fleetprotocol.ErrorCodeK3sRuntimeUnsupported
 	case errors.Is(err, ErrUnsupported):
 		return "FLEET_CONTAINER_UNSUPPORTED"
 	case errors.Is(err, ErrNotConfigured):
@@ -1285,6 +1296,8 @@ func errorCode(err error) string {
 
 func persistedOperationError(code string) error {
 	switch strings.TrimSpace(code) {
+	case fleetprotocol.ErrorCodeK3sRuntimeUnsupported:
+		return ErrK3sUnsupported
 	case "FLEET_CONTAINER_UNSUPPORTED":
 		return ErrUnsupported
 	case "FLEET_CONTAINER_NOT_FOUND":

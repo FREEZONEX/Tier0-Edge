@@ -1,0 +1,325 @@
+package unsv2_test
+
+// 真实 PostgreSQL、APIKey 中间件、App 授权及 HTTP 服务验证厂商自定义请求。
+// 测试只使用自有脚本的进程内执行器；不跳过权限、凭据、Source 范围或网络检查。
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"backend/internal/config"
+	"backend/internal/contextx"
+	"backend/internal/domain/mcpoauth"
+	"backend/internal/domain/mcpserver"
+	"backend/internal/domain/sourcestream"
+	controlhandlers "backend/internal/handler/openapi/v1/operationresource"
+	requesthandlers "backend/internal/handler/openapi/v2/streamrequests"
+	"backend/internal/repo"
+	"backend/internal/svc/svctest"
+	"backend/internal/testkit/scripttest"
+	"github.com/stretchr/testify/require"
+	"github.com/zeromicro/go-zero/rest/pathvar"
+	"gorm.io/gorm"
+)
+
+func startAppHTTPFixture(t *testing.T, fixture *httptest.Server) {
+	t.Helper()
+	gateway, err := exec.Command("docker", "network", "inspect", "bridge", "--format", `{{(index .IPAM.Config 0).Gateway}}`).Output()
+	require.NoError(t, err, "App HTTP integration requires a Docker bridge")
+	listener, err := net.Listen("tcp4", net.JoinHostPort(strings.TrimSpace(string(gateway)), "0"))
+	require.NoError(t, err)
+	require.NoError(t, fixture.Listener.Close())
+	fixture.Listener = listener
+	fixture.Start()
+	t.Cleanup(fixture.Close)
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	proxy := `const net=require('net');net.createServer(c=>{const u=net.connect(Number(process.argv[1]),'host.docker.internal');c.pipe(u).pipe(c);c.on('error',()=>u.destroy());u.on('error',()=>c.destroy())}).listen(8080,'0.0.0.0');`
+	command := exec.Command("docker", "run", "--detach", "--rm", "--pull=never", "--network", "bridge", "--add-host", "host.docker.internal:host-gateway", "node:22-alpine", "node", "-e", proxy, port)
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "HTTP fixture relay requires the local node:22-alpine image: %s", output)
+	container := strings.TrimSpace(string(output))
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
+	output, err = exec.Command("docker", "inspect", "--format", `{{(index .NetworkSettings.Networks "bridge").IPAddress}}`, container).Output()
+	require.NoError(t, err)
+	address := net.JoinHostPort(strings.TrimSpace(string(output)), "8080")
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}, 10*time.Second, 100*time.Millisecond)
+	fixture.URL = "http://" + address
+}
+
+func TestUserRequestGrantReportsCurrentRBACWithoutCreatingGrant(t *testing.T) {
+	a := newAppAPI(t)
+	ctx := context.Background()
+	managerActions := []string{"uns.write", "stream.requests.manage", "stream.requests.read", "stream.requests.invoke", "stream.requests.write"}
+	_, manager, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "user-grant-manager", 0, 1, "full_access", "internal", "service", managerActions)
+	require.NoError(t, err)
+	publisher := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.stream.manage": {}, "uns.read": {}, "uns.write": {}}})
+	runtime := sourcestream.New(nil, documentTestExecutor{scripttest.New(t)}, "")
+	t.Cleanup(runtime.Close)
+	runtime.SetProgramAuthorityResolver(a.svc.App.Auth.ResolveProgramAuthority)
+	a.svc.App.SourceStream = runtime
+	require.NoError(t, runtime.StartProgramExecutions(publisher))
+	script := `module.exports=api=>api.stream.onRequest({id:"run",request:{code:"user.echo",name:"User echo",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"read",idempotency:"optional",timeoutMs:3000}},ctx=>({echo:ctx.input}));`
+	stream, err := runtime.SaveStream(publisher, 0, 0, object{"name": "User RBAC request", "script": object{"code": script, "timeoutMs": 3000}})
+	require.NoError(t, err)
+	_, err = runtime.Deploy(publisher, stream["id"].(int64), stream["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	// Management is an immutable metadata read, independent of a healthy
+	// worker, external Source or even a configured execution service pointer.
+	a.svc.App.UnsV2.SetSourceRuntime(nil)
+	a.post(manager, "stream-requests/grants/get", object{"code": "user.echo", "principalKind": "app", "principalID": "11111111-1111-4111-8111-111111111111"}, 403)
+	query := object{"code": "user.echo", "principalKind": "user", "principalID": "1"}
+	view := a.post(manager, "stream-requests/grants/get", query, 200)
+	require.Equal(t, "user", view["principalKind"])
+	require.Equal(t, "1", view["principalID"])
+	require.EqualValues(t, 1, view["recipientEligible"])
+	require.ElementsMatch(t, []any{"stream.requests.read", "stream.requests.invoke", "stream.requests.write"}, view["recipientActions"])
+	require.EqualValues(t, 2, view["activationSupported"])
+	require.EqualValues(t, 2, view["registered"])
+	require.EqualValues(t, 2, view["active"])
+	require.EqualValues(t, 0, view["revision"])
+	require.Empty(t, view["actions"])
+	require.Empty(t, view["targets"])
+	require.Len(t, view["bindingDigest"], 64)
+	require.Len(t, view["snapshotToken"], 134)
+	activation := object{"code": "user.echo", "principalKind": "user", "principalID": "1", "active": 1,
+		"actions": []string{"stream.requests.invoke"}, "expectedBindingDigest": view["bindingDigest"], "expectedCodeRevision": 0, "targetRevisions": []any{}}
+	denied := a.post(manager, "stream-requests/grants/set", activation, 403)
+	require.Equal(t, "FORBIDDEN", denied["error"].(object)["code"])
+	a.post(manager, "stream-requests/grants/set", object{"code": "user.echo", "principalKind": "user", "principalID": "1", "active": 2,
+		"actions": []any{}, "expectedSnapshotToken": view["snapshotToken"]}, 404)
+	for _, id := range []string{"0", "01", "not-a-user", "11111111-1111-4111-8111-111111111111"} {
+		a.post(manager, "stream-requests/grants/get", object{"code": "user.echo", "principalKind": "user", "principalID": id}, 422)
+	}
+	_, narrowManager, err := repo.NewAPIKeyRepo(ctx).CreateAPIKey(ctx, "narrow-user-grant-manager", 0, 1, "full_access", "internal", "service", []string{"uns.write", "stream.requests.manage", "stream.requests.read"})
+	require.NoError(t, err)
+	narrow := a.post(narrowManager, "stream-requests/grants/get", query, 200)
+	require.Equal(t, []any{"stream.requests.read"}, narrow["recipientActions"], "manager authority cannot be lent to a recipient")
+	db := a.svc.App.Store.CommonDB()
+	require.NoError(t, db.Model(&repo.User{}).Where("user_id=1").Update("status", 0).Error)
+	view = a.post(manager, "stream-requests/grants/get", query, 200)
+	require.EqualValues(t, 2, view["recipientEligible"])
+	require.Empty(t, view["recipientActions"])
+	require.NoError(t, db.Model(&repo.User{}).Where("user_id=1").Update("status", 1).Error)
+	view = a.post(manager, "stream-requests/grants/get", query, 200)
+	require.EqualValues(t, 1, view["recipientEligible"])
+	missing := a.post(manager, "stream-requests/grants/get", object{"code": "user.echo", "principalKind": "user", "principalID": "9999999"}, 200)
+	require.EqualValues(t, 2, missing["recipientEligible"])
+	require.Empty(t, missing["recipientActions"])
+	var persisted int64
+	require.NoError(t, a.svc.App.Store.UnsDB().Model(&repo.UnsMeta{}).Where("kind='task' AND data->>'type'='streamRequestGrant'").Count(&persisted).Error)
+	require.Zero(t, persisted, "GET, activation rejection and absent revocation never create user grant rows")
+}
+
+func TestEnterpriseKeyAuthorityHTTP(t *testing.T) {
+	a := newAppAPI(t)
+	ctx := svctest.CtxWithUser(1)
+	keys := repo.NewAPIKeyRepo(ctx)
+	scopes := []string{"uns.read", "uns.write", "stream.requests.invoke", "stream.requests.write"}
+	_, reader, err := keys.CreateAPIKey(ctx, "request-reader", 1, 1, "read_only", "external", "personal", scopes)
+	require.NoError(t, err)
+	writerRow, writer, err := keys.CreateAPIKey(ctx, "request-writer", 0, 1, "data_writer", "internal", "service", scopes)
+	require.NoError(t, err)
+	_, empty, err := keys.CreateAPIKey(ctx, "empty-full-access", 1, 1, "full_access", "external", "personal", []string{})
+	require.NoError(t, err)
+	_, manager, err := keys.CreateAPIKey(ctx, "metadata-manager", 1, 1, "full_access", "external", "personal", []string{"uns.read", "uns.write", "uns.manage"})
+	require.NoError(t, err)
+	a.post(reader, "metadata:find", object{"kind": "collection"}, 200)
+	a.post(empty, "metadata:find", object{"kind": "collection"}, 403)
+	doc := object{"kind": "directory", "id": "authority-dir", "data": object{"name": "Authority"}}
+	a.post(writer, "metadata", doc, 403)
+	a.post(a.admin, "metadata", doc, 200)
+	a.post(a.admin, "metadata", object{"kind": "collection", "id": "authority-data",
+		"data": object{"name": "Authority data", "recordSchema": object{"type": "object"}}}, 200)
+
+	publisher := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session",
+		ResourceKeys: map[string]struct{}{"uns.stream.manage": {}, "uns.read": {}, "uns.write": {}}})
+	runtime := sourcestream.New(nil, documentTestExecutor{scripttest.New(t)}, "")
+	t.Cleanup(runtime.Close)
+	runtime.SetProgramAuthorityResolver(a.svc.App.Auth.ResolveProgramAuthority)
+	a.svc.App.SourceStream = runtime
+	require.NoError(t, runtime.StartProgramExecutions(publisher))
+	const cursor = "cursor=a%2Bb%3D&tag=one&tag=two"
+	var pages atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages.Add(1)
+		if r.URL.Path != "/api/pages" || r.Method != http.MethodGet {
+			http.Error(w, "invalid page request", 400)
+			return
+		}
+		if r.URL.RawQuery == "" {
+			_ = json.NewEncoder(w).Encode(object{"nextLink": "http://" + r.Host + "/api/pages?" + cursor})
+			return
+		}
+		if r.URL.RawQuery != cursor {
+			http.Error(w, "cursor changed", 400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(object{"page": 2})
+	}))
+	startAppHTTPFixture(t, upstream)
+	publisherActor, _ := contextx.SubjectFrom(publisher)
+	publisherActor.ResourceKeys["uns.source"] = struct{}{}
+	publisherActor.ResourceKeys["uns.source.manage"] = struct{}{}
+	source, err := runtime.CreateSource(publisher, sourcestream.SourceDefinition{Name: "Request pagination",
+		Protocol: sourcestream.HTTP, RuntimeLocation: "local", Endpoint: upstream.URL + "/api/", HTTP: &sourcestream.HTTPConnection{Authentication: "none"}}, 0)
+	require.NoError(t, err)
+	sourceID := source["id"].(int64)
+	_, err = repo.NewSourceStreamRepo(ctx).ChangeSource(ctx, sourceID, source["revision"].(int64), func(_ *gorm.DB, row *repo.Source) error {
+		row.Health = "healthy"
+		return nil
+	})
+	require.NoError(t, err)
+	script := fmt.Sprintf(`module.exports=api=>{
+	  const output=api.uns.use({collectionId:"authority-data",access:"write"});
+	  const source=api.sources.use({id:%q,resources:[]});
+	  api.stream.onRequest({id:"read",request:{code:"authority.read",name:"Read",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"read",idempotency:"optional",timeoutMs:5000}},async ()=>{
+	    const first = await source.request({method:"GET",path:"pages"});
+	    const second = await source.request({method:"GET",path:first.data.nextLink});
+	    return second.data;
+	  });
+	  api.stream.onRequest({id:"write",request:{code:"authority.write",name:"Write",contractVersion:"1",inputSchema:{},outputSchema:{},sideEffect:"write",idempotency:"required",timeoutMs:5000}},async ctx=>{
+	    await output.write({recordId:ctx.input.value,record:{value:ctx.input.value}});
+	    return ctx.input;
+	  });
+	};`, strconv.FormatInt(sourceID, 10))
+	stream, err := runtime.SaveStream(publisher, 0, 0, object{"name": "Request authorization", "script": object{"code": script, "timeoutMs": 5000}})
+	require.NoError(t, err)
+	_, err = runtime.Deploy(publisher, stream["id"].(int64), stream["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+
+	mux := http.NewServeMux()
+	mcpConfig := config.MCPConf{}
+	mcpAPI, err := mcpserver.New(a.svc.App.UnsV2, "test", mcpConfig)
+	require.NoError(t, err)
+	mcpAuth := mcpoauth.New(ctx, a.svc.App.Auth, mcpConfig)
+	mux.HandleFunc("POST /mcp", mcpAuth.Protect(a.svc.App.Permission, mcpAPI.ServeHTTP))
+	mux.HandleFunc("POST /openapi/v2/stream-requests/{code}/invoke", a.svc.ApiKeyAuth(func(w http.ResponseWriter, r *http.Request) {
+		requesthandlers.StreamRequestInvokeHandler(a.svc)(w, pathvar.WithVars(r, map[string]string{"requestCode": r.PathValue("code")}))
+	}))
+	mux.HandleFunc("POST /openapi/v1/controls/{code}/invocations/get", a.svc.FleetAuth(func(w http.ResponseWriter, r *http.Request) {
+		controlhandlers.OperationResourceInvocationHandler(a.svc)(w, pathvar.WithVars(r, map[string]string{"controlCode": r.PathValue("code")}))
+	}))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	tools := func(key string) string {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/mcp?codemode=false",
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Accept", "application/json, text/event-stream")
+		request.Header.Set("MCP-Protocol-Version", "2025-11-25")
+		request.Header.Set("X-API-Key", key)
+		response, err := server.Client().Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, 200, response.StatusCode)
+		var value struct {
+			Result struct {
+				Tools []struct{ Name string } `json:"tools"`
+			} `json:"result"`
+		}
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&value))
+		var names []string
+		for _, tool := range value.Result.Tools {
+			names = append(names, tool.Name)
+		}
+		return strings.Join(names, "\n")
+	}
+	require.Contains(t, tools(reader), "uns_metadata_find")
+	require.NotContains(t, tools(writer), "uns_metadata_insert_one")
+	require.Contains(t, tools(manager), "uns_metadata_insert_one")
+	call := func(key, code, idempotency string, status int) object {
+		t.Helper()
+		raw, err := json.Marshal(object{"input": object{"value": idempotency}, "idempotencyKey": idempotency})
+		require.NoError(t, err)
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/openapi/v2/stream-requests/"+code+"/invoke", bytes.NewReader(raw))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-API-Key", key)
+		response, err := server.Client().Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		var value object
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&value))
+		require.Equal(t, status, response.StatusCode, "%v", value)
+		return value
+	}
+	require.EqualValues(t, 2, call(reader, "authority.read", "read-once", 200)["result"].(object)["page"])
+	require.EqualValues(t, 2, pages.Load())
+	call(reader, "authority.write", "denied", 403)
+	first := call(writer, "authority.write", "write-once", 200)
+	replayed := call(writer, "authority.write", "write-once", 200)
+	require.Equal(t, first["runID"], replayed["runID"])
+	require.Equal(t, true, replayed["replayed"])
+	require.Len(t, a.post(reader, "records/find", object{"collectionId": "authority-data"}, 200)["items"], 1)
+
+	// Keep the output frozen while the first commit fails, then revoke only
+	// Request write. UNS write remains present so recovery must check the entry.
+	db := a.svc.App.Store.UnsDB()
+	require.NoError(t, db.Exec(`CREATE FUNCTION public.reject_authority_test_write() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN IF NEW.id = 'recovery-denied' THEN RAISE EXCEPTION 'test commit unavailable'; END IF; RETURN NEW; END $$;
+	CREATE TRIGGER reject_authority_test_write BEFORE INSERT OR UPDATE ON public.uns_record
+	FOR EACH ROW EXECUTE FUNCTION public.reject_authority_test_write()`).Error)
+	call(writer, "authority.write", "recovery-denied", 500)
+	runs, _, err := repo.NewSourceStreamRepo(ctx).Runs(ctx, repo.StreamRunFilter{StreamID: stream["id"].(int64)})
+	require.NoError(t, err)
+	var recoveryID string
+	for _, run := range runs {
+		if run.Status == "partial-failure" {
+			recoveryID = run.ID
+		}
+	}
+	require.NotEmpty(t, recoveryID)
+	_, err = keys.UpdateAPIKey(ctx, writerRow.ID, 0, writerRow.Name, "data_writer", []string{"uns.read", "uns.write", "stream.requests.invoke"})
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(`DROP TRIGGER reject_authority_test_write ON public.uns_record;
+	DROP FUNCTION public.reject_authority_test_write()`).Error)
+	require.Eventually(t, func() bool {
+		var state string
+		return db.Table("public.uns_stream_run_owner").Where("run_id = ?", recoveryID).Pluck("recovery_state", &state).Error == nil && state == "quarantined"
+	}, 15*time.Second, 100*time.Millisecond)
+	require.Empty(t, a.post(reader, "records/find", object{"collectionId": "authority-data", "filter": object{"_id": "recovery-denied"}}, 200)["items"])
+	receiptRow, receiptKey, err := keys.CreateAPIKey(ctx, "receipt-reader", 0, 1, "full_access", "internal", "service", []string{"stream.requests.invoke", "control.read"})
+	require.NoError(t, err)
+	called := call(receiptKey, "authority.read", "receipt", 200)
+	_, err = keys.UpdateAPIKey(ctx, receiptRow.ID, 0, receiptRow.Name, "full_access", []string{"control.read"})
+	require.NoError(t, err)
+	call(receiptKey, "authority.read", "receipt", 403)
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/openapi/v1/controls/authority.read/invocations/get",
+		strings.NewReader(`{"idempotencyKey":"receipt"}`))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-API-Key", receiptKey)
+	response, err := server.Client().Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, 200, response.StatusCode)
+	var receipt object
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&receipt))
+	require.Equal(t, called["runID"], receipt["data"].(object)["execution"].(object)["runId"])
+	require.EqualValues(t, 4, pages.Load(), "读取回执不会重新发出 HTTP 请求")
+	_, err = keys.UpdateAPIKey(ctx, writerRow.ID, 0, writerRow.Name, "data_writer", []string{"stream.requests.invoke"})
+	require.NoError(t, err)
+	call(writer, "authority.write", "write-once", 403)
+	call(writer, "authority.write", "new-denied", 403)
+	require.NoError(t, keys.DeleteAPIKey(ctx, writerRow.ID, 0))
+	call(writer, "authority.read", "after-revoke", 401)
+}

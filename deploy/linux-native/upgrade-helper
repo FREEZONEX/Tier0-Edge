@@ -1,0 +1,5 @@
+#!/bin/sh
+# Root-owned fixed entry. sudoers permits no arguments; only the privileged
+# systemd ExecStartPre and the root worker use the internal recovery arguments.
+set -eu
+exec /etc/tier0-edge/current/native-launcher --fleet-upgrade-helper "$@"

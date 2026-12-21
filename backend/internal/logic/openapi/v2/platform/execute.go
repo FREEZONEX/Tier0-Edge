@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,11 +19,14 @@ import (
 	"backend/internal/domain/asset"
 	"backend/internal/domain/iam"
 	"backend/internal/domain/notify"
+	"backend/internal/domain/notify/openapiresp"
 	"backend/internal/domain/unsv2"
 	"backend/internal/httpx"
 	"backend/internal/infra/filestore"
+	"backend/internal/logic/openapi/v1/mqttauth"
 	"backend/internal/repo"
 	"backend/internal/svc"
+	"backend/internal/types"
 	"github.com/zeromicro/go-zero/core/logx"
 	gozerohttpx "github.com/zeromicro/go-zero/rest/httpx"
 )
@@ -113,6 +117,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	if e.status >= 500 {
 		logx.WithContext(r.Context()).Errorf("platform v2 operation failed: %T", err)
 	}
+	if httpx.WriteWhoamiError(w, r, e.status, e.code, e.message) {
+		return
+	}
 	body := map[string]any{"code": e.code, "retryable": e.status == 429, "details": []any{}}
 	if e.path != "" {
 		body["path"] = e.path
@@ -120,12 +127,52 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	if e.status == 500 || e.status == 504 {
 		body["recommendedAction"] = "Check operation status before retrying; retain the original notification idempotency key"
 	}
-	gozerohttpx.WriteJson(w, e.status, map[string]any{"code": e.status, "msg": e.message, "requestId": httpx.UnsV2RequestID(r.Context()), "data": nil, "error": body})
+	response := map[string]any{"code": e.status, "msg": e.message, "requestId": httpx.UnsV2RequestID(r.Context()), "data": nil, "error": body}
+	if openapiresp.IsV2Route(r.URL.Path) {
+		code, message := e.code, e.message
+		if _, ok := notify.AsCodedError(err); ok {
+			_, code, message = openapiresp.LogicError(err)
+		} else if e.status == http.StatusUnauthorized {
+			code = "INVALID_CREDENTIAL"
+		} else if e.status == http.StatusForbidden {
+			code = "NOTIFICATION_NOT_ALLOWED"
+		}
+		response["errorCode"], response["message"] = code, message
+	}
+	gozerohttpx.WriteJson(w, e.status, response)
 }
 
 func execute(ctx context.Context, service *svc.ServiceContext, operation string, raw []byte) (any, error) {
+	data, err := executeOperation(ctx, service, operation, raw)
+	recordPlatformAudit(ctx, service, operation, raw, data)
+	return data, err
+}
+
+func executeOperation(ctx context.Context, service *svc.ServiceContext, operation string, raw []byte) (any, error) {
 	if operation == "capabilitiesDiscover" {
 		return discoverCapabilities(ctx, service, raw)
+	}
+	if operation == "cloudInfo" {
+		if err := decode(raw, &struct{}{}); err != nil {
+			return nil, err
+		}
+		families := map[string]bool{}
+		for route, registered := range service.PublicRoutes {
+			_, path, ok := strings.Cut(route, " ")
+			if !registered || !ok || !strings.HasPrefix(path, "/openapi/v2/") {
+				continue
+			}
+			family := strings.Split(strings.TrimPrefix(path, "/openapi/v2/"), "/")[0]
+			if family != "" && family != "info" && family != "swagger" && family != "swagger.json" {
+				families[family] = true
+			}
+		}
+		capabilities := make([]string, 0, len(families))
+		for family := range families {
+			capabilities = append(capabilities, family)
+		}
+		sort.Strings(capabilities)
+		return map[string]any{"name": "edge-enterprise", "version": "v2", "mqttBroker": strings.TrimSpace(service.Config.Cluster.ExternalMqttBrokerHost), "capabilities": capabilities}, nil
 	}
 	subject, ok := contextx.SubjectFrom(ctx)
 	if !ok || subject.UserID <= 0 || subject.APIKeyID <= 0 {
@@ -134,11 +181,17 @@ func execute(ctx context.Context, service *svc.ServiceContext, operation string,
 	if subject.APIKeyAppID != "" && subject.APIKeyUsageType != repo.APIKeyUsageAppData {
 		return nil, &apiError{403, "FORBIDDEN", "Legacy runtime App keys use OpenAPI v1; platform v2 requires a personal key or a granted UNS App data key", ""}
 	}
+	if operation == "cloudMQTTAuthCreate" || operation == "cloudMQTTAuthDelete" {
+		return cloudMQTTAuth(ctx, service, subject, operation, raw)
+	}
 	permissions := map[string]string{
 		"identityGet": "openapi.base", "infoGet": "openapi.base", "usersList": "platform.users.read", "projectMembersList": "platform.projects.members.read",
-		"notificationSend": "notifications.send", "notificationStatusGet": "notifications.read",
+		"cloudWhoami": "openapi.base", "cloudMembersListWorkspace": "platform.users.read", "cloudMembersListApp": "platform.users.read",
+		"notificationSend": "notifications.send", "notificationStatusGet": "notifications.read", "cloudNotificationGet": "notifications.read", "cloudNotificationList": "notifications.read",
 		"fileUploadCreate": "asset.file.upload", "fileDownloadCreate": "asset.file.download", "fileDelete": "asset.file.delete",
 		"multipartCreate": "asset.file.upload", "multipartParts": "asset.file.upload", "multipartComplete": "asset.file.upload", "multipartAbort": "asset.file.upload",
+		"cloudAssetUpload": "asset.file.upload", "cloudFileUpload": "asset.file.upload", "cloudFileURL": "asset.file.download", "cloudFileDownload": "asset.file.download", "cloudFileDelete": "asset.file.delete",
+		"cloudMultipartInit": "asset.file.upload", "cloudMultipartPartURLs": "asset.file.upload", "cloudMultipartComplete": "asset.file.upload", "cloudMultipartAbort": "asset.file.upload",
 	}
 	permission, found := permissions[operation]
 	if !found {
@@ -151,6 +204,12 @@ func execute(ctx context.Context, service *svc.ServiceContext, operation string,
 		return nil, err
 	}
 	switch operation {
+	case "cloudWhoami":
+		return cloudWhoami(ctx, service, subject, raw)
+	case "cloudMembersListWorkspace":
+		return cloudMembersListWorkspace(ctx, service, subject, raw)
+	case "cloudMembersListApp":
+		return cloudMembersListApp(ctx, service, subject, raw)
 	case "identityGet", "infoGet":
 		if err := decode(raw, &struct{}{}); err != nil {
 			return nil, err
@@ -190,7 +249,11 @@ func execute(ctx context.Context, service *svc.ServiceContext, operation string,
 	case "projectMembersList":
 		return projectMembers(ctx, service, subject, raw)
 	case "notificationSend":
-		return sendNotification(ctx, service, subject, raw)
+		return cloudNotificationSend(ctx, service, subject, raw)
+	case "cloudNotificationGet":
+		return cloudNotificationGet(ctx, service, subject, raw)
+	case "cloudNotificationList":
+		return cloudNotificationList(ctx, service, subject, raw)
 	case "notificationStatusGet":
 		var input struct {
 			MessageID string `json:"messageId"`
@@ -199,9 +262,92 @@ func execute(ctx context.Context, service *svc.ServiceContext, operation string,
 			return nil, err
 		}
 		return service.App.Notify.GetNotification(ctx, subject.APIKeyID, input.MessageID)
+	case "cloudAssetUpload", "cloudFileUpload", "cloudFileURL", "cloudFileDownload", "cloudFileDelete", "cloudMultipartInit", "cloudMultipartPartURLs", "cloudMultipartComplete", "cloudMultipartAbort":
+		return cloudFileOperation(ctx, service, subject, operation, raw)
 	default:
 		return fileOperation(ctx, service, subject, operation, raw)
 	}
+}
+
+func cloudMQTTAuth(ctx context.Context, service *svc.ServiceContext, subject contextx.Subject, operation string, raw []byte) (any, error) {
+	if subject.APIKeyPermission != repo.APIKeyPermissionFull || subject.APIKeyAppID != "" || subject.KeyType == "app" || subject.MCPRestricted {
+		return nil, forbidden()
+	}
+	if err := validatePlatformRequest(operation, raw); err != nil {
+		return nil, err
+	}
+	var response *types.Envelope
+	var err error
+	if operation == "cloudMQTTAuthCreate" {
+		if !contextx.HasResource(subject, "mqtt.auth.write") {
+			return nil, forbidden()
+		}
+		var input types.OpenapiMqttAuthCreateReq
+		if err := decode(raw, &input); err != nil {
+			return nil, err
+		}
+		response, err = mqttauth.NewOpenapiMqttAuthCreateLogic(ctx, service).OpenapiMqttAuthCreate(&input)
+	} else {
+		if !contextx.HasResource(subject, "mqtt.auth.delete") {
+			return nil, forbidden()
+		}
+		var input types.OpenapiMqttAuthDeleteReq
+		if err := decode(raw, &input); err != nil {
+			return nil, err
+		}
+		response, err = mqttauth.NewOpenapiMqttAuthDeleteLogic(ctx, service).OpenapiMqttAuthDelete(&input)
+	}
+	if err != nil {
+		var failure *httpx.HTTPError
+		if errors.As(err, &failure) {
+			switch failure.Status {
+			case http.StatusBadRequest:
+				return nil, invalid("", failure.Msg)
+			case http.StatusForbidden:
+				return nil, forbidden()
+			case http.StatusConflict:
+				return nil, &apiError{409, "CONFLICT", failure.Msg, ""}
+			}
+		}
+		return nil, err
+	}
+	return response.Data, nil
+}
+
+// ReadFileQuery normalizes SDK GET parameters for the same operation schema
+// and dispatcher used by JSON requests.
+func ReadFileQuery(query string) ([]byte, error) {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return nil, invalid("", "Invalid query parameters")
+	}
+	input := make(map[string]any, len(values))
+	for name, items := range values {
+		if len(items) != 1 {
+			return nil, invalid(name, "Provide one value per query parameter")
+		}
+		if name == "expiredSec" {
+			value, err := strconv.ParseInt(items[0], 10, 64)
+			if err != nil {
+				return nil, invalid(name, "Expected an integer number of seconds")
+			}
+			input[name] = value
+		} else {
+			input[name] = items[0]
+		}
+	}
+	return json.Marshal(input)
+}
+
+func WriteFileRedirect(w http.ResponseWriter, r *http.Request, data any) {
+	location, ok := data.(string)
+	parsed, err := url.Parse(location)
+	if !ok || err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		WriteError(w, r, &apiError{500, "INTERNAL_ERROR", "File download address is unavailable", ""})
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.Redirect(w, r, location, http.StatusFound)
 }
 
 func validatePage(page, size int64) error {
@@ -262,38 +408,19 @@ func projectMembers(ctx context.Context, service *svc.ServiceContext, subject co
 	return map[string]any{"list": list, "total": len(rows), "page": page, "size": size}, nil
 }
 
-func sendNotification(ctx context.Context, service *svc.ServiceContext, subject contextx.Subject, raw []byte) (any, error) {
-	var input struct {
-		RecipientUserID string   `json:"recipientUserId"`
-		Type            string   `json:"type"`
-		Title           string   `json:"title"`
-		Content         string   `json:"content"`
-		IdempotencyKey  string   `json:"idempotencyKey"`
-		Mode            string   `json:"mode"`
-		Link            string   `json:"link"`
-		Channels        []string `json:"channels"`
+func WriteNotificationSend(w http.ResponseWriter, r *http.Request, response *types.PlatformV2Envelope) {
+	data, ok := response.Data.(map[string]any)
+	if !ok {
+		WriteError(w, r, &apiError{500, "INTERNAL_ERROR", "Notification result is unavailable", ""})
+		return
 	}
-	if err := decode(raw, &input); err != nil {
-		return nil, err
+	// The SDK consumes the top-level result. Existing Enterprise callers also
+	// read the conventional envelope on this same route.
+	result := map[string]any{"code": response.Code, "msg": response.Msg, "requestId": response.RequestId, "data": data}
+	for key, value := range data {
+		result[key] = value
 	}
-	if input.Type == "" {
-		input.Type = notify.TypeInbox
-	}
-	senderID, senderName := strconv.FormatInt(subject.UserID, 10), subject.UserName
-	if subject.APIKeyAppID != "" {
-		senderID = subject.APIKeyAppID
-		senderName = subject.APIKeyAppID
-	}
-	n, err := notify.ValidateAndNormalize(input.RecipientUserID, input.Type, input.Title, input.Content, input.IdempotencyKey, "", input.Mode, input.Link, input.Channels, notify.SenderTypeOther, senderID, senderName, nil)
-	if err != nil {
-		return nil, err
-	}
-	// Sender identity is server-derived. UNS App IDs have a broader alphabet
-	// than the legacy caller-supplied docker UUID validator; no input can override it.
-	if subject.APIKeyAppID != "" {
-		n.Sender.Type = notify.SenderTypeApp
-	}
-	return service.App.Notify.SendNotification(ctx, subject, n)
+	gozerohttpx.OkJson(w, result)
 }
 
 type uploadInput struct {
