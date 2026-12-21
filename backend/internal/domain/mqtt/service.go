@@ -15,6 +15,7 @@ import (
 	"backend/internal/fleetlink"
 	"backend/internal/infra/cache"
 	"backend/internal/repo"
+	"backend/internal/runtimeenv"
 	"backend/internal/secrets"
 
 	"github.com/zeromicro/go-zero/core/logx"
@@ -129,14 +130,21 @@ func (s *Service) Auth(ctx context.Context, username, password, clientID, peerHo
 		}
 		return map[string]any{"allow": allow, "result": allowResult(allow)}, nil
 	}
-	_, allow, err := s.clients.FindAuthorizedMqttClient(ctx, username, password, clientID)
+	client, allow, err := s.clients.FindAuthorizedMqttClient(ctx, username, password, clientID)
 	if err != nil {
 		return nil, err
 	}
+	decision := map[string]any{"allow": allow, "result": allowResult(allow)}
 	if allow {
 		_ = s.clients.MarkConnectClientConnected(ctx, username, clientID, peerHost)
+		switch client.Type {
+		case repo.ConnectClientTypeDevice:
+			decision["deviceUsername"] = client.Username
+		case repo.ConnectClientTypeSystem:
+			decision["systemClient"] = true
+		}
 	}
-	return map[string]any{"allow": allow, "result": allowResult(allow)}, nil
+	return decision, nil
 }
 
 func (s *Service) ACL(ctx context.Context, username, clientID, topic, action string) (map[string]any, error) {
@@ -271,7 +279,9 @@ func (s *Service) GenerateClient(ctx context.Context, cmd ClientCommand) (map[st
 	if err != nil {
 		return nil, err
 	}
-	return clientResp(item), nil
+	out := clientResp(item)
+	out["password"] = item.Password
+	return out, nil
 }
 
 func (s *Service) GenerateDeviceClient(ctx context.Context, cmd ClientCommand) (ClientCredential, error) {
@@ -315,6 +325,22 @@ func (s *Service) createClient(ctx context.Context, cmd ClientCommand) (repo.Con
 	return item, nil
 }
 
+// RequireDevice restricts MCP mutations to ordinary devices. Client type and ID
+// are immutable. Neither can be chosen or overwritten by a tool argument.
+func (s *Service) RequireDevice(ctx context.Context, id int64) error {
+	if err := s.requireManagedMQTT(); err != nil {
+		return err
+	}
+	item, err := s.clients.GetConnectClient(ctx, id)
+	if err != nil {
+		return normalizeNotFound(err)
+	}
+	if item.Type != repo.ConnectClientTypeDevice {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Service) ResetPassword(ctx context.Context, id, userID int64) (map[string]any, error) {
 	if err := s.requireManagedMQTT(); err != nil {
 		return nil, err
@@ -323,7 +349,10 @@ func (s *Service) ResetPassword(ctx context.Context, id, userID int64) (map[stri
 	if err != nil {
 		return nil, normalizeNotFound(err)
 	}
-	return clientResp(item), nil
+	out := clientResp(item)
+	out["password"] = item.Password
+	s.disconnectDevice(ctx, item, out)
+	return out, nil
 }
 
 func (s *Service) SetAuth(ctx context.Context, id, userID int64, enabled bool) (map[string]any, error) {
@@ -338,17 +367,27 @@ func (s *Service) SetAuth(ctx context.Context, id, userID int64, enabled bool) (
 	if err != nil {
 		return nil, normalizeNotFound(err)
 	}
-	return clientResp(item), nil
+	out := clientResp(item)
+	if !enabled {
+		s.disconnectDevice(ctx, item, out)
+	}
+	return out, nil
 }
 
 func (s *Service) DeleteClient(ctx context.Context, id, userID int64) (map[string]any, error) {
 	if err := s.requireManagedMQTT(); err != nil {
 		return nil, err
 	}
-	if err := s.clients.DeleteConnectClient(ctx, id, userID); err != nil {
-		return nil, normalizeNotFound(err)
+	item, deleted, err := s.clients.DeleteConnectClientByType(ctx, id, userID, 0)
+	if err != nil {
+		return nil, err
 	}
-	return map[string]any{"id": id, "deleted": true}, nil
+	if !deleted {
+		return nil, ErrNotFound
+	}
+	out := map[string]any{"id": id, "deleted": true}
+	s.disconnectDevice(ctx, item, out)
+	return out, nil
 }
 
 func (s *Service) DeleteDeviceClient(ctx context.Context, id, userID int64) (bool, error) {
@@ -365,8 +404,35 @@ func (s *Service) DeleteDeviceClient(ctx context.Context, id, userID int64) (boo
 	if !deleted {
 		return true, nil
 	}
-	s.kickClient(ctx, item.ClientID)
+	s.disconnectDevice(ctx, item, nil)
 	return true, nil
+}
+
+// Native supports multiple simultaneous Client IDs per credential. Only use
+// this management extension with the bundled broker. A failed disconnect
+// must not hide a newly rotated password or suggest the DB mutation failed.
+func (s *Service) disconnectDevice(ctx context.Context, item repo.ConnectClient, out map[string]any) {
+	if item.Type != repo.ConnectClientTypeDevice {
+		return
+	}
+	key, _ := secrets.EMQXAPIKey()
+	if !runtimeenv.IsNative() || key != "native" {
+		s.kickClient(ctx, item.ClientID)
+		return
+	}
+	resp, err := s.brokerRequest(context.WithoutCancel(ctx), http.MethodDelete, "/api/v5/clients?username="+url.QueryEscape(item.Username))
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			err = brokerUnavailable{}
+		}
+	}
+	if out != nil {
+		out["sessionsRevoked"] = err == nil
+	}
+	if err != nil {
+		logx.WithContext(ctx).Errorf("could not disconnect MQTT device %d", item.ID)
+	}
 }
 
 func (s *Service) kickClient(ctx context.Context, clientID string) {
@@ -433,7 +499,6 @@ func clientResp(item repo.ConnectClient) map[string]any {
 		"connectStatus":               item.ConnectStatus,
 		"authStatus":                  item.AuthStatus,
 		"description":                 item.Description,
-		"password":                    item.Password,
 		"clientId":                    item.ClientID,
 		"username":                    item.Username,
 		"type":                        clientTypeName(item.Type),

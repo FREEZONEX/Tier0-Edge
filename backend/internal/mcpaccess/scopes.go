@@ -15,11 +15,14 @@ type Definition struct {
 }
 
 const (
-	AppDeployScope = "uns.app.deploy"
-	AppRolesScope  = "uns.app.roles"
+	AppDeployScope  = "uns.app.deploy"
+	AppRolesScope   = "uns.app.roles"
+	MQTTManageScope = "mqtt.manage"
 )
 
 var appDeployResources = []string{"uns.read", "uns.app.read", "uns.app.manage", "uns.app.credentials", "asset.file.upload"}
+
+var mqttManageResources = []string{"uns.read", "mqtt.auth.manage", "mqtt.auth.write"}
 
 var Definitions = []Definition{
 	{"fleet.control.automate", []string{"control.automate"}, true},
@@ -46,6 +49,7 @@ var Definitions = []Definition{
 	{"uns.app.manage", []string{"uns.app.manage", "uns.app.read"}, true},
 	{AppDeployScope, appDeployResources, true},
 	{AppRolesScope, appDeployResources, true},
+	{MQTTManageScope, mqttManageResources, true},
 	{"uns.delete", []string{"uns.delete"}, true},
 	{"offline_access", nil, false},
 }
@@ -66,8 +70,8 @@ func Has(subject contextx.Subject, scope string) bool {
 	return false
 }
 
-// Sessions may consent in the browser. Only a grant-bound user can deploy.
-func appDeployPrincipal(subject contextx.Subject) bool {
+// Browser sessions can consent. Only a grant-bound user can use these scopes through MCP.
+func userConsentPrincipal(subject contextx.Subject) bool {
 	return subject.UserID > 0 && subject.FleetTask == nil &&
 		subject.APIKeyID == 0 && subject.APIKeyName == "" && subject.APIKeyPrefix == "" &&
 		subject.APIKeyAppID == "" && subject.APIKeyUsageType == "" &&
@@ -75,17 +79,25 @@ func appDeployPrincipal(subject contextx.Subject) bool {
 		(subject.AuthType == "session" || subject.AuthType == "mcpOAuth" && strings.TrimSpace(subject.MCPGrantID) != "")
 }
 
-func CanDeployApp(subject contextx.Subject) bool {
-	if subject.AuthType != "mcpOAuth" || !subject.MCPRestricted || !appDeployPrincipal(subject) ||
-		!Has(subject, AppDeployScope) || !Has(subject, "uns.app.manage") {
+func hasUserGrant(subject contextx.Subject, scope string, resources []string) bool {
+	if subject.AuthType != "mcpOAuth" || !subject.MCPRestricted || !userConsentPrincipal(subject) ||
+		!Has(subject, scope) {
 		return false
 	}
-	for _, key := range appDeployResources {
+	for _, key := range resources {
 		if !contextx.HasResource(subject, key) {
 			return false
 		}
 	}
 	return true
+}
+
+func CanDeployApp(subject contextx.Subject) bool {
+	return Has(subject, "uns.app.manage") && hasUserGrant(subject, AppDeployScope, appDeployResources)
+}
+
+func CanManageMQTT(subject contextx.Subject) bool {
+	return Has(subject, "uns.read") && hasUserGrant(subject, MQTTManageScope, mqttManageResources)
 }
 
 // Workspace roles can affect other apps, so deployment alone is insufficient.
@@ -96,7 +108,7 @@ func CanManageAppRoles(subject contextx.Subject) bool {
 func Available(subject contextx.Subject) []string {
 	out := []string{}
 	for _, d := range Definitions {
-		if (d.Scope == AppDeployScope || d.Scope == AppRolesScope) && !appDeployPrincipal(subject) {
+		if (d.Scope == AppDeployScope || d.Scope == AppRolesScope || d.Scope == MQTTManageScope) && !userConsentPrincipal(subject) {
 			continue
 		}
 		allowed := true
@@ -127,6 +139,9 @@ func Constrain(subject contextx.Subject, requested []string) contextx.Subject {
 		if d.Scope == AppRolesScope && !slices.Contains(requested, AppDeployScope) {
 			continue
 		}
+		if d.Scope == MQTTManageScope && !slices.Contains(requested, "uns.read") {
+			continue
+		}
 		selected := false
 		for _, v := range requested {
 			if v == d.Scope {
@@ -143,6 +158,10 @@ func Constrain(subject contextx.Subject, requested []string) contextx.Subject {
 			continue
 		}
 		effective = append(effective, d.Scope)
+		// Deletion is optional, and never implied by device management.
+		if d.Scope == MQTTManageScope && contextx.HasResource(subject, "mqtt.auth.delete") {
+			resources["mqtt.auth.delete"] = struct{}{}
+		}
 		for _, key := range d.Resources {
 			resources[key] = struct{}{}
 		}
