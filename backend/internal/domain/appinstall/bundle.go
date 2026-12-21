@@ -248,7 +248,7 @@ func readSmall(f *zip.File) ([]byte, error) {
 	return b, err
 }
 
-func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
+func inspectArchive(z *zip.ReadCloser, strictRoles bool) (Bundle, error) {
 	b := Bundle{Ignored: []string{}}
 	if len(z.File) == 0 || len(z.File) > maxBundleFiles {
 		return b, errors.New("invalid App file count")
@@ -374,12 +374,15 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 		if rel == "flow.json" || rel == "flows.json" || strings.HasPrefix(rel, "flows/") {
 			return b, errors.New("legacy Node-RED Flow files are not supported; declare Source and Stream in metadata.json")
 		}
+		if strictRoles && strings.EqualFold(rel, "roles.json") && (rel != "roles.json" || f.FileInfo().IsDir()) {
+			return b, errors.New("Expected a roles.json file at the package root")
+		}
 		if rel == "roles.json" {
 			raw, err := readSmall(f)
 			if err != nil {
 				return b, err
 			}
-			b.Roles, err = readBundleRoles(raw)
+			b.Roles, err = parseBundleRoles(raw, strictRoles)
 			b.InvalidRoles = err != nil
 		}
 		if rel == "uns.json" || rel == "role.json" {
@@ -546,6 +549,10 @@ func inspectArchive(z *zip.ReadCloser) (Bundle, error) {
 	return b, nil
 }
 func InspectBundle(filename string) (Bundle, error) {
+	return inspectBundle(filename, false)
+}
+
+func inspectBundle(filename string, strictRoles bool) (Bundle, error) {
 	info, err := os.Stat(filename)
 	if err != nil {
 		return Bundle{}, err
@@ -558,7 +565,7 @@ func InspectBundle(filename string) (Bundle, error) {
 		return Bundle{}, errors.New("invalid App ZIP")
 	}
 	defer z.Close()
-	return inspectArchive(z)
+	return inspectArchive(z, strictRoles)
 }
 
 // InspectBundleForEnv inspects the bundle structure and validates native addon
@@ -589,7 +596,7 @@ func ExtractBundle(ctx context.Context, filename, destination string) (b Bundle,
 		return b, errors.New("invalid App ZIP")
 	}
 	defer z.Close()
-	b, err = inspectArchive(z)
+	b, err = inspectArchive(z, mcpRunFrom(ctx) != nil)
 	if err != nil {
 		return b, err
 	}

@@ -37,7 +37,7 @@ import (
 
 // Exercise real PKCE, grant lookup and MCP transport. Only the browser's
 // already logged-in test user is injected directly.
-func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, deploy bool) string {
+func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, extra ...string) string {
 	t.Helper()
 	ctx := t.Context()
 	const redirect = "http://127.0.0.1/callback"
@@ -48,10 +48,7 @@ func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, deploy boo
 	hash := sha256.Sum256([]byte(verifier))
 	pending, browser, err := oauth.Begin(ctx, types.McpOAuthAuthorizeReq{ClientId: clientID, RedirectUri: redirect, Resource: resource, State: "local", ResponseType: "code", CodeChallenge: base64.RawURLEncoding.EncodeToString(hash[:]), CodeChallengeMethod: "S256"})
 	require.NoError(t, err)
-	scopes := []string{"uns.read", "uns.app.manage"}
-	if deploy {
-		scopes = append(scopes, mcpaccess.AppDeployScope)
-	}
+	scopes := append([]string{"uns.read", "uns.app.manage"}, extra...)
 	session := contextx.WithSubject(ctx, contextx.Subject{AuthType: "session", UserID: 1})
 	decision, err := oauth.Decide(session, types.McpOAuthDecisionReq{RequestId: pending.RequestID, Allow: true, Scopes: scopes}, browser)
 	require.NoError(t, err)
@@ -72,6 +69,10 @@ func localAppZIP(t *testing.T, version string) []byte {
 		if file == "server.mjs" {
 			contents = bytes.ReplaceAll(contents, []byte("node: process.version"), []byte("node: process.version, revision: '"+version+"'"))
 		}
+		if version == "roles" {
+			contents = bytes.ReplaceAll(contents, []byte("tier0-native-hello"), []byte("tier0-role-check"))
+			contents = bytes.ReplaceAll(contents, []byte("Native Hello"), []byte("Role Check"))
+		}
 		if version == "broken" {
 			contents = bytes.ReplaceAll(contents, []byte("tier0-native-hello"), []byte("tier0-broken"))
 			contents = bytes.ReplaceAll(contents, []byte("Native Hello"), []byte("Broken App"))
@@ -82,6 +83,12 @@ func localAppZIP(t *testing.T, version string) []byte {
 		w, err := z.Create(file)
 		require.NoError(t, err)
 		_, err = w.Write(contents)
+		require.NoError(t, err)
+	}
+	if version == "roles" {
+		w, err := z.Create("roles.json")
+		require.NoError(t, err)
+		_, err = w.Write([]byte(`{"roles":[{"role_key":"operator","name":"Operators"}]}`))
 		require.NoError(t, err)
 	}
 	require.NoError(t, z.Close())
@@ -121,9 +128,9 @@ func TestLocalAppDeployment(t *testing.T) {
 	service.SetNativeApps(management, files, nil, oauth.RefreshSubject)
 	mux.HandleFunc(EndpointPath, oauth.Protect(permission.New(ctx), service.ServeHTTP))
 	mux.HandleFunc(AppUploadPath, service.ServeAppUpload)
-	limited := appToken(t, oauth, config.PublicURL, false)
-	token := appToken(t, oauth, config.PublicURL, true)
-	other := appToken(t, oauth, config.PublicURL, true)
+	limited := appToken(t, oauth, config.PublicURL)
+	token := appToken(t, oauth, config.PublicURL, mcpaccess.AppDeployScope)
+	other := appToken(t, oauth, config.PublicURL, mcpaccess.AppDeployScope)
 	rpc := func(auth, method string, params any, forwarded bool) map[string]any {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -279,6 +286,18 @@ func TestLocalAppDeployment(t *testing.T) {
 	require.NotEmpty(t, logs["error"])
 	require.Contains(t, logs["logs"], "启动失败\n  detail=a&b <test>\n")
 	require.Contains(t, logs["logs"], "Error: startup test\n    at ")
+	rolesToken := appToken(t, oauth, config.PublicURL, mcpaccess.AppDeployScope, mcpaccess.AppRolesScope)
+	secondGrant := appToken(t, oauth, config.PublicURL, mcpaccess.AppDeployScope, mcpaccess.AppRolesScope)
+	roleTools := list(rolesToken, false)
+	deployTools := list(token, false)
+	proxiedTools := list(rolesToken, true)
+	for _, name := range []string{"list_business_roles", "sync_business_roles", "list_app_role_members", "assign_app_roles"} {
+		require.Contains(t, roleTools, name)
+		require.NotContains(t, deployTools, name)
+		require.NotContains(t, proxiedTools, name)
+	}
+	testLocalAppRoles(t, store, rolesToken, secondGrant, call)
+
 	data := localAppZIP(t, "revoked")
 	in := appUploadInput{SizeBytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
 	wrong := call(token, "app_upload", in, true)
@@ -289,4 +308,93 @@ func TestLocalAppDeployment(t *testing.T) {
 	_, err = oauth.RevokeGrant(contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session"}), subject.MCPGrantID)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusForbidden, post(pending["ticket"].(string), data))
+}
+
+func testLocalAppRoles(t *testing.T, store *repo.Store, token, other string, call func(string, string, any, bool) map[string]any) {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, store.DB().Exec("INSERT INTO sys_user_info(user_id,user_name,nick_name,password,status) VALUES (11,'role-member','Test Member','unused-test-hash',1)").Error)
+	require.NoError(t, store.DB().Exec("INSERT INTO sys_workspace_user(id,workspace_id,user_id,role_id,role_code) VALUES(101,1,11,2,'operator')").Error)
+	require.NoError(t, store.DB().Exec("INSERT INTO sys_user_group(id,group_name) VALUES(32,'Quality')").Error)
+	require.NoError(t, store.DB().Exec("INSERT INTO sys_user_group_member(user_id,group_id) VALUES(11,32)").Error)
+	require.NoError(t, repo.SaveBusinessRole(ctx, repo.BusinessRole{Key: "separate", Name: "Other team", UserIDs: []string{"11"}, GroupIDs: []string{}}))
+	raw := localAppZIP(t, "roles")
+	uploaded := call(token, "app_upload", appUploadInput{SizeBytes: int64(len(raw)), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), ZIPBase64: base64.StdEncoding.EncodeToString(raw)}, true)
+	uploadID := uploaded["uploadId"].(string)
+	plan := call(token, "app_preview", appPreviewInput{UploadID: uploadID}, true)
+	require.Equal(t, "businessRoles", plan["visibility"])
+	require.NotEmpty(t, plan["rolePlan"])
+	task := call(token, "app_import", appImportInput{UploadID: uploadID, PlanDigest: plan["planDigest"].(string), Confirmed: true, IdempotencyKey: uuid.NewString()}, true)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		state := call(token, "app_status", appStatusInput{JobID: task["jobId"].(string)}, true)
+		if state["status"] == "succeeded" {
+			break
+		}
+		if state["status"] == "failed" || time.Now().After(deadline) {
+			t.Fatalf("role install failed at %v: %v", state["stage"], state["error"])
+		}
+	}
+	id := task["appId"].(string)
+	checkAccess := func(want bool) {
+		t.Helper()
+		_, err := unsv2.ResolveNativeAppRoles(ctx, id, 11)
+		if want {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, unsv2.ErrNativeAppAccess)
+		}
+	}
+	checkAccess(false)
+	sync := roleSyncInput{AppID: id, Roles: []appinstall.BundleRole{{Key: "reviewer", Name: "Reviewers"}}, DryRun: true}
+	call(other, "sync_business_roles", sync, false)
+	call(token, "sync_business_roles", sync, true)
+	lookup := func() float64 {
+		return call(token, "list_business_roles", roleCatalogInput{Search: "reviewer"}, true)["total"].(float64)
+	}
+	require.Zero(t, lookup())
+	sync.DryRun = false
+	require.NotEmpty(t, call(token, "sync_business_roles", sync, true)["roleKeys"])
+	require.Equal(t, 1., lookup())
+	require.Empty(t, call(token, "sync_business_roles", sync, true)["roleKeys"])
+	user := roleMemberInput{AppID: id, Search: "role-member"}
+	call(other, "list_app_role_members", user, false)
+	target := func(in roleMemberInput) map[string]any {
+		t.Helper()
+		items := call(token, "list_app_role_members", in, true)["items"].([]any)
+		require.Len(t, items, 1)
+		return items[0].(map[string]any)
+	}
+	require.Equal(t, "11", target(user)["targetId"])
+	group := roleMemberInput{AppID: id, TargetType: "group", Search: "Quality"}
+	require.Equal(t, "32", target(group)["targetId"])
+	grant := roleAssignmentInput{AppID: id, TargetType: "user", TargetID: "11", Action: "grant", RoleKeys: []string{"operator"}, DryRun: true}
+	call(other, "assign_app_roles", grant, false)
+	require.NotEmpty(t, call(token, "assign_app_roles", grant, true)["affectedApps"])
+	checkAccess(false)
+	grant.DryRun = false
+	for _, bad := range [][]string{{"separate"}, {"operator", "operator"}, {"operator", "unknown"}} {
+		invalid := grant
+		invalid.RoleKeys = bad
+		call(token, "assign_app_roles", invalid, false)
+	}
+	checkAccess(false)
+	call(token, "assign_app_roles", grant, true)
+	require.Empty(t, call(token, "assign_app_roles", grant, true)["changedRoleKeys"])
+	checkAccess(true)
+	byGroup := roleAssignmentInput{AppID: id, TargetType: "group", TargetID: "32", RoleKeys: []string{"reviewer"}, Action: "grant"}
+	call(token, "assign_app_roles", byGroup, true)
+	require.ElementsMatch(t, []string{"operator", "reviewer"}, target(user)["effectiveRoleKeys"])
+	grant.Action = "revoke"
+	call(token, "assign_app_roles", grant, true)
+	checkAccess(true)
+	member := target(user)
+	require.Empty(t, member["directRoleKeys"])
+	require.NotEmpty(t, member["inherited"])
+	require.ElementsMatch(t, []string{"reviewer"}, member["effectiveRoleKeys"])
+	byGroup.Action = "revoke"
+	call(token, "assign_app_roles", byGroup, true)
+	checkAccess(false)
+	remaining, err := repo.UserBusinessRoles(ctx, 11)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"separate": "Other team"}, remaining)
 }

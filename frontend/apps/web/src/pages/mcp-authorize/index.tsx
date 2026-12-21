@@ -9,6 +9,7 @@ import { hasSession } from '@/utils/auth';
 import { useTranslate } from '@/hooks';
 import {
   MCP_APP_DEPLOY_SCOPE,
+  MCP_APP_ROLES_SCOPE,
   mcpCanRequestAppDeploy,
   mcpPresetScopes,
   type McpAccessPreset,
@@ -138,13 +139,13 @@ export default function McpAuthorizePage() {
               options={[
                 { value: 'read', label: t('preset.read') },
                 { value: 'write', label: t('preset.write'), disabled: !canWrite },
-                { value: 'all', label: t('preset.all'), disabled: !canDelete },
+                { value: 'all', label: t('preset.all'), disabled: !canDelete && !canDeploy },
               ]}
             />
             <p>{t(`presetDesc.${preset}`)}</p>
             {preset === 'all' && canDelete && <Alert type="warning" showIcon message={t('deleteIncluded')} />}
             {!canWrite && <p className={styles.hint}>{t(requestedWrite ? 'accountReadOnly' : 'requestReadOnly')}</p>}
-            {request.requestedScopes.includes(MCP_APP_DEPLOY_SCOPE) && (
+            {preset !== 'all' && request.requestedScopes.includes(MCP_APP_DEPLOY_SCOPE) && (
               <Alert
                 type="warning"
                 showIcon
@@ -160,6 +161,8 @@ export default function McpAuthorizePage() {
                 description={t(canDeploy ? 'deployWarning' : 'notGranted')}
               />
             )}
+            {preset === 'all' && selected.includes(MCP_APP_DEPLOY_SCOPE) && <p>{t('deployWarning')}</p>}
+            {selected.includes(MCP_APP_ROLES_SCOPE) && <p>{t('rolesWarning')}</p>}
             <details className={styles.details}>
               <summary>{t('scopeDetails')}</summary>
               <ul>

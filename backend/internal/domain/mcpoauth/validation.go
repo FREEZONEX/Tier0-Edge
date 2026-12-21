@@ -72,6 +72,9 @@ func scopeList(text string) ([]string, error) {
 			out = append(out, v)
 		}
 	}
+	if seen[mcpaccess.AppRolesScope] && !seen[mcpaccess.AppDeployScope] {
+		return nil, invalid("invalid_scope")
+	}
 	if seen[mcpaccess.AppDeployScope] && !seen["uns.app.manage"] {
 		return nil, invalid("invalid_scope")
 	}

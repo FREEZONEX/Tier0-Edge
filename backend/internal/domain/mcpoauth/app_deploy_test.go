@@ -35,6 +35,7 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 	info, err := service.ResourceMetadata(ctx)
 	require.NoError(t, err)
 	require.Contains(t, info.(map[string]any)["scopes_supported"], mcpaccess.AppDeployScope)
+	require.Contains(t, info.(map[string]any)["scopes_supported"], mcpaccess.AppRolesScope)
 	// A client which omits scope during registration and authorization must
 	// be able to request the full supported list, without receiving it.
 	client, err := service.Register(ctx, types.McpOAuthRegisterReq{RedirectUris: []string{redirect}})
@@ -47,6 +48,7 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 		CodeChallengeMethod: "S256", CodeChallenge: base64.RawURLEncoding.EncodeToString(challenge[:]), State: "test",
 	}
 	deployment := []string{"uns.read", "uns.app.manage", mcpaccess.AppDeployScope}
+	withRoles := append(deployment, mcpaccess.AppRolesScope)
 	for _, tc := range []struct {
 		name, requested string
 		consent         []string
@@ -56,6 +58,10 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 		{"read-only client", "uns.read", deployment, true, false},
 		{"missing app management", "", []string{"uns.read", mcpaccess.AppDeployScope}, true, false},
 		{"explicit deployment", "", deployment, false, true},
+		{"roles without deployment", "", []string{"uns.read", "uns.app.manage", mcpaccess.AppRolesScope}, true, false},
+		{"roles without app management", "", []string{"uns.read", mcpaccess.AppDeployScope, mcpaccess.AppRolesScope}, true, false},
+		{"deployment-only client", strings.Join(deployment, " "), withRoles, true, false},
+		{"explicit workspace roles", "", withRoles, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request.Scope = tc.requested
@@ -64,7 +70,8 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 			detail, err := service.Request(browser, pending.RequestID, cookie)
 			require.NoError(t, err)
 			options := detail.(map[string]any)["availableScopes"].([]string)
-			require.Equal(t, tc.requested == "", has(options, mcpaccess.AppDeployScope))
+			require.Equal(t, tc.requested != "uns.read", has(options, mcpaccess.AppDeployScope))
+			require.Equal(t, tc.requested == "", has(options, mcpaccess.AppRolesScope))
 			result, err := service.Decide(browser, types.McpOAuthDecisionReq{
 				RequestId: pending.RequestID, Allow: true, Scopes: tc.consent,
 			}, cookie)
@@ -85,10 +92,16 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.deploy, mcpaccess.CanDeployApp(subject))
 			require.False(t, contextx.HasResource(subject, "uns.write"))
-			if !tc.deploy {
+			roles := has(tc.consent, mcpaccess.AppRolesScope)
+			require.Equal(t, roles, mcpaccess.CanManageAppRoles(subject))
+			if !roles {
+				scope := deployment
+				if tc.deploy {
+					scope = withRoles
+				}
 				_, err = service.Exchange(ctx, types.McpOAuthTokenReq{
 					GrantType: "refresh_token", ClientId: clientID, Resource: resource,
-					RefreshToken: token["refresh_token"].(string), Scope: strings.Join(deployment, " "),
+					RefreshToken: token["refresh_token"].(string), Scope: strings.Join(scope, " "),
 				})
 				require.ErrorContains(t, err, "invalid_scope")
 			}

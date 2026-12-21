@@ -1,9 +1,12 @@
 package appinstall
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -29,15 +32,58 @@ type RolePlan struct {
 }
 
 func readBundleRoles(raw []byte) ([]BundleRole, error) {
+	return parseBundleRoles(raw, true)
+}
+
+var roleLocale = regexp.MustCompile(`^[a-z]{2}(-[A-Z]{2})?$`)
+
+// Edge stores one label per role. Prefer the export's default locale, then
+// legacy text and a deterministic fallback for historical multilingual roles.
+func roleText(raw json.RawMessage, labels map[string]string, locale string) (string, error) {
+	var plain string
+	if len(raw) != 0 && json.Unmarshal(raw, &plain) != nil {
+		var legacy map[string]string
+		if json.Unmarshal(raw, &legacy) != nil {
+			return "", errors.New("Invalid role text")
+		}
+		maps.Copy(legacy, labels)
+		labels = legacy
+	}
+	fallback := ""
+	for tag, value := range labels {
+		if !roleLocale.MatchString(tag) {
+			return "", errors.New("Invalid role locale")
+		}
+		if strings.TrimSpace(value) != "" && (fallback == "" || tag < fallback) {
+			fallback = tag
+		}
+	}
+	for _, value := range []string{labels[locale], plain, labels["en"], labels["en-US"], labels["zh"], labels["zh-CN"], labels[fallback]} {
+		if text := strings.TrimSpace(value); text != "" {
+			return text, nil
+		}
+	}
+	return "", nil
+}
+
+func parseBundleRoles(raw []byte, strict bool) ([]BundleRole, error) {
 	var file struct {
 		Roles []struct {
-			Key         string          `json:"role_key"`
-			Alias       string          `json:"key"`
-			Name        json.RawMessage `json:"name"`
-			Description string          `json:"description"`
+			Key          string            `json:"role_key"`
+			Alias        string            `json:"key"`
+			Name         json.RawMessage   `json:"name"`
+			Description  json.RawMessage   `json:"description"`
+			Locale       string            `json:"default_locale"`
+			Names        map[string]string `json:"role_name_i18n"`
+			Descriptions map[string]string `json:"role_description_i18n"`
 		} `json:"roles"`
 	}
-	if err := json.Unmarshal(raw, &file); err != nil || file.Roles == nil || len(file.Roles) > 200 {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if strict {
+		// In particular, never silently accept user or group assignments.
+		decoder.DisallowUnknownFields()
+	}
+	if !json.Valid(raw) || decoder.Decode(&file) != nil || file.Roles == nil || len(file.Roles) > 200 {
 		return nil, errors.New("Invalid roles.json")
 	}
 	result := make([]BundleRole, 0, len(file.Roles))
@@ -46,24 +92,17 @@ func readBundleRoles(raw []byte) ([]BundleRole, error) {
 		if r.Key == "" {
 			r.Key = r.Alias
 		}
-		var name string
-		if err := json.Unmarshal(r.Name, &name); err != nil {
-			var labels map[string]string
-			if json.Unmarshal(r.Name, &labels) == nil {
-				for _, lang := range []string{"en", "en-US", "zh", "zh-CN"} {
-					if labels[lang] != "" {
-						name = labels[lang]
-						break
-					}
-				}
-			}
+		if strict && r.Alias != "" && r.Key != r.Alias || r.Locale != "" && !roleLocale.MatchString(r.Locale) {
+			return nil, errors.New("Invalid role key or default locale in roles.json")
 		}
-		name = strings.TrimSpace(name)
-		if !businessKey.MatchString(r.Key) || len(r.Key) > 63 || seen[r.Key] || name == "" || common.ExceedNameLimit(name) || common.ExceedDescLimit(r.Description) {
+		name, nameErr := roleText(r.Name, r.Names, r.Locale)
+		description, descErr := roleText(r.Description, r.Descriptions, r.Locale)
+		if nameErr != nil || descErr != nil || !businessKey.MatchString(r.Key) || common.ExceedNameLimit(r.Key) ||
+			seen[r.Key] || name == "" || common.ExceedNameLimit(name) || common.ExceedDescLimit(description) {
 			return nil, errors.New("Invalid or duplicate role in roles.json")
 		}
 		seen[r.Key] = true
-		result = append(result, BundleRole{r.Key, name, strings.TrimSpace(r.Description)})
+		result = append(result, BundleRole{r.Key, name, description})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Key < result[j].Key })
 	return result, nil
@@ -101,6 +140,16 @@ func importRolePlan(ctx context.Context, roles []BundleRole, request InstallRequ
 	if err := repo.LockBusinessRoles(db); err != nil {
 		return nil, err
 	}
+	if request.MCP != nil {
+		run := mcpRunFrom(ctx)
+		if run == nil || run.appID != request.AppID || *request.MCP != run.mcpConfirmation ||
+			run.rolePlanDigest == "" || request.RolePlanDigest != run.rolePlanDigest || request.SkipInvalidRoles || len(request.RenameRoleKeys) != 0 {
+			return nil, forbiddenRequest("Invalid App role confirmation")
+		}
+		if err := run.refresh(ctx); err != nil {
+			return nil, err
+		}
+	}
 	plan, err := previewRolePlan(ctx, roles)
 	if err != nil {
 		return nil, err
@@ -119,6 +168,9 @@ func importRolePlan(ctx context.Context, roles []BundleRole, request InstallRequ
 			if err = db.Exec("INSERT INTO workspace_business_role(role_key,name,description) VALUES (?,?,?)", r.Key, r.Name, r.Description).Error; err != nil {
 				return nil, err
 			}
+		} else if request.MCP != nil {
+			// The workspace owns shared labels, descriptions and assignments.
+			name = r.ExistingName
 		} else {
 			name = r.ExistingName
 			if rename[r.Key] && r.ExistingName != r.Name {

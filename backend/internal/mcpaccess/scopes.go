@@ -14,7 +14,10 @@ type Definition struct {
 	Writable  bool
 }
 
-const AppDeployScope = "uns.app.deploy"
+const (
+	AppDeployScope = "uns.app.deploy"
+	AppRolesScope  = "uns.app.roles"
+)
 
 var appDeployResources = []string{"uns.read", "uns.app.read", "uns.app.manage", "uns.app.credentials", "asset.file.upload"}
 
@@ -42,6 +45,7 @@ var Definitions = []Definition{
 	{"stream.requests.write", []string{"stream.requests.write"}, true},
 	{"uns.app.manage", []string{"uns.app.manage", "uns.app.read"}, true},
 	{AppDeployScope, appDeployResources, true},
+	{AppRolesScope, appDeployResources, true},
 	{"uns.delete", []string{"uns.delete"}, true},
 	{"offline_access", nil, false},
 }
@@ -84,10 +88,15 @@ func CanDeployApp(subject contextx.Subject) bool {
 	return true
 }
 
+// Workspace roles can affect other apps, so deployment alone is insufficient.
+func CanManageAppRoles(subject contextx.Subject) bool {
+	return CanDeployApp(subject) && Has(subject, AppRolesScope)
+}
+
 func Available(subject contextx.Subject) []string {
 	out := []string{}
 	for _, d := range Definitions {
-		if d.Scope == AppDeployScope && !appDeployPrincipal(subject) {
+		if (d.Scope == AppDeployScope || d.Scope == AppRolesScope) && !appDeployPrincipal(subject) {
 			continue
 		}
 		allowed := true
@@ -112,7 +121,10 @@ func Constrain(subject contextx.Subject, requested []string) contextx.Subject {
 	effective := []string{}
 	resources := map[string]struct{}{}
 	for _, d := range Definitions {
-		if d.Scope == AppDeployScope && !slices.Contains(requested, "uns.app.manage") {
+		if (d.Scope == AppDeployScope || d.Scope == AppRolesScope) && !slices.Contains(requested, "uns.app.manage") {
+			continue
+		}
+		if d.Scope == AppRolesScope && !slices.Contains(requested, AppDeployScope) {
 			continue
 		}
 		selected := false

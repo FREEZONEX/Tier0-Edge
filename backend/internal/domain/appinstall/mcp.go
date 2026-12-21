@@ -43,6 +43,9 @@ type mcpRun struct {
 	api                      *MCP
 	fileID, appID, releaseID string
 	initial                  *DeploymentConfiguration
+	roles                    []BundleRole
+	rolePlanDigest           string
+	definitionRevision       int64
 }
 
 func mcpRunFrom(ctx context.Context) *mcpRun {
@@ -64,10 +67,21 @@ func (api *MCP) authorize(ctx context.Context) (*mcpRun, error) {
 }
 
 func (r *mcpRun) refresh(ctx context.Context) error {
+	return r.refreshAccess(ctx, r.rolePlanDigest != "")
+}
+
+func (r *mcpRun) requireRoles(ctx context.Context) error {
+	return r.refreshAccess(ctx, true)
+}
+
+func (r *mcpRun) refreshAccess(ctx context.Context, roles bool) error {
 	actor, _ := contextx.SubjectFrom(ctx)
 	current, err := r.api.refresh(ctx, actor)
 	if err != nil || !mcpaccess.CanDeployApp(current) || actor.UserID != current.UserID || actor.MCPGrantID != current.MCPGrantID || !domainlicense.Default().CapabilityAllowed("app") {
 		return forbiddenRequest("App deployment consent expired or was revoked")
+	}
+	if roles && (!mcpaccess.CanManageAppRoles(actor) || !mcpaccess.CanManageAppRoles(current)) {
+		return forbiddenRequest("App role management consent required")
 	}
 	return nil
 }
@@ -125,17 +139,37 @@ func (r *mcpRun) plan(ctx context.Context) (string, string, error) {
 			return "", "", repo.ErrConflict
 		}
 	}
-	plan, err := resourceDigest([]any{"native-app-mcp/plan/v1", r.Owner, r.fileID, r.SHA256,
-		r.appID, r.ReplaceAppID, row.ReleaseID, row.PackageSHA256, row.Revision, definition.Revision, app.Roles, visibility})
+	if r.PlanDigest == "" {
+		r.definitionRevision = definition.Revision
+	}
+	if r.rolePlanDigest != "" {
+		visibility = "businessRoles"
+	}
+	binding := []any{"native-app-mcp/plan/v1", r.Owner, r.fileID, r.SHA256,
+		r.appID, r.ReplaceAppID, row.ReleaseID, row.PackageSHA256, row.Revision, definition.Revision, app.Roles, visibility}
+	if r.rolePlanDigest != "" {
+		binding = append(binding, r.rolePlanDigest)
+	}
+	plan, err := resourceDigest(binding)
 	return plan, visibility, err
 }
 
 func (r *mcpRun) checkInstall(ctx context.Context, request InstallRequest) error {
-	if request.MCP == nil || *request.MCP != r.mcpConfirmation || request.AppID != r.appID || request.FileID != r.fileID {
+	if request.MCP == nil || *request.MCP != r.mcpConfirmation || request.AppID != r.appID || request.FileID != r.fileID ||
+		request.RolePlanDigest != r.rolePlanDigest || request.SkipInvalidRoles || len(request.RenameRoleKeys) > 0 {
 		return forbiddenRequest("Invalid MCP installation binding")
 	}
 	if err := r.refresh(ctx); err != nil {
 		return err
+	}
+	if r.rolePlanDigest != "" {
+		plan, err := previewRolePlan(ctx, r.roles)
+		if err != nil {
+			return err
+		}
+		if plan == nil || plan.Digest != r.rolePlanDigest {
+			return repo.ErrConflict
+		}
 	}
 	digest, _, err := r.plan(ctx)
 	if err != nil {
@@ -143,6 +177,28 @@ func (r *mcpRun) checkInstall(ctx context.Context, request InstallRequest) error
 	}
 	if digest != r.PlanDigest {
 		return repo.ErrConflict
+	}
+	return nil
+}
+
+func mcpRolePlan(plan *RolePlan) map[string]any {
+	items := make([]map[string]any, 0, len(plan.Items))
+	for _, role := range plan.Items {
+		item := map[string]any{"role_key": role.Key, "name": role.Name, "description": role.Description,
+			"action": "create", "conflict": false, "revision": role.Revision}
+		if role.Revision > 0 {
+			item["action"] = "reuse"
+			item["existingName"], item["existingDescription"] = role.ExistingName, role.ExistingDescription
+			item["conflict"] = role.Name != role.ExistingName || role.Description != "" && role.Description != role.ExistingDescription
+		}
+		items = append(items, item)
+	}
+	return map[string]any{"items": items, "digest": plan.Digest}
+}
+
+func validateMCPConfiguration(c *DeploymentConfiguration) error {
+	if c == nil || len(c.Environment) != 0 || len(c.Volumes) != 0 || c.NetworkAlias != "" || c.AccessMode != "path" {
+		return forbiddenRequest("Use the App page to review existing configuration")
 	}
 	return nil
 }
@@ -161,19 +217,25 @@ func (r *mcpRun) preview(ctx context.Context, fileID, sha string) (map[string]an
 	if bundle.ExistingApp != nil {
 		r.appID = bundle.ExistingApp.AppID
 		r.ReplaceAppID = r.appID
-		c := bundle.PreviewConfiguration
-		if c == nil || len(c.Environment) != 0 || len(c.Volumes) != 0 || c.AccessMode != "path" {
-			return nil, forbiddenRequest("Use the App page to review existing configuration")
+		if err := validateMCPConfiguration(bundle.PreviewConfiguration); err != nil {
+			return nil, err
 		}
 	} else {
 		r.initial = &DeploymentConfiguration{Name: bundle.Name, Description: bundle.Description, AccessMode: "path"}
+	}
+	if bundle.RolePlan != nil {
+		r.roles, r.rolePlanDigest = bundle.Roles, bundle.RolePlan.Digest
 	}
 	plan, visibility, err := r.plan(ctx)
 	if err != nil {
 		return nil, err
 	}
 	r.PlanDigest = plan
-	return map[string]any{"appId": r.appID, "existingAppId": r.ReplaceAppID, "planDigest": plan, "name": bundle.Name, "version": bundle.Version, "sha256": sha, "visibility": visibility}, nil
+	result := map[string]any{"appId": r.appID, "existingAppId": r.ReplaceAppID, "planDigest": plan, "name": bundle.Name, "version": bundle.Version, "sha256": sha, "visibility": visibility}
+	if bundle.RolePlan != nil {
+		result["rolePlan"] = mcpRolePlan(bundle.RolePlan)
+	}
+	return result, nil
 }
 
 func (api *MCP) Preview(ctx context.Context, fileID, sha string) (map[string]any, error) {
@@ -201,6 +263,11 @@ func (api *MCP) Install(ctx context.Context, fileID, sha, idempotencyKey, replac
 		if existing.JobType != repo.NativeAppInstallJob || existing.CreatedBy != actor.UserID || json.Unmarshal(existing.RequestJSON, &original) != nil || original.MCP == nil || *original.MCP != expected || original.FileID != fileID {
 			return nil, repo.ErrConflict
 		}
+		if original.RolePlanDigest != "" {
+			if err := r.requireRoles(ctx); err != nil {
+				return nil, err
+			}
+		}
 		return map[string]any{"jobId": existing.JobKey, "appId": original.AppID, "status": existing.Status, "replayed": true}, nil
 	}
 	if !errors.Is(err, repo.ErrNotFound) {
@@ -213,7 +280,7 @@ func (api *MCP) Install(ctx context.Context, fileID, sha, idempotencyKey, replac
 	if r.PlanDigest != planDigest || r.ReplaceAppID != replaceAppID {
 		return nil, &requestError{409, "App preview changed or replacement not confirmed"}
 	}
-	request := InstallRequest{FileID: fileID, AppID: replaceAppID, IdempotencyKey: key, MCP: &r.mcpConfirmation, Configuration: r.initial}
+	request := InstallRequest{FileID: fileID, AppID: replaceAppID, IdempotencyKey: key, MCP: &r.mcpConfirmation, Configuration: r.initial, RolePlanDigest: r.rolePlanDigest}
 	return api.management.enqueueInstall(context.WithValue(ctx, mcpRunKey{}, r), actor, request)
 }
 

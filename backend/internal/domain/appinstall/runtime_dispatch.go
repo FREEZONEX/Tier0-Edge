@@ -18,6 +18,9 @@ func (s *Service) prepareCandidate(ctx context.Context, release string, b Bundle
 		if err := run.refresh(ctx); err != nil {
 			return err
 		}
+		if err := validateMCPConfiguration(b.Configuration); err != nil {
+			return err
+		}
 	}
 	writer := newRedactingWriter(log, configurationSecrets(b.Configuration, nil))
 	defer writer.Flush()
@@ -27,6 +30,9 @@ func (s *Service) prepareCandidate(ctx context.Context, release string, b Bundle
 func (s *Service) startCandidate(ctx context.Context, release string, b Bundle, appID string, environment map[string]string, log io.Writer) (*appruntime.Process, int, error) {
 	if run := mcpRunFrom(ctx); run != nil {
 		if err := run.refresh(ctx); err != nil {
+			return nil, 0, err
+		}
+		if err := validateMCPConfiguration(b.Configuration); err != nil {
 			return nil, 0, err
 		}
 	}

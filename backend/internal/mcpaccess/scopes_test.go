@@ -30,7 +30,9 @@ func TestCanDeployAppRequiresExplicitGrantAndCurrentResources(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			current := deploymentUser()
 			delete(current.ResourceKeys, key)
-			if CanDeployApp(current) || Has(Constrain(current, user.MCPScopes), AppDeployScope) {
+			current.MCPScopes = append(current.MCPScopes, AppRolesScope)
+			limited := Constrain(current, current.MCPScopes)
+			if CanDeployApp(current) || CanManageAppRoles(current) || Has(limited, AppDeployScope) || Has(limited, AppRolesScope) {
 				t.Fatal("missing a required resource must disable deployment")
 			}
 		})
@@ -56,7 +58,8 @@ func TestCanDeployAppRequiresExplicitGrantAndCurrentResources(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			current := deploymentUser()
 			change(&current)
-			if CanDeployApp(current) {
+			current.MCPScopes = append(current.MCPScopes, AppRolesScope)
+			if CanDeployApp(current) || CanManageAppRoles(current) {
 				t.Fatal("unexpected authorization")
 			}
 		})
@@ -70,13 +73,37 @@ func TestAppDeployScopeIsOAuthOnly(t *testing.T) {
 	}
 	key := session
 	key.AuthType, key.KeyType, key.APIKeyID, key.APIKeyPermission = "apiKey", "personal", 1, "full"
-	if slices.Contains(Available(key), AppDeployScope) || Has(Constrain(key, Scopes()), AppDeployScope) {
-		t.Fatal("API keys cannot request deployment")
+	for _, scope := range []string{AppDeployScope, AppRolesScope} {
+		if slices.Contains(Available(key), scope) || Has(Constrain(key, Scopes()), scope) {
+			t.Fatal("API keys cannot request deployment or workspace roles")
+		}
 	}
 	for _, requested := range [][]string{{"uns.read", "uns.app.manage"}, {"uns.read", AppDeployScope}} {
 		limited := Constrain(session, requested)
 		if Has(limited, AppDeployScope) || contextx.HasResource(limited, "uns.app.credentials") || contextx.HasResource(limited, "asset.file.upload") {
 			t.Fatal("partial consent may not add deployment resources")
 		}
+	}
+}
+
+func TestAppRolesRequireSeparateConsentAndDeployment(t *testing.T) {
+	actor := deploymentUser()
+	if CanManageAppRoles(actor) {
+		t.Fatal("existing deployment grants must not gain workspace role management")
+	}
+	for _, requested := range [][]string{
+		{"uns.read", AppRolesScope},
+		{"uns.read", "uns.app.manage", AppRolesScope},
+		{"uns.read", AppDeployScope, AppRolesScope},
+		{"uns.read", "uns.app.manage", AppDeployScope, "uns.app.roles.extra"},
+	} {
+		limited := Constrain(actor, requested)
+		if Has(limited, AppRolesScope) || CanManageAppRoles(limited) {
+			t.Fatal("partial consent must not authorize workspace role management")
+		}
+	}
+	withRoles := Constrain(actor, append(actor.MCPScopes, AppRolesScope))
+	if !CanManageAppRoles(withRoles) || contextx.HasResource(withRoles, "uns.write") {
+		t.Fatal("explicit consent should allow roles without adding data writes")
 	}
 }

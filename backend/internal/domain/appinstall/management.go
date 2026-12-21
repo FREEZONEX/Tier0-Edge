@@ -157,12 +157,23 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 		return Bundle{}, err
 	}
 	defer os.Remove(name)
-	bundle, err := InspectBundle(name)
+	run := mcpRunFrom(ctx)
+	bundle, err := inspectBundle(name, run != nil)
 	if err != nil {
 		return Bundle{}, invalidRequest(err.Error())
 	}
-	if mcpRunFrom(ctx) != nil && (bundle.Metadata != nil || bundle.CloudCollections != nil || bundle.InvalidRoles || len(bundle.Roles) != 0 || len(bundle.Ignored) != 0 || len(bundle.Configuration.Environment) != 0) {
-		return Bundle{}, invalidRequest("Use the App page to review roles, resource imports or environment configuration")
+	if run != nil {
+		if bundle.InvalidRoles {
+			return Bundle{}, invalidRequest("Invalid roles.json. Only role definitions are allowed.")
+		}
+		if bundle.Metadata != nil || bundle.CloudCollections != nil || len(bundle.Ignored) != 0 || len(bundle.Configuration.Environment) != 0 {
+			return Bundle{}, invalidRequest("Use the App page to review resource imports or environment configuration")
+		}
+		if len(bundle.Roles) > 0 {
+			if err := run.requireRoles(ctx); err != nil {
+				return Bundle{}, err
+			}
+		}
 	}
 	if err := ValidateRuntimeTarget(bundle.Runtime.Target, m.runtime.runtimeEnvironment()); err != nil {
 		return Bundle{}, invalidRequest(err.Error())
@@ -410,7 +421,7 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 		return repo.AppInstallation{}, err
 	}
 	defer os.Remove(path)
-	bundle, err := InspectBundle(path)
+	bundle, err := inspectBundle(path, request.MCP != nil)
 	if err != nil {
 		return repo.AppInstallation{}, err
 	}
@@ -424,6 +435,9 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 		}
 		bundle.Configuration = configuration
 		bundle.ConfigurationRef = request.ConfigurationRef
+	}
+	if request.MCP != nil && (bundle.InvalidRoles || (len(bundle.Roles) != 0) != (request.RolePlanDigest != "")) {
+		return repo.AppInstallation{}, invalidRequest("Invalid or unconfirmed App role definitions")
 	}
 	if bundle.InvalidRoles && !request.SkipInvalidRoles {
 		return repo.AppInstallation{}, invalidRequest("Confirm the roles.json warning before importing")
@@ -563,10 +577,21 @@ func (m *Management) action(ctx context.Context, id, action string) error {
 		if err := run.refresh(ctx); err != nil {
 			return err
 		}
-		if _, err := run.owned(ctx, id); err != nil {
+		row, err := run.owned(ctx, id)
+		if err != nil {
 			return err
 		}
 		if action != "stop" {
+			bundle, err := m.installedBundle(row)
+			if err != nil {
+				return err
+			}
+			if err := m.runtime.loadConfiguration(&bundle, id); err != nil {
+				return err
+			}
+			if err := validateMCPConfiguration(bundle.Configuration); err != nil {
+				return err
+			}
 			if _, _, err := m.credentials.validate(ctx, id); err != nil {
 				return err
 			}

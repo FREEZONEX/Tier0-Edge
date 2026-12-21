@@ -4,6 +4,7 @@ package appinstall
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -36,10 +37,13 @@ func TestMCPAppDeployment(t *testing.T) {
 		MCPScopes:    []string{"uns.read", "uns.app.manage", mcpaccess.AppDeployScope},
 		ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.app.manage": {}, "uns.app.read": {}, "uns.app.credentials": {}, "asset.file.upload": {}}}
 	ctx := contextx.WithSubject(t.Context(), actor)
-	var revoked atomic.Bool
+	var revoked, rolesRevoked atomic.Bool
 	refresh := func(_ context.Context, a contextx.Subject) (contextx.Subject, error) {
 		if revoked.Load() {
 			return contextx.Subject{}, errors.New("revoked")
+		}
+		if rolesRevoked.Load() {
+			a.MCPScopes = actor.MCPScopes
 		}
 		return a, nil
 	}
@@ -82,9 +86,10 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 		require.NoError(t, err)
 		return item["filePath"].(string), item["sha256"].(string)
 	}
-	waitFor := func(jobID, status string) {
+	waitFor := func(t *testing.T, jobID, status string) {
 		t.Helper()
 		var last map[string]any
+		var err error
 		require.Eventually(t, func() bool {
 			last, err = api.Job(ctx, jobID)
 			return err == nil && (last["status"] == repo.AsyncJobStatusSucceeded || last["status"] == repo.AsyncJobStatusFailed)
@@ -99,14 +104,11 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 		}
 	}
 	file, digest := upload("mcp-test", "1", 1)
-	for name, contents := range map[string]string{
-		"roles.json":       `{"roles":[{"role_key":"engineer","name":"Engineer"}]}`,
+	restricted, hash := upload("mcp-restricted", "1", 1, map[string]string{
 		"environment.json": `{"formatVersion":1,"variables":[{"name":"CUSTOM_VARIABLE","scope":"production","secret":true}]}`,
-	} {
-		restricted, hash := upload("mcp-restricted", "1", 1, map[string]string{name: contents})
-		_, err = api.Preview(ctx, restricted, hash)
-		require.ErrorContains(t, err, "Use the App page")
-	}
+	})
+	_, err = api.Preview(ctx, restricted, hash)
+	require.ErrorContains(t, err, "Use the App page")
 	otherFile, otherDigest := upload("mcp-other", "1", 2)
 	_, err = api.Preview(ctx, otherFile, otherDigest)
 	require.Error(t, err)
@@ -131,7 +133,7 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	submit, err := api.Install(contextx.WithSubject(ctx, writer), file, digest, "first", "", plan)
 	require.NoError(t, err)
 	id, jobID := submit["appId"].(string), submit["jobId"].(string)
-	waitFor(jobID, repo.AsyncJobStatusSucceeded)
+	waitFor(t, jobID, repo.AsyncJobStatusSucceeded)
 	again, err := api.Install(ctx, file, digest, "first", "", plan)
 	require.NoError(t, err)
 	require.Equal(t, jobID, again["jobId"])
@@ -185,7 +187,7 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	require.Error(t, err)
 	job, err := api.Install(ctx, second, sha, "update", id, confirmation)
 	require.NoError(t, err)
-	waitFor(job["jobId"].(string), repo.AsyncJobStatusSucceeded)
+	waitFor(t, job["jobId"].(string), repo.AsyncJobStatusSucceeded)
 	_, err = api.Install(ctx, second, sha, "stale", id, confirmation)
 	require.Error(t, err)
 	// A failed replacement must remain inspectable without mixing the running
@@ -198,7 +200,7 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	badJob, err := api.Install(ctx, bad, badDigest, "failed-update", id, badPlan["planDigest"].(string))
 	require.NoError(t, err)
 	badJobID := badJob["jobId"].(string)
-	waitFor(badJobID, repo.AsyncJobStatusFailed)
+	waitFor(t, badJobID, repo.AsyncJobStatusFailed)
 	failed, err := api.Logs(ctx, "", badJobID)
 	require.NoError(t, err)
 	require.Contains(t, failed["logs"], "Error: replacement failed")
@@ -222,7 +224,7 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	_, err = api.Action(ctx, id, "stop")
 	require.Error(t, err)
 	revoked.Store(false)
-	waitFor(job["jobId"].(string), repo.AsyncJobStatusFailed)
+	waitFor(t, job["jobId"].(string), repo.AsyncJobStatusFailed)
 	_, err = repo.NewAppInstallationRepo(ctx).Get(ctx, job["appId"].(string))
 	require.ErrorIs(t, err, repo.ErrNotFound)
 
@@ -240,4 +242,143 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	require.Error(t, err)
 	_, err = api.Action(ctx, id, "start")
 	require.Error(t, err)
+
+	t.Run("roles", func(t *testing.T) {
+		manager := actor
+		manager.MCPScopes = append(manager.MCPScopes, mcpaccess.AppRolesScope)
+		roleCtx := contextx.WithSubject(ctx, manager)
+		pkg := func(version, contents string) (string, string) {
+			return upload("mcp-roles", version, 1, map[string]string{"roles.json": contents})
+		}
+		invalid, invalidHash := pkg("1", `{"roles":[{"role_key":"operator","name":"Operator","userIds":["1"]}]}`)
+		_, err := api.Preview(roleCtx, invalid, invalidHash)
+		require.ErrorContains(t, err, "Invalid roles.json")
+		role := repo.BusinessRole{Key: "operator", Name: "Current", Description: "Shared", UserIDs: []string{"1"}}
+		require.NoError(t, SaveBusinessRole(admin, role))
+		first, firstHash := pkg("1", `{"roles":[
+			{"role_key":"operator","name":"Proposed","description":"Not applied"},
+			{"role_key":"reviewer","default_locale":"zh-CN","role_name_i18n":{"zh-CN":"审核员","en-US":"Reviewer"}}
+		]}`)
+		_, err = api.Preview(ctx, first, firstHash)
+		require.ErrorContains(t, err, "role management consent")
+		plan, err := api.Preview(roleCtx, first, firstHash)
+		require.NoError(t, err)
+		require.Equal(t, "businessRoles", plan["visibility"])
+		items := plan["rolePlan"].(map[string]any)["items"].([]map[string]any)
+		require.Len(t, items, 2)
+		require.Equal(t, "operator", items[0]["role_key"])
+		require.Equal(t, "reuse", items[0]["action"])
+		require.Equal(t, true, items[0]["conflict"])
+		require.Equal(t, role.Name, items[0]["existingName"])
+		require.Equal(t, role.Description, items[0]["existingDescription"])
+		require.NotContains(t, items[0], "userIds")
+		require.Equal(t, "create", items[1]["action"])
+		require.Equal(t, "审核员", items[1]["name"])
+		oldDigest := plan["planDigest"].(string)
+		_, err = api.Install(ctx, first, firstHash, "no-consent", "", oldDigest)
+		require.ErrorContains(t, err, "role management consent")
+
+		// Revision-only changes invalidate the earlier approval.
+		role.Revision = 1
+		require.NoError(t, SaveBusinessRole(admin, role))
+		_, err = api.Install(roleCtx, first, firstHash, "stale-roles", "", oldDigest)
+		require.ErrorContains(t, err, "preview changed")
+		plan, err = api.Preview(roleCtx, first, firstHash)
+		require.NoError(t, err)
+		digest := plan["planDigest"].(string)
+		require.NotEqual(t, oldDigest, digest)
+		for i := 0; i < cap(m.installSlots); i++ {
+			m.installSlots <- struct{}{}
+		}
+		queued, err := api.Install(roleCtx, first, firstHash, "roles-queued", "", digest)
+		rolesRevoked.Store(true)
+		for i := 0; i < cap(m.installSlots); i++ {
+			<-m.installSlots
+		}
+		m.jobs.Wait()
+		rolesRevoked.Store(false)
+		require.NoError(t, err)
+		waitFor(t, queued["jobId"].(string), repo.AsyncJobStatusFailed)
+		_, err = repo.NewAppInstallationRepo(ctx).Get(ctx, queued["appId"].(string))
+		require.ErrorIs(t, err, repo.ErrNotFound)
+
+		submitted, err := api.Install(roleCtx, first, firstHash, "first-roles", "", digest)
+		require.NoError(t, err)
+		waitFor(t, submitted["jobId"].(string), repo.AsyncJobStatusSucceeded)
+		_, err = api.Install(ctx, first, firstHash, "first-roles", "", digest)
+		require.ErrorContains(t, err, "role management consent")
+		id := submitted["appId"].(string)
+		var stored repo.BusinessRole
+		require.NoError(t, store.UnsDB().Where("role_key=?", role.Key).Take(&stored).Error)
+		require.Equal(t, int64(2), stored.Revision)
+		require.Equal(t, role.Name, stored.Name)
+		require.Equal(t, role.Description, stored.Description)
+		require.Equal(t, role.UserIDs, stored.UserIDs)
+		effective, err := unsv2.ResolveNativeAppRoles(ctx, id, 1)
+		require.NoError(t, err)
+		require.Equal(t, []unsv2.Role{{ID: "operator", Name: "Current"}}, effective)
+
+		// Adding roles is explicit. A template's empty array needs only
+		// deployment consent and cannot turn a restricted app into a public one.
+		for _, update := range []struct {
+			ctx            context.Context
+			version, roles string
+		}{
+			{roleCtx, "2", `{"roles":[{"role_key":"qa","name":"QA"}]}`},
+			{ctx, "3", `{"roles":[]}`},
+		} {
+			next, sum := pkg(update.version, update.roles)
+			plan, err = api.Preview(update.ctx, next, sum)
+			require.NoError(t, err)
+			require.Equal(t, "businessRoles", plan["visibility"])
+			job, err := api.Install(update.ctx, next, sum, "update-roles-"+update.version, id, plan["planDigest"].(string))
+			require.NoError(t, err)
+			waitFor(t, job["jobId"].(string), repo.AsyncJobStatusSucceeded)
+			row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
+			require.NoError(t, err)
+			var app unsv2.AppData
+			require.NoError(t, json.Unmarshal(row.Data, &app))
+			require.ElementsMatch(t, []unsv2.Role{{ID: "operator", Name: "Current"}, {ID: "reviewer", Name: "审核员"}, {ID: "qa", Name: "QA"}}, app.Roles)
+			require.Empty(t, app.Members)
+		}
+	})
+}
+
+func TestMCPBundleRoles(t *testing.T) {
+	for _, bad := range []string{
+		"", "null", "{}", `{"roles":null}`, `{"roles":[],"members":[]}`,
+		`{"roles":[{"role_key":"qa","key":"other","name":"QA"}]}`,
+		`{"roles":[{"role_key":"qa","name":"QA","members":["1"]}]}`,
+		`{"roles":[{"role_key":"qa","name":"QA","groupIds":["32"]}]}`,
+		`{"roles":[{"role_key":"qa","name":"QA"},{"key":"qa","name":"QA"}]}`,
+		`{"roles":[{"role_key":"qa","role_name_i18n":{"invalid":"QA"}}]}`,
+		`{"roles":[{"role_key":"qa","default_locale":"en-US","role_name_i18n":{}}]}`,
+	} {
+		_, err := readBundleRoles([]byte(bad))
+		require.Error(t, err, bad)
+	}
+	roles, err := readBundleRoles([]byte(`{"roles":[
+		{"key":"operator","name":{"en":"Operator","zh":"操作员"}},
+		{"role_key":"qa","default_locale":"zh-CN","role_name_i18n":{"en-US":"QA","zh-CN":"质检"},"role_description_i18n":{"zh-CN":"检测"}}
+	]}`))
+	require.NoError(t, err)
+	require.Equal(t, []BundleRole{{Key: "operator", Name: "Operator"}, {Key: "qa", Name: "质检", Description: "检测"}}, roles)
+}
+
+func TestMCPPortablePackage(t *testing.T) {
+	for _, runtime := range []string{
+		`{"entry":"server.mjs","driver":"docker"}`,
+		`{"entry":"server.mjs","image":"custom"}`,
+		`{"entry":"--option"}`,
+	} {
+		filename := writeBundleZip(t, map[string]string{
+			"meta.json":    `{"name":"Local","runtime":` + runtime + `}`,
+			"package.json": `{"name":"local"}`, "server.mjs": "", "--option": "",
+		})
+		_, err := inspectBundle(filename, true)
+		require.Error(t, err)
+	}
+	require.Error(t, validateMCPConfiguration(&DeploymentConfiguration{AccessMode: "path", NetworkAlias: "custom"}))
+	require.Error(t, validateMCPConfiguration(&DeploymentConfiguration{AccessMode: "path", Volumes: []Volume{{HostPath: "/data"}}}))
+	require.NoError(t, validateMCPConfiguration(&DeploymentConfiguration{AccessMode: "path"}))
 }

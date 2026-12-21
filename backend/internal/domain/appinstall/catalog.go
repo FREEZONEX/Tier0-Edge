@@ -228,14 +228,7 @@ func BusinessRoles(ctx context.Context, directory bool) (any, error) {
 			return nil, err
 		}
 		result["users"], result["groups"] = users, groups
-		type binding struct {
-			Key     string `json:"key"`
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			Trashed bool   `json:"trashed"`
-		}
-		bindings := []binding{}
-		err = repo.GetUnsConn(ctx).Raw(`SELECT r->>'id' AS key,id,data->>'name' AS name,(deleted_at<>0) AS trashed FROM uns_meta CROSS JOIN LATERAL jsonb_array_elements(COALESCE(NULLIF(data->'roles','null'),'[]')) r WHERE ` + repo.NativeAppDefinitions + ` ORDER BY name,id`).Scan(&bindings).Error
+		bindings, err := repo.NativeAppRoleBindings(ctx)
 		if err != nil {
 			return nil, err
 		}

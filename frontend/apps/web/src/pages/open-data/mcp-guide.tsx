@@ -14,7 +14,7 @@ import {
 } from '@/apis/core-api/mcp';
 import { copyToClipboard } from '@/utils/common';
 import { formatTimestamp } from '@/utils/format';
-import { MCP_APP_DEPLOY_SCOPE, mcpGrantPreset } from '@/utils/mcp-scopes';
+import { MCP_APP_DEPLOY_SCOPE, MCP_APP_ROLES_SCOPE, mcpGrantPreset } from '@/utils/mcp-scopes';
 import cardStyles from './index.module.scss';
 import styles from './mcp-guide.module.scss';
 
@@ -232,6 +232,7 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
                         <small>
                           {t(`access.${mcpGrantPreset(grant.scopes)}`)}
                           {grant.scopes.includes(MCP_APP_DEPLOY_SCOPE) && ` · ${t('access.deploy')}`}
+                          {grant.scopes.includes(MCP_APP_ROLES_SCOPE) && ` · ${t('access.roles')}`}
                         </small>
                         <small>
                           {t('authorizedAt')} {formatTimestamp(grant.createdAt)} · {grant.grantId.slice(-8)}
