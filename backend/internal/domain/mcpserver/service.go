@@ -28,6 +28,7 @@ const maxRequestBytes = unsv2.MaxBodyBytes
 const maxResultBytes = 256 << 10
 
 type Service struct {
+	dockerHost    dockerHost
 	apps          *appTools
 	runner        *sandboxRunner
 	fleet         *fleetapi.Service
@@ -244,7 +245,7 @@ func (s *Service) buildServer(r *http.Request) *mcp.Server {
 		s.addCodeTools(server, subject)
 		return server
 	}
-	if s.apps != nil && localAppRequest(r) && mcpaccess.CanDeployApp(subject) {
+	if s.apps != nil && s.localAppRequest(r) && mcpaccess.CanDeployApp(subject) {
 		s.apps.register(server, subject)
 	}
 	if r.URL.Query().Get("codemode") != "false" {

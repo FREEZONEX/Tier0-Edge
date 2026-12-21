@@ -6,7 +6,7 @@
 
 ## 首次授权
 
-1. 在本机原生 Edge 上启用 App 和 MCP。让 Agent 通过 Streamable HTTP 直连 `http://127.0.0.1:18080/mcp`，端口按实际安装调整。请使用浏览器 OAuth 登录。只有来自回环地址且未携带代理转发头的请求能看到部署工具。反向代理、跨机器访问和容器端口映射不在本次支持范围内。
+1. 在本机 Edge 上启用 App 和 MCP。让 Agent 通过 Streamable HTTP 直连 `http://127.0.0.1:18080/mcp`，端口按实际安装调整。请使用浏览器 OAuth 登录。原生环境使用本机回环地址，Docker Desktop 使用仓库提供的 Compose 回环映射。反向代理和局域网入口不提供部署工具。
 2. 客户端需申请 `uns.read`、`uns.app.manage`、`uns.app.deploy` 和 `uns.app.roles`。登录账号需有 `uns.read`、`uns.app.read`、`uns.app.manage`、`uns.app.credentials` 和 `asset.file.upload` 权限。
 3. 要部署应用并分配角色，选择「全部 / Full Access」，展开权限详情，确认包含 `uns.app.deploy` 和 `uns.app.roles`。只有客户端已申请、当前账号可授予的权限才会生效。旧客户端缺少所需范围时请重新注册并授权。API Key、应用运行凭据和旧授权不会自动获得新权限。
 4. 用 `tools/list` 检查 `app_upload`、`app_import`、`list_business_roles`、`sync_business_roles`、`list_app_role_members` 和 `assign_app_roles`。这些工具直接出现在 MCP 工具列表，`search` 查看的是数据接口目录。
@@ -70,3 +70,9 @@ node scripts/mcp-app-upload.mjs ./hello.zip
 - 包内的角色声明无效时，先修正 `roles.json`，再重新上传。需要导入数据资源、修改环境配置或授予额外数据权限时，请走 App 页面的导入和审查流程。MCP 部署不会替应用增加数据写权限。
 - 开发时保持 `package.json` 的 `name` 和来源应用标识稳定，并在 `meta.json` 中更新版本。首次安装若在创建应用定义后启动失败，先到 App 页面检查和处理残留定义。未发布的定义无法用 MCP 直接覆盖。
 - 源码包安装依赖时可能访问 npm 仓库。离线部署请使用 [预构建包](../runtime/native-app-examples/README.md)，并确保目标系统、CPU 与原生依赖兼容。
+
+## Docker Desktop 上的本地连接
+
+从本分支构建镜像后，默认 Compose 将 `127.0.0.1:18080` 发布到 Edge 的 18080 端口。Mac 上的 Codex 直接使用 `http://127.0.0.1:18080/mcp`。修改 `TIER0_EDGE_PORT` 后请使用新的宿主机端口。Compose 会把实际的绑定地址和端口传给容器，不需要挂载 Docker socket。
+
+设置 `TIER0_EDGE_BIND` 为局域网地址或 `0.0.0.0` 会关闭宿主机的部署和角色工具。请勿在非回环映射上手工设置 `MCP_DOCKER_LOOPBACK`，也不要把回环端口转发给外部客户端。后端要求请求来自 Docker 网关、地址匹配且没有转发头。Docker Desktop 上能经由宿主机回环端口发起请求的其他本机容器也处于同一信任范围，仍需有效的 OAuth 授权。

@@ -19,6 +19,7 @@ import (
 )
 
 func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	testkit.NewTestDB(t)
 	ctx := context.Background()
 	const resource, redirect = "http://localhost/mcp", "http://127.0.0.1/callback"

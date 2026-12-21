@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -131,17 +130,11 @@ func uploadError(code int) error {
 	}
 }
 
-// Decisions are based on the TCP peer, never an address claimed by a proxy.
-func localAppRequest(r *http.Request) bool {
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	return err == nil && peer.Addr().Unmap().IsLoopback() && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
-}
-
 // ServeAppUpload transports bytes only. No file path, app selector, URL,
 // browser session, OAuth bearer or general API key is accepted here.
 func (s *Service) ServeAppUpload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.apps == nil || s.configuration.Disabled || !localAppRequest(r) {
+	if s.apps == nil || s.configuration.Disabled || !s.localAppRequest(r) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}

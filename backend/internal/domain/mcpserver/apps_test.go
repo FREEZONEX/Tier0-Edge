@@ -96,6 +96,7 @@ func localAppZIP(t *testing.T, version string) []byte {
 }
 
 func TestLocalAppDeployment(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node.js is required")
