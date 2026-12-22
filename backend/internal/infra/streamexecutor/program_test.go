@@ -133,6 +133,7 @@ func TestProgramExecutorSubprocess(t *testing.T) {
 	fault := streamexec.ScriptFailureOf(err)
 	require.NotNil(t, fault)
 	require.Equal(t, "exception", fault.Kind)
+	require.Equal(t, "SOURCE_SQL_AUTH_FAILED private script text", fault.Message)
 	require.Positive(t, fault.Line)
 
 }
@@ -177,6 +178,9 @@ func TestProgramSampleExecutorSubprocess(t *testing.T) {
 		view, err = service.SampleTest(actor, document(`module.exports=api=>api.stream.onRequest({id:'run'},()=>{api.log.info("before failure");`+body+`});`, 300), json.RawMessage(`null`), "run")
 		require.NoError(t, err)
 		require.Equal(t, code, view["errorCode"])
+		if code == "SAMPLE_EXECUTION_FAILED" {
+			require.Equal(t, "fail", view["scriptFailure"].(*streamexec.ScriptFailure).Message)
+		}
 		require.Equal(t, []streamexec.Log{{Level: "info", Message: "before failure"}}, view["logs"])
 		require.Empty(t, view["writePreview"])
 		require.Empty(t, view["data"])

@@ -4,7 +4,6 @@ import (
 	auditdomain "backend/internal/domain/audit"
 	"backend/internal/repo"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +15,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
+
+const defaultSyncedUserPassword = "tier0"
 
 type FleetUserSnapshotRequest struct {
 	EventID  string                         `json:"eventId"`
@@ -52,9 +53,7 @@ func (s *Service) ApplyFleetUserSnapshot(ctx context.Context, claims FleetServic
 	if len(request.EventID) == 0 || len(request.EventID) > 64 || snapshot.Revision < 1 {
 		return nil, ErrInvalid
 	}
-	// Fleet sync does not distribute a local password. Discard the random
-	// password immediately. An administrator can set one for local sign-in.
-	body, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), bcrypt.DefaultCost)
+	body, err := bcrypt.GenerateFromPassword([]byte(defaultSyncedUserPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +130,7 @@ func completeUserSyncLogInput(input *userSyncLogInput, result repo.ClusterUserSy
 		"skippedUsers":   result.SkippedUsers,
 		"conflicts":      result.Conflicts,
 		"roleMappings":   result.RoleMappings,
-		"passwordPolicy": "adminResetRequired",
+		"passwordPolicy": "defaultPassword",
 		"transport":      input.Transport,
 	}
 }

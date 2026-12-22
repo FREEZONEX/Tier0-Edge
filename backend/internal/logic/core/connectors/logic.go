@@ -48,8 +48,8 @@ func saveInput(req *types.ConnectorSaveReq) connector.SaveInput {
 	cfg := connector.Config{
 		URL: c.Url, SigningSecret: c.SigningSecret, Host: c.Host, Port: c.Port, Username: c.Username,
 		Password: c.Password, From: c.From, To: c.To, Method: c.Method, AuthType: c.AuthType, Token: c.Token, BodyTemplate: c.BodyTemplate,
-		TitleTemplate: c.TitleTemplate, MessageTemplate: c.MessageTemplate, MessageFormat: c.MessageFormat,
-		DetailURL: c.DetailUrl, MentionUsers: c.MentionUsers, MentionMobiles: c.MentionMobiles, SenderName: c.SenderName,
+		MessageFormat: c.MessageFormat,
+		DetailURL:     c.DetailUrl, MentionUsers: c.MentionUsers, MentionMobiles: c.MentionMobiles, SenderName: c.SenderName,
 	}
 	for _, h := range c.Headers {
 		cfg.Headers = append(cfg.Headers, connector.Header{Name: h.Name, Value: h.Value})

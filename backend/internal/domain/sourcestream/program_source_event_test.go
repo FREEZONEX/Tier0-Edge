@@ -1045,3 +1045,16 @@ func TestPureSourceRecordCreateWindow(t *testing.T) {
 	require.NoError(t, f.service.ProcessRaw(f.ctx, raws[0], f.sink))
 	require.EqualValues(t, 17, sourceEventCount(t, f, "public.uns_record"))
 }
+
+func TestPureSourceEventLogsRemainVisibleOnReplay(t *testing.T) {
+	f := newSourceEventFixture(t, `api.log.info("reading sensor 17, token=example");`+sourceEventWrite)
+	require.NoError(t, f.service.ProcessRaw(f.ctx, f.raw, f.sink))
+	require.NoError(t, f.service.ProcessRaw(f.ctx, f.raw, f.sink))
+	require.EqualValues(t, 1, sourceEventCount(t, f, "public.uns_sample"))
+	runs, total, err := repo.NewSourceStreamRepo(f.ctx).Runs(f.ctx, repo.StreamRunFilter{StreamID: f.raw.Plans[0].StreamID})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, runs, 1)
+	require.Contains(t, runs[0].Summary, "reading sensor 17, token=[REDACTED]")
+	require.NotContains(t, runs[0].Summary, "example")
+}

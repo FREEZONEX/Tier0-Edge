@@ -1009,6 +1009,10 @@
 
 .notification-panel {
   max-width: 640px;
+
+  :global(.ant-form-item) {
+    margin-bottom: 24px;
+  }
 }
 
 .batch {

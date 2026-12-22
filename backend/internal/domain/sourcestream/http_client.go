@@ -938,15 +938,16 @@ type programSecretGuardKey struct{}
 // This guard prevents accidental direct-value persistence, not intentional
 // encoding/exfiltration by a malicious script. It is local to one execution.
 type ProgramSecretGuard struct {
-	mu     sync.Mutex
-	values map[string]struct{}
+	mu          sync.Mutex
+	values      map[string]struct{}
+	diagnostics map[string]struct{}
 }
 
 func WithProgramSecretGuard(ctx context.Context) (context.Context, *ProgramSecretGuard) {
 	if existing, _ := ctx.Value(programSecretGuardKey{}).(*ProgramSecretGuard); existing != nil {
 		return ctx, existing
 	}
-	guard := &ProgramSecretGuard{values: map[string]struct{}{}}
+	guard := &ProgramSecretGuard{values: map[string]struct{}{}, diagnostics: map[string]struct{}{}}
 	return context.WithValue(ctx, programSecretGuardKey{}, guard), guard
 }
 func recordProgramSecretValues(ctx context.Context, values map[string]string) {
@@ -962,23 +963,25 @@ func recordProgramSecretValues(ctx context.Context, values map[string]string) {
 		}
 	}
 }
-func (g *ProgramSecretGuard) RedactResult(result *streamexec.ProgramResult) {
-	if g == nil || result == nil {
-		return
-	}
-	g.mu.Lock()
-	values := make([]string, 0, len(g.values))
-	for value := range g.values {
+func secretReplacer(secrets map[string]struct{}) *strings.Replacer {
+	values := make([]string, 0, len(secrets))
+	for value := range secrets {
 		values = append(values, value)
 	}
-	g.mu.Unlock()
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
 	pairs := make([]string, 0, len(values)*2)
 	for _, value := range values {
 		pairs = append(pairs, value, "[REDACTED]")
 	}
-	replacer := strings.NewReplacer(pairs...)
-	redact := replacer.Replace
+	return strings.NewReplacer(pairs...)
+}
+func (g *ProgramSecretGuard) RedactResult(result *streamexec.ProgramResult) {
+	if g == nil || result == nil {
+		return
+	}
+	g.mu.Lock()
+	redact := secretReplacer(g.values).Replace
+	g.mu.Unlock()
 	var walk func(any) any
 	walk = func(value any) any {
 		switch item := value.(type) {

@@ -1,6 +1,6 @@
 # Tier0 Edge
 
-`main` 提供 Tier0 Edge 3.0.1 源码，包含新版 UNS 的 Namespace、Collection、Record、Sample、Source/Stream、Web 工作区、OpenAPI v2 和原生安装包构建脚本。旧版代码在 `edge2.0` 分支。
+`main` 提供 Tier0 Edge 3.0.2 源码，包含新版 UNS 的 Namespace、Collection、Record、Sample、Source/Stream、Web 工作区、OpenAPI v2 和原生安装包构建脚本。旧版代码在 `edge2.0` 分支。
 
 旧版 UNS 的目录、Flow 和历史数据需要单独转换和核对。验证新版前请备份数据，使用独立的安装和数据目录。参见 [UNS 数据模型](doc/uns-data-model.md) 和 [原生包卸载与数据保留](doc/native-uninstall.md)。
 
@@ -43,9 +43,13 @@ Edge 原生安装包和 Docker 镜像全新安装时，管理员账号和初始�
 - 在账号安全设置中输入旧密码即可修改。新密码为 8 至 32 个字符，最多 72 个 UTF-8 字节。改密后旧会话失效。本机可从托盘重新「打开平台」，其他设备用新密码登录。
 - 登录页和账号设置不会显示当前密码。`state/LOGIN.txt` 只记录安装时的地址和初始凭据，不随改密更新。
 
+Fleet 首次同步的新账号使用统一的初始密码，首次本地登录时必须改密。后续同步保留用户已修改的密码。初始密码可以从公开源码获知，请在首次登录和改密完成前限制登录页的访问范围。
+
 ## Docker 部署
 
-[Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。
+> 以下命令适用于全新安装。已有 3.0.1 实例请保留原镜像和数据卷，先阅读[跨版本限制](deploy/docker/README.md#持久化与升级)。
+
+[Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.2`。请先确认该 Docker 标签已发布，再执行 `docker compose pull && docker compose up -d`。也可以在仓库根目录从源码启动。
 
 ```bash
 bash deploy/docker/build.sh
@@ -53,7 +57,7 @@ export TIER0_EDGE_REPOSITORY=tier0-edge-local
 docker compose up -d --no-build --pull never --wait --wait-timeout 200
 ```
 
-默认访问 <http://127.0.0.1:18080>，新装登录信息见[登录与密码](#登录与密码)。命名卷 `edge-data` 保存数据库及节点身份。通过 Fleet 新同步的账号如需本地密码登录，请由管理员设置密码。新构建默认连接 AWS 生产站点 <https://studio.tier0.app>，参见 [授权和切换站点](deploy/docker/README.md#授权和切换站点)。
+默认访问 <http://127.0.0.1:18080>，新装登录信息见[登录与密码](#登录与密码)。命名卷 `edge-data` 保存数据库及节点身份。新构建默认连接 AWS 生产站点 <https://studio.tier0.app>，参见 [授权和切换站点](deploy/docker/README.md#授权和切换站点)。
 
 ## 从源码构建
 
@@ -128,7 +132,3 @@ bash scripts/deploy/prepare-macos-cross-cache.sh "$WORK/mac-cache"
 ```
 
 交叉构建沿用参考包的 PostgreSQL、TimescaleDB 和 Finder 素材，使用当前源码编译 Tier0 组件。将 DMG 和 SHA256SUMS 一同复制到对应架构的 Mac，运行 `bash scripts/deploy/verify-macos-cross-dmg.sh DMG` 校验。正式签名和公证由发布方完成。参见 [macOS 安装说明](deploy/macos-native/README.txt)。
-
-## 维护打包脚本
-
-维护者可用 `node scripts/deploy/sync-edge-packagers.mjs /path/to/upstream REF --check` 比对指定提交的打包文件。显式指定 `--write` 才会写入干净的检出目录。该工具仅同步列出的打包文件，业务源码和依赖变更需单独审核。

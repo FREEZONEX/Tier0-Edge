@@ -161,6 +161,7 @@ func (s *Service) processPureSourceEvent(ctx context.Context, raw RawInput, ref 
 		}
 	} else {
 		request := pureSourceProgramRequest(raw, ref, definition, manifest, runID, workerScope, input)
+		request.CaptureLogs = !probeOnly
 		batched := false
 		if probeOnly && samples.batchCapture != nil {
 			result, batched = samples.batchCapture.execute(ctx, request)
@@ -190,6 +191,12 @@ func (s *Service) processPureSourceEvent(ctx context.Context, raw RawInput, ref 
 					return nil, streamexec.ErrSourceCall
 				})
 		}
+	}
+	redactExecution(ctx, input, result.Logs, err)
+	if len(result.Logs) > 0 {
+		addRunLogs(summaryFields, result.Logs)
+		encoded, _ := json.Marshal(summaryFields)
+		run.Summary = string(encoded)
 	}
 	if failure := checkpointFailure.Load(); failure != nil {
 		return true, *failure
@@ -244,7 +251,7 @@ func (s *Service) processPureSourceEvent(ctx context.Context, raw RawInput, ref 
 		if err := repo.NewSourceStreamRepo(tx).GuardProgramSourceCommit(commitCtx, run, ownerID, version); err != nil {
 			return err
 		}
-		visible := false
+		visible := len(result.Logs) > 0
 		for _, write := range writes {
 			visible = visible || write.CloudTarget != nil
 			if write.CloudTarget == nil {
@@ -256,7 +263,7 @@ func (s *Service) processPureSourceEvent(ctx context.Context, raw RawInput, ref 
 			}
 		}
 		if visible {
-			// 仅新云端输出在计算成功后的受理事务写可见 Run；不增加执行前的 Run/Task。
+			// 云端输出或脚本日志需要可见的 Run，与写入在同一事务中提交。
 			targets := []map[string]any{}
 			for ordinal, write := range writes {
 				target := map[string]any{"collectionId": write.CollectionID, "ordinal": ordinal, "status": "succeeded"}
@@ -267,13 +274,15 @@ func (s *Service) processPureSourceEvent(ctx context.Context, raw RawInput, ref 
 				}
 				targets = append(targets, target)
 			}
-			summary, _ := json.Marshal(map[string]any{"requestHash": fingerprint, "phase": "uns-commit", "commitScope": "localAcceptance", "atomicScope": "localAcceptance", "committed": true, "atomicBatch": true, "targets": targets})
+			fields := map[string]any{"requestHash": fingerprint, "phase": "uns-commit", "commitScope": "localAcceptance", "atomicScope": "localAcceptance", "committed": true, "atomicBatch": true, "targets": targets}
+			addRunLogs(fields, result.Logs)
+			summary, _ := json.Marshal(fields)
 			run.Status, run.Summary, run.DurationMs = "succeeded", string(summary), result.DurationMs
 			return repo.NewSourceStreamRepo(tx).CreateRun(commitCtx, run)
 		}
 		return nil
 	}
-	if samples != nil && !hasRequestExecutionGuard(ctx) && ctx.Err() == nil {
+	if len(result.Logs) == 0 && samples != nil && !hasRequestExecutionGuard(ctx) && ctx.Err() == nil {
 		claim := repo.ProgramSourceSampleClaim{Run: run, OwnerID: ownerID, Version: version}
 		if samples.stage(unsmeta.SourceSampleCommit{Batch: batch, Fingerprint: fingerprint, Guard: guard, Claim: claim}) {
 			return true, nil

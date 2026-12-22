@@ -75,6 +75,7 @@ func (s *Service) commitProgramV2CheckpointTask(ctx context.Context, task repo.S
 		targets = append(targets, map[string]any{"topicId": output.TopicID, "ordinal": ordinal, "status": targetStatus})
 	}
 	summary["phase"], summary["targets"], summary["usesNATS"], summary["operationRepeated"] = "uns-commit", targets, usesNATS, false
+	addRunLogs(summary, result.Logs)
 	recordCommitError(summary, commitErr)
 	summary["checkpoint"] = map[string]any{"stage": targetStatus, "atomicWithOutputs": true}
 	encoded, _ := json.Marshal(summary)

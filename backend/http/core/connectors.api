@@ -11,8 +11,6 @@ type ConnectorConfig {
     Token string `json:"token,optional"`
     Headers []ConnectorHeader `json:"headers,optional"`
     BodyTemplate string `json:"bodyTemplate,optional"`
-    TitleTemplate string `json:"titleTemplate,optional"`
-    MessageTemplate string `json:"messageTemplate,optional"`
     MessageFormat string `json:"messageFormat,optional"`
     DetailUrl string `json:"detailUrl,optional"`
     MentionUsers []string `json:"mentionUsers,optional"`

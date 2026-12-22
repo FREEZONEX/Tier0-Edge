@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { savedPublishErrorMessage } from './configuration-error.ts';
+import { sourceRequestErrorMessage, savedPublishErrorMessage } from './configuration-error.ts';
 
 const conflict = { code: 409, msg: 'conflict' };
 const draft = { draftManifest: { sources: [{ id: '1' }, { id: '2' }] } };
@@ -47,4 +47,20 @@ test('other publish failures retain their reason without reading any sources', a
     'Acquisition.savedDeployFailed common.noPermission'
   );
   assert.equal(reads, 0);
+});
+
+test('execution failures include the script message, host reason and ordered logs', () => {
+  const data = {
+    scriptFailure: { message: '设备温度超限' },
+    hostError: { message: 'gateway offline' },
+    logs: [
+      { level: 'debug', message: 'reading sensor' },
+      { level: 'warn', message: '[REDACTED]' },
+    ],
+    input: 'never display arbitrary fields',
+  };
+  assert.equal(
+    sourceRequestErrorMessage({ msg: 'SourceStream.scriptExecution', data }, translate),
+    'SourceStream.scriptExecution\n设备温度超限\ngateway offline\n[debug] reading sensor\n[warn] [REDACTED]'
+  );
 });

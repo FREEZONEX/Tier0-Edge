@@ -19,7 +19,7 @@ func codeExcerpt(code string, line int) *runCodeExcerpt {
 	if line < 1 || code == "" {
 		return nil
 	}
-	source := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n").Replace(code)
+	source := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n").Replace(maskDiagnostic(code))
 	rows := strings.Split(source, "\n")
 	if line > len(rows) {
 		return nil

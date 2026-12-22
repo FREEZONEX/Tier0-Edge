@@ -39,7 +39,7 @@ func (s *Service) Info(ctx context.Context) map[string]any {
 	if err != nil {
 		return map[string]any{"available": false, "reason": err.Error(), "defaultAuthentication": "oauth"}
 	}
-	return map[string]any{"available": true, "defaultAuthentication": "oauth", "resource": resource, "issuer": issuer, "registration": "dcr", "pkce": "S256", "scopes": supportedScopes, "accessTokenSeconds": int(accessTTL.Seconds()), "refreshRotation": true, "metadataUrl": issuer + "/.well-known/oauth-protected-resource", "localClientsOnly": true}
+	return map[string]any{"available": true, "defaultAuthentication": "oauth", "resource": resource, "issuer": issuer, "registration": "dcr", "pkce": "S256", "scopes": mcpaccess.Scopes(), "accessTokenSeconds": int(accessTTL.Seconds()), "refreshRotation": true, "metadataUrl": issuer + "/.well-known/oauth-protected-resource", "localClientsOnly": true}
 }
 func (s *Service) ResourceMetadata(ctx context.Context) (any, error) {
 	resource, issuer, err := endpoints(ctx, s.configuration)
@@ -48,8 +48,9 @@ func (s *Service) ResourceMetadata(ctx context.Context) (any, error) {
 	}
 	// 列出可申请的资源范围，实际授权仍由用户主动选择并与当前权限取交集。
 	// offline_access 属于授权服务器的刷新能力，不是资源访问范围。
-	scopes := make([]string, 0, len(supportedScopes))
-	for _, scope := range supportedScopes {
+	supported := mcpaccess.Scopes()
+	scopes := make([]string, 0, len(supported))
+	for _, scope := range supported {
 		if scope != "offline_access" {
 			scopes = append(scopes, scope)
 		}
@@ -61,7 +62,7 @@ func (s *Service) ServerMetadata(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/mcp/oauth/authorize", "token_endpoint": issuer + "/mcp/oauth/token", "registration_endpoint": issuer + "/mcp/oauth/register", "revocation_endpoint": issuer + "/mcp/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none"}, "revocation_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": supportedScopes, "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": false}, nil
+	return map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/mcp/oauth/authorize", "token_endpoint": issuer + "/mcp/oauth/token", "registration_endpoint": issuer + "/mcp/oauth/register", "revocation_endpoint": issuer + "/mcp/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none"}, "revocation_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": mcpaccess.Scopes(), "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": false}, nil
 }
 func (s *Service) Register(ctx context.Context, input types.McpOAuthRegisterReq) (any, error) {
 	if _, _, err := endpoints(ctx, s.configuration); err != nil {
@@ -90,10 +91,10 @@ func (s *Service) Register(ctx context.Context, input types.McpOAuthRegisterReq)
 	}
 	scope := input.Scope
 	if scope == "" {
-		scope = strings.Join(supportedScopes, " ")
+		scope = strings.Join(mcpaccess.Scopes(), " ")
 	}
 	scopes, err := scopeList(scope)
-	if err != nil || !has(scopes, "uns.read") {
+	if err != nil || !has(scopes, "uns.read") || !subset(scopes, mcpaccess.Scopes()) {
 		return nil, invalid("invalid_scope")
 	}
 	count, err := s.repo.ClientCount(ctx)
@@ -151,6 +152,11 @@ func (s *Service) Begin(ctx context.Context, input types.McpOAuthAuthorizeReq) (
 	}
 	scopes, err := scopeList(scope)
 	allowed, _ := scopeList(client.Scope)
+	if input.Scope == "" {
+		scopes = intersect(scopes, mcpaccess.Scopes())
+	} else if !subset(scopes, mcpaccess.Scopes()) {
+		return empty, "", invalid("invalid_scope")
+	}
 	if err != nil || !has(scopes, "uns.read") || !subset(scopes, allowed) {
 		return empty, "", invalid("invalid_scope")
 	}
@@ -216,6 +222,7 @@ func (s *Service) Request(ctx context.Context, id, browser string) (any, error) 
 		return nil, invalid("invalid_client")
 	}
 	requested, _ := scopeList(pending.Scope)
+	requested = intersect(requested, mcpaccess.Scopes())
 	limited := mcpaccess.Constrain(subject, requested)
 	return map[string]any{"requestId": id, "clientName": client.Name, "clientVerified": false, "resource": pending.Resource, "redirectUri": pending.RedirectURI, "userName": subject.UserName, "requestedScopes": requested, "availableScopes": subjectScopes(subject, requested), "expiresAt": pending.ExpiresAt, "readOnly": !mcpaccess.CanWrite(limited)}, nil
 }

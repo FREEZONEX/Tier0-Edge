@@ -99,7 +99,7 @@
   padding: 0;
   margin: -1px;
   overflow: hidden;
-  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
 }
@@ -163,7 +163,7 @@
   line-height: 18px;
 }
 
-@media (max-width: 760px) {
+@media (width <= 760px) {
   .header-inline {
     flex-basis: 100%;
     padding-inline-start: 0;
@@ -351,6 +351,19 @@
   min-width: 0;
   padding: 6px clamp(12px, 2vw, 24px);
   border-bottom: 1px solid var(--ui-line-color);
+}
+
+.editor-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.json-note {
+  color: var(--ui-description-card-color);
+  font-size: 13px;
 }
 
 .flow-checks {

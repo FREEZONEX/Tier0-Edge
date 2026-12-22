@@ -156,3 +156,19 @@ func (r *AppInstallationRepo) ReconcileNativeAccess(ctx context.Context, id stri
 		return ReplaceNativeAppGatewayRoutes(ctx, tx, id, routes)
 	})
 }
+
+// UpdateConfiguration replaces only the committed configuration reference and
+// manifest under an installation revision check. The executable release and
+// gateway routes remain unchanged.
+func (r *AppInstallationRepo) UpdateConfiguration(ctx context.Context, id string, revision int64, manifest json.RawMessage) error {
+	q := r.db.WithContext(ctx).Model(&AppInstallation{}).
+		Where("app_id=? AND revision=? AND operation_id='' AND release_id<>''", id, revision).
+		Updates(map[string]any{"manifest": manifest, "revision": revision + 1, "updated_at": time.Now().UnixMilli()})
+	if q.Error != nil {
+		return q.Error
+	}
+	if q.RowsAffected != 1 {
+		return ErrConflict
+	}
+	return nil
+}

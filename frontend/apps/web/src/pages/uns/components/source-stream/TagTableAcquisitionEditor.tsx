@@ -1,13 +1,22 @@
 import TagPreview from './TagPreview';
 import { scalarFields, scalarLimit, scalarProtocol, scalarType } from './scalar-fields.ts';
-import AdsPoints from './AdsPoints';
-import { adsStrings, adsTypes, adsValueType, adsWidth, adsPointLimit, exportAdsCsv } from './ads-points.ts';
+import AdsPoints, { type AdsPointActions } from './AdsPoints';
+import {
+  adsStrings,
+  adsTemplate,
+  adsTypes,
+  adsValueType,
+  adsWidth,
+  adsPointLimit,
+  exportAdsCsv,
+} from './ads-points.ts';
 import { isEqual } from 'lodash-es';
 import { useDeferredValue, useEffect, useMemo, useState, type FC } from 'react';
 import {
   Alert,
   Button,
   Checkbox,
+  Dropdown,
   Empty,
   Form,
   Input,
@@ -21,7 +30,18 @@ import {
   Tag,
   Tooltip,
 } from 'antd';
-import { Add, DataTable, Download, Folder, TrashCan, Upload } from '@carbon/icons-react';
+import {
+  Add,
+  Checkmark,
+  ChevronDown,
+  DataTable,
+  Document,
+  Download,
+  Folder,
+  OverflowMenuHorizontal,
+  TrashCan,
+  Upload,
+} from '@carbon/icons-react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import { v4 as uuid } from 'uuid';
 import type { Source } from '@/apis/core-api/source-stream';
@@ -176,6 +196,7 @@ const TagTableAcquisitionEditor: FC<{
   const isOpcda = spec.protocol === 'opcda';
   const isDeclared = isSnmp || isOpcda;
   const isAds = spec.protocol === 'ads';
+  const compactAds = triggerOnly && isAds;
   const scalar = scalarProtocol(spec.protocol) ? scalarFields[spec.protocol] : undefined;
   const writableProtocol = spec.protocol !== 'mqtt' && !isDeclared && !isAds && !scalar;
   const availableDeclaredTags =
@@ -673,6 +694,42 @@ const TagTableAcquisitionEditor: FC<{
     [metadata.items, spec.targetCollectionId]
   );
 
+  const renderAdsType = (tag: TagTableRow, index: number) => (
+    <>
+      <Select
+        size="small"
+        disabled={disabled}
+        style={{ minWidth: tag.adsType && adsStrings[tag.adsType] ? 180 : 96 }}
+        popupMatchSelectWidth={180}
+        aria-label={t(triggerOnly ? 'TagTable.plcType' : 'Acquisition.pointType')}
+        value={tag.adsType}
+        options={adsTypes.map((value) => ({ value, label: adsStrings[value] ?? value }))}
+        onChange={(adsType) =>
+          updateRow(index, {
+            adsType,
+            adsCount:
+              adsWidth(adsType) ??
+              (adsType === 'WSTRING' ? 162 : tag.adsType?.startsWith('STRING') ? tag.adsCount : 81),
+            dataType: adsValueType(adsType),
+          })
+        }
+      />
+      {tag.adsType && adsStrings[tag.adsType] && (
+        <InputNumber
+          size="small"
+          disabled={disabled}
+          aria-label={t('Fieldbus.pointCount')}
+          value={tag.adsCount}
+          step={tag.adsType === 'WSTRING' ? 2 : 1}
+          min={tag.adsType === 'WSTRING' ? 2 : 1}
+          max={1024}
+          precision={0}
+          onChange={(n) => n !== null && updateRow(index, { adsCount: n })}
+        />
+      )}
+    </>
+  );
+
   const renderAddressEditor = (tag: TagTableRow, index: number) => {
     const locked = disabled || Boolean(tag.fromSourceResource);
     if (scalar)
@@ -701,37 +758,7 @@ const TagTableAcquisitionEditor: FC<{
             value={tag.address}
             onChange={(e) => updateRow(index, { address: e.target.value })}
           />
-          <Select
-            size="small"
-            disabled={disabled}
-            style={{ minWidth: tag.adsType && adsStrings[tag.adsType] ? 180 : 96 }}
-            popupMatchSelectWidth={180}
-            aria-label={t('Acquisition.pointType')}
-            value={tag.adsType}
-            options={adsTypes.map((value) => ({ value, label: adsStrings[value] ?? value }))}
-            onChange={(adsType) =>
-              updateRow(index, {
-                adsType,
-                adsCount:
-                  adsWidth(adsType) ??
-                  (adsType === 'WSTRING' ? 162 : tag.adsType?.startsWith('STRING') ? tag.adsCount : 81),
-                dataType: adsValueType(adsType),
-              })
-            }
-          />
-          {tag.adsType && adsStrings[tag.adsType] && (
-            <InputNumber
-              size="small"
-              disabled={disabled}
-              aria-label={t('Fieldbus.pointCount')}
-              value={tag.adsCount}
-              step={tag.adsType === 'WSTRING' ? 2 : 1}
-              min={tag.adsType === 'WSTRING' ? 2 : 1}
-              max={1024}
-              precision={0}
-              onChange={(n) => n !== null && updateRow(index, { adsCount: n })}
-            />
-          )}
+          {!triggerOnly && renderAdsType(tag, index)}
         </div>
       );
     if (spec.protocol === 'modbus-tcp') {
@@ -944,18 +971,33 @@ const TagTableAcquisitionEditor: FC<{
     );
   };
 
-  const tagGridCard = (
-    <div className={styles['tag-grid-card']}>
-      <div className={styles['tag-grid-toolbar']}>
-        <Input
-          size="small"
-          allowClear
-          prefix={<Search size={13} />}
-          style={{ width: 220 }}
-          placeholder={t('TagTable.searchPlaceholder')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+  const renderTagActions = (ads?: AdsPointActions) => {
+    const declaredSelection = isDeclared && (
+      <Select
+        size="small"
+        aria-label={t(isSnmp ? 'SourceStream.snmp.selectPoint' : 'SourceStream.opcdaSelectPoint')}
+        placeholder={t(isSnmp ? 'SourceStream.snmp.selectPoint' : 'SourceStream.opcdaSelectPoint')}
+        disabled={disabled || !availableDeclaredTags.length}
+        options={availableDeclaredTags.map((tag) => ({ value: tag.resourceRef, label: tag.name }))}
+        onChange={(ref) => {
+          const tag = availableDeclaredTags.find((item) => item.resourceRef === ref);
+          if (tag) {
+            const tagCode = sanitizeTagCode(tag.tagCode, new Set(spec.tags.map((item) => item.tagCode)));
+            onChange({ ...spec, tags: [...spec.tags, { ...tag, tagCode }] });
+          }
+        }}
+      />
+    );
+    const manualDisabled =
+      disabled || (isAds && spec.tags.length >= adsPointLimit) || (Boolean(scalar) && spec.tags.length >= scalarLimit);
+    const toggleAdvanced = () => setShowAdvancedCols((v) => !v);
+    const importCsv = ads?.importCsv ?? (() => setCsvOpen((v) => !v));
+    const templateLink = {
+      href: 'data:text/csv;charset=utf-8,' + encodeURIComponent(adsTemplate),
+      download: 'ads.csv',
+    };
+    if (!triggerOnly)
+      return (
         <Space wrap size={8}>
           <Tooltip title={t('TagTable.advancedColumnsTooltip')}>
             <ComButton
@@ -963,27 +1005,28 @@ const TagTableAcquisitionEditor: FC<{
               type={advancedColsVisible ? 'dashed' : 'default'}
               icon={<SlidersHorizontal size={14} />}
               disabled={hasAdvancedIssues}
-              onClick={() => setShowAdvancedCols((v) => !v)}
+              onClick={toggleAdvanced}
             >
               {t('TagTable.advancedColumns')}
             </ComButton>
           </Tooltip>
-          {isAds && !disabled && (
-            <AdsPoints
-              key={String(spec.sourceId) + '-' + spec.revision}
-              points={spec.tags.map(adsPoint)}
-              browse={
-                source && source.configRevision === spec.revision && hasPermission(ButtonPermission['uns.sourceManage'])
-                  ? async (q) => (await sourceStreamApi.discover(source.id, source.revision, 'ads:symbols:' + q)).list
-                  : undefined
-              }
-              onChange={(rows) =>
-                onChange({ ...spec, tags: [...spec.tags, ...rows.map((p) => ({ ...adsTag(p), id: uuid() }))] })
-              }
-            />
+          {ads?.browse && (
+            <Button size="small" loading={ads.loading} onClick={ads.browse}>
+              {t('Fieldbus.ads.browse')}
+            </Button>
+          )}
+          {ads && (
+            <>
+              <Button size="small" onClick={ads.importCsv}>
+                {t('TagTable.importCsv')}
+              </Button>
+              <Button size="small" type="link" {...templateLink}>
+                {t('common.template')}
+              </Button>
+            </>
           )}
           {!isDeclared && !isAds && (
-            <ComButton size="small" icon={<Upload />} disabled={disabled} onClick={() => setCsvOpen((v) => !v)}>
+            <ComButton size="small" icon={<Upload />} disabled={disabled} onClick={importCsv}>
               {t('TagTable.importCsv')}
             </ComButton>
           )}
@@ -991,36 +1034,122 @@ const TagTableAcquisitionEditor: FC<{
             {t('TagTable.exportCsv')}
           </ComButton>
           {isDeclared ? (
-            <Select
-              size="small"
-              aria-label={t(isSnmp ? 'SourceStream.snmp.selectPoint' : 'SourceStream.opcdaSelectPoint')}
-              placeholder={t(isSnmp ? 'SourceStream.snmp.selectPoint' : 'SourceStream.opcdaSelectPoint')}
-              disabled={disabled || !availableDeclaredTags.length}
-              options={availableDeclaredTags.map((tag) => ({ value: tag.resourceRef, label: tag.name }))}
-              onChange={(ref) => {
-                const tag = availableDeclaredTags.find((item) => item.resourceRef === ref);
-                if (tag) {
-                  const tagCode = sanitizeTagCode(tag.tagCode, new Set(spec.tags.map((item) => item.tagCode)));
-                  onChange({ ...spec, tags: [...spec.tags, { ...tag, tagCode }] });
-                }
-              }}
-            />
+            declaredSelection
           ) : (
-            <ComButton
-              size="small"
-              type="primary"
-              icon={<Add />}
-              disabled={
-                disabled ||
-                (isAds && spec.tags.length >= adsPointLimit) ||
-                (Boolean(scalar) && spec.tags.length >= scalarLimit)
-              }
-              onClick={addRow}
-            >
+            <ComButton size="small" type="primary" icon={<Add />} disabled={manualDisabled} onClick={addRow}>
               {t('TagTable.addTag')}
             </ComButton>
           )}
         </Space>
+      );
+    return (
+      <Space size={6}>
+        {declaredSelection || (
+          <Dropdown
+            trigger={['click']}
+            placement="bottomRight"
+            disabled={disabled}
+            menu={{
+              items: [
+                {
+                  key: 'manual',
+                  label: t('Acquisition.manualAdd'),
+                  icon: <Add />,
+                  disabled: manualDisabled,
+                  onClick: addRow,
+                },
+                ...(ads?.browse
+                  ? [{ key: 'browse', label: t('Fieldbus.ads.browse'), icon: <Folder />, onClick: ads.browse }]
+                  : []),
+                {
+                  key: 'import',
+                  label: t('TagTable.importCsv'),
+                  icon: <Upload />,
+                  onClick: importCsv,
+                },
+              ],
+            }}
+          >
+            <ComButton size="small" type="primary" icon={<Add />} disabled={disabled} loading={ads?.loading}>
+              {t('TagTable.addTag')}
+              <ChevronDown size={14} />
+            </ComButton>
+          </Dropdown>
+        )}
+        <Dropdown
+          trigger={['click']}
+          placement="bottomRight"
+          menu={{
+            items: [
+              {
+                key: 'advanced',
+                label: t('TagTable.advancedColumns'),
+                title: t('TagTable.advancedColumnsTooltip'),
+                icon: advancedColsVisible ? <Checkmark /> : <SlidersHorizontal size={14} />,
+                disabled: hasAdvancedIssues,
+                onClick: toggleAdvanced,
+              },
+              { key: 'export', label: t('TagTable.exportCsv'), icon: <Download />, onClick: handleExportCsv },
+              ...(ads
+                ? [
+                    {
+                      key: 'template',
+                      label: <a {...templateLink}>{t('Acquisition.downloadTemplate')}</a>,
+                      icon: <Document />,
+                    },
+                  ]
+                : []),
+            ],
+          }}
+        >
+          <ComButton
+            size="small"
+            type="text"
+            aria-label={`${t('SourceStream.tags')} · ${t('common.more')}`}
+            title={t('common.more')}
+            icon={<OverflowMenuHorizontal />}
+          />
+        </Dropdown>
+      </Space>
+    );
+  };
+
+  const tagGridCard = (
+    <div className={styles['tag-grid-card']} data-compact={triggerOnly || undefined}>
+      <div className={styles['tag-grid-toolbar']}>
+        {triggerOnly && (
+          <span className={styles['point-total']}>
+            {activeCount === spec.tags.length
+              ? `${t('SourceStream.tags')} ${activeCount}`
+              : t('TagTable.enabledCount', { count: `${activeCount}/${spec.tags.length}` })}
+          </span>
+        )}
+        <Input
+          size="small"
+          allowClear
+          prefix={<Search size={13} />}
+          style={triggerOnly ? { flex: '1 1 120px', minWidth: 90, maxWidth: 320 } : { width: 220 }}
+          placeholder={t('TagTable.searchPlaceholder')}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {isAds && !disabled ? (
+          <AdsPoints
+            key={String(spec.sourceId) + '-' + spec.revision}
+            points={spec.tags.map(adsPoint)}
+            renderActions={renderTagActions}
+            browse={
+              source && source.configRevision === spec.revision && hasPermission(ButtonPermission['uns.sourceManage'])
+                ? async (q) => (await sourceStreamApi.discover(source.id, source.revision, 'ads:symbols:' + q)).list
+                : undefined
+            }
+            onChange={(rows) =>
+              onChange({ ...spec, tags: [...spec.tags, ...rows.map((p) => ({ ...adsTag(p), id: uuid() }))] })
+            }
+          />
+        ) : (
+          renderTagActions()
+        )}
       </div>
 
       {isSnmp && source?.configRevision === spec.revision && (
@@ -1228,7 +1357,7 @@ const TagTableAcquisitionEditor: FC<{
         </div>
       ) : (
         <div className={styles['tag-grid-scroll']}>
-          <table className={styles['tag-grid']}>
+          <table className={styles['tag-grid']} data-basic-ads={(compactAds && !advancedColsVisible) || undefined}>
             <thead>
               <tr>
                 <th style={{ width: 32 }}>
@@ -1249,7 +1378,7 @@ const TagTableAcquisitionEditor: FC<{
                 {advancedColsVisible && (
                   <th style={{ minWidth: 108 }}>{fieldHelp(t('TagTable.colGroup'), 'tag.group')}</th>
                 )}
-                <th style={{ minWidth: 230 }}>
+                <th style={{ minWidth: compactAds ? 218 : 230 }}>
                   {fieldHelp(
                     t(spec.protocol === 'mqtt' ? 'TagTable.colMqttTopic' : 'TagTable.colAddress'),
                     `address.${spec.protocol}`
@@ -1258,11 +1387,16 @@ const TagTableAcquisitionEditor: FC<{
                 {spec.protocol === 'mqtt' && (
                   <th style={{ minWidth: 120 }}>{fieldHelp(t('TagTable.colJsonPath'), 'tag.jsonPath')}</th>
                 )}
-                <th style={{ width: 96 }}>{fieldHelp(t('TagTable.colType'), 'tag.type')}</th>
+                {compactAds && <th style={{ width: 116 }}>{t('TagTable.plcType')}</th>}
+                {(!compactAds || advancedColsVisible) && (
+                  <th style={{ width: 96 }}>{fieldHelp(t('TagTable.colType'), 'tag.type')}</th>
+                )}
                 {advancedColsVisible && (
                   <th style={{ width: 152 }}>{fieldHelp(t('TagTable.colScaling'), 'tag.scaling')}</th>
                 )}
-                <th style={{ width: 72 }}>{fieldHelp(t('Fieldbus.unit'), 'unit')}</th>
+                <th className={styles['unit-cell']} style={{ width: compactAds ? 68 : 72 }}>
+                  {fieldHelp(t('Fieldbus.unit'), 'unit')}
+                </th>
                 {writableProtocol && <th style={{ width: 58 }}>{fieldHelp(t('Fieldbus.writable'), 'tag.writable')}</th>}
                 <th style={{ width: 38 }}></th>
               </tr>
@@ -1333,16 +1467,23 @@ const TagTableAcquisitionEditor: FC<{
                         />
                       </td>
                     )}
-                    <td>
-                      <Select
-                        size="small"
-                        disabled={disabled || isAds || Boolean(scalar)}
-                        style={{ width: '100%' }}
-                        value={tag.dataType}
-                        options={DATA_TYPES.map((dt) => ({ value: dt, label: dt }))}
-                        onChange={(dataType) => updateRow(index, { dataType })}
-                      />
-                    </td>
+                    {compactAds && (
+                      <td>
+                        <div className={styles['addr-group']}>{renderAdsType(tag, index)}</div>
+                      </td>
+                    )}
+                    {(!compactAds || advancedColsVisible) && (
+                      <td>
+                        <Select
+                          size="small"
+                          disabled={disabled || isAds || Boolean(scalar)}
+                          style={{ width: '100%' }}
+                          value={tag.dataType}
+                          options={DATA_TYPES.map((dt) => ({ value: dt, label: dt }))}
+                          onChange={(dataType) => updateRow(index, { dataType })}
+                        />
+                      </td>
+                    )}
                     {advancedColsVisible && (
                       <td>
                         <div className={styles['scale-group']}>
@@ -1365,7 +1506,7 @@ const TagTableAcquisitionEditor: FC<{
                         </div>
                       </td>
                     )}
-                    <td>
+                    <td className={styles['unit-cell']}>
                       <Input
                         size="small"
                         disabled={disabled}
@@ -1423,6 +1564,15 @@ const TagTableAcquisitionEditor: FC<{
     </div>
   );
 
+  const outputEditor = supportsTagOutput(spec.protocol) && (
+    <PointOutputEditor
+      compact={triggerOnly}
+      disabled={disabled || issues.includes('invalidTagCode') || issues.includes('duplicateTagCode')}
+      value={spec.pointOutput}
+      points={outputPoints}
+      onChange={(pointOutput) => onChange({ ...spec, pointOutput })}
+    />
+  );
   const step0Controls =
     step === 0 ? (
       <>
@@ -1443,10 +1593,10 @@ const TagTableAcquisitionEditor: FC<{
           <span className={stepBarStyles.inlineField}>
             {isAds && (
               <Select
-                size="small"
+                size={triggerOnly ? 'middle' : 'small'}
                 disabled={disabled}
                 aria-label={t('Acquisition.method')}
-                style={{ width: 124 }}
+                style={{ width: triggerOnly ? 116 : 124 }}
                 value={spec.adsMethod ?? 'poll'}
                 onChange={(adsMethod) =>
                   onChange({
@@ -1466,7 +1616,7 @@ const TagTableAcquisitionEditor: FC<{
               ? t('Acquisition.sampling')
               : fieldHelp(t('TagTable.pollIntervalMs'), 'pollInterval')}
             <InputNumber
-              size="small"
+              size={triggerOnly ? 'middle' : 'small'}
               disabled={disabled}
               aria-label={t(spec.adsMethod === 'subscribe' ? 'Acquisition.sampling' : 'TagTable.pollIntervalMs')}
               min={100}
@@ -1479,10 +1629,14 @@ const TagTableAcquisitionEditor: FC<{
             />
           </span>
         )}
-        <span className={stepBarStyles.controlDivider} aria-hidden="true" />
-        <Tag bordered={false} style={{ marginInlineEnd: 0 }}>
-          {t('TagTable.enabledCount', { count: activeCount })}
-        </Tag>
+        {!triggerOnly && (
+          <>
+            <span className={stepBarStyles.controlDivider} aria-hidden="true" />
+            <Tag bordered={false} style={{ marginInlineEnd: 0 }}>
+              {t('TagTable.enabledCount', { count: activeCount })}
+            </Tag>
+          </>
+        )}
         {wildcardCount > 0 && (
           <Tag bordered={false} color="green" style={{ marginInlineEnd: 0 }}>
             {t('MqttTree.autoAddActive')}
@@ -1498,9 +1652,7 @@ const TagTableAcquisitionEditor: FC<{
 
   return (
     <div className={styles['wizard-shell']}>
-      {triggerOnly ? (
-        <div className={stepBarStyles.controls}>{step0Controls}</div>
-      ) : (
+      {!triggerOnly && (
         <WizardStepBar
           current={step}
           onChange={(next) => {
@@ -1534,13 +1686,13 @@ const TagTableAcquisitionEditor: FC<{
               </div>
             )}
 
-            {supportsTagOutput(spec.protocol) && (
-              <PointOutputEditor
-                disabled={disabled || issues.includes('invalidTagCode') || issues.includes('duplicateTagCode')}
-                value={spec.pointOutput}
-                points={outputPoints}
-                onChange={(pointOutput) => onChange({ ...spec, pointOutput })}
-              />
+            {triggerOnly ? (
+              <div className={styles['tag-controls']}>
+                {step0Controls}
+                {outputEditor}
+              </div>
+            ) : (
+              outputEditor
             )}
             {spec.protocol === 'mqtt' ? (
               <MqttTopicTreeWorkspace

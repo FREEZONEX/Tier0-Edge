@@ -73,7 +73,8 @@ func (s *Service) compileBoundProgramV2(ctx context.Context, def StreamDefinitio
 	}
 	result, err := executor.ExecuteProgram(ctx, streamexec.ProgramRequest{SourceAliases: def.sourceAliases(), Code: def.Script.Code, TimeoutMs: def.Script.TimeoutMs, CheckOnly: true}, nil)
 	if err != nil {
-		return empty, nil, err
+		redactExecution(ctx, nil, nil, err)
+		return empty, nil, withExecutionDiagnostics(err, nil)
 	}
 	if result.Error != "" || len(result.Data) > 0 || len(result.Outputs) > 0 || len(result.Logs) > 0 {
 		return empty, nil, streamexec.ErrOutput
@@ -516,6 +517,7 @@ func (s *Service) testProgramV2(ctx context.Context, def StreamDefinition, paylo
 		return nil, invalid("input.topicSamples", "invalidJSON")
 	}
 	ctx, guard := WithProgramSecretGuard(ctx)
+	guard.observeData(encoded)
 	checkpointSample := envelope["checkpointSample"]
 	if len(checkpointSample) > streamexec.MaxCheckpointBytes {
 		return nil, invalid("input.checkpointSample", "invalidJSON")
@@ -532,28 +534,31 @@ func (s *Service) testProgramV2(ctx context.Context, def StreamDefinition, paylo
 	}
 	previewContext["dryRun"], previewContext["entryId"], previewContext["sourceInputMode"] = true, entryID, inputMode
 	metadata := def.pointContext(selected.SourceID, data, previewContext)
-	result, err := s.executor.(programV2Executor).ExecuteProgram(ctx, streamexec.ProgramRequest{SourceAliases: def.sourceAliases(), Code: def.Script.Code, TimeoutMs: def.Script.TimeoutMs,
-		EntryID: entryID, Input: data, Context: metadata, ExpectedManifest: &manifest}, host)
+	observed := &programHostDiagnostics{}
+	result, err := s.executor.(programV2Executor).ExecuteProgram(ctx, streamexec.ProgramRequest{CaptureLogs: true, SourceAliases: def.sourceAliases(), Code: def.Script.Code, TimeoutMs: def.Script.TimeoutMs,
+		EntryID: entryID, Input: data, Context: metadata, ExpectedManifest: &manifest}, observed.wrap(host))
+	err = observed.failure(err)
+	redactExecution(ctx, nil, result.Logs, err)
 	if err != nil {
-		return nil, err
+		return nil, withExecutionDiagnostics(err, result.Logs)
 	}
 	result.Checkpoint = checkpoint.result()
 	guard.RedactResult(&result)
 	if result.Error != "" || !reflect.DeepEqual(result.Manifest, manifest) {
-		return nil, streamexec.ErrOutput
+		return nil, withExecutionDiagnostics(streamexec.ErrOutput, result.Logs)
 	}
 	if err := manifest.ValidateRequestEffects(entryID, result); err != nil {
-		return nil, err
+		return nil, withExecutionDiagnostics(err, result.Logs)
 	}
 	if err := validateProgramV2Outputs(manifest, result); err != nil {
-		return nil, err
+		return nil, withExecutionDiagnostics(err, result.Logs)
 	}
 	targets := make([]map[string]any, 0, len(result.Outputs))
 	canonical := len(result.Outputs) > 0 && result.Outputs[0].UNSReference().Canonical()
 	if canonical {
 		targets, err = previewProgramMetadataOutputs(ctx, manifest, result.Outputs, compareWrites)
 		if err != nil {
-			return nil, err
+			return nil, withExecutionDiagnostics(err, result.Logs)
 		}
 	} else {
 		for _, output := range result.Outputs {

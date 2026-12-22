@@ -226,6 +226,19 @@
   margin: 0;
   max-width: none;
 }
+
+.configuration-section {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--ui-line-color);
+}
+
+.configuration-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
 .setting-row {
   display: flex;
   align-items: baseline;

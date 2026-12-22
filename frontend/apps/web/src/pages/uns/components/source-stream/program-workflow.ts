@@ -985,6 +985,7 @@ const handlerRuntime = (
     return context.dryRun ? {steps: trace, result: last} : last;
   }`;
 
+const workflowHeader = '// Tier0 workflow v1. Edit in Steps; modifying this script switches to custom code.';
 const incompleteWorkflow =
   'module.exports = function(api) { api.stream.onRequest({id:"trigger"}, function() { throw new Error("Incomplete workflow"); }); };';
 
@@ -1021,7 +1022,7 @@ function tagCreateScript(workflow: ProgramWorkflow) {
     step.record.path !== ''
   )
     return;
-  return `// Tier0 workflow v1. Edit in Steps; modifying this script switches to custom code.
+  return `${workflowHeader}
 module.exports = function(api) {
   const action = ${JSON.stringify(step.id)};
   const pointRefs = ${JSON.stringify(uniqueTagResources(tags))};
@@ -1211,12 +1212,7 @@ function buildWorkflowScript(
       : workflow;
   // Large point tables stay in the document extensions. At runtime only the actions and resource grants are used.
   const lines = [
-    ...(!collector
-      ? [
-          '// Tier0 workflow v1. Edit in Steps; modifying this script switches to custom code.',
-          'module.exports = function(api) {',
-        ]
-      : []),
+    ...(!collector ? [workflowHeader, 'module.exports = function(api) {'] : []),
     `  const workflow = ${workflowJSON(compact ? { actions: workflow.actions } : executable)};`,
     '  const sources = Object.create(null);',
     '  const targets = Object.create(null);',
@@ -1468,6 +1464,14 @@ export function withoutWorkflow(document: ProgramDocument): ProgramDocument {
   const extensions = { ...(object(document.extensions) ? document.extensions : {}) };
   delete extensions[extensionKey];
   return { ...document, extensions };
+}
+
+// 未完成的流程只有占位脚本，移除步骤定义会丢失配置。
+export function workflowCodeDraft(document: ProgramDocument) {
+  if (document.script === incompleteWorkflow) return;
+  const draft = withoutWorkflow(document);
+  if (draft.script.startsWith(workflowHeader + '\n')) draft.script = draft.script.slice(workflowHeader.length + 1);
+  return draft;
 }
 
 export function matchesWorkflow(document: ProgramDocument, workflow: ProgramWorkflow) {

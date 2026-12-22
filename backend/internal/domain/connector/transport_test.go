@@ -143,6 +143,25 @@ func TestWebhookSubmission(t *testing.T) {
 	require.NotContains(t, err.Error(), "sensitive")
 }
 
+func TestAlarmMailSubject(t *testing.T) {
+	for _, title := range []string{strings.Repeat("温", 200), strings.Repeat("🚨", 200), strings.Repeat("x", 1200)} {
+		var out bytes.Buffer
+		require.NoError(t, writeMail(&out, "a@example.com", []string{"b@example.com"}, title, "Reading"))
+		for _, line := range strings.Split(out.String(), "\r\n") {
+			require.LessOrEqual(t, len(line), 998)
+		}
+		msg, err := mail.ReadMessage(&out)
+		require.NoError(t, err)
+		decoded, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+		require.NoError(t, err)
+		if strings.HasPrefix(title, "x") {
+			require.True(t, strings.HasSuffix(decoded, "…"))
+		} else {
+			require.Equal(t, title, decoded)
+		}
+	}
+}
+
 func TestSMTPSubmission(t *testing.T) {
 	fixture := httptest.NewTLSServer(http.NotFoundHandler())
 	defer fixture.Close()

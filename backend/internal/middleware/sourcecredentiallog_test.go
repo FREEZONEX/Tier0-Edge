@@ -60,6 +60,10 @@ func TestSourceCredentialRequestsDoNotCaptureAuditPayload(t *testing.T) {
 		})(w, r)
 		require.Equal(t, http.StatusBadGateway, w.Code)
 	}
+	update := httptest.NewRequest(http.MethodPut, "/api/core/app-runtime/apps/42/configuration", strings.NewReader(`{"environment":[{"key":"SECRET","value":"private-value","scope":"runtime"}]}`))
+	require.True(t, sensitiveSourceRequest(update))
+	require.Nil(t, captureJSONRequestPayload(update))
+	require.False(t, sensitiveSourceRequest(httptest.NewRequest(http.MethodGet, "/api/core/app-runtime/apps/42/configuration", nil)))
 	require.False(t, sensitiveSourceRequest(httptest.NewRequest(http.MethodGet, "/api/core/uns/sources/42", nil)))
 }
 

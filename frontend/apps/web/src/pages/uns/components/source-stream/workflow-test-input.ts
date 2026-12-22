@@ -1,9 +1,97 @@
-import type { NativeResource, ProgramDocument } from '@/apis/core-api/source-stream';
+import type { NativeResource, ProgramDocument, StreamTestResult } from '@/apis/core-api/source-stream';
 import { topicMatcher } from './workflow-topics.ts';
-import { eventResources, mqttPublishTopicIssue } from './program-workflow.ts';
+import { eventResources, mqttPublishTopicIssue, workflowJSON, workflowThrough } from './program-workflow.ts';
 import { opcuaRecordId } from '../metadata/connections/flow-tag-values.ts';
 import { collectorAcquisition, collectorTags } from './workflow-collector.ts';
-import type { WorkflowTrigger } from './program-workflow.ts';
+import type { ProgramWorkflow, WorkflowTrace, WorkflowTrigger } from './program-workflow.ts';
+import type { TagTableSpec } from './tag-table-acquisition.ts';
+import { workflowFailureMessage, type StepTestFailure } from './workflow-diagnostics.ts';
+
+export function tagSamplePlaceholder(spec: TagTableSpec) {
+  const tag = spec.tags.find((row) => row.enabled);
+  const value = tag?.dataType === 'boolean' ? false : tag?.dataType === 'string' ? '0' : 0;
+  return JSON.stringify({ recordId: tag?.tagCode, value }, null, 2);
+}
+
+// The workflow receives the decoded engineering value. ADS 64-bit integers arrive as strings.
+export function adsSampleMismatch(spec: TagTableSpec, sample: unknown) {
+  if (
+    spec.protocol !== 'ads' ||
+    !sample ||
+    typeof sample !== 'object' ||
+    !('recordId' in sample) ||
+    !('value' in sample)
+  )
+    return;
+  const tag = spec.tags.find((row) => row.enabled && row.tagCode === sample.recordId);
+  if (!tag) return;
+  const { value } = sample;
+  if (value === null && 'quality' in sample && sample.quality === 'bad') return;
+  const valid =
+    tag.dataType === 'integer'
+      ? Number.isSafeInteger(value)
+      : tag.dataType === 'number'
+        ? Number.isFinite(value)
+        : typeof value === tag.dataType;
+  if (!valid) return tag;
+}
+
+export type WorkflowTestOutput = {
+  traces: WorkflowTrace[];
+  failure?: StepTestFailure;
+  targets?: StreamTestResult['targets'];
+};
+
+export type WorkflowTestRun = WorkflowTestOutput & {
+  workflow: ProgramWorkflow;
+  input: string;
+  resource?: string;
+};
+
+export function workflowTestOutput(
+  workflow: ProgramWorkflow,
+  result: StreamTestResult,
+  t: Parameters<typeof workflowFailureMessage>[2]
+): WorkflowTestOutput {
+  const data = result.result.data as
+    { steps?: WorkflowTrace[]; failure?: { step: string; message: string } } | undefined;
+  const failure = data?.failure;
+  const blocked = result.targets?.some((target) => target.preview?.status === 'error');
+  const writes = new Set(workflow.actions.filter((step) => step.kind === 'write').map((step) => step.id));
+  if (workflow.trigger.collector) writes.add('trigger');
+  return {
+    traces: (data?.steps ?? []).map((step) => (blocked && writes.has(step.id) ? { ...step, failed: true } : step)),
+    targets: result.targets,
+    failure: failure && {
+      stepId: failure.step,
+      message: workflowFailureMessage(
+        workflow.actions.find((step) => step.id === failure.step),
+        failure.message,
+        t
+      ),
+    },
+  };
+}
+
+// Keep unchanged upstream fields available while editing the next step.
+export function matchingTestOutput(
+  run: WorkflowTestRun | undefined,
+  workflow: ProgramWorkflow | undefined,
+  input: string,
+  resource?: string
+): WorkflowTestOutput {
+  if (!run || !workflow || run.input !== input || run.resource !== resource) return { traces: [] };
+  if (run.workflow === workflow) return run;
+  if (workflowJSON(workflowThrough(run.workflow, 'trigger')) !== workflowJSON(workflowThrough(workflow, 'trigger')))
+    return { traces: [] };
+  const valid = new Set(['trigger']);
+  for (const [index, action] of run.workflow.actions.entries()) {
+    if (workflowJSON(action) !== workflowJSON(workflow.actions[index])) break;
+    valid.add(action.id);
+  }
+  if (valid.size === workflow.actions.length + 1 && workflow.actions.length === run.workflow.actions.length) return run;
+  return { traces: run.traces.filter((trace) => valid.has(trace.id)) };
+}
 
 // A Source can discover multiple filters in one scan. Only use data from the chosen subscription.
 export function mqttTriggerSample(resource: string, items: NativeResource[]) {

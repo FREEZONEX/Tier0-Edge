@@ -39,6 +39,11 @@ import (
 // already logged-in test user is injected directly.
 func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, extra ...string) string {
 	t.Helper()
+	return userToken(t, oauth, resource, append([]string{"uns.app.manage"}, extra...)...)
+}
+
+func userToken(t *testing.T, oauth *mcpoauth.Service, resource string, extra ...string) string {
+	t.Helper()
 	ctx := t.Context()
 	const redirect = "http://127.0.0.1/callback"
 	registration, err := oauth.Register(ctx, types.McpOAuthRegisterReq{RedirectUris: []string{redirect}})
@@ -48,7 +53,7 @@ func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, extra ...s
 	hash := sha256.Sum256([]byte(verifier))
 	pending, browser, err := oauth.Begin(ctx, types.McpOAuthAuthorizeReq{ClientId: clientID, RedirectUri: redirect, Resource: resource, State: "local", ResponseType: "code", CodeChallenge: base64.RawURLEncoding.EncodeToString(hash[:]), CodeChallengeMethod: "S256"})
 	require.NoError(t, err)
-	scopes := append([]string{"uns.read", "uns.app.manage"}, extra...)
+	scopes := append([]string{"uns.read"}, extra...)
 	session := contextx.WithSubject(ctx, contextx.Subject{AuthType: "session", UserID: 1})
 	decision, err := oauth.Decide(session, types.McpOAuthDecisionReq{RequestId: pending.RequestID, Allow: true, Scopes: scopes}, browser)
 	require.NoError(t, err)

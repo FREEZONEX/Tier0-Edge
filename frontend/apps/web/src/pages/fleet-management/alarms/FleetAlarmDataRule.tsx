@@ -21,6 +21,8 @@ import HelpTooltip from '@/components/help-tooltip';
 import { useTranslate } from '@/hooks';
 import { alarmRateUnit, alarmStateFits, displayAlarmScalar, useAlarmRead, type AlarmStateField } from './alarm-targets';
 import AlarmTrend from './AlarmTrend';
+import ConnectorMessage from './connector-message';
+import { invalidMessage, withConnectorMessage } from './connector-message/template';
 import { alarmCondition, recoveryCondition, timeoutTooShort } from './alarm-preview';
 import styles from './FleetAlarms.module.scss';
 
@@ -250,6 +252,8 @@ export default function FleetAlarmDataRule({
   const blocked = stale || unknownInterval;
   const showSource = missing && Boolean(sourceOptions?.length || draft.sourceId);
   const canAct = !readOnly && !saving && !feedback?.conflict;
+  const hasConnectors = recipients?.mode === 'custom' && !!recipients.connectorIds?.length;
+  const invalidTemplate = hasConnectors && invalidMessage(recipients);
 
   const publish = async (action: () => Promise<void>) => {
     if (!canAct || inFlight.current) return;
@@ -278,7 +282,7 @@ export default function FleetAlarmDataRule({
         : undefined;
   const issue = feedback ?? invalid;
   const apply = () => {
-    if (!canAct || blocked || invalid || 'message' in next) return;
+    if (!canAct || blocked || invalid || invalidTemplate || 'message' in next) return;
     void publish(() =>
       onApply({
         ...next,
@@ -457,7 +461,7 @@ export default function FleetAlarmDataRule({
           type="button"
           className={styles.primary}
           aria-busy={saving}
-          disabled={!canAct || !!invalid || (!!rule.id && !dirty)}
+          disabled={!canAct || !!invalid || invalidTemplate || (!!rule.id && !dirty)}
           onClick={apply}
         >
           {rule.id || statusNote ? common('save') : t('saveEnable')}
@@ -599,11 +603,25 @@ export default function FleetAlarmDataRule({
                   includeConnectors={canSend}
                   disabled={!canAct || blocked || recipientsLocked}
                   value={recipientSubjects(recipients)}
-                  onChange={(subjects) => setRecipients({ mode: 'custom', ...selectedAlarmRecipients(subjects) })}
+                  onChange={(subjects) =>
+                    setRecipients(
+                      withConnectorMessage<AlarmRecipients>(
+                        { mode: 'custom', ...selectedAlarmRecipients(subjects) },
+                        recipients
+                      )
+                    )
+                  }
                 />
               )}
               {recipientsLocked && <Typography.Text type="secondary">{t('connectorAccessRequired')}</Typography.Text>}
             </div>
+            {hasConnectors && (
+              <ConnectorMessage
+                disabled={!canAct || blocked || recipientsLocked}
+                value={recipients}
+                onChange={(template) => setRecipients(withConnectorMessage(recipients, template))}
+              />
+            )}
 
             {connection.data && connection.data.businessStatus !== 'available' && recipients?.mode !== 'custom' && (
               <Typography.Text type="secondary">{t('centerOffline')}</Typography.Text>

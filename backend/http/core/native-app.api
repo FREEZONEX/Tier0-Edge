@@ -32,6 +32,11 @@ type (
   Environment []NativeAppEnvironmentVariable `json:"environment,optional"`
   Volumes []NativeAppVolume `json:"volumes,optional"`
  }
+ NativeAppConfigurationUpdateReq {
+  AppId string `path:"appId"`
+  ExpectedRevision int64 `json:"expectedRevision"`
+  Environment []NativeAppEnvironmentVariable `json:"environment,optional"`
+ }
  NativeAppInstallReq {
   Configuration *NativeAppConfiguration `json:"configuration,optional"`
   FileId string `json:"fileId"`
@@ -343,6 +348,17 @@ service backend {
  )
  @handler NativeAppConfigurationGet
  get /app-runtime/apps/:appId/configuration (NativeAppIdReq) returns (Envelope)
+ @doc(
+  summary: "NativeAppConfigurationUpdate"
+  description: "Update runtime environment variables for an installed Edge application and restart it if running"
+  authType: "all"
+  resource: "uns.app.manage"
+  action: "operate"
+  group: "app-runtime"
+  recordLogMode: "3"
+ )
+ @handler NativeAppConfigurationUpdate
+ put /app-runtime/apps/:appId/configuration (NativeAppConfigurationUpdateReq) returns (Envelope)
  @doc(
   summary: "NativeAppLogs"
   description: "Enterprise application management"

@@ -109,8 +109,11 @@ func TestConnectorHTTPPermissionsAndDelivery(t *testing.T) {
 	call("POST", core+"/save", admin.Token, strings.Replace(discord, "discord", "slack", 1), 400)
 	call("POST", core+"/test", admin.Token, `{"draft":`+strings.Replace(group, "on-call-1", "@all", 1)+`}`, 400)
 	call("POST", core+"/test", operator.Token, `{"draft":`+discord+`}`, 403)
-	privateFields := []string{"on-call-1", "13500000000", "[Fleet] {{title}}", "{{severity}} | {{content}}", "OpsBot"}
+	privateFields := []string{"on-call-1", "13500000000", "OpsBot"}
 	managed := string(call("GET", core+"/list", admin.Token, "", 200))
+	// A client that still sends the former connector fields cannot override a sender.
+	require.NotContains(t, managed, "titleTemplate")
+	require.NotContains(t, managed, "messageTemplate")
 	for _, field := range privateFields {
 		require.Contains(t, managed, field)
 	}

@@ -1,22 +1,14 @@
-// user_sync_test.go 覆盖用户同步（user_sync.go）：
-// DB 路径：UserSnapshot 鉴权与快照构建、ApplySyncPayload 路由、
-//
-//	UserSync 缺配置失败日志、用户同步结果落库（handleFleetUserSyncResult）、
-//	outbox 结果入队（enqueueFleetUserSyncResult）。
-//
-// HTTP 路径：fetchUserSnapshot 通过 httptest 覆盖成功/非 2xx/业务错误码/非法体。
-// 纯函数：flexibleInt64 宽松解析、wire→快照转换、快照校验、日志行构造与
-//
-//	摘要、来源命名、端点显示净化。
-//
-// 未覆盖：MQTT 快照拉取成功路径（fetchUserSnapshotMQTT/handleUserSnapshotRequest）
-//
-//	与远端连接（remoteClientForUserSync）依赖真实 broker/活动会话。
 package cluster
 
 import (
+	"backend/internal/domain/auth"
+	"backend/internal/testkit"
 	"context"
-
+	"crypto/rand"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"backend/internal/repo"
@@ -33,7 +25,7 @@ func TestCompleteUserSyncLogInput(t *testing.T) {
 	assert.Equal(t, syncResultCodeUserApplied, input.ResultCode)
 	assert.Contains(t, input.Summary, "created=1")
 	assert.Contains(t, input.Details, "transport")
-	assert.Equal(t, "adminResetRequired", input.Details["passwordPolicy"])
+	assert.Equal(t, "defaultPassword", input.Details["passwordPolicy"])
 
 	completeUserSyncLogInput(input, repo.ClusterUserSyncApplyResult{}, context.DeadlineExceeded)
 	assert.Equal(t, repo.CloudSyncLogStatusFailed, input.Status)
@@ -56,4 +48,36 @@ func TestDisplayEndpoint(t *testing.T) {
 	assert.Equal(t, "", displayEndpoint(""))
 	assert.Equal(t, "https://e.x/a", displayEndpoint("https://e.x/a?token=1&b=2"))
 	assert.Equal(t, "not-a-url", displayEndpoint("not-a-url"))
+}
+
+func TestFleetFirstLoginAndResync(t *testing.T) {
+	ctx := t.Context()
+	store, _ := testkit.NewTestDB(t)
+	svc := &Service{}
+	svc.cfg.IdentityDir = t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(svc.cfg.IdentityDir, "connection.json"), []byte(`{"nodeId":"edge-1","centerId":"center-1"}`), 0600))
+	claims := FleetServiceClaims{Issuer: "center-1", Scope: "users.apply", ResourceID: "node"}
+	const name = "synced-operator"
+	req := FleetUserSnapshotRequest{EventID: "initial", Snapshot: repo.FleetAssignedUserSnapshot{
+		FleetNodeID: "edge-1", Revision: 1,
+		Users: []repo.ClusterUserSyncItem{{UserID: 72, UserName: name, Status: 1}},
+	}}
+	_, err := svc.ApplyFleetUserSnapshot(ctx, claims, req)
+	require.NoError(t, err)
+	login := auth.New(ctx, rand.Text())
+	first, err := login.Login(ctx, name, defaultSyncedUserPassword)
+	require.NoError(t, err)
+	require.True(t, first.ForceChangePassword)
+	password := rand.Text()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	require.NoError(t, err)
+	require.NoError(t, repo.NewIAMRepo(store.CommonDB()).ChangeUserPassword(ctx, first.User.ID, string(hash)))
+	req.EventID, req.Snapshot.Revision = "next", 2
+	_, err = svc.ApplyFleetUserSnapshot(ctx, claims, req)
+	require.NoError(t, err)
+	_, err = login.Login(ctx, name, defaultSyncedUserPassword)
+	require.Error(t, err)
+	next, err := login.Login(ctx, name, password)
+	require.NoError(t, err)
+	require.False(t, next.ForceChangePassword)
 }

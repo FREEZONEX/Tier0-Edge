@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useState, type Ref } from 'react';
 import { Alert, Collapse, ConfigProvider, Dropdown, Input, Select, Tabs } from 'antd';
 import {
   Add,
@@ -29,13 +29,14 @@ import useWorkflowMetadata, { outputCollection } from './use-workflow-metadata';
 import WorkflowValueEditor from './WorkflowValueEditor';
 import { topicMatcher } from './workflow-topics';
 import WorkflowTestPanel from './WorkflowTestPanel';
+import { matchingTestOutput, type WorkflowTestRun } from './workflow-test-input';
 import WorkflowDataView from './WorkflowDataView';
 import WorkflowRunSettings from './WorkflowRunSettings';
 import WorkflowScriptEditor from './WorkflowScriptEditor';
 import WorkflowConnections from './WorkflowConnections';
 import { actionKinds } from './WorkflowActionPicker';
-import { reconnectWorkflowActions, referencedFunctionPaths, workflowStages } from './workflow-data';
-import { isDownstreamBlockedByTrace, summarizeTraceOutput, type StepTestFailure } from './workflow-diagnostics';
+import { previousWorkflowInput, referencedFunctionPaths, workflowInputs, workflowStages } from './workflow-data';
+import { isDownstreamBlockedByTrace, summarizeTraceOutput } from './workflow-diagnostics';
 import { readProgramDocument } from './program-document';
 import {
   newWorkflowAction,
@@ -45,13 +46,11 @@ import {
   restoreLocalBrokerPublish,
   withWorkflow,
   workflowActionTitleKey,
-  workflowThrough,
   workflowIssues,
   workflowJSON,
   requestAllowsBody,
   type ProgramWorkflow,
   type WorkflowAction,
-  type WorkflowTrace,
   type WorkflowValue,
 } from './program-workflow';
 import { bindingValue, isRecord, recordLists } from './workflow-records';
@@ -66,6 +65,11 @@ import canvasStyles from './authoring-steps.module.scss';
 
 const noop = () => undefined;
 
+export type WorkflowTestHandle = {
+  apply: (run: WorkflowTestRun) => void;
+  edit: (stepId: string) => void;
+};
+
 export default function ProgramWorkflowEditor({
   value,
   onChange,
@@ -74,7 +78,9 @@ export default function ProgramWorkflowEditor({
   collector,
   onEditCollector,
   onTestSample,
+  testRef,
 }: {
+  testRef?: Ref<WorkflowTestHandle>;
   collector?: {
     kind: CollectorKind;
     points: number;
@@ -106,6 +112,8 @@ export default function ProgramWorkflowEditor({
     }
   }, [document, onChange, storedWorkflow, workflow]);
   const [selectedStep, setStep] = useState(0);
+  const [removed, setRemoved] = useState<{ action: WorkflowAction; position: number }>();
+  const [panelOpen, setPanelOpen] = useState(false);
   const opcua = workflow?.trigger.opcua;
   const tags = workflow?.trigger.tags;
   const pointTrigger = !!(tags || opcua || collector);
@@ -117,8 +125,8 @@ export default function ProgramWorkflowEditor({
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [panelView, setPanelView] = useState<'configure' | 'test'>('configure');
   const fieldTestScope = useMemo(() => ({ value, sourceStreamApi }), [value, sourceStreamApi]);
-  const [proofs, setProofs] = useState<{ trace: WorkflowTrace; fingerprint: string }[]>([]);
-  const [testFailureState, setTestFailureState] = useState<{ failure: StepTestFailure; key: string }>();
+  const [testRun, setTestRun] = useState<WorkflowTestRun>();
+  const [flowRunId, setFlowRunId] = useState(0);
   const [sources, setSources] = useState<Record<string, Source>>({});
   const [testSample, setTestSample] = useState<{ source: string; data: string; resource?: string }>();
   const sampleSource = useMemo(() => workflowJSON(workflow?.trigger), [workflow?.trigger]);
@@ -183,17 +191,26 @@ export default function ProgramWorkflowEditor({
     };
   }, [referencedSourceIds, sourceAllowed, sourceStreamApi]);
 
-  const fingerprint = (stepId: string) =>
-    workflowJSON([workflow && workflowThrough(workflow, stepId), testInput, testResource, testResponses]);
-  const fullTestKey = workflowJSON([workflow, testInput, testResource, testResponses]);
-  const results = proofs
-    .filter((proof) => proof.fingerprint === fingerprint(proof.trace.id))
-    .map((proof) => proof.trace);
-  const activeTestFailure = testFailureState?.key === fullTestKey ? testFailureState.failure : undefined;
-  const setResults = (traces: WorkflowTrace[]) =>
-    setProofs(traces.map((trace) => ({ trace, fingerprint: fingerprint(trace.id) })));
-  const handleTestFailure = (failure?: StepTestFailure) =>
-    setTestFailureState(failure ? { failure, key: fullTestKey } : undefined);
+  const testOutput = matchingTestOutput(testRun, workflow, testInput, testResource);
+  const { traces: results, failure: activeTestFailure } = testOutput;
+  const resolveStepIndex = (stepId: string) => {
+    const actionPos = workflow?.actions.findIndex((item) => item.id === stepId) ?? -1;
+    return actionPos >= 0 ? actionPos + firstAction : 0;
+  };
+  useImperativeHandle(testRef, () => ({
+    apply(run) {
+      if (!workflow || workflowJSON(run.workflow) !== workflowJSON(workflow)) return;
+      setTestInput(run.input, run.resource);
+      setTestRun(run);
+      // Discard in-flight step requests even when the same sample was tested again.
+      setFlowRunId((id) => id + 1);
+    },
+    edit(id) {
+      setStep(resolveStepIndex(id));
+      setPanelView('configure');
+      setPanelOpen(true);
+    },
+  }));
   const handleSourceLoaded = (loaded: Source) => setSources((prev) => ({ ...prev, [loaded.id]: loaded }));
   const update = (next: ProgramWorkflow) => {
     if (!document || readOnly) return;
@@ -227,31 +244,37 @@ export default function ProgramWorkflowEditor({
   const outputUnavailable = action?.kind === 'write' && (metadata.loading || metadata.failed || !collection);
   const renderTestPanel = (stepId: string, onPassed?: () => void) => (
     <WorkflowTestPanel
+      key={flowRunId}
       schemaForTarget={metadata.schemaForTarget}
       document={document}
       workflow={workflow}
       selected={stepId}
       triggerSource={stepId === 'trigger' && subscribed && !pointTrigger ? loadedSource : undefined}
-      results={results}
-      onResults={(traces) => {
-        setResults(traces);
+      result={testOutput}
+      onResult={(output) => {
+        setTestRun({ ...output, workflow, input: testInput, resource: testResource });
+        const { traces } = output;
         if (
+          !output.failure &&
           traces.some((trace) => trace.id === stepId && !trace.stopped && !trace.failed) &&
           !traces.some((trace) => trace.failed)
         )
           onPassed?.();
       }}
-      onFailure={handleTestFailure}
       collectionNames={Object.fromEntries(metadata.items.map((item) => [item.id, item.data.name]))}
       input={testInput}
       resource={testResource}
       responses={testResponses}
       onInput={setTestInput}
-      onResponse={(key, response) => setTestResponses({ ...testResponses, [key]: response })}
+      onResponse={(key, response) => {
+        setTestRun(undefined);
+        setTestResponses({ ...testResponses, [key]: response });
+      }}
     />
   );
   const fieldTest = { scope: fieldTestScope, render: renderTestPanel };
-  const { items, resolveStepTitle, pointCount } = workflowSteps(workflow, t, {
+  const { items, resolveStepTitle } = workflowSteps(workflow, t, {
+    editor: true,
     collector,
     subscription,
     protocol: loadedSource && t(sourceTypeLabelKey(loadedSource.document)),
@@ -292,10 +315,6 @@ export default function ProgramWorkflowEditor({
       label: `${pos + firstAction + 1}. ${actionTitle(item)}`,
     })),
   ];
-  const resolveStepIndex = (stepId: string) => {
-    const actionPos = workflow.actions.findIndex((item) => item.id === stepId);
-    return actionPos >= 0 ? actionPos + firstAction : 0;
-  };
   const patchAction = (patch: Partial<WorkflowAction>) =>
     update({
       ...workflow,
@@ -305,7 +324,7 @@ export default function ProgramWorkflowEditor({
     });
   const add = (kind: WorkflowAction['kind'] | 'mqtt', position: number) => {
     const id = `step-${uuid()}`;
-    const previous = workflow.actions[position - 1]?.id ?? 'trigger';
+    const previous = previousWorkflowInput(workflow.actions, position, kind);
     const next = newWorkflowAction(kind, id, previous);
     const list = recordLists(results.find((trace) => trace.id === previous)?.output)[0];
     if (next.kind === 'write' && list) {
@@ -313,13 +332,10 @@ export default function ProgramWorkflowEditor({
     }
     update({
       ...workflow,
-      actions: reconnectWorkflowActions(workflow.actions, [
-        ...workflow.actions.slice(0, position),
-        next,
-        ...workflow.actions.slice(position),
-      ]),
+      actions: [...workflow.actions.slice(0, position), next, ...workflow.actions.slice(position)],
     });
     setStep(position + firstAction);
+    setPanelOpen(true);
   };
   const field = (label: string, binding: WorkflowValue, change: (next: WorkflowValue) => void) => (
     <div className={styles.field}>
@@ -394,32 +410,24 @@ export default function ProgramWorkflowEditor({
   const firstUpstream = upstreamIssues[0];
   const upstreamBlockIndex = firstUpstream ? resolveStepIndex(firstUpstream.step) : -1;
 
-  const upstreamPreviewStepId =
-    action && ['script', 'map', 'filter', 'write', 'device-write'].includes(action.kind)
-      ? action.kind === 'script' && action.input.kind === 'field'
-        ? action.input.step
-        : (workflow.actions[index - 1]?.id ?? 'trigger')
-      : undefined;
-  const upstreamTrace = upstreamPreviewStepId ? results.find((item) => item.id === upstreamPreviewStepId) : undefined;
-  const upstreamLabel = upstreamPreviewStepId
-    ? (stepOptions.find((opt) => opt.value === upstreamPreviewStepId)?.label ?? upstreamPreviewStepId)
-    : undefined;
+  const inputSteps = new Set(action && workflowInputs(action).map((input) => input.step));
+  const upstream = stepOptions.flatMap(({ value, label }) => {
+    const trace = inputSteps.has(value) && results.find((item) => item.id === value);
+    return trace
+      ? [
+          {
+            key: value,
+            label: `${t('Workflow.upstreamPreview')} · ${label}`,
+            children: <WorkflowDataView value={trace.output} />,
+          },
+        ]
+      : [];
+  });
 
   const configure = (
     <div className={styles['form-stack']}>
-      {action?.kind !== 'write' && upstreamTrace && upstreamLabel && (
-        <Collapse
-          ghost
-          size="small"
-          className={styles['upstream-preview']}
-          items={[
-            {
-              key: 'upstream',
-              label: `${t('Workflow.upstreamPreview', {}, 'Upstream test input')} · ${upstreamLabel}`,
-              children: <WorkflowDataView value={upstreamTrace.output} />,
-            },
-          ]}
-        />
+      {action?.kind !== 'write' && upstream.length > 0 && (
+        <Collapse ghost size="small" className={styles['upstream-preview']} items={upstream} />
       )}
       {!action ? null : action.kind === 'source' ? (
         <>
@@ -655,6 +663,14 @@ export default function ProgramWorkflowEditor({
         </ComButton>
       </Dropdown>
     );
+  const undoDelete = () => {
+    if (!removed || readOnly) return;
+    const actions = [...workflow.actions];
+    actions.splice(removed.position, 0, removed.action);
+    update({ ...workflow, actions });
+    setStep(firstAction + removed.position);
+    setRemoved(undefined);
+  };
   const actionTools = (position: number) =>
     !readOnly && (
       <Dropdown
@@ -668,6 +684,7 @@ export default function ProgramWorkflowEditor({
           onClick: ({ key }) => {
             const actions = [...workflow.actions];
             if (key === 'delete') {
+              setRemoved({ action: actions[position], position });
               actions.splice(position, 1);
               setStep(firstAction + position - 1);
             } else {
@@ -675,7 +692,7 @@ export default function ProgramWorkflowEditor({
               [actions[position], actions[to]] = [actions[to], actions[position]];
               setStep(firstAction + to);
             }
-            update({ ...workflow, actions: reconnectWorkflowActions(workflow.actions, actions) });
+            update({ ...workflow, actions });
           },
         }}
       >
@@ -723,7 +740,7 @@ export default function ProgramWorkflowEditor({
         statusNote: activeTestFailure?.stepId === id ? activeTestFailure.message : t('SourceStream.testFailed'),
       };
     }
-    if (sourceUnhealthy) return { state: 'warning', statusBadge: t('SourceStream.health.unhealthy') };
+    if (sourceUnhealthy) return { state: 'warning', statusBadge: t('SourceStream.execution.source-unhealthy') };
     if (result?.stopped) return { state: 'stopped', statusBadge: t('Workflow.filtered') };
     if (result)
       return { state: 'passed', statusBadge: formatOutputBadge(result.output), statusNote: t('Workflow.testPassed') };
@@ -792,6 +809,7 @@ export default function ProgramWorkflowEditor({
             onClick: () => {
               if (entry.stepIndex === step) revealCurrent();
               setStep(entry.stepIndex);
+              setPanelOpen(true);
               setPanelView(entry.view);
             },
           })),
@@ -815,18 +833,27 @@ export default function ProgramWorkflowEditor({
     ) : undefined;
 
   return (
-    <div
-      className={canvasStyles.editor}
-      data-tag-trigger={(!!tags && triggerSelected && panelView === 'configure') || undefined}
-    >
+    <div className={canvasStyles.editor}>
       <AuthoringSteps
         items={items}
         current={step}
+        panelOpen={panelOpen}
+        onClose={() => setPanelOpen(false)}
         onChange={(next) => {
           if (next !== step) setPanelView('configure');
           setStep(next);
+          setPanelOpen(true);
         }}
-        renderDiagnostics={renderDiagnostics}
+        renderDiagnostics={(revealCurrent) => (
+          <>
+            {removed && !readOnly && (
+              <ComButton size="small" type="text" title={actionTitle(removed.action)} onClick={undoDelete}>
+                {t('Workflow.undoDelete')}
+              </ComButton>
+            )}
+            {renderDiagnostics(revealCurrent)}
+          </>
+        )}
       >
         <Tabs
           className={styles['inspector-tabs']}
@@ -847,7 +874,6 @@ export default function ProgramWorkflowEditor({
                           ) : (
                             <>
                               <strong>{triggerSummary}</strong>
-                              <div>{pointCount}</div>
                               <strong>{t('PointOutput.title')}</strong>
                               <PointOutputSummary
                                 output={collector.output}

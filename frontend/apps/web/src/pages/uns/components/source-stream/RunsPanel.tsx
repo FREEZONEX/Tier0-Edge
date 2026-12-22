@@ -18,7 +18,7 @@ import StreamActivity, { MinuteHistory } from './StreamActivity';
 import DiagnosticRecords from './DiagnosticRecords';
 import { useIntegrationRoute } from './IntegrationTabs';
 import StreamTracePanel from './StreamTracePanel';
-import { extractRunHostDetail, genericRunFailure, runFailureTitle, runSummaryError } from './stream-monitor-errors';
+import { extractRunHostDetail, runFailureTitle, runSummaryError } from './stream-monitor-errors';
 
 const compactStatuses = ['failed', 'unknown', 'succeeded', 'partial-failure', 'dropped'] as const;
 type FooterView = 'runs' | 'minutes' | 'issues' | 'trace' | 'breakdown';
@@ -313,7 +313,7 @@ function RunHistory({
               const code = row.error?.code || row.diagnosticCode;
               const host = extractRunHostDetail(row);
               const msg =
-                (genericRunFailure(code, row.error?.message) && runSummaryError(row)) ||
+                (code !== 'RESULT_UNKNOWN' && runSummaryError(row)) ||
                 runFailureTitle(code, row.error?.message, row.entryId, t) ||
                 host;
               if (!msg && !code) return <span className={styles['monitor-window']}>—</span>;
