@@ -252,6 +252,11 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 		if old.SourceAppID != "" && bundle.SourceAppID != "" && old.SourceAppID != bundle.SourceAppID {
 			return result, errors.New("replacement package belongs to a different source App")
 		}
+		// Extraction reads the ZIP again. Carry forward the installer-only
+		// declarations so a later release cannot rebind a retired alias.
+		if bundle.CloudCollections != nil {
+			bundle.CloudCollections = mergeCloudRetired(old.CloudCollections, bundle.CloudCollections)
+		}
 	}
 	// Each release owns its log. It remains available after failed builds and
 	// never gets mixed into another App or another installation's logs.

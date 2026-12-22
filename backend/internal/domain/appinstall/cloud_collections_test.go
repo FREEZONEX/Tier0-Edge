@@ -80,6 +80,9 @@ func TestCloudBundleSnapshotValidation(t *testing.T) {
 	var restored CloudCollections
 	require.NoError(t, json.Unmarshal(stored, &restored))
 	require.NoError(t, validateCloudSnapshotReplacement(&restored, b.CloudCollections))
+	// A Cloud package may add or remove declarations; the snapshot-level check
+	// fences source identity and format version.
+	restored.Collections = append(restored.Collections, restored.Collections[0])
 	restored.Collections[0].SnapshotSHA256 = "different-input"
 	restored.Collections[0].RecordCount = 3
 	restored.Collections[0].ExportedCount = 2
@@ -88,20 +91,16 @@ func TestCloudBundleSnapshotValidation(t *testing.T) {
 	require.NoError(t, validateCloudSnapshotReplacement(&restored, b.CloudCollections))
 	require.Error(t, validateCloudSnapshotReplacement(nil, b.CloudCollections))
 	require.Error(t, validateCloudSnapshotReplacement(b.CloudCollections, nil))
+	changed := *b.CloudCollections
+	changed.Source.AppID = "another-app"
+	require.Error(t, validateCloudSnapshotReplacement(b.CloudCollections, &changed))
+	changed = *b.CloudCollections
+	changed.FormatVersion = 2
+	require.Error(t, validateCloudSnapshotReplacement(b.CloudCollections, &changed))
 	for name, mutate := range map[string]func(*CloudCollections){
-		"format version":     func(m *CloudCollections) { m.FormatVersion++ },
-		"source App":         func(m *CloudCollections) { m.Source.AppID = "another-app" },
-		"source workspace":   func(m *CloudCollections) { m.Source.WorkspaceID = "another-workspace" },
-		"alias":              func(m *CloudCollections) { m.Collections[0].Alias = "another-alias" },
-		"Collection ID":      func(m *CloudCollections) { m.Collections[0].CollectionID = "another-collection" },
-		"ownership":          func(m *CloudCollections) { m.Collections[0].OwnedBySourceApp = false },
-		"permissions":        func(m *CloudCollections) { m.Collections[0].Permissions = []string{"record:read"} },
-		"owner App":          func(m *CloudCollections) { m.Collections[0].OwnerAppID = "another-app" },
-		"record schema":      func(m *CloudCollections) { m.Collections[0].RecordSchema = &unsmeta.Schema{Type: "object"} },
-		"sample schema":      func(m *CloudCollections) { m.Collections[0].SampleSchema = &unsmeta.Schema{Type: "object"} },
-		"indexes":            func(m *CloudCollections) { m.Collections[0].Indexes = nil },
-		"removed collection": func(m *CloudCollections) { m.Collections = nil },
-		"added collection":   func(m *CloudCollections) { m.Collections = append(m.Collections, m.Collections[0]) },
+		"format version":   func(m *CloudCollections) { m.FormatVersion++ },
+		"source App":       func(m *CloudCollections) { m.Source.AppID = "another-app" },
+		"source workspace": func(m *CloudCollections) { m.Source.WorkspaceID = "another-workspace" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var changed CloudCollections
@@ -117,6 +116,31 @@ func TestCloudBundleSnapshotValidation(t *testing.T) {
 		copy.Records = nil
 		require.Error(t, readCloudRecords(strings.NewReader(input), &copy))
 	}
+}
+
+// Stable identity, alias, ownership and permission evolution is fenced by the
+// grant-evolution gate and the per-Collection upgrade decision, no longer by
+// the snapshot-level replacement check.
+func TestCloudCollectionUpgradeGrantEvolutionFenced(t *testing.T) {
+	var stored CloudCollections
+	require.NoError(t, json.Unmarshal([]byte(`{"formatVersion":1,"source":{"workspaceId":"w","appId":"cloud-app"},"collections":[{"collectionId":"c1","alias":"a1","name":"N","ownerAppId":"cloud-app","ownedBySourceApp":true,"recordSchema":{"type":"object"},"recordCount":0,"exportedCount":0,"truncated":false}]}`), &stored))
+	clone := func() CloudCollections {
+		copy := stored
+		copy.Collections = append([]CloudCollection(nil), stored.Collections...)
+		return copy
+	}
+	next := clone()
+	next.Collections[0].Permissions = []string{"record:read"}
+	require.Error(t, validateCloudGrantEvolution(&Bundle{CloudCollections: &stored}, "app-1", &next), "a permission change must be rejected by the evolution gate")
+	renamed := clone()
+	renamed.Collections[0].Alias = "renamed"
+	require.Error(t, validateCloudGrantEvolution(&Bundle{CloudCollections: &stored}, "app-1", &renamed), "an alias change must be rejected by the evolution gate")
+	added := clone()
+	added.Collections = append(added.Collections, CloudCollection{CollectionID: "c2", Alias: "a2", Name: "New", OwnedBySourceApp: true, OwnerAppID: "cloud-app", RecordSchema: &unsmeta.Schema{Type: "object"}})
+	require.NoError(t, validateCloudGrantEvolution(&Bundle{CloudCollections: &stored}, "app-1", &added), "adding an owned declaration is a new grant, not an evolution conflict")
+	shared := clone()
+	shared.Collections = append(shared.Collections, CloudCollection{CollectionID: "c3", Alias: "a3", Name: "Shared", OwnedBySourceApp: false, RecordSchema: &unsmeta.Schema{Type: "object"}})
+	require.Error(t, validateCloudGrantEvolution(&Bundle{CloudCollections: &stored}, "app-1", &shared), "adding a shared declaration during upgrade requires explicit grant review")
 }
 
 func TestCloudDefinitionsOnlyPreservePermissions(t *testing.T) {

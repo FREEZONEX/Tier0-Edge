@@ -227,6 +227,53 @@
   }
 }
 
+.change-details {
+  display: grid;
+  gap: 8px;
+}
+
+.change-detail {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.change-detail-kind {
+  flex-shrink: 0;
+  color: var(--ui-access-gray-text);
+  font-size: 12px;
+}
+
+.change-detail-values {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+
+.change-detail-value {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+
+  > span {
+    color: var(--ui-access-gray-text);
+    font-size: 12px;
+  }
+
+  code {
+    max-height: 120px;
+    padding: 2px 6px;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    background: var(--ui-fill-tertiary);
+    border: 1px solid var(--ui-control-border);
+    border-radius: 3px;
+  }
+}
+
 .hint {
   margin: 0;
 }

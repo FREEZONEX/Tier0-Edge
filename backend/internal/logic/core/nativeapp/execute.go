@@ -74,7 +74,7 @@ func execute(ctx context.Context, svcCtx *svc.ServiceContext, operation string, 
 		for _, g := range input.Collections {
 			grants = append(grants, unsv2.Grant{Alias: g.Alias, CollectionID: g.CollectionId, Permissions: g.Permissions})
 		}
-		data, err = management.Install(ctx, appinstall.InstallRequest{Configuration: deploymentConfiguration(input.Configuration), FileID: input.FileId, AppID: input.AppId, IdempotencyKey: input.IdempotencyKey, Collections: grants, SkipInvalidRoles: input.SkipInvalidRoles, RolePlanDigest: input.RolePlanDigest, RenameRoleKeys: input.RenameRoleKeys})
+		data, err = management.Install(ctx, appinstall.InstallRequest{Configuration: deploymentConfiguration(input.Configuration), FileID: input.FileId, AppID: input.AppId, IdempotencyKey: input.IdempotencyKey, Collections: grants, SkipInvalidRoles: input.SkipInvalidRoles, RolePlanDigest: input.RolePlanDigest, CollectionPlanDigest: input.CollectionPlanDigest, RenameRoleKeys: input.RenameRoleKeys})
 	case "NativeAppAction":
 		input := request.(*types.NativeAppActionReq)
 		err = management.Action(ctx, input.AppId, input.Action)

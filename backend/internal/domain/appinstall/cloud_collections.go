@@ -12,7 +12,6 @@ import (
 	"io"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -57,6 +56,7 @@ type CloudCollection struct {
 	TruncatedReason  string              `json:"truncatedReason,omitempty"`
 	Records          []cloudRecord       `json:"-"`
 	SnapshotSHA256   string              `json:"snapshotSHA256,omitempty"`
+	Retired          bool                `json:"retired,omitempty"`
 }
 type cloudRecord struct {
 	ID   string          `json:"id"`
@@ -113,6 +113,9 @@ func inspectCloudCollections(b Bundle) (*CloudCollections, error) {
 	ids, aliases, paths := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i := range manifest.Collections {
 		c := &manifest.Collections[i]
+		if c.Retired {
+			return nil, errors.New("retired is a platform-internal flag and cannot be declared in a package manifest")
+		}
 		if c.Alias == "" && !c.OwnedBySourceApp {
 			// Cloud permits a shared Collection without an alias. Enterprise grants
 			// require one, so use its stable source ID as the local alias.
@@ -221,32 +224,17 @@ func readCloudRecords(reader io.Reader, collection *CloudCollection) error {
 }
 
 // Updates keep local business records, so a freshly exported snapshot may differ.
-// Compare only the source identity and Collection definitions/grants. Existing
-// Collections never replay snapshot rows or workload seeds during replacement.
+// Check source and format here. The per-Collection plan checks grants and
+// definitions against both the installed manifest and the current local data.
 func validateCloudSnapshotReplacement(old, next *CloudCollections) error {
-	collections := func(manifest *CloudCollections) []CloudCollection {
-		if manifest == nil {
-			return nil
-		}
-		items := append([]CloudCollection(nil), manifest.Collections...)
-		for i := range items {
-			items[i].Permissions = items[i].grantPermissions()
-			items[i].Records = nil
-			items[i].File = ""
-			items[i].BindingMode = ""
-			items[i].SnapshotSHA256 = ""
-			items[i].RecordCount = 0
-			items[i].ExportedCount = 0
-			items[i].Truncated = false
-			items[i].TruncatedReason = ""
-		}
-		sort.Slice(items, func(i, j int) bool { return items[i].CollectionID < items[j].CollectionID })
-		return items
+	if old == nil && next == nil {
+		return nil
 	}
-	before, _ := json.Marshal(collections(old))
-	after, _ := json.Marshal(collections(next))
-	if !bytes.Equal(before, after) || old != nil && next != nil && (old.FormatVersion != next.FormatVersion || old.Source != next.Source) {
-		return invalidRequest("replacement changes Collection initialization; keep the existing App data or import as a separate App")
+	if old == nil || next == nil {
+		return invalidRequest("replacement cannot add or remove the Cloud Collection manifest; keep the same format or import as a separate App")
+	}
+	if old.FormatVersion != next.FormatVersion || old.Source != next.Source {
+		return invalidRequest("replacement changes Collection source identity; keep the existing App data or import as a separate App")
 	}
 	return nil
 }
@@ -258,6 +246,9 @@ func waitCloudCollectionIndexes(ctx context.Context, appID string, manifest *Clo
 	docs := make(map[string]unsmeta.Document)
 	aliases := make(map[string]string)
 	for _, collection := range manifest.Collections {
+		if collection.Retired {
+			continue
+		}
 		if len(collection.Indexes) > 0 {
 			id := cloudResourceID(appID, "collection", collection.CollectionID)
 			docs[id] = unsmeta.Document{RecordSchema: collection.RecordSchema, SampleSchema: collection.SampleSchema, Indexes: collection.Indexes}
@@ -307,42 +298,122 @@ func (m *Management) previewCloudCollections(ctx context.Context, appID string, 
 		return nil, forbiddenRequest("Collection import requires uns.read and uns.write")
 	}
 	plan := []MetadataPlanItem{}
-	for _, c := range manifest.Collections {
-		id := cloudResourceID(appID, "collection", c.CollectionID)
-		action := "create"
-		row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, true, "collection")
-		if err == nil {
-			var current unsmeta.Document
-			if row.DeletedAt != 0 || row.MountID != nil || row.NativeAppTrashRevision != 0 || unsv2.Decode(row.Data, &current) != nil || current.PurgeJobID != "" {
-				return nil, invalidRequest("Cloud import target is archived or mounted")
-			}
-			if c.OwnedBySourceApp && row.NativeOwnerApp != appID {
-				return nil, invalidRequest("Existing Collection ownership differs from package declaration")
-			}
-			parent := cloudResourceID(appID, "root-directory", "")
-			if len(c.DirectoryPath) > 0 {
-				parent = cloudResourceID(appID, "directory", strings.Join(c.DirectoryPath, "/"))
-			}
-			declaration := unsmeta.Document{SchemaVersion: 1, Name: c.Name, Description: c.Description, ParentID: parent, RecordSchema: c.RecordSchema, SampleSchema: c.SampleSchema, Indexes: c.Indexes}
-			before, _ := json.Marshal(current)
-			after, _ := json.Marshal(declaration)
-			if !bytes.Equal(before, after) {
-				reuse := false
-				if c.OwnedBySourceApp {
-					reuse, err = reusableInstalledOwnedCollection(ctx, appID, row, current, declaration)
-					if err != nil {
-						return nil, err
-					}
-				}
-				if !reuse {
-					return nil, invalidRequest("Cloud import conflicts with an existing collection: " + id)
-				}
-			}
-			action = "reuse"
-		} else if !errors.Is(err, repo.ErrNotFound) {
+	appGrants := map[string]bool{}
+	appPermissions := map[string][]string{}
+	appAliases := map[string]string{}
+	if appRow, err := repo.NewUnsMetaRepo(ctx).Get(ctx, appID, true, "app"); err == nil {
+		if appRow.DeletedAt != 0 || appRow.NativeAppTrashRevision != 0 {
+			return nil, invalidRequest(recycleBinAppMessage)
+		}
+		var app unsv2.AppData
+		if err := unsv2.Decode(appRow.Data, &app); err != nil {
 			return nil, err
 		}
-		plan = append(plan, MetadataPlanItem{Kind: "collection", Key: c.CollectionID, ResourceID: id, CollectionID: id, Name: c.Name, Alias: c.Alias, Action: action, Permissions: c.grantPermissions()})
+		for _, grant := range app.Collections {
+			appGrants[grant.CollectionID] = true
+			appPermissions[grant.CollectionID] = append([]string(nil), grant.Permissions...)
+			appAliases[strings.ToLower(grant.Alias)] = grant.CollectionID
+		}
+	} else if !errors.Is(err, repo.ErrNotFound) {
+		return nil, err
+	}
+	planPermissions := func(id string) []string {
+		if appGrants[id] {
+			return appPermissions[id]
+		}
+		return []string{}
+	}
+	installed, err := installedPackageDefinition(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	if installed != nil {
+		if err := validateCloudGrantEvolution(installed, appID, manifest); err != nil {
+			return nil, err
+		}
+	}
+	for _, c := range manifest.Collections {
+		id := cloudResourceID(appID, "collection", c.CollectionID)
+		if c.Retired {
+			plan = append(plan, MetadataPlanItem{Kind: "collection", Key: c.CollectionID, ResourceID: id, CollectionID: id, Name: c.Name, Alias: c.Alias, Action: "retain", Permissions: planPermissions(id)})
+			continue
+		}
+		row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, true, "collection")
+		if errors.Is(err, repo.ErrNotFound) {
+			var aliasUsed int64
+			if err := repo.GetUnsConn(ctx).WithContext(ctx).Model(&repo.UnsMeta{}).
+				Where("kind='collection' AND mount_id IS NULL AND native_owner_app=? AND lower(native_app_alias)=lower(?)", appID, c.Alias).
+				Count(&aliasUsed).Error; err != nil {
+				return nil, err
+			}
+			if appGrants[id] || appAliases[strings.ToLower(c.Alias)] != "" || aliasUsed != 0 {
+				return nil, cloudPlanConflict(c.Alias, "new Collection conflicts with an existing App grant or alias")
+			}
+			plan = append(plan, MetadataPlanItem{Kind: "collection", Key: c.CollectionID, ResourceID: id, CollectionID: id, Name: c.Name, Alias: c.Alias, Action: "create", Permissions: c.grantPermissions()})
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if c.OwnedBySourceApp && row.NativeOwnerApp != appID {
+			return nil, cloudPlanConflict(c.Alias, "existing Collection ownership differs from the package declaration")
+		}
+		if row.NativeAppAlias != "" && !strings.EqualFold(row.NativeAppAlias, c.Alias) {
+			return nil, cloudPlanConflict(c.Alias, "the persisted runtime alias differs from the package declaration")
+		}
+		var current unsmeta.Document
+		if row.DeletedAt != 0 || row.MountID != nil || row.NativeAppTrashRevision != 0 || unsv2.Decode(row.Data, &current) != nil || current.PurgeJobID != "" {
+			return nil, cloudPlanConflict(c.Alias, "target is archived, mounted or being purged")
+		}
+		parent := cloudResourceID(appID, "root-directory", "")
+		if len(c.DirectoryPath) > 0 {
+			parent = cloudResourceID(appID, "directory", strings.Join(c.DirectoryPath, "/"))
+		}
+		declaration := unsmeta.Document{SchemaVersion: 1, Name: c.Name, Description: c.Description, ParentID: parent, RecordSchema: c.RecordSchema, SampleSchema: c.SampleSchema, Indexes: c.Indexes}
+		// Match ensureCloudDefinition: optional empty arrays are omitted on disk.
+		stored, err := json.Marshal(current)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(declaration)
+		if err != nil {
+			return nil, err
+		}
+		changed := !bytes.Equal(stored, raw)
+		if !appGrants[id] {
+			if changed {
+				return nil, cloudPlanConflict(c.Alias, "the App grant was revoked; review the grant before changing this Collection definition")
+			}
+			plan = append(plan, MetadataPlanItem{Kind: "collection", Key: c.CollectionID, ResourceID: id, CollectionID: id, Name: c.Name, Alias: c.Alias, Action: "retain", Permissions: planPermissions(id)})
+			continue
+		}
+		target := current
+		if changed {
+			if !c.OwnedBySourceApp {
+				return nil, cloudPlanConflict(c.Alias, "only a provenance-verified App-owned Collection may change")
+			}
+			if installed == nil {
+				return nil, cloudPlanConflict(c.Alias, "installed package provenance is unavailable")
+			}
+			decision, merged := cloudOwnedUpgradeDecision(row, current, declaration, installedOwnedCollection(appID, installed, c.CollectionID), appID)
+			if decision != 1 {
+				return nil, cloudPlanConflict(c.Alias, "the proposed definition is not a provenance-verified widening of the installed declaration and the current local definition")
+			}
+			target = *merged
+		}
+		// The plan shows the verified write target, not the raw package
+		// declaration. A local widening without a package change therefore
+		// reports reuse, and a narrowed package cannot display a local field as
+		// deleted because the merge already preserved it.
+		changes := cloudUpgradeChanges(current, target)
+		action := "reuse"
+		if len(changes) > 0 {
+			action = "update"
+		}
+		plan = append(plan, MetadataPlanItem{Kind: "collection", Key: c.CollectionID, ResourceID: id, CollectionID: id, Name: c.Name, Alias: c.Alias, Action: action, Permissions: c.grantPermissions(), Changes: changes, ChangeDetails: cloudPlanDetails(current, target)})
+		if appGrants[id] {
+			plan[len(plan)-1].Permissions = planPermissions(id)
+		}
 	}
 	return plan, nil
 }
@@ -361,18 +432,27 @@ func (m *Management) importCloudCollections(ctx context.Context, appID string, m
 	if len(name) > common.NameMaxLen-len([]rune(suffix)) {
 		name = name[:common.NameMaxLen-len([]rune(suffix))]
 	}
-	if len(manifest.Collections) > 0 {
+	activeCollections := 0
+	for _, c := range manifest.Collections {
+		if !c.Retired {
+			activeCollections++
+		}
+	}
+	if activeCollections > 0 {
 		if err := m.ensureCloudDirectory(ctx, appID, root, unsmeta.Document{SchemaVersion: 1, Name: string(name) + suffix}); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("create Cloud Collection root directory: %w", err)
 		}
 	}
 	for _, c := range manifest.Collections {
+		if c.Retired {
+			continue
+		}
 		parent := root
 		for i, name := range c.DirectoryPath {
 			id := cloudResourceID(appID, "directory", strings.Join(c.DirectoryPath[:i+1], "/"))
 			doc := unsmeta.Document{SchemaVersion: 1, Name: name, ParentID: parent}
 			if err := m.ensureCloudDirectory(ctx, appID, id, doc); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("create Cloud Collection directory %s: %w", name, err)
 			}
 			parent = id
 		}
@@ -384,12 +464,14 @@ func (m *Management) importCloudCollections(ctx context.Context, appID string, m
 		}
 		created, err := m.ensureCloudDefinition(ctx, "collection", id, doc, owner)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("create Cloud Collection %s: %w", c.Alias, err)
 		}
 		if c.OwnedBySourceApp {
-			if err := bindOwnedCollection(ctx, appID, id, created); err != nil {
+			if err := bindOwnedCollection(ctx, appID, id, created, c.Alias); err != nil {
 				return nil, err
 			}
+		} else if row, e := repo.NewUnsMetaRepo(ctx).Get(ctx, id, true, "collection"); e == nil && row.NativeAppAlias != "" && !strings.EqualFold(row.NativeAppAlias, c.Alias) {
+			return nil, invalidRequest("Existing Collection alias differs from package declaration; review the App alias before replacement")
 		}
 		if created && len(c.Records) > 0 {
 			recordsCtx, err := unsmeta.WithInitialCollectionStorage(ctx, id, m.initialStorageTarget)
@@ -444,11 +526,38 @@ func (m *Management) ensureCloudDefinition(ctx context.Context, kind, id string,
 		}
 		if !bytes.Equal(stored, raw) {
 			if kind == "collection" && owner != "" {
-				reuse, err := reusableInstalledOwnedCollection(ctx, owner, row, old, doc)
-				if err != nil {
-					return false, err
+				installed, e := installedPackageDefinition(ctx, owner)
+				if e != nil {
+					return false, e
 				}
-				if reuse {
+				var previous *CloudCollection
+				if installed != nil && installed.CloudCollections != nil {
+					for i := range installed.CloudCollections.Collections {
+						c := &installed.CloudCollections.Collections[i]
+						if cloudResourceID(owner, "collection", c.CollectionID) == id && c.OwnedBySourceApp && c.OwnerAppID == installed.CloudCollections.Source.AppID && !c.Retired {
+							previous = c
+							break
+						}
+					}
+				}
+				decision, merged := cloudOwnedUpgradeDecision(row, old, doc, previous, owner)
+				if decision == 1 && merged != nil {
+					updated, marshalErr := json.Marshal(merged)
+					if marshalErr != nil {
+						return false, marshalErr
+					}
+					if bytes.Equal(stored, updated) {
+						return false, nil
+					}
+					_, e = m.uns.Apply(ctx, unsv2.Batch{Mode: "sync", Items: []unsv2.Change{{OpID: "collection", Action: "meta.replace", Kind: "collection", ID: unsv2.Identity{ID: id}, ExpectedRevision: row.Revision, Data: updated}}})
+					if e != nil {
+						return false, fmt.Errorf("upgrade Cloud Collection %s: %w", id, e)
+					}
+					return false, nil
+				}
+				if reuse, e := reusableInstalledOwnedCollection(ctx, owner, row, old, doc); e != nil {
+					return false, e
+				} else if reuse {
 					return false, nil
 				}
 			}
@@ -460,5 +569,8 @@ func (m *Management) ensureCloudDefinition(ctx context.Context, kind, id string,
 		return false, err
 	}
 	_, err = m.uns.Apply(ctx, unsv2.Batch{Mode: "sync", Items: []unsv2.Change{{OpID: "resource", Action: "meta.create", Kind: kind, ID: unsv2.Identity{ID: id}, Data: raw}}})
-	return err == nil, err
+	if err != nil {
+		return false, fmt.Errorf("create Cloud %s %s: %w", kind, id, err)
+	}
+	return true, nil
 }

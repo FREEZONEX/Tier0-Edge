@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { Alert, Button, Checkbox, Progress, Space, Tag, Tooltip, Upload } from 'antd';
 import { DocumentAttachment } from '@carbon/icons-react';
-import type { NativeAppBundle, NativeAppGrant, NativeAppConfiguration } from '@/apis/core-api/native-app';
+import type {
+  NativeAppBundle,
+  NativeAppGrant,
+  NativeAppConfiguration,
+  NativeAppMetadataChange,
+  NativeAppMetadataChangeDetail,
+} from '@/apis/core-api/native-app';
 import { AuthButton } from '@/components/auth';
 import HelpTooltip from '@/components/help-tooltip';
 import ProModal from '@/components/pro-modal';
@@ -256,7 +262,7 @@ export default function NativeAppInstaller(props: NativeAppInstallerProps) {
             {!!bundle.ignoredResources.length && (
               <Alert type="info" message={t('nativeApp.ignored', { resources: bundle.ignoredResources.join(', ') })} />
             )}
-            {bundle.metadata || bundle.cloudCollections ? (
+            {bundle.metadata || bundle.cloudCollections || bundle.metadataPlan ? (
               <section className={styles.section}>
                 <div className={styles['section-heading']}>
                   <h4>{t('nativeApp.importData')}</h4>
@@ -267,6 +273,18 @@ export default function NativeAppInstaller(props: NativeAppInstallerProps) {
                 </div>
                 {collections.some((item) => item.truncated) && (
                   <Alert type="warning" showIcon message={t('nativeApp.snapshotPartial')} />
+                )}
+                {!!bundle.metadataPlan?.length && (
+                  <Space wrap size={[8, 8]}>
+                    {(['create', 'reuse', 'update', 'retain'] as const).map((action) => {
+                      const count = bundle.metadataPlan?.filter((item) => item.action === action).length || 0;
+                      return count ? (
+                        <Tag key={action}>
+                          {t(`nativeApp.meta.${action}`)} · {count}
+                        </Tag>
+                      ) : null;
+                    })}
+                  </Space>
                 )}
                 <ProTable
                   size="small"
@@ -291,6 +309,19 @@ export default function NativeAppInstaller(props: NativeAppInstallerProps) {
                       ),
                     },
                     {
+                      title: t('nativeApp.planChanges'),
+                      width: 190,
+                      responsive: ['sm'],
+                      render: (_, item) =>
+                        item.action === 'update' && item.changes?.length
+                          ? item.changes
+                              .map((change: NativeAppMetadataChange) => t(`nativeApp.change.${change}`))
+                              .join(', ')
+                          : item.action === 'retain'
+                            ? t('nativeApp.planRetainedHint')
+                            : '—',
+                    },
+                    {
                       title: t('nativeApp.recordCount'),
                       width: 110,
                       responsive: ['sm'],
@@ -304,6 +335,34 @@ export default function NativeAppInstaller(props: NativeAppInstallerProps) {
                         permissions.map((permission) => t(`nativeApp.${permission}`)).join(' / '),
                     },
                   ]}
+                  expandable={{
+                    rowExpandable: (item) => item.action === 'update' && !!item.changeDetails?.length,
+                    expandedRowRender: (item) => (
+                      <div className={styles['change-details']}>
+                        {(item.changeDetails || []).map((detail: NativeAppMetadataChangeDetail) => (
+                          <div className={styles['change-detail']} key={`${detail.kind}:${detail.path}`}>
+                            <span className={styles['change-detail-kind']}>
+                              {t(`nativeApp.change.${detail.kind}`, {}, detail.kind)}
+                            </span>
+                            <div className={styles['change-detail-values']}>
+                              <div className={styles['change-detail-value']}>
+                                <span>{t('nativeApp.changeDetailPath')}</span>
+                                <code title={detail.path}>{detail.path}</code>
+                              </div>
+                              <div className={styles['change-detail-value']}>
+                                <span>{t('nativeApp.changeDetailBefore')}</span>
+                                <code title={detail.before}>{detail.before}</code>
+                              </div>
+                              <div className={styles['change-detail-value']}>
+                                <span>{t('nativeApp.changeDetailAfter')}</span>
+                                <code title={detail.after}>{detail.after}</code>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ),
+                  }}
                 />
                 {bundle.metadataPlan?.some((item) => item.kind === 'source' || item.kind === 'stream') && (
                   <Alert type="info" showIcon message={t('nativeApp.importResourcesInactive')} />

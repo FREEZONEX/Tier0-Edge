@@ -35,6 +35,8 @@ export const nativeAppErrorMessage = (error: unknown, fallback: string, format?:
         : '';
   if (/^timeout of \d+ms exceeded$/i.test(message)) return translated('common.requestTimeout');
   if (message === 'Network Error') return translated('common.networkFailed');
+  if (message === 'This App is in the Recycle Bin; restore it before updating')
+    return translated('nativeApp.recycleBinUpdateBlocked', {}, message);
   if (configurationErrors[message]) return translated(configurationErrors[message], {}, message);
   if (message.startsWith('App gateway TLS certificate: '))
     return translated(
@@ -77,6 +79,14 @@ export interface NativeAppCapabilities {
   access?: NativeAppAccessCapabilities;
   reason?: string;
 }
+export type NativeAppMetadataChange =
+  'schema' | 'sampleSchema' | 'indexes' | 'name' | 'description' | 'directory' | 'permissions';
+export interface NativeAppMetadataChangeDetail {
+  kind: string;
+  path: string;
+  before: string;
+  after: string;
+}
 export interface NativeAppBundle {
   configuration?: NativeAppConfiguration;
   capabilities?: NativeAppCapabilities;
@@ -100,6 +110,7 @@ export interface NativeAppBundle {
     }[];
   };
   metadata?: { schemaVersion: number; namespace: string };
+  collectionPlanDigest?: string;
   cloudCollections?: {
     collections: {
       alias: string;
@@ -116,7 +127,9 @@ export interface NativeAppBundle {
     alias: string;
     collectionId: string;
     name: string;
-    action: 'create' | 'reuse';
+    action: 'create' | 'reuse' | 'update' | 'retain';
+    changes?: NativeAppMetadataChange[];
+    changeDetails?: NativeAppMetadataChangeDetail[];
     permissions: string[];
   }[];
 }
@@ -235,6 +248,7 @@ export const installNativeApp = (data: {
   collections: NativeAppGrant[];
   skipInvalidRoles?: boolean;
   rolePlanDigest?: string;
+  collectionPlanDigest?: string;
   renameRoleKeys?: string[];
 }) => coreApi.post('/app-runtime/install', data, quiet) as Promise<NativeAppJob>;
 export const getNativeAppJob = (jobId: string) =>
