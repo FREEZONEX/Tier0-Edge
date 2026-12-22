@@ -452,14 +452,20 @@ func TestCloudCollectionUpgradeNeverResurrectsRevokedSharedGrantAfterFailedManif
 	shared.OwnedBySourceApp = false
 	shared.OwnerAppID = ""
 	shared.DirectoryPath = nil
+	shared.Indexes = []unsmeta.IndexSpec{} // Cloud exports an empty array. UNS omits it.
 	bundle := Bundle{Name: "Shared lineage fixture", CloudCollections: upgradeCloudManifest(shared)}
 	require.NoError(t, management.provisionDefinition(ctx, InstallRequest{AppID: appID}, bundle))
 	sharedID := cloudResourceID(appID, "collection", "shared")
 	sharedRow, err := repo.NewUnsMetaRepo(ctx).Get(ctx, sharedID, true, "collection")
 	require.NoError(t, err)
 	require.Empty(t, sharedRow.NativeOwnerApp, "shared Collection is not owned by the App")
-	require.NoError(t, store.UnsDB().Exec("UPDATE public.uns_meta SET data=jsonb_set(data,'{collections}','[]'::jsonb),revision=revision+1 WHERE kind='app' AND id=?", appID).Error)
 	plan, err := management.previewCloudCollections(ctx, appID, bundle.CloudCollections)
+	require.NoError(t, err)
+	require.Len(t, plan, 1)
+	require.Equal(t, "reuse", plan[0].Action)
+	require.Empty(t, plan[0].ChangeDetails)
+	require.NoError(t, store.UnsDB().Exec("UPDATE public.uns_meta SET data=jsonb_set(data,'{collections}','[]'::jsonb),revision=revision+1 WHERE kind='app' AND id=?", appID).Error)
+	plan, err = management.previewCloudCollections(ctx, appID, bundle.CloudCollections)
 	require.NoError(t, err)
 	require.Len(t, plan, 1)
 	require.Equal(t, "retain", plan[0].Action)

@@ -370,16 +370,25 @@ func (m *Management) previewCloudCollections(ctx context.Context, appID string, 
 			parent = cloudResourceID(appID, "directory", strings.Join(c.DirectoryPath, "/"))
 		}
 		declaration := unsmeta.Document{SchemaVersion: 1, Name: c.Name, Description: c.Description, ParentID: parent, RecordSchema: c.RecordSchema, SampleSchema: c.SampleSchema, Indexes: c.Indexes}
-		rawChanges := cloudUpgradeChanges(current, declaration)
+		// Match ensureCloudDefinition: optional empty arrays are omitted on disk.
+		stored, err := json.Marshal(current)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(declaration)
+		if err != nil {
+			return nil, err
+		}
+		changed := !bytes.Equal(stored, raw)
 		if !appGrants[id] {
-			if len(rawChanges) > 0 {
+			if changed {
 				return nil, cloudPlanConflict(c.Alias, "the App grant was revoked; review the grant before changing this Collection definition")
 			}
 			plan = append(plan, MetadataPlanItem{Kind: "collection", Key: c.CollectionID, ResourceID: id, CollectionID: id, Name: c.Name, Alias: c.Alias, Action: "retain", Permissions: planPermissions(id)})
 			continue
 		}
-		target := declaration
-		if len(rawChanges) > 0 {
+		target := current
+		if changed {
 			if !c.OwnedBySourceApp {
 				return nil, cloudPlanConflict(c.Alias, "only a provenance-verified App-owned Collection may change")
 			}
