@@ -102,17 +102,36 @@ func recoverCollectionOwners(ctx context.Context) error {
 }
 
 // A matching name, ID or grant cannot transfer an existing Collection to an App.
-func bindOwnedCollection(ctx context.Context, appID, id string, created bool) error {
+func bindOwnedCollection(ctx context.Context, appID, id string, created bool, aliases ...string) error {
 	q := repo.GetUnsConn(ctx).Table("uns_meta").Where("kind='collection' AND mount_id IS NULL AND id=?", id)
 	if created {
-		return q.Update("native_owner_app", appID).Error
+		if err := q.Update("native_owner_app", appID).Error; err != nil {
+			return err
+		}
 	}
-	var count int64
-	if err := q.Where("native_owner_app=?", appID).Count(&count).Error; err != nil {
+	var row repo.UnsMeta
+	if err := repo.GetUnsConn(ctx).WithContext(ctx).Where("kind='collection' AND mount_id IS NULL AND id=?", id).First(&row).Error; err != nil {
 		return err
 	}
-	if count != 1 {
+	if row.NativeOwnerApp != appID {
 		return invalidRequest("Existing Collection ownership differs from package declaration")
+	}
+	if len(aliases) == 0 || aliases[0] == "" {
+		return nil
+	}
+	alias := aliases[0]
+	if row.NativeAppAlias != "" {
+		if !strings.EqualFold(row.NativeAppAlias, alias) {
+			return invalidRequest("Existing Collection alias differs from package declaration; review the App alias before replacement")
+		}
+		return nil
+	}
+	result := repo.GetUnsConn(ctx).WithContext(ctx).Exec("UPDATE public.uns_meta SET native_app_alias=? WHERE kind='collection' AND id=? AND native_owner_app=? AND native_app_alias IS NULL AND mount_id IS NULL", alias, id, appID)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return repo.ErrConflict
 	}
 	return nil
 }

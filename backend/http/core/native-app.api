@@ -39,6 +39,7 @@ type (
   IdempotencyKey string `json:"idempotencyKey"`
   SkipInvalidRoles bool `json:"skipInvalidRoles,optional"`
   RolePlanDigest string `json:"rolePlanDigest,optional"`
+  CollectionPlanDigest string `json:"collectionPlanDigest,optional"`
   RenameRoleKeys []string `json:"renameRoleKeys,optional"`
   Collections []NativeAppGrant `json:"collections,optional"`
  }

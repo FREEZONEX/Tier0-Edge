@@ -87,6 +87,7 @@ type Bundle struct {
 	Ignored              []string                 `json:"ignoredResources"`
 	Metadata             *BundleMetadata          `json:"metadata,omitempty"`
 	MetadataPlan         []MetadataPlanItem       `json:"metadataPlan,omitempty"`
+	CollectionPlanDigest string                   `json:"collectionPlanDigest,omitempty"`
 	CloudCollections     *CloudCollections        `json:"cloudCollections,omitempty"`
 	root                 string
 	files                []*zip.File

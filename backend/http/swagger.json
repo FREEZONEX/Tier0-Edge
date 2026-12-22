@@ -44949,6 +44949,9 @@
         "rolePlanDigest": {
           "type": "string"
         },
+        "collectionPlanDigest": {
+          "type": "string"
+        },
         "renameRoleKeys": {
           "type": "array",
           "items": {
