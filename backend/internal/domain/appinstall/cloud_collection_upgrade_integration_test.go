@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -545,7 +546,7 @@ func TestCloudCollectionUpgradePersistsRetiredDeclaration(t *testing.T) {
 	id := uuid.NewString()
 	repository := repo.NewAppInstallationRepo(store)
 	service, err := New(ctx, Options{
-		Root: t.TempDir(), Tools: Tools{Node: node}, Repository: repository,
+		Root: filepath.Join(t.TempDir(), "apps"), Tools: Tools{Node: node}, Repository: repository,
 		Validate: func(context.Context, string) error { return nil },
 	})
 	require.NoError(t, err)

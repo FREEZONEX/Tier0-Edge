@@ -15,7 +15,8 @@ func sensitiveSourceRequest(r *http.Request) bool {
 	if path == "/api/core/fleet/current/connection" || path == "/api/core/v2/fleet/connection/configure" {
 		return true
 	}
-	if path == "/api/core/app-runtime/install" {
+	if path == "/api/core/app-runtime/install" ||
+		r.Method == http.MethodPut && strings.HasPrefix(path, "/api/core/app-runtime/apps/") && strings.HasSuffix(path, "/configuration") {
 		return true
 	}
 	// MCP 的认证头与模型查询参数不进入详细请求日志或 5xx body dump。

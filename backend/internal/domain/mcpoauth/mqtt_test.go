@@ -91,3 +91,41 @@ func TestMQTTConsentAndCurrentPermissions(t *testing.T) {
 		require.False(t, mcpaccess.CanManageMQTT(authenticate()))
 	}
 }
+
+func TestDisabledManagedMQTTOmitsScopeAndPreservesOtherAccess(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := t.Context()
+	const resource, redirect = "http://localhost/mcp", "http://127.0.0.1/callback"
+	svc := New(ctx, auth.New(ctx, "test"), config.MCPConf{PublicURL: resource})
+	t.Setenv("TIER0_MANAGED_MQTT_ENABLED", "true")
+	client, err := svc.Register(ctx, types.McpOAuthRegisterReq{RedirectUris: []string{redirect}})
+	require.NoError(t, err)
+	hash := sha256.Sum256([]byte(strings.Repeat("x", 43)))
+	req := types.McpOAuthAuthorizeReq{ClientId: client.(map[string]any)["client_id"].(string), ResponseType: "code", RedirectUri: redirect, Resource: resource, State: "test", CodeChallengeMethod: "S256", CodeChallenge: base64.RawURLEncoding.EncodeToString(hash[:])}
+	pending, cookie, err := svc.Begin(ctx, req)
+	require.NoError(t, err)
+	browser := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.read": {}, "mqtt.auth.manage": {}, "mqtt.auth.write": {}}})
+	t.Setenv("TIER0_MANAGED_MQTT_ENABLED", "false")
+	const mqtt = mcpaccess.MQTTManageScope
+	require.NotContains(t, svc.Info(ctx)["scopes"], mqtt)
+	for _, fn := range []func(context.Context) (any, error){svc.ResourceMetadata, svc.ServerMetadata} {
+		data, err := fn(ctx)
+		require.NoError(t, err)
+		require.NotContains(t, data.(map[string]any)["scopes_supported"], mqtt)
+	}
+	detail, err := svc.Request(browser, pending.RequestID, cookie)
+	require.NoError(t, err)
+	for _, k := range []string{"requestedScopes", "availableScopes"} {
+		require.NotContains(t, detail.(map[string]any)[k], mqtt)
+		require.Contains(t, detail.(map[string]any)[k], "uns.read")
+	}
+	_, err = svc.Decide(browser, types.McpOAuthDecisionReq{RequestId: pending.RequestID, Allow: true, Scopes: []string{"uns.read", mqtt}}, cookie)
+	require.Error(t, err)
+	_, _, err = svc.Begin(ctx, req)
+	require.NoError(t, err)
+	req.Scope = "uns.read " + mqtt
+	_, _, err = svc.Begin(ctx, req)
+	require.Error(t, err)
+	_, err = svc.Register(ctx, types.McpOAuthRegisterReq{RedirectUris: []string{redirect}, Scope: req.Scope})
+	require.Error(t, err)
+}

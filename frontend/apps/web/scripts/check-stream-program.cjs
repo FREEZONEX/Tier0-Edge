@@ -14,7 +14,7 @@ const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const fixture = { exports: {} };
-vm.runInNewContext(compiled, { module: fixture, exports: fixture.exports }, { filename: file });
+vm.runInNewContext(compiled, { module: fixture, exports: fixture.exports, require: createRequire(file) }, { filename: file });
 const {
   initialProgram,
   readProgramDocument,

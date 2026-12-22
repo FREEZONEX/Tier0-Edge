@@ -75,7 +75,7 @@ func executeWithSources(parent context.Context, request Request, host SourceHost
 	}
 	program, err := goja.Compile("stream.js", "(async function(input, context) { 'use strict'; const msg = {payload: input};\n"+request.Code+"\n})", true)
 	if err != nil {
-		return result, ErrSyntax
+		return result, syntaxFailure(err)
 	}
 	if ctx.Err() != nil {
 		return result, ErrTimeout
@@ -93,6 +93,7 @@ func executeWithSources(parent context.Context, request Request, host SourceHost
 		return result, ErrInput
 	}
 	vm := goja.New()
+	diagnostics := newFailureReader(vm)
 	vm.SetMaxCallStackSize(512)
 	done := make(chan struct{})
 	defer close(done)
@@ -138,7 +139,7 @@ func executeWithSources(parent context.Context, request Request, host SourceHost
 	}
 	value, err = transform(goja.Undefined(), input, runContext)
 	if err != nil {
-		return result, exceptionFailure(ctx, err, "exception", "stream.js")
+		return result, diagnostics.exceptionFailure(ctx, err, "exception", "stream.js")
 	}
 	if promise, ok := value.Export().(*goja.Promise); ok {
 		if promise.State() != goja.PromiseStateFulfilled {
@@ -150,7 +151,7 @@ func executeWithSources(parent context.Context, request Request, host SourceHost
 				}
 			}
 			if promise.State() == goja.PromiseStateRejected {
-				return result, rejectedFailure(ctx, vm, promise, "rejection", "stream.js")
+				return result, diagnostics.rejectedFailure(ctx, promise, "rejection", "stream.js")
 			}
 			return result, executionError(ctx)
 		}

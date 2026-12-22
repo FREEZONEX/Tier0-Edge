@@ -91,9 +91,20 @@ func submitMail(conn net.Conn, tlsConfig *tls.Config, cfg Config, title, content
 }
 
 func writeMail(w io.Writer, from string, recipients []string, title, content string) error {
+	// A short template can expand into a long subject. Fold between encoded
+	// words only, preserving whitespace and UTF-8 characters on decoding.
+	const subjectBytes = 998 - len("Subject: ")
+	subject := mime.BEncoding.Encode("UTF-8", title)
+	if len(subject) > subjectBytes {
+		if subject == title {
+			// Plain ASCII is left unencoded by mime, even without word breaks.
+			subject = mime.BEncoding.Encode("UTF-8", truncateBytes(title, subjectBytes))
+		}
+		subject = strings.ReplaceAll(subject, " ", "\r\n ")
+	}
 	if _, err := fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nDate: %s\r\nSubject: %s\r\n"+
 		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n",
-		from, strings.Join(recipients, ",\r\n "), time.Now().Format(time.RFC1123Z), mime.QEncoding.Encode("UTF-8", title)); err != nil {
+		from, strings.Join(recipients, ",\r\n "), time.Now().Format(time.RFC1123Z), subject); err != nil {
 		return err
 	}
 	body := quotedprintable.NewWriter(w)

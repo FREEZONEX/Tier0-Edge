@@ -55,9 +55,15 @@ func TestNativeDesktopAccessPassword(t *testing.T) {
 	const local = "127.0.0.1:8444"
 	const remote = "192.0.2.12:8444"
 	const action = nativedesktop.ActionPath + "?action=access-password"
+	platformAction := func(platform string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { d.actionForOS(w, r, platform) }
+	}
+	require.Equal(t, http.StatusNotFound, post(platformAction("linux"), action, d.secret, "", local, "").Code)
+	require.Equal(t, http.StatusOK, post(platformAction("darwin"), action, d.secret, "", local, "").Code)
+	tray := platformAction("windows")
 	issue := func() string {
 		t.Helper()
-		w := post(d.action, action, d.secret, "", local, "")
+		w := post(tray, action, d.secret, "", local, "")
 		require.Equal(t, http.StatusOK, w.Code)
 		var result nativedesktop.Result
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
@@ -69,9 +75,9 @@ func TestNativeDesktopAccessPassword(t *testing.T) {
 		require.NotEmpty(t, link.Fragment)
 		return link.Fragment
 	}
-	require.Equal(t, http.StatusForbidden, post(d.action, action, old.Token, "", local, "").Code)
-	require.Equal(t, http.StatusForbidden, post(d.action, action, d.secret, origin, local, "").Code)
-	require.Equal(t, http.StatusNotFound, post(d.action, action, d.secret, "", remote, "").Code)
+	require.Equal(t, http.StatusForbidden, post(tray, action, old.Token, "", local, "").Code)
+	require.Equal(t, http.StatusForbidden, post(tray, action, d.secret, origin, local, "").Code)
+	require.Equal(t, http.StatusNotFound, post(tray, action, d.secret, "", remote, "").Code)
 	const valid = `{"password":"NewPass12345678"}`
 	save := func(proof, from, address, body string) int {
 		return post(d.setPassword, nativedesktop.AccessPasswordPath, proof, from, address, body).Code

@@ -1,6 +1,6 @@
 # Build for the local Linux architecture. Only public base images are needed.
 ARG GO_IMAGE=golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab
-ARG NODE_IMAGE=node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+ARG NODE_IMAGE=node:22.23.5-alpine3.25@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694
 ARG NATS_IMAGE=nats:2.14.10@sha256:f73ccef1e5e5961462911cfafd59ab8e0532335b60b53bb10dc190571cd5df64
 ARG DB_IMAGE=timescale/timescaledb:2.32.3-pg17@sha256:5e9d87b4a007faff6d15c1c9cef8dfecdb7a178a5dcc5cc01aac942504c97764
 ARG REVISION=local
@@ -43,10 +43,15 @@ COPY runtime/mqtt-native/ ./
 RUN npm ci --omit=dev --bin-links=false --no-audit --no-fund
 
 FROM ${DB_IMAGE} AS edge
+# The database image supplies the final Alpine filesystem. Require the fixed
+# packages at build time, even when a mirror still serves an older index.
+RUN apk add --no-cache --upgrade \
+    'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
+    'krb5-libs>=1.22.4-r0' 'sqlite-libs>=3.54.1-r1'
 ARG REVISION
 ARG SITE_PROFILE
 LABEL org.opencontainers.image.source="https://github.com/FREEZONEX/Tier0-Edge" \
-      org.opencontainers.image.revision="${REVISION}" org.opencontainers.image.version="3.0.1" \
+      org.opencontainers.image.revision="${REVISION}" org.opencontainers.image.version="3.0.2" \
       com.tier0.edge.site-profile="${SITE_PROFILE}"
 WORKDIR /opt/tier0
 COPY --from=node /usr/local/bin/node node/node

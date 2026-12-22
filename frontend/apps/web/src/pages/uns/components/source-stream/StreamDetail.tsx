@@ -66,7 +66,7 @@ const StreamDetail: FC<{
         : tab === 'mapping' || tab === 'versions' || tab === 'runs'
           ? tab
           : 'overview';
-  const fullPage = !stream || (edit === 'stream' && !!preview);
+  const fullPage = !stream || (edit === 'stream' && !!document);
   const canManage =
     !remoteReadOnly &&
     !legacy &&

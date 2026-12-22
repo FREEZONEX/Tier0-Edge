@@ -608,7 +608,7 @@ func seedActions() []ResourceAction {
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/install", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/actions", Methods: "POST"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/logs", Methods: "GET"},
-		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/configuration", Methods: "GET"},
+		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/configuration", Methods: "GET,PUT"},
 		ResourceAction{ResourceID: 3330, ActionType: "api", ActionValue: "/api/core/app-runtime/apps/:appId/media/:kind", Methods: "GET"},
 		ResourceAction{ResourceID: 3331, ActionType: "api", ActionValue: "/api/core/app-runtime/jobs/:jobId", Methods: "GET"},
 		ResourceAction{ResourceID: 3330, ActionType: "gateway", ActionValue: "/apps/**", Methods: "GET,HEAD,POST,PUT,DELETE,PATCH,OPTIONS"},

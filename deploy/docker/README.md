@@ -10,7 +10,9 @@ Edge 在同一容器内使用内置 Node.js 启动各个 App，通过 `/apps/<id
 
 ## 使用正式镜像
 
-`compose.yaml` 默认拉取 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。这个公开命名空间支持匿名拉取。具体标签是否已发布以版本发布说明为准。首次发布前请用下一节的源码构建。发布后，在仓库根目录运行以下命令。
+> 以下启动示例适用于全新安装。已有 3.0.1 实例请先阅读[跨版本限制](#持久化与升级)。
+
+`compose.yaml` 默认拉取 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.2`。这个公开命名空间支持匿名拉取。Docker 镜像和原生安装包独立发布。请以 Docker 发布记录为准，标签尚未发布时可按下一节从源码构建。发布后，在仓库根目录运行以下命令。
 
 ```bash
 docker compose pull
@@ -22,7 +24,7 @@ docker compose ps
 
 ## 独立本地构建
 
-准备 Bash、Docker BuildKit 和 Compose v2。构建需要访问公开镜像仓库、Go 和 npm 源。无需预装 Go、Node 或登录私有仓库。示例在本机架构编译。
+准备 Bash、Docker BuildKit 和 Compose v2。构建需要访问公开镜像仓库、Alpine 软件包源、Go 和 npm 源。无需预装 Go、Node 或登录私有仓库。示例在本机架构编译。
 
 ```bash
 bash deploy/docker/build.sh
@@ -31,6 +33,8 @@ docker compose up -d --no-build --pull never --wait --wait-timeout 200
 ```
 
 可以通过 `GO_IMAGE`、`NODE_IMAGE`、`NATS_IMAGE`、`DB_IMAGE` 和 `GOPROXY` 配置兼容的公开来源。Node 与数据库镜像需要匹配的 Alpine 运行库，数据库镜像需要 PostgreSQL 17、TimescaleDB 和 pgvector。构建上下文不需要 Git 历史或认证文件。调试构建的版本标记为 `local`。
+
+最终系统包来自 `DB_IMAGE`。构建时会更新 BusyBox 及其子包、Kerberos 和 SQLite 运行库。若镜像源缺少 Dockerfile 要求的修复版本，请更新镜像源后重新构建。发布前请对最终镜像复扫，并核对数据库扩展及应用启动情况。
 
 ## 授权和切换站点
 
@@ -61,6 +65,8 @@ docker compose exec edge ./native-launcher --root /var/lib/postgresql/data/edge 
 ```
 
 ## 持久化与升级
+
+**3.0.1 → 3.0.2** 直接将 3.0.1 数据卷挂载到 3.0.2 会触发 `UPGRADE_APPROVAL_REQUIRED`，业务服务无法启动。请保留原镜像、数据卷和备份，等待对应的迁移流程。不要删除安装状态文件或数据卷来绕过检查。如需并行试用，请使用独立的 Compose 项目名、数据卷和宿主机端口。
 
 命名卷 `edge-data` 保存数据库、文件、密钥、日志和节点身份。保留相同的 Compose 项目名和卷，执行 `docker compose down` 后可重新启动。删除卷会丢失数据。运行实例之间不要共享一个数据卷。更换版本前先停止服务并备份整个卷。旧版 Edge 2.0 和开发环境的数据请独立迁移。相同版本号、不同源码提交的包不能直接复用同一份数据。Docker 实例不支持 Fleet 的原生安装包在线升级。跨版本切换请遵循目标版本的迁移说明，勿直接替换挂载旧卷的镜像。
 

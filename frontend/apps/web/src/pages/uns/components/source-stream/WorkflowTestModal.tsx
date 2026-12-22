@@ -1,7 +1,7 @@
 import TagPreview from './TagPreview';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Collapse, Input, Segmented, Space, Tabs, Typography } from 'antd';
-import type { ProgramDocument, StreamTestResult } from '@/apis/core-api/source-stream';
+import type { ProgramDocument } from '@/apis/core-api/source-stream';
 import { useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { ButtonPermission } from '@/common-types/button-permission';
 import ComButton from '@/components/com-button';
@@ -9,24 +9,24 @@ import ProModal from '@/components/pro-modal';
 import { useTranslate } from '@/hooks';
 import { hasPermission } from '@/utils/auth';
 import { sourceRequestErrorMessage } from './configuration-error';
-import {
-  withWorkflow,
-  workflowActionTitleKey,
-  workflowTagSampleRef,
-  type ProgramWorkflow,
-  type WorkflowTrace,
-} from './program-workflow';
+import { withWorkflow, workflowActionTitleKey, workflowTagSampleRef, type ProgramWorkflow } from './program-workflow';
 import WorkflowEventSample from './WorkflowEventSample';
-import { collectorTestInput, sampleTrigger, sampleResource } from './workflow-test-input';
+import {
+  adsSampleMismatch,
+  collectorTestInput,
+  sampleTrigger,
+  sampleResource,
+  tagSamplePlaceholder,
+  workflowTestOutput,
+  type WorkflowTestRun,
+} from './workflow-test-input';
 import { pointNodeId } from './opcua-points';
 import { readOpcuaSample, readableRef } from './workflow-opcua-sample';
 import WorkflowDataView from './WorkflowDataView';
 import WorkflowWritePreview from './WorkflowWritePreview';
 import { workflowTestCalls } from './workflow-connections';
-import { workflowFailureMessage } from './workflow-diagnostics';
+import { parseStepTestFailure } from './workflow-diagnostics';
 import styles from './workflow.module.scss';
-
-type TraceResult = { steps: WorkflowTrace[]; failure?: { step: string; message: string } };
 
 export default function WorkflowTestModal({
   document,
@@ -34,12 +34,16 @@ export default function WorkflowTestModal({
   onClose,
   onAdvanced,
   initialInput,
+  onResult,
+  onEditStep,
 }: {
   document: ProgramDocument;
   workflow: ProgramWorkflow;
   onClose: () => void;
   onAdvanced: () => void;
   initialInput?: string;
+  onResult: (run: WorkflowTestRun) => void;
+  onEditStep?: (id: string) => void;
 }) {
   const t = useTranslate();
   const { api, readOnly } = useSourceStreamScope();
@@ -53,7 +57,7 @@ export default function WorkflowTestModal({
   const [input, setInput] = useState(initialInput ?? '');
   const [resource, setResource] = useState<string>();
   const eventRef = sampleResource(trigger, resource);
-  const [result, setResult] = useState<StreamTestResult>();
+  const [result, setResult] = useState<WorkflowTestRun>();
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
   const mounted = useRef(true);
@@ -78,7 +82,8 @@ export default function WorkflowTestModal({
   const matched = node && points?.find((id) => pointNodeId(id) === pointNodeId(node));
   const invalidJson = mode === 'json' && data === undefined;
   const tagRef = trigger.tags && workflowTagSampleRef(trigger.tags, data);
-  const invalidPoint = mode === 'json' && (trigger.tags ? !tagRef : !!points && !matched);
+  const mismatch = trigger.tags && adsSampleMismatch(trigger.tags, data);
+  const invalidPoint = mode === 'json' && (trigger.tags ? !tagRef || !!mismatch : !!points && !matched);
   const invalidTopic = trigger.kind === 'source-event' && !collector && !trigger.tags && !points && !eventRef;
   const calls = workflowTestCalls(workflow);
   const liveRead =
@@ -91,6 +96,8 @@ export default function WorkflowTestModal({
   const run = async () => {
     clear();
     setRunning(true);
+    const sample = { workflow, input, resource };
+    onResult({ ...sample, traces: [] });
     try {
       let record = data;
       let ref = tagRef ?? (matched ? 'opcua:' + matched : eventRef);
@@ -138,24 +145,48 @@ export default function WorkflowTestModal({
         collector ? 'collect' : trigger.id
       );
       if (!mounted.current) return;
-      setResult(trace);
-      const failure = (trace.result.data as TraceResult | undefined)?.failure;
+      const output = workflowTestOutput(workflow, trace, t);
+      const tested = {
+        ...sample,
+        input: mode === 'trigger' ? JSON.stringify(record, null, 2) : input,
+        ...output,
+      };
+      setResult(tested);
+      onResult(tested);
+      const { failure } = output;
       if (failure) {
-        const action = workflow.actions.find((step) => step.id === failure.step);
-        setError(
-          [action && t(workflowActionTitleKey(action)), workflowFailureMessage(action, failure.message, t)]
-            .filter(Boolean)
-            .join(' · ')
-        );
+        const action = workflow.actions.find((step) => step.id === failure.stepId);
+        setError([action && t(workflowActionTitleKey(action)), failure.message].filter(Boolean).join(' · '));
       }
-      if (mode === 'trigger') setInput(JSON.stringify(record, null, 2));
+      if (mode === 'trigger') setInput(tested.input);
     } catch (err) {
-      if (mounted.current) setError(sourceRequestErrorMessage(err, t, 'SourceStream.testFailed'));
+      if (!mounted.current) return;
+      const message = sourceRequestErrorMessage(err, t, 'SourceStream.testFailed');
+      setError(message);
+      const failure = parseStepTestFailure(message);
+      if (failure.stepId) {
+        const failed = { ...sample, traces: [], failure };
+        onResult(failed);
+        setResult(failed);
+      }
     } finally {
       if (mounted.current) setRunning(false);
     }
   };
-  const steps = (result?.result.data as TraceResult | undefined)?.steps ?? [];
+  const steps = result?.traces ?? [];
+  const editStep = (id?: string) =>
+    onEditStep && id ? (
+      <ComButton
+        type="link"
+        size="small"
+        onClick={(event) => {
+          event.stopPropagation();
+          onEditStep(id);
+        }}
+      >
+        {t('Workflow.jumpToStep')}
+      </ComButton>
+    ) : undefined;
   return (
     <ProModal
       open
@@ -182,18 +213,22 @@ export default function WorkflowTestModal({
       }
     >
       <div className={styles['form-stack']}>
-        <Segmented
-          disabled={running}
-          value={mode}
-          onChange={(value) => {
-            setMode(value as typeof mode);
-            clear();
-          }}
-          options={[
-            { value: 'trigger', label: t('Workflow.directTrigger'), disabled: !canTrigger },
-            { value: 'json', label: t('Workflow.inputJson') },
-          ]}
-        />
+        {trigger.tags ? (
+          <Typography.Text>{t('Workflow.sampleOnly')}</Typography.Text>
+        ) : (
+          <Segmented
+            disabled={running}
+            value={mode}
+            onChange={(value) => {
+              setMode(value as typeof mode);
+              clear();
+            }}
+            options={[
+              { value: 'trigger', label: t('Workflow.directTrigger'), disabled: !canTrigger },
+              { value: 'json', label: t('Workflow.inputJson') },
+            ]}
+          />
+        )}
         {mode === 'json' && (
           <>
             {trigger.tags && (
@@ -207,9 +242,7 @@ export default function WorkflowTestModal({
               />
             )}
             {!canTrigger && !trigger.tags && (
-              <Typography.Text type="secondary">
-                {t(trigger.tags ? 'Workflow.tagSample' : 'Workflow.eventSampleHint')}
-              </Typography.Text>
+              <Typography.Text type="secondary">{t('Workflow.eventSampleHint')}</Typography.Text>
             )}
             <WorkflowEventSample
               trigger={trigger}
@@ -225,13 +258,10 @@ export default function WorkflowTestModal({
               autoSize={{ minRows: 4, maxRows: 10 }}
               value={input}
               disabled={running}
+              status={input && (invalidJson || invalidPoint) ? 'error' : undefined}
               placeholder={
                 trigger.tags
-                  ? JSON.stringify(
-                      { recordId: trigger.tags.tags.find((tag) => tag.enabled)?.tagCode, value: 0 },
-                      null,
-                      2
-                    )
+                  ? tagSamplePlaceholder(trigger.tags)
                   : points
                     ? JSON.stringify({ nodeId: points[0], value: 0 }, null, 2)
                     : '{}'
@@ -243,12 +273,23 @@ export default function WorkflowTestModal({
             />
             {input && invalidJson && <Alert type="error" message={t('SourceStream.invalidJson')} />}
             {!invalidJson && invalidPoint && (
-              <Alert type="error" message={t(trigger.tags ? 'Workflow.tagSample' : 'Workflow.opcuaSampleNode')} />
+              <Alert
+                type="error"
+                message={
+                  mismatch
+                    ? t('Workflow.sampleTypeError', {
+                        tag: mismatch.tagCode,
+                        type: mismatch.adsType,
+                        expected: t('Acquisition.type.' + mismatch.dataType),
+                      })
+                    : t(trigger.tags ? 'Workflow.tagSample' : 'Workflow.opcuaSampleNode')
+                }
+              />
             )}
           </>
         )}
         <Typography.Text type="secondary">{t('Workflow.flowPreviewHint')}</Typography.Text>
-        {error && <Alert type="error" showIcon message={error} />}
+        {error && <Alert type="error" showIcon message={error} action={editStep(result?.failure?.stepId)} />}
         {!!steps.length && (
           <Collapse
             size="small"
@@ -265,6 +306,7 @@ export default function WorkflowTestModal({
               return {
                 key: step.id,
                 label: index + 1 + ' · ' + t(action ? workflowActionTitleKey(action) : 'Workflow.inputData'),
+                extra: editStep(step.id),
                 children: (
                   <>
                     {step.stopped && <Alert type="info" message={t('Workflow.filtered')} />}

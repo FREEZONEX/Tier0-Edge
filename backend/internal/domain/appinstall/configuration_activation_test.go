@@ -22,6 +22,7 @@ import (
 )
 
 func activationTestManagement(t *testing.T) (*Management, context.Context, *repo.Store, string) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	t.Helper()
 	store, _ := testkit.NewTestDB(t)
 	ctx := contextx.WithSubject(context.Background(), contextx.Subject{

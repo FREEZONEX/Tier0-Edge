@@ -81,8 +81,8 @@ func (s *Service) List(ctx context.Context) ([]Settings, error) {
 		}
 		if isRobot(row.Kind) {
 			view.Config = Config{
-				TitleTemplate: cfg.TitleTemplate, MessageTemplate: cfg.MessageTemplate, MessageFormat: cfg.MessageFormat,
-				DetailURL: cfg.DetailURL, MentionUsers: cfg.MentionUsers, MentionMobiles: cfg.MentionMobiles, SenderName: cfg.SenderName,
+				MessageFormat: cfg.MessageFormat,
+				DetailURL:     cfg.DetailURL, MentionUsers: cfg.MentionUsers, MentionMobiles: cfg.MentionMobiles, SenderName: cfg.SenderName,
 			}
 		}
 		if row.Kind == "webhook" {

@@ -58,10 +58,12 @@ type Binding struct {
 }
 
 type Recipients struct {
-	Mode         string   `json:"mode"`
-	UserIDs      []string `json:"userIds,omitempty"`
-	GroupIDs     []string `json:"groupIds,omitempty"`
-	ConnectorIDs []string `json:"connectorIds,omitempty"`
+	Mode            string   `json:"mode"`
+	UserIDs         []string `json:"userIds,omitempty"`
+	GroupIDs        []string `json:"groupIds,omitempty"`
+	ConnectorIDs    []string `json:"connectorIds,omitempty"`
+	TitleTemplate   string   `json:"titleTemplate,omitempty"`
+	MessageTemplate string   `json:"messageTemplate,omitempty"`
 }
 
 type Rule struct {

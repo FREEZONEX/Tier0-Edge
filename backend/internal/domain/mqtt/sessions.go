@@ -1,7 +1,6 @@
 package mqtt
 
 import (
-	"backend/internal/secrets"
 	"context"
 	"encoding/json"
 	"io"
@@ -9,6 +8,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"backend/internal/runtimeenv"
+	"backend/internal/secrets"
 )
 
 type brokerUnavailable struct{}
@@ -58,10 +60,17 @@ func (s *Service) ListSessions(ctx context.Context, page, size int, keyword stri
 	if page < 1 || size < 1 || size > 100 || len(keyword) > 1024 {
 		return nil, ErrInvalid
 	}
-	q := url.Values{"page": {strconv.Itoa(page)}, "limit": {strconv.Itoa(size)}, "conn_state": {"connected"}}
+	q := url.Values{}
 	if keyword != "" {
 		q.Set("like_clientid", keyword)
 	}
+	return s.sessionPage(ctx, page, size, q)
+}
+
+func (s *Service) sessionPage(ctx context.Context, page, size int, q url.Values) (*BrokerSessionPage, error) {
+	q.Set("page", strconv.Itoa(page))
+	q.Set("limit", strconv.Itoa(size))
+	q.Set("conn_state", "connected")
 	resp, err := s.brokerRequest(ctx, http.MethodGet, "/api/v5/clients?"+q.Encode())
 	if err != nil {
 		return nil, err
@@ -105,4 +114,52 @@ func (s *Service) DisconnectSession(ctx context.Context, clientID string) error 
 		return brokerUnavailable{}
 	}
 	return nil
+}
+
+// The native broker can evict by canonical device username. Never send its
+// collection DELETE extension to EMQX, which only needs per-client requests.
+func (s *Service) disconnectAccount(ctx context.Context, username string) error {
+	if username == "" {
+		return ErrInvalid
+	}
+	key, _ := secrets.EMQXAPIKey()
+	if runtimeenv.IsNative() && key == "native" {
+		resp, err := s.brokerRequest(ctx, http.MethodDelete, "/api/v5/clients?username="+url.QueryEscape(username))
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			return brokerUnavailable{}
+		}
+		return nil
+	}
+
+	// Snapshot IDs before deleting. Removing an earlier page while enumerating
+	// would skip sessions. The broker's substring filter is only a prefilter.
+	var ids []string
+	for page := 1; ; page++ {
+		batch, err := s.sessionPage(ctx, page, 100, url.Values{"like_username": {username}})
+		if err != nil {
+			return err
+		}
+		for _, client := range batch.List {
+			if strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(client.Username), "&edgeNode")) == username {
+				ids = append(ids, client.ClientID)
+			}
+		}
+		if !batch.HasNext {
+			break
+		}
+		if len(batch.List) == 0 {
+			return brokerUnavailable{}
+		}
+	}
+	var lastErr error
+	for _, id := range ids {
+		if err := s.DisconnectSession(ctx, id); err != nil {
+			lastErr = err
+		}
+	}
+	return lastErr
 }

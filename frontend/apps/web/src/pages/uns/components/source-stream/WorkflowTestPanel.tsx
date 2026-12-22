@@ -3,17 +3,21 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Collapse, Input, Tabs, Segmented } from 'antd';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
-import { type ProgramDocument, type Source, type StreamTestResult } from '@/apis/core-api/source-stream';
+import { type ProgramDocument, type Source } from '@/apis/core-api/source-stream';
 import { useTranslate } from '@/hooks';
 import HelpTooltip from '@/components/help-tooltip';
 import ComButton from '@/components/com-button';
 import WorkflowEventSample from './WorkflowEventSample';
 import {
+  adsSampleMismatch,
   collectorSourceSamples,
   collectorTestInput,
   mqttTriggerSample,
   sampleTrigger,
   sampleResource,
+  tagSamplePlaceholder,
+  workflowTestOutput,
+  type WorkflowTestOutput,
 } from './workflow-test-input';
 import { pointNodeId } from './opcua-points';
 import { displayValue } from './workflow-data';
@@ -21,7 +25,7 @@ import WorkflowOpcuaSample from './WorkflowOpcuaSample';
 import WorkflowDataView from './WorkflowDataView';
 import WorkflowWritePreview from './WorkflowWritePreview';
 import { sourceRequestErrorMessage } from './configuration-error';
-import { parseStepTestFailure, workflowFailureMessage, type StepTestFailure } from './workflow-diagnostics';
+import { parseStepTestFailure } from './workflow-diagnostics';
 import { testUsesTriggerInput, workflowTestCalls } from './workflow-connections';
 import {
   withWorkflow,
@@ -29,8 +33,8 @@ import {
   workflowThrough,
   workflowTagSampleRef,
   type ProgramWorkflow,
-  type WorkflowTrace,
 } from './program-workflow';
+import streamStyles from './index.module.scss';
 import styles from './workflow.module.scss';
 
 export default function WorkflowTestPanel({
@@ -38,14 +42,13 @@ export default function WorkflowTestPanel({
   workflow,
   selected,
   triggerSource,
-  onResults,
-  onFailure,
+  onResult,
   input,
   resource,
   responses,
   onInput,
   onResponse,
-  results,
+  result,
   collectionNames,
   schemaForTarget,
 }: {
@@ -53,21 +56,18 @@ export default function WorkflowTestPanel({
   workflow: ProgramWorkflow;
   selected: string;
   triggerSource?: Source;
-  onResults: (results: WorkflowTrace[]) => void;
-  onFailure?: (failure?: StepTestFailure) => void;
+  onResult: (output: WorkflowTestOutput) => void;
   input: string;
   responses: Record<string, string>;
   resource?: string;
   onInput: (input: string, resource?: string) => void;
   onResponse: (key: string, value: string) => void;
-  results: WorkflowTrace[];
+  result: WorkflowTestOutput;
   collectionNames: Record<string, string>;
   schemaForTarget: Parameters<typeof workflowIssues>[2];
 }) {
   const t = useTranslate();
   const sourceStreamApi = useSourceStreamApi();
-  const [response, setResponse] = useState<{ snapshot: string; value: StreamTestResult }>();
-  const [failedState, setFailedState] = useState<{ snapshot: string; failure: StepTestFailure }>();
   const [runningSnapshot, setRunning] = useState('');
   const [live, setLive] = useState(true);
   const epoch = useRef(0);
@@ -117,8 +117,7 @@ export default function WorkflowTestPanel({
       setListening(false);
     }
   };
-  const result = response?.snapshot === snapshot ? response.value : undefined;
-  const activeFailure = failedState?.snapshot === snapshot ? failedState.failure : undefined;
+  const activeFailure = result.failure?.stepId === selected ? result.failure : undefined;
   const running = runningSnapshot === snapshot;
   const samples = fetch ? [] : calls;
   const sourceSamples: Record<string, Record<string, unknown>> = {};
@@ -160,7 +159,8 @@ export default function WorkflowTestPanel({
       ? nodeIds?.find((id) => pointNodeId(id) === pointNodeId(inputNode))
       : (inputNode ?? (nodeIds?.length === 1 ? nodeIds[0] : undefined));
   const tagRef = tags && workflowTagSampleRef(tags, data);
-  const validNode = tags ? !!tagRef : !nodeIds || (typeof nodeId === 'string' && nodeIds.includes(nodeId));
+  const mismatch = tags && adsSampleMismatch(tags, data);
+  const validNode = tags ? !!tagRef && !mismatch : !nodeIds || (typeof nodeId === 'string' && nodeIds.includes(nodeId));
   const payload =
     validInput && validNode && !errors.size && (trigger.kind !== 'source-event' || ref || collector || tags || nodeIds)
       ? {
@@ -174,69 +174,51 @@ export default function WorkflowTestPanel({
         }
       : undefined;
   const issues = workflowIssues(prefix, false, schemaForTarget);
-  const trace = (result?.result.data as { steps?: WorkflowTrace[] } | undefined)?.steps ?? [];
-  const selectedResult = trace.find((step) => step.id === selected) ?? results.find((step) => step.id === selected);
+  const selectedResult = result.traces.find((step) => step.id === selected);
   const selectedAction = prefix.actions.find((action) => action.id === selected);
-  const writeErrors = result?.targets?.some((target) => target.preview?.status === 'error') || selectedResult?.failed;
-  const hasWritePreview = result?.targets?.some((target) => target.preview);
+  const writeErrors = selectedResult?.failed;
+  const hasWritePreview = result.targets?.some((target) => target.preview);
   const run = async () => {
     if (!payload || issues.length) return;
     const requestEpoch = ++epoch.current;
     const requestSnapshot = snapshot;
     setRunning(snapshot);
-    setFailedState(undefined);
-    setResponse(undefined);
-    onResults([]);
-    onFailure?.(undefined);
+    onResult({ traces: [] });
     try {
       const program = withWorkflow(document, prefix, true);
-      if (program.sources) payload.sourceSamples = collectorSourceSamples(program, sourceSamples);
+      const request = {
+        ...payload,
+        sourceSamples: program.sources ? collectorSourceSamples(program, sourceSamples) : sourceSamples,
+      };
       if (collector) {
-        payload.data = await collectorTestInput(
+        request.data = await collectorTestInput(
           program,
           prefix.trigger,
           data,
           typeof nodeId === 'string' ? nodeId : undefined
         );
         if (epoch.current !== requestEpoch || current.current !== requestSnapshot) return;
-        if (!payload.data) {
+        if (!request.data) {
           const failed = { stepId: 'trigger', message: t('Workflow.opcuaSampleNode') };
-          setFailedState({ snapshot, failure: failed });
-          onFailure?.(failed);
+          onResult({ traces: [], failure: failed });
           return;
         }
       }
       await sourceStreamApi.validate(program, 0);
+      if (epoch.current !== requestEpoch || current.current !== requestSnapshot) return;
       const value = await sourceStreamApi.test(
         program,
-        payload,
+        request,
         0,
         fetch ? 'fetch' : 'input',
         collector ? 'collect' : 'trigger'
       );
       if (epoch.current !== requestEpoch || current.current !== requestSnapshot) return;
-      setResponse({ snapshot, value });
-      const blocked = value.targets?.some((target) => target.preview?.status === 'error');
-      const writes = new Set(prefix.actions.filter((step) => step.kind === 'write').map((step) => step.id));
-      if (collector) writes.add('trigger');
-      const failed = (value.result.data as { failure?: { step: string; message: string } } | undefined)?.failure;
-      onResults(
-        ((value.result.data as { steps?: WorkflowTrace[] })?.steps ?? []).map((step) => ({
-          ...step,
-          failed: !!blocked && writes.has(step.id),
-        }))
-      );
-      if (failed) {
-        const action = prefix.actions.find((step) => step.id === failed.step);
-        const failure = { stepId: failed.step, message: workflowFailureMessage(action, failed.message, t) };
-        setFailedState({ snapshot, failure });
-        onFailure?.(failure);
-      }
+      onResult(workflowTestOutput(prefix, value, t));
     } catch (error) {
       if (epoch.current === requestEpoch && current.current === requestSnapshot) {
         const parsed = parseStepTestFailure(sourceRequestErrorMessage(error, t), selected);
-        setFailedState({ snapshot, failure: parsed });
-        onFailure?.(parsed);
+        onResult({ traces: [], failure: parsed });
       }
     } finally {
       if (epoch.current === requestEpoch) setRunning('');
@@ -247,11 +229,7 @@ export default function WorkflowTestPanel({
       <span>{t('Workflow.triggerData')}</span>
       <Input.TextArea
         aria-label={t('Workflow.triggerData')}
-        placeholder={
-          tags
-            ? JSON.stringify({ recordId: tags.tags.find((tag) => tag.enabled)?.tagCode, value: 0 }, null, 2)
-            : undefined
-        }
+        placeholder={tags ? tagSamplePlaceholder(tags) : undefined}
         aria-invalid={!!input && (!validInput || !validNode)}
         status={!input || (validInput && validNode) ? undefined : 'error'}
         value={input}
@@ -263,7 +241,15 @@ export default function WorkflowTestPanel({
       />
       {!!input && !validInput && <span role="alert">{t('SourceStream.invalidJson')}</span>}
       {validInput && !validNode && (
-        <span role="alert">{t(tags ? 'Workflow.tagSample' : 'Workflow.opcuaSampleNode')}</span>
+        <span role="alert">
+          {mismatch
+            ? t('Workflow.sampleTypeError', {
+                tag: mismatch.tagCode,
+                type: mismatch.adsType,
+                expected: t('Acquisition.type.' + mismatch.dataType),
+              })
+            : t(tags ? 'Workflow.tagSample' : 'Workflow.opcuaSampleNode')}
+        </span>
       )}
     </label>
   );
@@ -276,8 +262,7 @@ export default function WorkflowTestPanel({
               value={fetch ? 'live' : 'sample'}
               onChange={(mode) => {
                 setLive(mode === 'live');
-                onResults([]);
-                onFailure?.(undefined);
+                onResult({ traces: [] });
               }}
               options={[
                 { value: 'live', label: t('Ingest.liveRead') },
@@ -285,7 +270,7 @@ export default function WorkflowTestPanel({
               ]}
             />
           ) : (
-            <span>{t('Workflow.testData')}</span>
+            <span>{t(tags ? 'Workflow.sampleOnly' : 'Workflow.testData')}</span>
           )}
           <HelpTooltip
             title={t(
@@ -308,10 +293,12 @@ export default function WorkflowTestPanel({
           type="error"
           showIcon
           message={t('SourceStream.testFailed')}
-          description={activeFailure.message || undefined}
+          description={
+            activeFailure.message && <pre className={streamStyles['run-detail-host-pre']}>{activeFailure.message}</pre>
+          }
         />
       )}
-      {(result || selectedResult) && (
+      {(selectedResult || result.traces.some((step) => step.stopped) || result.failure) && (
         <>
           {!activeFailure && (
             <Alert
@@ -349,9 +336,9 @@ export default function WorkflowTestPanel({
             />
           )}
           {hasWritePreview && (collector || !selectedResult || selectedAction?.kind === 'write') && (
-            <WorkflowWritePreview targets={result!.targets!} collectionNames={collectionNames} />
+            <WorkflowWritePreview targets={result.targets!} collectionNames={collectionNames} />
           )}
-          {!!result?.targets?.length && !result.targets.some((target) => target.preview) && (
+          {!!result.targets?.length && !result.targets.some((target) => target.preview) && (
             <Collapse
               items={[
                 {
@@ -430,7 +417,7 @@ export default function WorkflowTestPanel({
         </div>
       ) : null}
       {usesTriggerInput &&
-        (nodeIds || tags ? (
+        (nodeIds && !tags ? (
           <Collapse
             size="small"
             items={[{ key: 'sample', label: t('Workflow.customSample'), children: triggerEditor }]}

@@ -21,7 +21,7 @@ if ($LASTEXITCODE -ne 0 -or $goTarget.GOOS -ne 'windows' -or $goTarget.GOARCH -n
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $productPlan = (& node (Join-Path $PSScriptRoot 'product-package.mjs') plan $Edition windows/amd64 native | ConvertFrom-Json)
 if ($LASTEXITCODE -ne 0) { throw 'Unsupported product package selection.' }
-$sourceRevision = (& git -C $repoRoot rev-parse HEAD).Trim()
+$sourceRevision = ([string](& node (Join-Path $PSScriptRoot 'product-package.mjs') source-revision)).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify source revision.' }
 $policyKey = ([string](& node (Join-Path $PSScriptRoot 'product-package.mjs') release-policy-key)).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Invalid release policy public key.' }
@@ -140,12 +140,10 @@ $mqttTarget = Join-Path $OutputRoot 'mqtt'
 New-Item -ItemType Directory -Force -Path $mqttTarget | Out-Null
 Get-ChildItem -LiteralPath $mqttSource -File | Where-Object { $_.Extension -in @('.mjs','.json') } | Copy-Item -Destination $mqttTarget
 Copy-Tree (Join-Path $mqttSource 'node_modules') (Join-Path $mqttTarget 'node_modules')
-$commit = & git -C $repoRoot rev-parse HEAD
-if ($LASTEXITCODE -ne 0) { throw 'Cannot read source revision' }
 $sourceDirty = [bool](& git -C $repoRoot status --porcelain)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect source state' }
 $archiveHashes = @($dependencies | Where-Object name -like '*.zip' | ForEach-Object { @{name=$_.name;sha256=$_.sha256} })
-$manifest = @{ schemaVersion=2; kind='windows-native-validation'; platform='windows'; architecture='amd64'; sourceRevision=$commit; createdAt=[DateTime]::UtcNow.ToString('o'); vision=$false; dockerRequired=$false; dependencies=$dependencies; archives=$archiveHashes; nodePackageManagers=@{npm='bundled-with-node';pnpm=$pnpmVersion}; network='isolated-tsnet'; limitations=@('Not a production release','Supports Node source and compatible prebuilt App ZIPs without a Docker runtime','MQTT 3.1.1 only, sessions and retained messages are volatile','No OS service/autostart integration; network stops with installation','No RustFS, Redis, Anchor, AI worker, Notebook or Vision runtime') }
+$manifest = @{ schemaVersion=2; kind='windows-native-validation'; platform='windows'; architecture='amd64'; sourceRevision=$sourceRevision; createdAt=[DateTime]::UtcNow.ToString('o'); vision=$false; dockerRequired=$false; dependencies=$dependencies; archives=$archiveHashes; nodePackageManagers=@{npm='bundled-with-node';pnpm=$pnpmVersion}; network='isolated-tsnet'; limitations=@('Not a production release','Supports Node source and compatible prebuilt App ZIPs without a Docker runtime','MQTT 3.1.1 only, sessions and retained messages are volatile','No OS service/autostart integration; network stops with installation','No RustFS, Redis, Anchor, AI worker, Notebook or Vision runtime') }
 $manifest.sourceDirty = $sourceDirty
 if (!$includeApps) { $manifest.nodePackageManagers = @{} }
 $manifest.productEdition = $Edition

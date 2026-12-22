@@ -12,6 +12,7 @@ import (
 )
 
 type statelessProgram struct {
+	diagnostics  failureReader
 	request      ProgramRequest
 	registration time.Duration
 	vm           *goja.Runtime
@@ -42,11 +43,12 @@ func newStatelessProgram(parent context.Context, request ProgramRequest) (*state
 	}
 	program, err := goja.Compile("stream-program.js", "(function(module, exports) { 'use strict';\n"+request.Code+"\n})", true)
 	if err != nil {
-		return nil, ErrSyntax
+		return nil, syntaxFailure(err)
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(request.TimeoutMs)*time.Millisecond)
 	defer cancel()
 	vm := goja.New()
+	diagnostics := newFailureReader(vm)
 	vm.SetMaxCallStackSize(512)
 	stop := interruptWhenDone(ctx, vm)
 	defer stop()
@@ -80,14 +82,14 @@ func newStatelessProgram(parent context.Context, request ProgramRequest) (*state
 	runner.installCrypto()
 	value, err := vm.RunProgram(program)
 	if err != nil {
-		return nil, exceptionFailure(ctx, err, "exception", "stream-program.js")
+		return nil, diagnostics.exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	loader, ok := goja.AssertFunction(value)
 	if !ok {
 		return nil, ErrExecution
 	}
 	if _, err = loader(goja.Undefined(), module, exports); err != nil {
-		return nil, exceptionFailure(ctx, err, "exception", "stream-program.js")
+		return nil, diagnostics.exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	register, ok := goja.AssertFunction(module.Get("exports"))
 	if !ok {
@@ -95,7 +97,7 @@ func newStatelessProgram(parent context.Context, request ProgramRequest) (*state
 	}
 	value, err = register(goja.Undefined(), runner.api())
 	if err != nil {
-		return nil, exceptionFailure(ctx, err, "exception", "stream-program.js")
+		return nil, diagnostics.exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	if _, async := value.Export().(*goja.Promise); async || len(runner.result.Manifest.Entries) == 0 || len(runner.unhandled) != 0 || runner.effectDenied {
 		return nil, ErrExecution
@@ -135,7 +137,7 @@ func newStatelessProgram(parent context.Context, request ProgramRequest) (*state
 		return nil, ErrOutput
 	}
 	sum := sha256.Sum256(expected)
-	return &statelessProgram{request: request, registration: time.Since(started), vm: vm, runner: runner, handler: handler, freeze: freeze, manifestJSON: expected, digest: hex.EncodeToString(sum[:]), emptyJSON: empty}, nil
+	return &statelessProgram{diagnostics: diagnostics, request: request, registration: time.Since(started), vm: vm, runner: runner, handler: handler, freeze: freeze, manifestJSON: expected, digest: hex.EncodeToString(sum[:]), emptyJSON: empty}, nil
 }
 
 func interruptWhenDone(ctx context.Context, vm *goja.Runtime) func() {
@@ -196,7 +198,7 @@ func (s *statelessProgram) execute(parent context.Context, input, metadata json.
 	}
 	value, err = s.handler(goja.Undefined(), contextObject)
 	if err != nil {
-		return ProgramResult{}, exceptionFailure(ctx, err, "exception", "stream-program.js")
+		return ProgramResult{}, s.diagnostics.exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	if ctx.Err() != nil {
 		return ProgramResult{}, ErrTimeout
@@ -206,7 +208,7 @@ func (s *statelessProgram) execute(parent context.Context, input, metadata json.
 	}
 	if promise, ok := value.Export().(*goja.Promise); ok {
 		if promise.State() == goja.PromiseStateRejected {
-			return ProgramResult{}, rejectedFailure(ctx, s.vm, promise, "rejection", "stream-program.js")
+			return ProgramResult{}, s.diagnostics.rejectedFailure(ctx, promise, "rejection", "stream-program.js")
 		}
 		if promise.State() != goja.PromiseStateFulfilled {
 			return ProgramResult{}, ErrExecution

@@ -2212,6 +2212,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: corenativeapp.NativeAppConfigurationGetHandler(serverCtx),
 				},
 				{
+					// NativeAppConfigurationUpdate
+					Method:  http.MethodPut,
+					Path:    "/app-runtime/apps/:appId/configuration",
+					Handler: corenativeapp.NativeAppConfigurationUpdateHandler(serverCtx),
+				},
+				{
 					// NativeAppLogs
 					Method:  http.MethodGet,
 					Path:    "/app-runtime/apps/:appId/logs",

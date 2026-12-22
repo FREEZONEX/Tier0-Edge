@@ -1,3 +1,4 @@
+import { sourceRequestErrorMessage } from './configuration-error';
 import { hasRuntimeID } from '../../../../apis/core-api/runtime-int64.ts';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -81,11 +82,12 @@ export default function ScriptStreamDetail({
   const [picker, setPicker] = useState(false);
   const [sourceNames, setSourceNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState('');
+  const failed = !!failure;
   const [input, setInput] = useState('{}');
   const [result, setResult] = useState<{ response: StreamTestResult; raw: string; input: string }>();
   const [invocation, setInvocation] = useState<unknown>();
-  const [testFailed, setTestFailed] = useState(false);
+  const [testFailed, setTestFailed] = useState('');
   const [runRefresh, setRunRefresh] = useState(0);
   const [runKey, setRunKey] = useState(() => uuid());
   let doc: ScriptStreamDocument | undefined;
@@ -121,7 +123,7 @@ export default function ScriptStreamDetail({
   useEffect(() => {
     setResult(undefined);
     setInvocation(undefined);
-    setTestFailed(false);
+    setTestFailed('');
   }, [raw, input]);
   const sourceIds = doc?.sources.map((binding) => binding.sourceId).join(',') || '';
   useEffect(() => {
@@ -135,7 +137,7 @@ export default function ScriptStreamDetail({
         if (alive) setSourceNames(Object.fromEntries(items.map((source) => [source.id, source.name])));
       })
       .catch(() => {
-        if (alive) setFailed(true);
+        if (alive) setFailure(t('SourceStream.scriptActionFailed'));
       });
     return () => {
       alive = false;
@@ -179,11 +181,11 @@ export default function ScriptStreamDetail({
   };
   const perform = async (action: () => Promise<void>) => {
     setBusy(true);
-    setFailed(false);
+    setFailure('');
     try {
       await action();
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailure(sourceRequestErrorMessage(error, t, 'SourceStream.scriptActionFailed'));
     } finally {
       setBusy(false);
     }
@@ -295,7 +297,7 @@ export default function ScriptStreamDetail({
     const close = () => {
       setRaw(initial);
       setResult(undefined);
-      setFailed(false);
+      setFailure('');
       route.go(stream ? { view: 'stream', streamId: stream.id } : { view: 'stream' }, true);
     };
     if (!dirty) close();
@@ -479,7 +481,7 @@ export default function ScriptStreamDetail({
                   if (!writeDocument) return;
                   setResult(undefined);
                   setInvocation(undefined);
-                  setTestFailed(false);
+                  setTestFailed('');
                   try {
                     const response = await sourceStreamApi.test(
                       writeDocument,
@@ -488,8 +490,8 @@ export default function ScriptStreamDetail({
                       'input'
                     );
                     setResult({ response, raw, input });
-                  } catch {
-                    setTestFailed(true);
+                  } catch (error) {
+                    setTestFailed(sourceRequestErrorMessage(error, t, 'SourceStream.testFailed'));
                   }
                 })
               }
@@ -519,7 +521,9 @@ export default function ScriptStreamDetail({
           <HelpTooltip
             title={t(subscription ? 'SourceStream.subscriptionTestHint' : 'SourceStream.scriptReadOnlyHint')}
           />
-          {testFailed && <Alert type="error" showIcon message={t('SourceStream.testFailed')} />}
+          {testFailed && (
+            <Alert type="error" showIcon message={<pre className={styles['run-detail-host-pre']}>{testFailed}</pre>} />
+          )}
           {currentResult && (
             <StreamTestResultView
               result={currentResult.response}
@@ -546,7 +550,9 @@ export default function ScriptStreamDetail({
           </Dropdown>
         )}
       </div>
-      {failed && !editing && <Alert type="error" showIcon message={t('SourceStream.scriptActionFailed')} />}
+      {failed && !editing && (
+        <Alert type="error" showIcon message={<pre className={styles['run-detail-host-pre']}>{failure}</pre>} />
+      )}
       {stream ? (
         <Tabs
           activeKey={['versions', 'runs'].includes(route.tab) ? route.tab : 'overview'}
@@ -635,7 +641,9 @@ export default function ScriptStreamDetail({
           </div>
         }
       >
-        {failed && <Alert type="error" showIcon message={t('SourceStream.scriptActionFailed')} />}
+        {failed && (
+          <Alert type="error" showIcon message={<pre className={styles['run-detail-host-pre']}>{failure}</pre>} />
+        )}
         {editor}
       </ComDrawer>
       {picker && (

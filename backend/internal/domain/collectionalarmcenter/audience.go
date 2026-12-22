@@ -8,9 +8,9 @@ import (
 	"slices"
 
 	"backend/internal/domain/collectionalarm"
+	"backend/internal/domain/connector"
 	"backend/internal/domain/notify"
 	"backend/internal/repo"
-
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -23,8 +23,11 @@ func audienceScope(node string, r collectionalarm.Rule) string {
 	return string(raw)
 }
 
-func validateRecipients(ctx context.Context, users, groups, connectors []string) error {
+func validateRecipients(ctx context.Context, users, groups, connectors []string, title, body string) error {
 	if len(users)+len(groups)+len(connectors) > notify.MaxConfiguredRecipients {
+		return repo.ErrInvalidArgument
+	}
+	if (title != "" || body != "") && (len(connectors) == 0 || connector.ValidateAlarmTemplates(title, body) != nil) {
 		return repo.ErrInvalidArgument
 	}
 	if err := notify.ValidateRecipients(users, groups); err != nil || len(connectors) == 0 {
@@ -58,7 +61,7 @@ func PrepareAudience(ctx context.Context, node string, r collectionalarm.Rule, s
 	count := len(selection.UserIDs) + len(selection.GroupIDs) + len(selection.ConnectorIDs)
 	switch selection.Mode {
 	case "inherit":
-		if count != 0 {
+		if count != 0 || selection.TitleTemplate != "" || selection.MessageTemplate != "" {
 			return nil, repo.ErrInvalidArgument
 		}
 		return &key, nil
@@ -66,7 +69,7 @@ func PrepareAudience(ctx context.Context, node string, r collectionalarm.Rule, s
 		if count == 0 {
 			return nil, repo.ErrInvalidArgument
 		}
-		if err := validateRecipients(ctx, selection.UserIDs, selection.GroupIDs, selection.ConnectorIDs); err != nil {
+		if err := validateRecipients(ctx, selection.UserIDs, selection.GroupIDs, selection.ConnectorIDs, selection.TitleTemplate, selection.MessageTemplate); err != nil {
 			return nil, err
 		}
 	default:
@@ -74,7 +77,8 @@ func PrepareAudience(ctx context.Context, node string, r collectionalarm.Rule, s
 	}
 	data, _ := json.Marshal(collectionalarm.Recipients{
 		Mode: "custom", UserIDs: uniqueSorted(selection.UserIDs), GroupIDs: uniqueSorted(selection.GroupIDs),
-		ConnectorIDs: uniqueSorted(selection.ConnectorIDs),
+		ConnectorIDs:  uniqueSorted(selection.ConnectorIDs),
+		TitleTemplate: selection.TitleTemplate, MessageTemplate: selection.MessageTemplate,
 	})
 	scope := audienceScope(node, r)
 	key = fmt.Sprintf("%x", sha256.Sum256([]byte(scope+string(data))))
@@ -156,7 +160,8 @@ func (s *Service) DeliverLocal(ctx context.Context, event collectionalarm.Event)
 			return err
 		}
 	}
-	name := localPointName(ctx, event.Rule.Binding)
+	point := localPointMetadata(ctx, event.Rule.Binding)
+	name := point.label(event.Rule.Binding)
 	snapshot := event
 	snapshot.Rule.LocalAudience, snapshot.Rule.FleetAudience, snapshot.Rule.Recipients, snapshot.Target = "", "", nil, ""
 	data, err := json.Marshal(eventSnapshot{snapshot, name})
@@ -169,7 +174,7 @@ func (s *Service) DeliverLocal(ctx context.Context, event collectionalarm.Event)
 	}
 	return repo.DeliverLocalPointAlarm(ctx, row, streamID, func(tx *gorm.DB) error {
 		if s.connectors != nil && len(recipients.ConnectorIDs) > 0 {
-			if err := s.queueAlarm(ctx, tx, event, name, recipients.ConnectorIDs); err != nil {
+			if err := s.queueAlarm(ctx, tx, event, point, recipients); err != nil {
 				return err
 			}
 		}

@@ -1,0 +1,157 @@
+.actions,
+.toolbar,
+.mode > span,
+.preview-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions,
+.toolbar {
+  flex-wrap: wrap;
+}
+
+.mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.actions {
+  min-height: 32px;
+}
+
+.modal {
+  :global(.ant-modal-content) {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 48px);
+  }
+
+  :global(.ant-modal-body) {
+    overflow: auto;
+  }
+}
+
+.layout,
+.fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+
+.layout {
+  grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
+  gap: 32px;
+  padding: 4px;
+  align-items: start;
+}
+
+.toolbar {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.preview-title {
+  min-height: 24px;
+
+  span {
+    padding: 2px 8px;
+    background: var(--ui-fill-tertiary);
+    border-radius: 4px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ui-description-card-color);
+  }
+}
+
+.preview {
+  display: grid;
+  gap: 16px;
+  max-height: max(160px, min(360px, 50dvh));
+  overflow: auto;
+  margin-block: 8px 12px;
+  padding: 24px;
+  border: 1px solid var(--ui-border-color);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 24px;
+
+  strong {
+    padding-left: 12px;
+    border-left: 3px solid var(--ui-error-color);
+    font-weight: 600;
+    font-size: 16px;
+  }
+}
+
+.issue {
+  color: var(--ui-error-color);
+  margin-top: 4px;
+}
+
+.variables:global(.ant-dropdown-menu) {
+  width: min(408px, calc(100vw - 56px));
+  max-height: min(512px, calc(50dvh - 24px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+
+  :global(.ant-dropdown-menu-title-content) {
+    min-width: 0;
+  }
+
+  :global(.ant-dropdown-menu-item-group-title) {
+    white-space: normal;
+    color: var(--ui-description-card-color);
+    font-size: 12px;
+  }
+}
+
+.variable {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  padding-block: 4px;
+  white-space: normal;
+  line-height: 20px;
+
+  strong {
+    font-weight: 600;
+  }
+
+  code {
+    color: var(--ui-description-card-color);
+    font-size: 12px;
+  }
+}
+
+.example {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  span {
+    color: var(--ui-description-card-color);
+  }
+}
+
+.hint {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ui-description-card-color);
+}
+
+@media (width < 768px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+
+  .preview {
+    padding: 16px;
+  }
+}

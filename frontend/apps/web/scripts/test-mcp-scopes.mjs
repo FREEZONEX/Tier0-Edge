@@ -11,6 +11,52 @@ import {
 
 const client = ['uns.read', 'uns.write', 'uns.delete', 'uns.app.manage', MCP_APP_DEPLOY_SCOPE];
 
+const streamScopes = [
+  'uns.stream.deploy',
+  'uns.stream.execute',
+  'stream.requests.read',
+  'stream.requests.invoke',
+  'stream.requests.write',
+];
+
+test('Full Access includes the requested Stream scopes without granting unrelated permissions', () => {
+  const requested = [
+    'uns.read',
+    'uns.source',
+    'uns.stream',
+    'uns.app.read',
+    'uns.model.manage',
+    'uns.write',
+    'uns.source.manage',
+    'uns.stream.manage',
+    ...streamScopes,
+    'uns.app.manage',
+    MCP_APP_DEPLOY_SCOPE,
+    MCP_APP_ROLES_SCOPE,
+    MCP_MQTT_MANAGE_SCOPE,
+    'uns.delete',
+    'offline_access',
+  ];
+  const granted = mcpPresetScopes('all', requested, requested);
+  assert.deepEqual(granted.sort(), requested.filter((scope) => scope !== 'offline_access').sort());
+  const extended = [...requested, 'fleet.manage', 'unknown.scope'];
+  assert.deepEqual(mcpPresetScopes('all', extended, extended).sort(), granted);
+});
+
+test('each Stream scope requires Full Access, a client request and an account grant', () => {
+  const read = ['uns.read'];
+  for (const scope of streamScopes) {
+    const request = [...read, scope];
+    assert.deepEqual(mcpPresetScopes('all', request, request), request);
+    assert.equal(mcpGrantPreset(request), 'all');
+    assert.deepEqual(mcpPresetScopes('all', request, read), read);
+    assert.deepEqual(mcpPresetScopes('all', read, request), read);
+    for (const preset of ['read', 'write']) {
+      assert.deepEqual(mcpPresetScopes(preset, request, request, { deploy: true, mqtt: true }), read);
+    }
+  }
+});
+
 test('read and write allow deployment only when selected and never grant workspace roles', () => {
   const requested = [...client, MCP_APP_ROLES_SCOPE];
   for (const preset of ['read', 'write']) {

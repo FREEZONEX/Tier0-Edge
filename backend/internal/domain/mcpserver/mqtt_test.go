@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"backend/internal/testkit"
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -17,13 +18,13 @@ import (
 	"backend/internal/mcpaccess"
 	"backend/internal/permission"
 	"backend/internal/repo"
-	"backend/internal/testkit"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMQTTDeviceTools(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	testkit.NewTestDB(t)
 	ctx := t.Context()
 	mux := http.NewServeMux()
@@ -37,8 +38,8 @@ func TestMQTTDeviceTools(t *testing.T) {
 	devices := mqtt.New(ctx, authority, nil, "")
 	service.SetMQTT(devices, nil, oauth.RefreshSubject)
 	mux.HandleFunc(EndpointPath, oauth.Protect(permission.New(ctx), service.ServeHTTP))
-	limited := appToken(t, oauth, cfg.PublicURL)
-	token := appToken(t, oauth, cfg.PublicURL, mcpaccess.MQTTManageScope)
+	limited := userToken(t, oauth, cfg.PublicURL)
+	token := userToken(t, oauth, cfg.PublicURL, mcpaccess.MQTTManageScope)
 	rpc := func(bearer, method string, params any) map[string]any {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})

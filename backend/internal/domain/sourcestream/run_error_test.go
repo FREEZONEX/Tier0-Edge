@@ -148,7 +148,8 @@ func TestProgramCommitErrorRecoveryClearsDiagnostic(t *testing.T) {
 	summary := map[string]any{}
 	recordCommitError(summary, &unsmeta.SchemaMismatchError{Path: "private-field", Reason: "private-value"})
 	require.Equal(t, "COMPUTED_CONSTRAINT_FAILED", summary["errorCode"])
-	recordCommitError(summary, errors.New("private storage address"))
+	recordCommitError(summary, errors.New("storage offline password=private"))
+	require.Equal(t, "storage offline password=[REDACTED]", summary["error"])
 	require.Equal(t, "SINK_COMMIT_FAILED", summary["errorCode"])
 	recordCommitError(summary, fmt.Errorf("wrapped: %w", unsmeta.ErrCollectionStorageReplayUnverifiable))
 	require.Equal(t, "COLLECTION_STORAGE_REPLAY_UNVERIFIABLE", summary["errorCode"])
@@ -158,6 +159,7 @@ func TestProgramCommitErrorRecoveryClearsDiagnostic(t *testing.T) {
 	require.NotEmpty(t, diagnostic.Repair)
 	recordCommitError(summary, nil)
 	require.NotContains(t, summary, "errorCode")
+	require.NotContains(t, summary, "error")
 	for _, tc := range []struct {
 		err                 error
 		code, stage, detail string
@@ -200,7 +202,7 @@ func TestProgramCommitErrorRecoveryClearsDiagnostic(t *testing.T) {
 func TestProgramObservedHTTPResponseIsNotRunOutcome(t *testing.T) {
 	observed := &programHostDiagnostics{}
 	host := observed.wrap(func(context.Context, streamexec.ProgramCall) (json.RawMessage, error) {
-		return json.RawMessage(`{"status":403,"body":"private upstream body","headers":{"token":"secret"}}`), nil
+		return json.RawMessage(`{"status":403,"data":{"message":"gateway denied","accessToken":"secret"},"headers":{"token":"secret","other":"private header"}}`), nil
 	})
 	_, err := host(context.Background(), streamexec.ProgramCall{Kind: "source.request"})
 	require.NoError(t, err)
@@ -211,7 +213,8 @@ func TestProgramObservedHTTPResponseIsNotRunOutcome(t *testing.T) {
 	encoded, err := json.Marshal(failure.hostError)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "secret")
-	require.NotContains(t, string(encoded), "private upstream")
+	require.NotContains(t, string(encoded), "private header")
+	require.Contains(t, string(encoded), "gateway denied")
 }
 
 func TestExecutionFailureClassifiesTerminalCause(t *testing.T) {

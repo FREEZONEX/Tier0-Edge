@@ -1898,12 +1898,31 @@
                   "pattern": "^[1-9][0-9]{0,18}$"
                 },
                 "maxItems": 100
+              },
+              "connectorIds": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "description": "Enabled notification connectors at the editing site."
+              },
+              "titleTemplate": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "Optional single-line title for the selected connectors. Empty uses the original alarm title."
+              },
+              "messageTemplate": {
+                "type": "string",
+                "maxLength": 4096,
+                "description": "Optional body for the selected connectors. Empty uses the original alarm text. Does not affect inbox notifications."
               }
             },
             "required": [
               "mode"
             ],
-            "description": "Stream point rules only. Omit to preserve the current directory selection. Inherit clears the override. Custom requires 1–100 user and group IDs in total, from the editing site."
+            "description": "Stream point rules only. Omit to preserve the current selection. Inherit uses platform targets and templates. Custom requires 1–100 users, groups and connectors in total, from the editing site."
           },
           "high": {
             "type": "number"

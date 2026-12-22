@@ -147,6 +147,7 @@ func (s *Service) commitProgramV2MetadataTask(ctx context.Context, task repo.Str
 			targets = append(targets, target)
 		}
 		summary["phase"], summary["targets"], summary["usesNATS"], summary["operationRepeated"] = "uns-commit", targets, usesNATS, false
+		addRunLogs(summary, result.Logs)
 		recordCommitError(summary, commitErr)
 		summary["atomicBatch"], summary["committed"] = true, commitErr == nil
 		if result.Checkpoint != nil {

@@ -519,6 +519,7 @@ func (s *Service) prepareTask(ctx context.Context, messageID string, ref Executi
 		return repo.StreamTask{}, invalid("input", "invalidOrTooLarge")
 	}
 	metadata := map[string]any{"sourceId": ref.SourceID, "streamId": ref.StreamID, "versionId": ref.VersionID, "runId": id, "resourceRef": resourceRef, "topicId": topicID, "model": def.Model, "dryRun": false}
+	ctx, _ = WithProgramSecretGuard(ctx)
 	var result ScriptResult
 	if def.Program != nil {
 		metadata["trigger"] = def.Program.Trigger.Kind
@@ -530,11 +531,13 @@ func (s *Service) prepareTask(ctx context.Context, messageID string, ref Executi
 	} else {
 		result, err = s.executor.Transform(ctx, def.Script, input, metadata)
 	}
+	redactExecution(ctx, raw, result.Logs, err)
 	if err == nil {
 		_, err = def.OutputTargets(result)
 	}
 	if err != nil {
 		fields := map[string]any{"phase": "transform", "input": dataSummary(raw), "usesNATS": true}
+		addRunLogs(fields, result.Logs)
 		recordExecutionFailure(fields, err)
 		summary, _ := json.Marshal(fields)
 		_, recordErr := r.ReserveRun(ctx, repo.StreamRun{ID: id, SourceID: ref.SourceID, StreamID: ref.StreamID, VersionID: ref.VersionID, Model: string(def.Model), Status: "failed", MessageID: messageID, Summary: string(summary), CreatedAt: time.Now().UnixMilli()})
@@ -756,7 +759,9 @@ func (s *Service) processRawRef(ctx context.Context, raw RawInput, sink StreamSi
 	if failed {
 		status = "partial-failure"
 	}
-	summary, _ := json.Marshal(map[string]any{"phase": "uns-commit", "targets": results, "usesNATS": true, "versionId": ref.VersionID})
+	fields := map[string]any{"phase": "uns-commit", "targets": results, "usesNATS": true, "versionId": ref.VersionID}
+	addRunLogs(fields, output.Logs)
+	summary, _ := json.Marshal(fields)
 	if err := repo.NewSourceStreamRepo(ctx).FinishTask(ctx, task.ID, status, string(summary), time.Since(started).Milliseconds()); err != nil {
 		failures = append(failures, err)
 	}

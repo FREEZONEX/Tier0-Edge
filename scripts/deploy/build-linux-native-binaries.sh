@@ -5,7 +5,7 @@ mkdir -p "${2:?Specify the binary output directory}"
 output=$(cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 version=$(node "$repo/scripts/deploy/product-package.mjs" plan edge "linux/$arch" native | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).productVersion')
-revision=${3:-$(git -C "$repo" rev-parse HEAD)}
+revision=${3:-$(node "$repo/scripts/deploy/product-package.mjs" source-revision)}
 case "$revision" in *[!a-zA-Z0-9._-]*) echo "Invalid build revision" >&2; exit 1;; esac
 policy_key=$(node "$repo/scripts/deploy/product-package.mjs" release-policy-key)
 site_profile=$(cd "$repo" && node --input-type=module -e 'import {resolveSiteProfile} from "./scripts/deploy/product-package.mjs"; process.stdout.write(resolveSiteProfile(process.env.TIER0_NATIVE_SITE_PROFILE, "edge", "native"));')

@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -12,6 +13,9 @@ const (
 	maxTitleTemplateRunes     = 200
 	maxMessageTemplateRunes   = 4096
 	maxTemplateExpansionBytes = 1 << 20
+	// The outbox stores a JSON message in a single sealed credential value (64 KiB).
+	// Leave space for the envelope even when every byte needs escaping again.
+	maxAlarmSnapshotBytes = 63 << 10
 )
 
 func isRobot(kind string) bool {
@@ -31,7 +35,11 @@ func messageExpander(msg Message) func(string) (string, error) {
 	if msg.Timestamp != 0 {
 		timestamp = time.UnixMilli(msg.Timestamp).UTC().Format(time.RFC3339Nano)
 	}
-	vars := map[string]string{"title": msg.Title, "content": msg.Content, "severity": msg.Severity, "timestamp": timestamp}
+	vars := map[string]string{
+		"title": msg.Title, "content": msg.Content, "severity": msg.Severity, "timestamp": timestamp,
+		"deviceName": msg.DeviceName, "streamName": msg.StreamName, "pointName": msg.PointName,
+		"value": msg.Value, "threshold": msg.Threshold, "unit": msg.Unit,
+	}
 	remaining := maxTemplateExpansionBytes
 	return func(v string) (string, error) {
 		var out strings.Builder
@@ -56,39 +64,47 @@ func messageExpander(msg Message) func(string) (string, error) {
 	}
 }
 
-func validateRobotTemplates(cfg Config) error {
-	if utf8.RuneCountInString(cfg.TitleTemplate) > maxTitleTemplateRunes ||
-		utf8.RuneCountInString(cfg.MessageTemplate) > maxMessageTemplateRunes ||
-		strings.ContainsFunc(cfg.TitleTemplate, unicode.IsControl) || strings.ContainsRune(cfg.MessageTemplate, '\x00') {
+// ValidateAlarmTemplates checks the external message configured on an alarm policy.
+func ValidateAlarmTemplates(titleTemplate, messageTemplate string) error {
+	if utf8.RuneCountInString(titleTemplate) > maxTitleTemplateRunes ||
+		utf8.RuneCountInString(messageTemplate) > maxMessageTemplateRunes ||
+		strings.ContainsFunc(titleTemplate, unicode.IsControl) || strings.ContainsRune(messageTemplate, '\x00') {
 		return errMessageTemplate
 	}
-	_, err := renderRobotMessage(cfg, Message{})
+	expand := messageExpander(Message{})
+	if _, err := expand(titleTemplate); err != nil {
+		return err
+	}
+	_, err := expand(messageTemplate)
 	return err
 }
 
-func renderRobotMessage(cfg Config, msg Message) (Message, error) {
-	if cfg.TitleTemplate == "" && cfg.MessageTemplate == "" {
-		return msg, nil
+// RenderAlarmMessage snapshots the final title and body before enqueueing. The
+// transport only handles the destination protocol, including Webhook JSON mapping.
+func RenderAlarmMessage(msg Message, titleTemplate, messageTemplate string) Message {
+	if titleTemplate == "" && messageTemplate == "" {
+		return msg
 	}
+	// Templates are validated on save. Repeating a long field can still overflow
+	// at runtime. Keep the original notification instead of aborting the alarm.
 	expand := messageExpander(msg)
-	if cfg.TitleTemplate != "" {
-		title, err := expand(cfg.TitleTemplate)
-		if err != nil {
-			return Message{}, err
-		}
-		// A template can use a multiline body in a single-line title.
-		if title = strings.TrimSpace(title); title != "" {
-			msg.Title = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(title)
-		}
+	title, err := expand(titleTemplate)
+	if err != nil {
+		return msg
 	}
-	if cfg.MessageTemplate != "" {
-		body, err := expand(cfg.MessageTemplate)
-		if err != nil {
-			return Message{}, err
-		}
-		if strings.TrimSpace(body) != "" {
-			msg.Content = body
-		}
+	body, err := expand(messageTemplate)
+	if err != nil {
+		return msg
 	}
-	return msg, nil
+	result := msg
+	if title = strings.TrimSpace(title); title != "" {
+		result.Title = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(title)
+	}
+	if strings.TrimSpace(body) != "" {
+		result.Content = body
+	}
+	if snapshot, err := json.Marshal(result); err != nil || len(snapshot) > maxAlarmSnapshotBytes {
+		return msg
+	}
+	return result
 }

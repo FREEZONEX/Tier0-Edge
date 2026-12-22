@@ -33,12 +33,13 @@ const acquisitionModules = {
   './tag-table-acquisition': require(path.join(path.dirname(file), 'tag-table-acquisition.ts')),
 };
 const moduleFixture = loadTypescript(file, acquisitionModules);
+const programDocument = require(path.join(path.dirname(file), 'program-document.ts'));
 const readmeHelpers = loadTypescript(path.join(path.dirname(file), 'stream-readme.ts'), {
   './program-workflow': moduleFixture.exports,
 }).exports;
 const connectionHelpers = loadTypescript(path.join(path.dirname(file), 'workflow-connections.ts'), {
   './program-workflow': moduleFixture.exports,
-  './program-document': loadTypescript(path.join(path.dirname(file), 'program-document.ts')).exports,
+  './program-document': programDocument,
 }).exports;
 const workflowData = loadTypescript(path.join(path.dirname(file), 'workflow-data.ts'), {
   './program-workflow': moduleFixture.exports,
@@ -90,18 +91,22 @@ function renderPreview(document, index) {
     ...previewDeps,
     react: { ...React, useState: () => [index, () => {}] },
     './workflow-steps': steps,
-    './AuthoringSteps': { default: ({ items, children }) => React.createElement('div', null, items[index].title, children) },
+    './AuthoringSteps': {
+      default: ({ items, children }) => React.createElement('div', null, items[index].title, children),
+    },
     './PointOutputEditor': { PointOutputSummary: element },
     './ResourceRefs': { default: element },
     './stream-readme.module.scss': { default: {} },
   }).exports.default;
-  return renderToStaticMarkup(React.createElement(Preview, {
-    preview: programPreview(document),
-    timeoutMs: document.timeoutMs,
-    showSource: (_, label) => label,
-    showTarget: (ref) => ref.collectionId ?? ref.topicId,
-    targetName: () => undefined,
-  }));
+  return renderToStaticMarkup(
+    React.createElement(Preview, {
+      preview: programPreview(document),
+      timeoutMs: document.timeoutMs,
+      showSource: (_, label) => label,
+      showTarget: (ref) => ref.collectionId ?? ref.topicId,
+      targetName: () => undefined,
+    })
+  );
 }
 const Readme = loadTypescript(path.join(path.dirname(file), 'StreamReadme.tsx'), {
   ...acquisitionModules,
@@ -137,7 +142,7 @@ const Readme = loadTypescript(path.join(path.dirname(file), 'StreamReadme.tsx'),
   '../../agent/integration-agent-control': { useIntegrationAgent: () => undefined },
   './IntegrationTabs': { useIntegrationRoute: () => ({ go: () => {} }) },
   './stream-readme': readmeHelpers,
-  './program-document': loadTypescript(path.join(path.dirname(file), 'program-document.ts')).exports,
+  './program-document': programDocument,
   './workflow-connections': connectionHelpers,
   './program-workflow': moduleFixture.exports,
   './stream-codemirror-theme': {},
@@ -154,7 +159,9 @@ const Readme = loadTypescript(path.join(path.dirname(file), 'StreamReadme.tsx'),
 test('README renders valid minimal drafts with omitted description and missing/null manifest arrays', () => {
   const document = { name: 'Minimal', script: 'module.exports = function(api) {};' };
   for (const manifest of [undefined, {}, { sources: null, topics: null, entries: null }]) {
-    const html = renderToStaticMarkup(React.createElement(Readme, { stream: {}, document, manifest, canManage: false }));
+    const html = renderToStaticMarkup(
+      React.createElement(Readme, { stream: {}, document, manifest, canManage: false })
+    );
     assert.ok(html.includes('Minimal'));
     assert.ok(html.includes('Workflow.javascript'));
     assert.ok(html.includes('StreamReadme.noManifest'));
@@ -260,7 +267,9 @@ test('README distinguishes incoming HTTP routes from manually invoked entries', 
       entries: [{ id: 'create-order', kind, sourceId: '23', method: 'POST', path: '/orders/:id' }],
     };
     const before = JSON.stringify(manifest);
-    const html = renderToStaticMarkup(React.createElement(Readme, { stream: {}, document, manifest, canManage: false }));
+    const html = renderToStaticMarkup(
+      React.createElement(Readme, { stream: {}, document, manifest, canManage: false })
+    );
     assert.ok(html.includes(`StreamReadme.mode.${mode}`));
     assert.ok(html.includes(`StreamReadme.run.${mode}`));
     assert.ok(!html.includes(`StreamReadme.mode.${mode === 'http' ? 'request' : 'http'}`));
@@ -1191,7 +1200,7 @@ function loadHelper(name, modules = {}) {
 }
 const { initialCollectionWorkflow, initialOpcuaWorkflow, initialTagWorkflow } = loadHelper('workflow-initial', {
   ...acquisitionModules,
-  './program-document': loadHelper('program-document'),
+  './program-document': programDocument,
   './program-workflow': moduleFixture.exports,
   './source-types': loadHelper('source-types', {
     './business-source-profiles': loadHelper('business-source-profiles'),
@@ -1691,51 +1700,66 @@ test('editing or removing an OPC UA trigger preserves other Sources’ acquisiti
   assert.deepEqual(normalize(withWorkflow(document, manual).sourceBindings), [meter]);
 });
 
-test('inserting, deleting and moving steps reconnects the chain and preserves named field references', () => {
-  const { reconnectWorkflowActions } = workflowData.exports;
-  const first = newWorkflowAction('script', 'first', 'trigger');
-  const publish = newWorkflowAction('device-write', 'mqtt', 'first');
-  const second = newWorkflowAction('script', 'second', 'first');
-  const named = { id: 'map', kind: 'map', fields: [{ key: 'value', value: field('first', 'reading') }] };
-  const before = [first, publish, named];
-  const inserted = reconnectWorkflowActions(before, [first, second, publish, named]);
-  assert.deepEqual(normalize(inserted[2].payload), field('second'));
-  assert.deepEqual(normalize(inserted[3]), named);
-  const removed = reconnectWorkflowActions(
-    inserted,
-    inserted.filter((action) => action.id !== 'second')
-  );
-  assert.deepEqual(normalize(removed[1].payload), field('first'));
-  const moved = reconnectWorkflowActions(before, [named, first, publish]);
-  assert.deepEqual(normalize(moved[0]), named);
-  assert.deepEqual(normalize(moved[1].input), field('map'));
-  assert.ok(
-    workflowIssues({ ...newWorkflow(), actions: moved }).some(
-      (issue) => issue.step === 'map' && issue.code === 'reference'
-    )
-  );
-  const deleted = reconnectWorkflowActions(before, before.slice(1));
-  assert.deepEqual(normalize(deleted[0].payload), field('trigger'));
-  assert.deepEqual(normalize(deleted[1]), named);
-  assert.ok(
-    workflowIssues({ ...newWorkflow(), actions: deleted }).some(
-      (issue) => issue.step === 'map' && issue.code === 'reference'
-    )
-  );
-  assert.deepEqual(normalize(before[1].payload), field('first'));
-  const write = {
-    ...newWorkflowAction('write', 'store', 'first'),
-    recordId: field('first', 'id'),
-    fields: [{ key: 'value', value: field('first') }],
-    sample: field('first'),
-    time: field('first', 'timestamp'),
-    quality: field('first', 'quality'),
+test('new outputs share upstream data without passing a write envelope or a publish receipt to the next output', async () => {
+  const { previousWorkflowInput } = workflowData.exports;
+  const flow = newWorkflow();
+  const add = (kind, id, position = flow.actions.length) => {
+    const step = newWorkflowAction(kind, id, previousWorkflowInput(flow.actions, position, kind));
+    flow.actions.splice(position, 0, step);
+    return step;
   };
-  const reconnected = reconnectWorkflowActions([first, write], [first, second, write])[2];
-  assert.deepEqual(normalize(reconnected.record), field('second'));
-  assert.deepEqual(normalize(reconnected.fields[0].value), field('second'));
-  assert.deepEqual(normalize(reconnected.sample), field('second'));
-  for (const key of ['recordId', 'time', 'quality']) assert.deepEqual(normalize(reconnected[key]), write[key]);
+  const transform = add('script', 'prepare');
+  transform.code = 'return {route: "line/" + input.id, speed: input.speed};';
+  const publish = add('mqtt', 'publish');
+  publish.source = { id: '31', name: 'Broker', resource: '' };
+  publish.topic = field('prepare', 'route');
+  const write = add('write', 'save', 1);
+  write.target = 'collection:11111111-1111-4111-8111-111111111111';
+  assert.equal(previousWorkflowInput(flow.actions, 0, 'write'), 'trigger');
+  for (const kind of ['mqtt', 'write', 'device-write']) {
+    assert.equal(previousWorkflowInput(flow.actions, 3, kind), 'prepare');
+    assert.equal(previousWorkflowInput([write, publish], 2, kind), 'trigger');
+  }
+  assert.equal(previousWorkflowInput(flow.actions, 3, 'script'), 'publish');
+  const reopened = readWorkflow(JSON.parse(JSON.stringify(withWorkflow(doc, flow))));
+  const runtime = fixture(reopened);
+  await runtime.run({ id: 'A', speed: 12 }, false, 'run-1');
+  const expected = { route: 'line/A', speed: 12 };
+  assert.deepEqual(normalize(runtime.writes[0].record), expected);
+  assert.deepEqual(normalize(runtime.calls), [
+    ['publish', '31', 'mqtt-publish', { topic: 'line/A', payload: expected }],
+  ]);
+});
+
+test('deleted and forward inputs survive a draft round trip and block execution until repaired', () => {
+  const prepare = newWorkflowAction('script', 'prepare', 'trigger');
+  const write = {
+    ...newWorkflowAction('write', 'save', 'prepare'),
+    target: 'collection:11111111-1111-4111-8111-111111111111',
+  };
+  const publish = {
+    ...newWorkflowAction('mqtt', 'publish', 'prepare'),
+    source: { id: '31', name: 'Broker', resource: 'mqtt:line/speed' },
+  };
+  const map = { id: 'map', kind: 'map', fields: [{ key: 'speed', value: field('prepare', 'speed') }] };
+  for (const actions of [
+    [write, publish, map],
+    [write, publish, map, prepare],
+  ]) {
+    const draft = withWorkflow(doc, { ...newWorkflow(), actions });
+    const reopened = readWorkflow(JSON.parse(JSON.stringify(draft)));
+    assert.deepEqual(normalize(reopened.actions), normalize(actions));
+    assert.deepEqual(normalize(workflowIssues(reopened)), [
+      { step: 'save', code: 'reference' },
+      { step: 'publish', code: 'reference' },
+      { step: 'map', code: 'reference' },
+    ]);
+    assert.match(compileWorkflow(reopened), /Incomplete workflow/);
+    reopened.actions[0].record = field('trigger');
+    reopened.actions[1].payload = field('save', 'record');
+    reopened.actions[2].fields[0].value = field('trigger', 'speed');
+    assert.deepEqual(normalize(workflowIssues(reopened)), []);
+  }
 });
 
 test('source collection templates bind protocol inputs and require a Namespace destination', () => {

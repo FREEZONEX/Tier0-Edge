@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Add, Checkmark, Subtract } from '@carbon/icons-react';
+import { Add, ArrowLeft, Checkmark, Close, Subtract } from '@carbon/icons-react';
 import { Tooltip } from 'antd';
 import { useSize } from 'ahooks';
 import ComButton from '@/components/com-button';
@@ -10,6 +10,7 @@ import styles from './authoring-steps.module.scss';
 export type AuthoringStep = {
   key: string;
   title: string;
+  cardTitle?: string;
   group: 'input' | 'transform' | 'output';
   groupLabel: string;
   icon: ReactNode;
@@ -25,12 +26,16 @@ export type AuthoringStep = {
 export default function AuthoringSteps({
   items,
   current,
+  panelOpen = true,
+  onClose,
   onChange,
   renderDiagnostics,
   children,
 }: {
   items: AuthoringStep[];
   current: number;
+  panelOpen?: boolean;
+  onClose?: () => void;
   onChange: (index: number) => void;
   renderDiagnostics?: (revealCurrent: () => void) => ReactNode;
   children: ReactNode;
@@ -43,15 +48,23 @@ export default function AuthoringSteps({
   const size = useSize(viewport);
   const activeNode = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(100);
+  const back = useRef<HTMLButtonElement>(null);
 
   const revealCurrent = () => {
     activeNode.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
-  useLayoutEffect(revealCurrent, [current, selected?.key, zoom, size?.width, size?.height]);
+  useLayoutEffect(revealCurrent, [current, selected?.key, zoom, size?.width, size?.height, panelOpen]);
+  useLayoutEffect(() => {
+    if (panelOpen && back.current?.offsetWidth) back.current.focus({ preventScroll: true });
+  }, [panelOpen]);
+  const closePanel = () => {
+    onClose?.();
+    requestAnimationFrame(() => activeNode.current?.querySelector('button')?.focus({ preventScroll: true }));
+  };
 
   return (
     <div className={styles.workspace}>
-      <div className={styles.layout}>
+      <div className={styles.layout} data-view={onClose ? (panelOpen ? 'editing' : 'overview') : undefined}>
         <div className={styles['canvas-column']}>
           <div className={styles.toolbar}>
             {renderDiagnostics?.(revealCurrent)}
@@ -91,15 +104,16 @@ export default function AuthoringSteps({
                     <div
                       ref={active ? activeNode : undefined}
                       className={styles.node}
-                      data-active={active || undefined}
+                      data-active={(panelOpen && active) || undefined}
                       data-state={item.state}
                     >
                       <button
                         id={`${id}-step-${index}`}
                         className={styles.toggle}
                         type="button"
-                        aria-current={active ? 'step' : undefined}
-                        aria-controls={panel}
+                        aria-current={panelOpen && active ? 'step' : undefined}
+                        aria-expanded={panelOpen && active}
+                        aria-controls={panelOpen ? panel : undefined}
                         onClick={() => onChange(index)}
                       >
                         <span className={styles.index}>{String(index + 1).padStart(2, '0')}</span>
@@ -107,11 +121,18 @@ export default function AuthoringSteps({
                           {item.icon}
                         </span>
                         <span className={styles.label}>
-                          <strong>{item.title}</strong>
-                          <span className={styles.summary} title={item.summary}>
-                            {item.summary || item.groupLabel}
+                          <strong title={item.title}>{item.cardTitle ?? item.title}</strong>
+                          <span
+                            className={styles.summary}
+                            title={
+                              onClose && item.detail
+                                ? [item.summary, item.detail].filter(Boolean).join(' · ')
+                                : item.summary
+                            }
+                          >
+                            {item.summary || (onClose && item.detail) || item.groupLabel}
                           </span>
-                          {item.detail && (
+                          {!onClose && item.detail && (
                             <code className={styles.detail} title={item.detail}>
                               {item.detail}
                             </code>
@@ -139,7 +160,7 @@ export default function AuthoringSteps({
             </ol>
           </div>
         </div>
-        {selected && (
+        {panelOpen && selected && (
           <section
             key={selected.key}
             id={panel}
@@ -147,6 +168,11 @@ export default function AuthoringSteps({
             className={styles.panel}
             data-group={selected.group}
           >
+            {onClose && (
+              <button ref={back} type="button" className={styles.back} onClick={closePanel}>
+                <ArrowLeft size={16} /> {t('Workflow.returnToFlow')}
+              </button>
+            )}
             <header className={styles.heading}>
               <span className={styles.icon} aria-hidden>
                 {selected.icon}
@@ -155,6 +181,17 @@ export default function AuthoringSteps({
               <span>
                 {String(current + 1).padStart(2, '0')} · {selected.groupLabel}
               </span>
+              {onClose && (
+                <ComButton
+                  className={styles.close}
+                  type="text"
+                  size="small"
+                  icon={<Close size={18} />}
+                  aria-label={t('Workflow.closePanel')}
+                  title={t('Workflow.closePanel')}
+                  onClick={closePanel}
+                />
+              )}
             </header>
             {children}
           </section>

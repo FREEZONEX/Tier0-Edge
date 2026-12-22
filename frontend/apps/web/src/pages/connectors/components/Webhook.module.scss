@@ -9,31 +9,27 @@
     overflow: auto;
   }
 
-  :global(.ant-form-item) {
-    margin-bottom: 16px;
+  :global(.ant-radio-group) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
   }
 }
 
 .form {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  align-items: start;
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
   padding-inline: 4px;
 }
 
-.footer,
-.toolbar {
+.footer {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.toolbar {
-  margin-bottom: 8px;
 }
 
 .guide {
@@ -47,7 +43,7 @@
 .header {
   display: grid;
   align-items: start;
-  gap: 12px;
+  gap: 16px;
 }
 
 .name {
@@ -67,7 +63,16 @@
   margin-bottom: 16px;
 }
 
+.format,
 .headers {
+  padding-top: 16px;
+  border-top: 1px solid var(--ui-border-color);
+}
+
+.headers {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--ui-border-color);
+
   summary {
     cursor: pointer;
     width: fit-content;
@@ -79,83 +84,12 @@
   }
 
   &[open] summary {
-    margin-bottom: 8px;
+    margin-bottom: 16px;
   }
 }
 
 .header {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
-  gap: 8px;
-
-  :global(.ant-form-item) {
-    margin-bottom: 8px;
-  }
-}
-
-.preview {
-  position: sticky;
-  top: 0;
-
-  > pre,
-  .message {
-    margin: 8px 0 0;
-    padding: 16px;
-    max-height: max(120px, calc(100dvh - 264px));
-    background: var(--ui-fill-tertiary);
-    border: 1px solid var(--ui-border-color);
-    border-radius: 3px;
-    overflow: auto;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-    line-height: 20px;
-  }
-
-  > pre {
-    font-size: 13px;
-  }
-
-  .message {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-
-    > * {
-      max-width: 100%;
-      margin-block: 0;
-    }
-
-    pre {
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-  }
-}
-
-.card-title {
-  padding-left: 8px;
-  border-left: 3px solid var(--ui-warning-color);
-}
-
-.detail {
-  padding: 4px 12px;
-  border: 1px solid var(--ui-border-color);
-  border-radius: 3px;
-}
-
-.mentions {
-  color: var(--ui-description-card-color);
-}
-
-@media (width < 768px) {
-  .form {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-  }
-
-  .preview {
-    position: static;
-  }
 }
 
 @media (width < 520px) {

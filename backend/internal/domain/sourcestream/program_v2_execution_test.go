@@ -389,3 +389,65 @@ func TestProgramV2CloudOutputDurableInvocation(t *testing.T) {
 		require.Equal(t, false, target["centerCommitted"])
 	}
 }
+
+func TestProgramV2ActualProcessVisibleDiagnostics(t *testing.T) {
+	s, store, _, ctx := actualProgramService(t)
+	doc := actualProgramDocument(`module.exports=function(api){
+ api.stream.onRequest({id:"ok"}, function(ctx){
+   api.log.info("received sensor " + ctx.input.sensor + " " + ctx.input.password);
+   return ctx.input.sensor;
+ });
+ api.stream.onRequest({id:"fail"}, async function(ctx){
+   api.log.warn("pressure high: " + ctx.input.password);
+   api.log.error("token=" + ctx.input.token + " sensor offline");
+   throw new Error("设备温度超限 " + ctx.input.token);
+ });
+ };`)
+	input := map[string]any{"password": "hidden-password", "token": "hidden-token", "sensor": "Boiler"}
+	check := func(v any) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "hidden-")
+		require.Contains(t, string(raw), "pressure high: [REDACTED]")
+		require.Contains(t, string(raw), "sensor offline")
+		require.Contains(t, string(raw), "设备温度超限 [REDACTED]")
+	}
+	_, err := s.TestEntry(ctx, doc, map[string]any{"data": input}, 0, "input", "fail")
+	var diagnostics *domain.ExecutionDiagnostics
+	require.ErrorAs(t, err, &diagnostics)
+	check(diagnostics)
+	require.Positive(t, diagnostics.Failure.Line)
+	require.Len(t, diagnostics.Logs, 2)
+	require.Equal(t, "warn", diagnostics.Logs[0].Level)
+	view, err := s.SaveStream(ctx, 0, 0, doc)
+	require.NoError(t, err)
+	id := view["id"].(int64)
+	view, err = s.Deploy(ctx, id, view["revision"].(int64), 0, 0)
+	require.NoError(t, err)
+	version := view["activeVersion"].(int64)
+	result, err := s.InvokeEntry(ctx, id, version, "ok", "ok-key", input, 3000)
+	require.NoError(t, err)
+	require.Equal(t, "Boiler", result["result"].(map[string]any)["data"])
+	for i := 0; i < 2; i++ {
+		_, err = s.InvokeEntry(ctx, id, version, "fail", "fail-key", input, 3000)
+		require.ErrorIs(t, err, domain.ErrExecutionFailed)
+		require.ErrorAs(t, err, &diagnostics)
+		check(diagnostics)
+	}
+	runs, total, err := repo.NewSourceStreamRepo(store).Runs(ctx, repo.StreamRunFilter{StreamID: id})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	require.Len(t, runs, 2)
+	for _, run := range runs {
+		require.NotContains(t, run.Summary, "hidden-")
+		detail, err := s.RunDetail(ctx, run.ID)
+		require.NoError(t, err)
+		if run.EntryID == "ok" {
+			require.Contains(t, run.Summary, "received sensor Boiler [REDACTED]")
+		} else {
+			check(detail)
+			require.Contains(t, detail, "failureExcerpt")
+		}
+	}
+}

@@ -92,17 +92,22 @@ func (s *Service) invokeProgram(ctx context.Context, stream repo.Stream, version
 	opCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 	metadata := map[string]any{"streamId": stream.ID, "versionId": version.ID, "runId": runID, "dryRun": false, "trigger": ManualTrigger}
+	opCtx, _ = WithProgramSecretGuard(opCtx)
 	result, executeErr := s.transformProgram(opCtx, def.Script, input, metadata, grants, host)
 	if executeErr == nil {
 		_, executeErr = def.OutputTargets(result)
 	}
 	if executeErr == nil && !result.Drop && def.ResponseScript != nil {
 		summary["scriptPart"] = "response"
+		firstLogs := result.Logs
 		result, executeErr = s.transformProgram(opCtx, *def.ResponseScript, result.Data, metadata, grants, host)
+		result.Logs = append(firstLogs, result.Logs...)
 		if executeErr == nil {
 			_, executeErr = def.OutputTargets(result)
 		}
 	}
+	redactExecution(opCtx, raw, result.Logs, executeErr)
+	addRunLogs(summary, result.Logs)
 	status := "succeeded"
 	if executeErr != nil {
 		status = "failed"
@@ -122,7 +127,7 @@ func (s *Service) invokeProgram(ctx context.Context, stream repo.Stream, version
 		return nil, ErrUnknownResult
 	}
 	if executeErr != nil {
-		return nil, executeErr
+		return nil, withExecutionDiagnostics(executeErr, result.Logs)
 	}
 	if result.Drop {
 		result.Data = nil

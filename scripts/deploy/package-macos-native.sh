@@ -63,7 +63,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 plan=$(node "$repo/scripts/deploy/product-package.mjs" plan edge "darwin/$arch" native)
 version=$(printf '%s' "$plan" | node -e 'let b="";process.stdin.on("data",d=>b+=d).on("end",()=>console.log(JSON.parse(b).productVersion))')
-revision=$(git -C "$repo" rev-parse HEAD)
+revision=$(node "$repo/scripts/deploy/product-package.mjs" source-revision)
 policy_key=$(node "$repo/scripts/deploy/product-package.mjs" release-policy-key)
 package_version=$(node "$repo/scripts/deploy/product-package.mjs" build-version)
 image="$out/image"
@@ -142,7 +142,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>cn.tier0.edge.native</string><key>CFBundleName</key><string>Tier0 Edge</string><key>CFBundleExecutable</key><string>Tier0Edge</string><key>CFBundleVersion</key><string>${version%%-r*}</string><key>CFBundleShortVersionString</key><string>${version%%-r*}</string><key>Tier0PackageVersion</key><string>$package_version</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>LSUIElement</key><true/><key>CFBundleIconFile</key><string>Tier0Edge.icns</string></dict></plist>
 PLIST
-SOURCE_REVISION=${SOURCE_REVISION:-$(git -C "$repo" rev-parse HEAD)} node "$repo/scripts/deploy/seal-macos-native.mjs" "$payload" "$app" "$arch"
+SOURCE_REVISION="$revision" node "$repo/scripts/deploy/seal-macos-native.mjs" "$payload" "$app" "$arch"
 # Use the sealed package's locale, the same value read by the tray at runtime.
 language=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).defaultLanguage' "$payload/package.json")
 case $language in
