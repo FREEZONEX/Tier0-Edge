@@ -45,6 +45,8 @@ Edge 原生安装包和 Docker 镜像全新安装时，管理员账号和初始�
 
 ## Docker 部署
 
+> 以下命令适用于全新安装。已有 3.0.1 实例请保留原镜像和数据卷，先阅读[跨版本限制](deploy/docker/README.md#持久化与升级)。
+
 [Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.2`。请先确认该 Docker 标签已发布，再执行 `docker compose pull && docker compose up -d`。也可以在仓库根目录从源码启动。
 
 ```bash

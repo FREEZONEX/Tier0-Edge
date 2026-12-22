@@ -10,6 +10,8 @@ Edge 在同一容器内使用内置 Node.js 启动各个 App，通过 `/apps/<id
 
 ## 使用正式镜像
 
+> 以下启动示例适用于全新安装。已有 3.0.1 实例请先阅读[跨版本限制](#持久化与升级)。
+
 `compose.yaml` 默认拉取 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.2`。这个公开命名空间支持匿名拉取。Docker 镜像和原生安装包独立发布。请以 Docker 发布记录为准，标签尚未发布时可按下一节从源码构建。发布后，在仓库根目录运行以下命令。
 
 ```bash
@@ -63,6 +65,8 @@ docker compose exec edge ./native-launcher --root /var/lib/postgresql/data/edge 
 ```
 
 ## 持久化与升级
+
+**3.0.1 → 3.0.2** 直接将 3.0.1 数据卷挂载到 3.0.2 会触发 `UPGRADE_APPROVAL_REQUIRED`，业务服务无法启动。请保留原镜像、数据卷和备份，等待对应的迁移流程。不要删除安装状态文件或数据卷来绕过检查。如需并行试用，请使用独立的 Compose 项目名、数据卷和宿主机端口。
 
 命名卷 `edge-data` 保存数据库、文件、密钥、日志和节点身份。保留相同的 Compose 项目名和卷，执行 `docker compose down` 后可重新启动。删除卷会丢失数据。运行实例之间不要共享一个数据卷。更换版本前先停止服务并备份整个卷。旧版 Edge 2.0 和开发环境的数据请独立迁移。相同版本号、不同源码提交的包不能直接复用同一份数据。Docker 实例不支持 Fleet 的原生安装包在线升级。跨版本切换请遵循目标版本的迁移说明，勿直接替换挂载旧卷的镜像。
 
