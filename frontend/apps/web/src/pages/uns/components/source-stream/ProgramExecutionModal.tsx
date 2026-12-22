@@ -1,3 +1,4 @@
+import { sourceRequestErrorMessage } from './configuration-error';
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import { Alert, App, AutoComplete, Checkbox, Input, Segmented, Select, Space, Tag } from 'antd';
@@ -102,7 +103,8 @@ const ProgramExecutionModal: FC<{
   const [result, setResult] = useState<StreamTestResult>();
   const [testedInput, setTestedInput] = useState<unknown>();
   const [invocation, setInvocation] = useState<unknown>();
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState('');
+  const failed = !!failure;
   const [running, setRunning] = useState(false);
   const [key, setKey] = useState(uuid());
 
@@ -156,7 +158,7 @@ const ProgramExecutionModal: FC<{
     setViewMode(mode === 'invoke' && writeback ? 'form' : 'json');
     setResult(undefined);
     setInvocation(undefined);
-    setFailed(false);
+    setFailure('');
     setRunning(false);
     setKey(uuid());
     setSnapshot({});
@@ -261,13 +263,13 @@ const ProgramExecutionModal: FC<{
     setInput(value);
     setResult(undefined);
     setTestedInput(undefined);
-    setFailed(false);
+    setFailure('');
   };
 
   const resetForNextRun = () => {
     generation.current++;
     setInvocation(undefined);
-    setFailed(false);
+    setFailure('');
     setKey(uuid());
     if (usingWritebackForm && writeback && protocolSupportsLiveReadback(writeback.protocol)) void readCurrentValues();
   };
@@ -313,7 +315,7 @@ const ProgramExecutionModal: FC<{
     const requestGeneration = generation.current;
     const requestDocument = document;
     setRunning(true);
-    setFailed(false);
+    setFailure('');
     setResult(undefined);
     try {
       if (mode !== 'invoke') {
@@ -328,8 +330,15 @@ const ProgramExecutionModal: FC<{
           setInvocation(value);
         }
       }
-    } catch {
-      if (generation.current === requestGeneration) setFailed(true);
+    } catch (error) {
+      if (generation.current === requestGeneration)
+        setFailure(
+          sourceRequestErrorMessage(
+            error,
+            t,
+            mode === 'invoke' ? 'SourceStream.invokeFailed' : 'SourceStream.testFailed'
+          )
+        );
     } finally {
       if (generation.current === requestGeneration) setRunning(false);
     }
@@ -727,7 +736,9 @@ const ProgramExecutionModal: FC<{
               />
             </label>
 
-            {failed && <Alert type="error" showIcon message={t('SourceStream.invokeFailed')} />}
+            {failed && (
+              <Alert type="error" showIcon message={<pre className={styles['run-detail-host-pre']}>{failure}</pre>} />
+            )}
 
             {receipt &&
               (singleTagView && singleReceiptRow ? (
@@ -857,7 +868,7 @@ const ProgramExecutionModal: FC<{
                   }
                   setEntryId(value);
                   setResult(undefined);
-                  setFailed(false);
+                  setFailure('');
                 }}
                 options={entries.map((entry) => ({
                   value: entry.id,
@@ -923,11 +934,7 @@ const ProgramExecutionModal: FC<{
             )}
             {!automatic && !validInput && <Alert type="error" showIcon message={t('SourceStream.invalidJson')} />}
             {failed && (
-              <Alert
-                type="error"
-                showIcon
-                message={t(mode === 'invoke' ? 'SourceStream.invokeFailed' : 'SourceStream.testFailed')}
-              />
+              <Alert type="error" showIcon message={<pre className={styles['run-detail-host-pre']}>{failure}</pre>} />
             )}
             {result && <StreamTestResultView result={result} input={testedInput} />}
             {invocation !== undefined &&

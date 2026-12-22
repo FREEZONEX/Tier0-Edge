@@ -59,6 +59,14 @@ function binaryIdentity(run, file, expected) {
   for (const key of ['edition','platform','deployment','productVersion','codeVersion']) if (actual[key] !== expected[key]) throw Error(`Binary identity mismatch: ${key} (${actual[key]} != ${expected[key]})`);
 }
 
+// The pipeline records the upstream commit shared by all distribution sites.
+// Standalone builds record their own checkout.
+export function nativeSourceRevision() {
+  const commit = process.env.TIER0_NATIVE_SOURCE_REVISION ?? execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw Error('Invalid native source revision');
+  return commit;
+}
+
 // Platform adapters assemble files; this shared closure checks their output before sealing.
 export function attachDistribution(root, manifest, edition, platform, deployment, { crossMac = false, sourceRevision } = {}) {
   if (crossMac && (process.platform !== 'linux' || !['darwin/arm64', 'darwin/amd64'].includes(platform))) throw Error('Cross-built versions require a Linux build host and a supported macOS target');
@@ -69,7 +77,7 @@ export function attachDistribution(root, manifest, edition, platform, deployment
     if (bundled !== plan.capabilities.includes('app')) throw Error(`Package manager ${manager} must follow the App capability`);
   }
   if (sourceRevision !== undefined && (manifest.kind !== 'edge-container' || !/^(local|[0-9a-f]{40})$/.test(sourceRevision))) throw Error('Invalid container source revision');
-  const revision=sourceRevision ?? execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+  const revision=sourceRevision ?? nativeSourceRevision();
   const identity={...plan,codeVersion:revision};
   const win = platform.startsWith('windows/'), ext = win ? '.exe' : '';
   const wine = win && process.platform === 'linux' ? process.env.TIER0_WINDOWS_WINE || 'wine' : '';
@@ -115,6 +123,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const [action,edition,platform,deployment,root] = process.argv.slice(2);
   if (action === 'build-version') console.log(productVersion);
   else if (action === 'release-policy-key') console.log(releasePolicyPublicKey());
+  else if (action === 'source-revision') console.log(nativeSourceRevision());
   else if (action === 'build-revision') console.log(packageRevision);
   else if (action === 'plan') console.log(JSON.stringify(resolveProduct(edition,platform,deployment)));
   else if (action === 'manifest') {

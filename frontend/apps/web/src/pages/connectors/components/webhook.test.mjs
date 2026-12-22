@@ -2,54 +2,54 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DEFAULT_TEMPLATE,
+  JSON_VARIABLES,
+  bodyIssue,
   headerIssue,
-  insertVariable,
-  previewBody,
   validCredential,
   webhookInput,
   webhookOrigin,
 } from './webhook.ts';
 
-test('preview hides credentials and keeps numeric identifiers intact', () => {
+test('webhook URLs reject invalid ports, embedded credentials and non-HTTP schemes', () => {
   assert.equal(webhookOrigin('https://hooks.example:8443/key?code=secret'), 'https://hooks.example:8443');
   for (const url of ['https://user:pass@hooks.example', 'file:///secret', 'https://', 'https://hooks.example:0']) {
     assert.equal(webhookOrigin(url), undefined);
   }
-  const template = '{"id":9007199254740993,"reading":0.1234567890123456789,"nested":["{{severity}}: {{content}}"]}';
-  assert.equal(
-    previewBody(template, '').body,
-    template.replace('{{severity}}: {{content}}', 'warning: Connector test')
-  );
-  assert.deepEqual(JSON.parse(previewBody(DEFAULT_TEMPLATE, '').body), { title: 'Tier0', content: 'Connector test' });
-  const escaped = '{"message":"a\\" {{timestamp}}\\n\\u007b\\u007btitle}}"}';
-  assert.equal(JSON.parse(previewBody(escaped, 'UTC').body).message, 'a" UTC\nTier0');
 });
 
-test('only supported variables in JSON string values are accepted', () => {
+test('custom JSON starts with the default request and maps the four common message fields', () => {
+  assert.deepEqual(JSON.parse(DEFAULT_TEMPLATE), { title: '{{title}}', content: '{{content}}' });
+  assert.deepEqual(JSON_VARIABLES, ['{{title}}', '{{content}}', '{{severity}}', '{{timestamp}}']);
+  const template = '{"id":9007199254740993,"reading":0.1234567890123456789,"nested":["{{severity}}: {{content}}"]}';
+  const escaped = '{"message":"a\\" {{timestamp}}\\n\\u007b\\u007btitle}}"}';
+  for (const bodyTemplate of [DEFAULT_TEMPLATE, template, escaped]) {
+    assert.equal(bodyIssue(bodyTemplate), undefined);
+    assert.equal(webhookInput({ config: { bodyTemplate }, bodyMode: 'custom' }).bodyTemplate, bodyTemplate);
+  }
+});
+
+test('existing alarm field mappings stay editable and are preserved verbatim', () => {
+  const bodyTemplate = '{"message":"{{deviceName}} {{streamName}} {{pointName}} {{value}} > {{threshold}} {{unit}}"}';
+  assert.equal(bodyIssue(bodyTemplate), undefined);
+  assert.equal(webhookInput({ config: { bodyTemplate }, bodyMode: 'custom' }).bodyTemplate, bodyTemplate);
+});
+
+test('a JSON object is required and variables must be supported tokens inside string values', () => {
+  for (const invalid of ['[]', 'null', '', '{"a":{{content}}}']) {
+    assert.equal(bodyIssue(invalid), 'connector.invalidJson', invalid);
+  }
   for (const invalid of [
-    '[]',
-    'null',
-    '',
-    '{"a":{{content}}}',
     '{"{{title}}":1}',
+    '{"nested":[{"\\u007b\\u007btitle}}":"value"}]}',
     '{"a":"{{foo}}"}',
     '{"a":"{{{title}}}"}',
     '{"a":"{{ title }}"}',
     '{"a":"{{title"}',
     '{"a":"content}}"}',
   ]) {
-    assert.ok(previewBody(invalid, '').error, invalid);
+    assert.equal(bodyIssue(invalid), 'connector.invalidVariable', invalid);
   }
-  assert.equal(previewBody(JSON.stringify({ a: '汉'.repeat(5500) }), '').error, 'connector.templateSize');
-});
-
-test('variable insertion respects text selection and JSON quoting', () => {
-  const text = '{"x":"prefix \\"value\\""}';
-  const start = text.indexOf('value');
-  const changed = insertVariable(text, 'title', start, start + 5);
-  assert.equal(JSON.parse(changed.text).x, 'prefix "{{title}}"');
-  assert.equal(JSON.parse(insertVariable('{"x":}', 'content', 5, 5).text).x, '{{content}}');
-  assert.equal(JSON.parse(insertVariable(DEFAULT_TEMPLATE, 'timestamp', 0, 0).text).timestamp, '{{timestamp}}');
+  assert.equal(bodyIssue(JSON.stringify({ a: '汉'.repeat(5500) })), 'connector.templateSize');
 });
 
 test('changing authentication and resetting the body discard hidden values', () => {

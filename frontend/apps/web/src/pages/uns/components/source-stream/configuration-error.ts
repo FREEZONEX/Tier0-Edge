@@ -38,6 +38,24 @@ export function configurationErrorMessage(error: unknown, t: ReturnType<typeof u
   return t(`SourceStream.validation.${data.field}.${data.code}`, {}, fallback);
 }
 
+export function executionLogs(logs: unknown) {
+  if (!Array.isArray(logs)) return '';
+  return logs
+    .filter((log) => typeof log?.message === 'string')
+    .map((log) => (typeof log.level === 'string' ? `[${log.level}] ${log.message}` : log.message))
+    .join('\n');
+}
+
+function executionErrorMessage(data: unknown) {
+  if (!data || typeof data !== 'object') return '';
+  const { scriptFailure, hostError, logs } = data as Record<string, unknown>;
+  const message = (detail: unknown) =>
+    detail && typeof detail === 'object' && 'message' in detail && typeof detail.message === 'string'
+      ? detail.message
+      : '';
+  return [message(scriptFailure), message(hostError), executionLogs(logs)].filter(Boolean).join('\n');
+}
+
 export function sourceRequestErrorMessage(
   error: unknown,
   t: ReturnType<typeof useTranslate>,
@@ -48,6 +66,11 @@ export function sourceRequestErrorMessage(
   const detail = configurationErrorMessage(error, t);
   if (detail) return detail;
   const msg = 'msg' in error && typeof error.msg === 'string' ? error.msg : '';
+  const diagnostics = executionErrorMessage('data' in error && error.data);
+  if (diagnostics) {
+    const title = /^(SourceStream|common|uns)\.[\w.]+$/.test(msg) ? t(msg) : fallbackKey && t(fallbackKey);
+    return [title, diagnostics].filter(Boolean).join('\n');
+  }
   const fault = 'error' in error && error.error;
   if (
     saved &&

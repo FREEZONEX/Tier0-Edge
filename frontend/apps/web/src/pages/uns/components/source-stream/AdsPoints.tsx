@@ -1,30 +1,30 @@
-import { useRef, useState } from 'react';
-import { Alert, Button, Input, Modal, Space, Table, message } from 'antd';
+import { useState, type ReactNode } from 'react';
+import { Alert, Button, Input, Modal, Table, message } from 'antd';
 import { useTranslate } from '@/hooks';
 import type { NativeResource } from '@/apis/core-api/source-stream';
-import {
-  type AdsPoint,
-  AdsCsvError,
-  adsCandidate,
-  adsPointLimit,
-  adsTemplate,
-  mergeAdsPoints,
-  parseAdsCSV,
-} from './ads-points.ts';
+import { type AdsPoint, AdsCsvError, adsCandidate, adsPointLimit, mergeAdsPoints, parseAdsCSV } from './ads-points.ts';
 
 type BrowseAds = (query: string) => Promise<NativeResource[]>;
+
+export type AdsPointActions = {
+  browse?: () => void;
+  importCsv: () => void;
+  loading: boolean;
+};
 
 export default function AdsPoints({
   points,
   onChange,
   browse,
+  renderActions,
 }: {
   points: AdsPoint[];
   onChange: (points: AdsPoint[]) => void;
   browse?: BrowseAds;
+  renderActions: (actions: AdsPointActions) => ReactNode;
 }) {
   const t = useTranslate();
-  const file = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<HTMLInputElement | null>(null);
   const [items, setItems] = useState<NativeResource[]>();
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<NativeResource[]>([]);
@@ -67,22 +67,20 @@ export default function AdsPoints({
     }
   };
   return (
-    <Space wrap size={6}>
-      {browse && (
-        <Button
-          size="small"
-          loading={loading && !items}
-          onClick={() => {
-            setQuery('');
-            void search('');
-          }}
-        >
-          {t('Fieldbus.ads.browse')}
-        </Button>
-      )}
+    <>
+      {renderActions({
+        loading: loading && !items,
+        importCsv: () => file?.click(),
+        browse: browse
+          ? () => {
+              setQuery('');
+              void search('');
+            }
+          : undefined,
+      })}
       <input
         type="file"
-        ref={file}
+        ref={setFile}
         accept=".csv"
         style={{ display: 'none' }}
         onChange={async (e) => {
@@ -100,17 +98,6 @@ export default function AdsPoints({
           }
         }}
       />
-      <Button size="small" onClick={() => file.current?.click()}>
-        {t('common.import')} CSV
-      </Button>
-      <Button
-        size="small"
-        type="link"
-        href={'data:text/csv;charset=utf-8,' + encodeURIComponent(adsTemplate)}
-        download="ads.csv"
-      >
-        {t('common.template')}
-      </Button>
       <Modal
         open={!!items && !!browse}
         title={t('Fieldbus.ads.browse')}
@@ -163,6 +150,6 @@ export default function AdsPoints({
           ]}
         />
       </Modal>
-    </Space>
+    </>
   );
 }

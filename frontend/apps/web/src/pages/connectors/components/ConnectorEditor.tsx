@@ -14,14 +14,11 @@ import ProModal from '@/components/pro-modal';
 import { useTranslate } from '@/hooks';
 import { MAX_LENGTHS } from '@/utils/limits';
 import ChatFields from './ChatFields';
-import ChatPreview from './ChatPreview';
 import { chatInput, chatDefaults, mentionedUsers } from './chat';
 import SMTPFields from './SMTPFields';
 import WebhookFields from './WebhookFields';
-import WebhookPreview from './WebhookPreview';
 import { DEFAULT_TEMPLATE, webhookInput, type EditorValues } from './webhook';
-import styles from '../index.module.scss';
-import webhookStyles from './Webhook.module.scss';
+import styles from './Webhook.module.scss';
 
 type Props = { kind: ConnectorKind; initial?: Connector; onClose: () => void; onSaved: () => void };
 
@@ -31,8 +28,7 @@ const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
   const [form] = Form.useForm<EditorValues>();
   const webhook = kind === 'webhook';
   const chat = !webhook && kind !== 'smtp';
-  const preview = kind !== 'smtp';
-  const optionsSection = useRef<HTMLDetailsElement>(null);
+  const headerSection = useRef<HTMLDetailsElement>(null);
   const notifyMembers = Form.useWatch((values) => kind === 'wecom' && mentionedUsers(values.config).length > 0, form);
   const { run: save, loading: saving } = useRequest(saveConnectorApi, {
     manual: true,
@@ -103,24 +99,17 @@ const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
   const showError: NonNullable<FormProps['onFinishFailed']> = ({ errorFields }) => {
     const field = errorFields[0]?.name;
     if (!field) return;
-    if ((field[1] === 'headers' || (chat && field[0] === 'config' && field[1] !== 'url')) && optionsSection.current) {
-      optionsSection.current.open = true;
-    }
+    if (field[1] === 'headers' && headerSection.current) headerSection.current.open = true;
     form.scrollToField(field, { block: 'nearest' });
   };
   const testDraft = () => {
     form.validateFields().then((values) => test(toInput(values)), showError);
   };
-  const enabled = (
-    <Form.Item name="enabled" valuePropName="checked" label={t('common.enable')}>
-      <Switch />
-    </Form.Item>
-  );
   return (
     <ProModal
       open
-      size={webhook ? 'md' : chat ? 'sm' : 'xs'}
-      className={preview ? webhookStyles.modal : undefined}
+      size="xs"
+      className={styles.modal}
       fullScreenable={false}
       maskClosable={false}
       closable={!loading}
@@ -129,8 +118,8 @@ const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
         if (!loading) onClose();
       }}
       footer={
-        <div className={preview ? webhookStyles.footer : undefined}>
-          {preview && (
+        <div className={kind !== 'smtp' ? styles.footer : undefined}>
+          {kind !== 'smtp' && (
             <Tooltip title={notifyMembers ? t('connector.testMentions') : undefined}>
               <span>
                 <ComButton
@@ -163,7 +152,7 @@ const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
     >
       <Form
         form={form}
-        className={preview ? webhookStyles.form : styles.form}
+        className={styles.form}
         initialValues={initialValues}
         autoComplete="off"
         layout="vertical"
@@ -171,24 +160,21 @@ const ConnectorEditor: FC<Props> = ({ kind, initial, onClose, onSaved }) => {
         disabled={loading}
         onFinishFailed={showError}
       >
-        <div>
-          <div className={preview ? webhookStyles.name : undefined}>
-            <Form.Item name="name" label={t('common.name')} rules={nameRules}>
-              <Input autoFocus />
-            </Form.Item>
-            {preview && enabled}
-          </div>
-          {webhook ? (
-            <WebhookFields initial={initial} headerSection={optionsSection} />
-          ) : kind === 'smtp' ? (
-            <SMTPFields initial={initial} />
-          ) : (
-            <ChatFields kind={kind} initial={initial} optionsSection={optionsSection} />
-          )}
-          {!preview && enabled}
+        <div className={styles.name}>
+          <Form.Item name="name" label={t('common.name')} rules={nameRules}>
+            <Input autoFocus />
+          </Form.Item>
+          <Form.Item name="enabled" valuePropName="checked" label={t('common.enable')}>
+            <Switch />
+          </Form.Item>
         </div>
-        {webhook && <WebhookPreview />}
-        {chat && <ChatPreview kind={kind} />}
+        {webhook ? (
+          <WebhookFields initial={initial} headerSection={headerSection} />
+        ) : kind === 'smtp' ? (
+          <SMTPFields initial={initial} />
+        ) : (
+          <ChatFields kind={kind} initial={initial} />
+        )}
       </Form>
     </ProModal>
   );

@@ -58,18 +58,17 @@ export default function WorkflowValueEditor({
   const select = (step: string, path: string) => {
     onChange({ kind: 'field', step, path });
     setOpen(false);
+    setSearch('');
   };
   const groups = steps
     .map((step) => {
       const result = results.find((item) => item.id === step.value);
-      const paths = result ? outputPaths(result.output) : step.paths;
-      const fields = paths
-        ? ['', ...paths].filter((path) =>
-            `${step.label} ${path || t('Workflow.entireOutput')} ${result ? displayValue(outputAt(result.output, path)) : ''}`
-              .toLowerCase()
-              .includes(search.toLowerCase())
-          )
-        : [];
+      const paths = result ? outputPaths(result.output) : (step.paths ?? []);
+      const fields = ['', ...paths].filter((path) =>
+        `${step.label} ${path || t('Workflow.entireOutput')} ${result ? displayValue(outputAt(result.output, path)) : ''}`
+          .toLowerCase()
+          .includes(search.toLowerCase())
+      );
       return { step, result, fields };
     })
     .filter(({ step, result, fields }) => (!result && !step.paths) || fields.length);
@@ -171,10 +170,11 @@ export default function WorkflowValueEditor({
                   <>
                     <Select
                       aria-label={`${label} · ${t('Workflow.previousStep')}`}
-                      value={value.step}
+                      value={source?.value}
+                      placeholder={t('Workflow.insertData')}
                       options={steps}
                       status={source ? undefined : 'error'}
-                      onChange={(step) => onChange({ ...value, step, path: '' })}
+                      onChange={(step) => onChange({ ...value, step, path: source ? '' : value.path })}
                     />
                     <AutoComplete
                       aria-label={`${label} · ${t('Workflow.fieldPath')}`}
@@ -203,13 +203,13 @@ export default function WorkflowValueEditor({
             <button
               type="button"
               disabled={disabled}
-              aria-invalid={invalid || undefined}
+              aria-invalid={!source || invalid || undefined}
               className={styles['reference-chip']}
               onClick={() => setOpen(true)}
             >
               <DataReference size={16} />
-              <span>
-                {source?.label ?? value.step} / {value.path || t('Workflow.entireOutput')}
+              <span className={!source || invalid ? styles['field-error'] : undefined}>
+                {source?.label ?? t('Workflow.insertData')} / {value.path || t('Workflow.entireOutput')}
               </span>
             </button>
             <ComButton
@@ -284,15 +284,13 @@ export default function WorkflowValueEditor({
           })}
         </ProModal>
       )}
-      {value.kind === 'field' && (
+      {value.kind === 'field' && source && (
         <span className={styles['muted-text']}>
-          {!source
-            ? t('Workflow.issue.reference')
-            : trace
-              ? preview === undefined
-                ? t('Workflow.missingField')
-                : `${t('Workflow.exampleValue')}: ${displayValue(preview)}`
-              : t('Workflow.noTestData')}
+          {trace
+            ? preview === undefined
+              ? t('Workflow.missingField')
+              : `${t('Workflow.exampleValue')}: ${displayValue(preview)}`
+            : t('Workflow.noTestData')}
         </span>
       )}
     </div>

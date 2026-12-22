@@ -1,6 +1,8 @@
 package collectionalarmcenter
 
 import (
+	"backend/internal/domain/sourcestream"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -35,6 +37,25 @@ func requireAlarmDeliveries(t *testing.T, service *connector.Service, expected .
 	require.ElementsMatch(t, expected, actual)
 }
 
+func queuedAlarmMessages(t *testing.T, store *repo.Store, key string, count int) map[int64]connector.Message {
+	t.Helper()
+	var rows []repo.ConnectorDelivery
+	require.NoError(t, store.CommonDB().Find(&rows).Error)
+	require.Len(t, rows, count)
+	cipher, err := sourcestream.NewCredentialCipher(key)
+	require.NoError(t, err)
+	messages := map[int64]connector.Message{}
+	for _, row := range rows {
+		plain, err := cipher.OpenSource("connector:message:"+row.ID, row.SealedMessage)
+		require.NoError(t, err)
+		var msg connector.Message
+		require.NoError(t, json.Unmarshal([]byte(plain.Values["data"]), &msg))
+		require.NotContains(t, messages, msg.Timestamp)
+		messages[msg.Timestamp] = msg
+	}
+	return messages
+}
+
 func alarmPointEvents() (collectionalarm.Event, collectionalarm.Event) {
 	open, resolved := alarmEvents()
 	open.Rule.Kind = collectionalarm.KindQuality
@@ -54,7 +75,9 @@ func TestPointConnectorAudience(t *testing.T) {
 	open, resolved := alarmPointEvents()
 	_, err := PrepareAudience(ctx, "", open.Rule, &collectionalarm.Recipients{Mode: "inherit", ConnectorIDs: []string{local.ID}})
 	require.ErrorIs(t, err, repo.ErrInvalidArgument)
-	localKey, err := PrepareAudience(ctx, "", open.Rule, &collectionalarm.Recipients{Mode: "custom", ConnectorIDs: []string{local.ID, local.ID}})
+	_, err = PrepareAudience(ctx, "", open.Rule, &collectionalarm.Recipients{Mode: "custom", ConnectorIDs: []string{local.ID}, MessageTemplate: "{{unknown}}"})
+	require.ErrorIs(t, err, repo.ErrInvalidArgument)
+	localKey, err := PrepareAudience(ctx, "", open.Rule, &collectionalarm.Recipients{Mode: "custom", ConnectorIDs: []string{local.ID, local.ID}, TitleTemplate: "Local {{severity}}", MessageTemplate: "Reading {{pointName}}"})
 	require.NoError(t, err)
 	open.Rule.LocalAudience = *localKey
 	resolved.Rule = open.Rule
@@ -67,6 +90,10 @@ func TestPointConnectorAudience(t *testing.T) {
 	}
 	requireAlarmDeliveries(t, svc, local.ID)
 
+	msg := queuedAlarmMessages(t, store, strings.Repeat("ab", 32), 1)[open.OccurredAt]
+	require.Equal(t, "Local "+open.Rule.Severity, msg.Title)
+	require.Equal(t, "Reading "+msg.PointName, msg.Content)
+	require.NotEmpty(t, msg.PointName)
 	next, _ := alarmPointEvents()
 	next.Rule.FleetAudience = *localKey
 	require.NoError(t, center.DeliverLocal(ctx, next))

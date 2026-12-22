@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Checkbox, Collapse, Form, Input, Select } from 'antd';
-import { Add, TrashCan } from '@carbon/icons-react';
+import { Button, Collapse, Form, Input } from 'antd';
 import {
   nativeAppAssetUrl,
   nativeAppErrorMessage,
@@ -8,13 +7,13 @@ import {
   type NativeAppBundle,
   type NativeAppConfiguration,
 } from '@/apis/core-api/native-app';
-import HelpTooltip from '@/components/help-tooltip';
 import { useTranslate } from '@/hooks';
 import AppMediaFields, { type AppMediaKind } from './AppMediaFields';
 import { readAppBundleContents } from '@/utils/app-bundle-meta';
 import { MAX_LENGTHS } from '@/utils/limits';
 import styles from './NativeAppInstaller.module.scss';
 import NativeAppAccessFields from './NativeAppAccessFields';
+import NativeAppEnvironmentFields from './NativeAppEnvironmentFields';
 
 interface ConfigurationEditorProps {
   bundle: NativeAppBundle;
@@ -68,11 +67,6 @@ export default function NativeAppConfigurationEditor({
   const currentMedia = media.file === file ? media : {};
   const setField = <K extends keyof NativeAppConfiguration>(key: K, next: NativeAppConfiguration[K]) =>
     onChange({ ...value, [key]: next });
-  const updateEnvironment = (index: number, patch: Partial<NativeAppConfiguration['environment'][number]>) =>
-    setField(
-      'environment',
-      value.environment.map((item, position) => (position === index ? { ...item, ...patch } : item))
-    );
   const selectMedia = async (kind: AppMediaKind, selected: File) => {
     const controller = new AbortController();
     mediaUpload.current = controller;
@@ -99,84 +93,11 @@ export default function NativeAppConfigurationEditor({
   const advanced = (
     <div className={styles['advanced-fields']}>
       <NativeAppAccessFields value={value} capabilities={bundle.capabilities} disabled={disabled} onChange={onChange} />
-      <section className={styles.section}>
-        <div className={styles['section-heading']}>
-          <h4>{t('nativeApp.environment')}</h4>
-          <HelpTooltip title={t('nativeApp.environmentHint')} />
-        </div>
-        {value.environment.map((variable, index) => (
-          <div className={styles['environment-row']} key={index}>
-            <Input
-              aria-label={t('nativeApp.variableName')}
-              placeholder={t('nativeApp.variableName')}
-              value={variable.key}
-              disabled={disabled}
-              onChange={(event) => updateEnvironment(index, { key: event.target.value })}
-            />
-            <Select
-              aria-label={t('nativeApp.variableScope')}
-              value={variable.scope}
-              disabled={disabled}
-              onChange={(scope) => updateEnvironment(index, { scope })}
-              options={(['both', 'build', 'runtime'] as const).map((scope) => ({
-                value: scope,
-                label: t(`nativeApp.scope.${scope}`),
-              }))}
-            />
-            {variable.secret ? (
-              <Input.Password
-                aria-label={t('nativeApp.variableValue')}
-                placeholder={t(
-                  variable.configured && variable.value === undefined
-                    ? 'nativeApp.secretRetained'
-                    : 'nativeApp.variableValue'
-                )}
-                autoComplete="new-password"
-                value={variable.value ?? ''}
-                disabled={disabled}
-                onChange={(event) => updateEnvironment(index, { value: event.target.value })}
-              />
-            ) : (
-              <Input
-                aria-label={t('nativeApp.variableValue')}
-                placeholder={t('nativeApp.variableValue')}
-                value={variable.value ?? ''}
-                disabled={disabled}
-                onChange={(event) => updateEnvironment(index, { value: event.target.value })}
-              />
-            )}
-            <Checkbox
-              checked={variable.secret}
-              disabled={disabled}
-              onChange={(event) => updateEnvironment(index, { secret: event.target.checked })}
-            >
-              {t('nativeApp.secret')}
-            </Checkbox>
-            <Button
-              type="text"
-              aria-label={t('common.delete')}
-              icon={<TrashCan size={16} />}
-              disabled={disabled}
-              onClick={() =>
-                setField(
-                  'environment',
-                  value.environment.filter((_, position) => position !== index)
-                )
-              }
-            />
-          </div>
-        ))}
-        <Button
-          className={styles['add-field']}
-          icon={<Add size={16} />}
-          disabled={disabled}
-          onClick={() =>
-            setField('environment', [...value.environment, { key: '', value: '', scope: 'runtime', secret: false }])
-          }
-        >
-          {t('nativeApp.addVariable')}
-        </Button>
-      </section>
+      <NativeAppEnvironmentFields
+        value={value.environment}
+        disabled={disabled}
+        onChange={(environment) => setField('environment', environment)}
+      />
     </div>
   );
   return (

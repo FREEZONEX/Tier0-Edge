@@ -130,7 +130,3 @@ bash scripts/deploy/prepare-macos-cross-cache.sh "$WORK/mac-cache"
 ```
 
 交叉构建沿用参考包的 PostgreSQL、TimescaleDB 和 Finder 素材，使用当前源码编译 Tier0 组件。将 DMG 和 SHA256SUMS 一同复制到对应架构的 Mac，运行 `bash scripts/deploy/verify-macos-cross-dmg.sh DMG` 校验。正式签名和公证由发布方完成。参见 [macOS 安装说明](deploy/macos-native/README.txt)。
-
-## 维护打包脚本
-
-维护者可用 `node scripts/deploy/sync-edge-packagers.mjs /path/to/upstream REF --check` 比对指定提交的打包文件。显式指定 `--write` 才会写入干净的检出目录。该工具仅同步列出的打包文件，业务源码和依赖变更需单独审核。

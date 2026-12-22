@@ -159,8 +159,7 @@ const ProgramConfigEditor: FC<{
           >
             <div className={styles.row}>
               <span>
-                <HelpTooltip title={t('SourceStream.fullProgramHint')} />
-                <HelpTooltip title={t('SourceStream.httpSDKHint')} />
+                {t('Workflow.javascript')} <HelpTooltip title={t('SourceStream.fullProgramHint')} />
               </span>
               <ComButton
                 size="small"
@@ -183,7 +182,7 @@ const ProgramConfigEditor: FC<{
               onChange={(script) => change({ script })}
               extensions={[javascript(), EditorView.lineWrapping]}
               readOnly={readOnly}
-              height="280px"
+              height={hideHeader ? 'clamp(300px, 100dvh - 360px, 760px)' : '280px'}
               showHint={false}
             />
             <Collapse
@@ -227,6 +226,7 @@ const ProgramConfigEditor: FC<{
       <details>
         <summary>{t('SourceStream.sdkReference')}</summary>
         <HelpTooltip title={t('SourceStream.sdkBoundary')} />
+        <HelpTooltip title={t('SourceStream.httpSDKHint')} />
         <pre className={styles.code}>{sdkTypes}</pre>
       </details>
     </div>

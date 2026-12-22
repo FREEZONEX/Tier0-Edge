@@ -66,6 +66,16 @@ export function runFailureTitle(
 
 export function runSummaryError(run: StreamRun) {
   if (!isAbnormalRunStatus(run.status)) return undefined;
+  const failure = run.summary?.scriptFailure;
+  if (
+    failure &&
+    typeof failure === 'object' &&
+    'message' in failure &&
+    typeof failure.message === 'string' &&
+    failure.message.trim()
+  ) {
+    return failure.message.trim();
+  }
   const error = run.summary?.error;
   return typeof error === 'string' && error.trim() && !error.startsWith('SourceStream.') ? error.trim() : undefined;
 }
@@ -138,7 +148,7 @@ export function buildMonitorErrors(observation?: StreamObservation, recentRuns: 
       status: inc.status,
       code,
       stage: sampleRun?.error?.stage || undefined,
-      message: sampleRun?.error?.message || undefined,
+      message: (sampleRun && runSummaryError(sampleRun)) || sampleRun?.error?.message || undefined,
       repair: sampleRun?.error?.repair || undefined,
       hostDetail: extractRunHostDetail(sampleRun),
       entryId: inc.entryId || sampleRun?.entryId || undefined,
@@ -161,7 +171,7 @@ export function buildMonitorErrors(observation?: StreamObservation, recentRuns: 
       status: run.status,
       code,
       stage: run.error?.stage || undefined,
-      message: run.error?.message || undefined,
+      message: runSummaryError(run) || run.error?.message || undefined,
       repair: run.error?.repair || undefined,
       hostDetail: extractRunHostDetail(run),
       entryId: run.entryId || undefined,

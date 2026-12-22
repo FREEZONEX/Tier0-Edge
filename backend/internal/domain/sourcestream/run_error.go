@@ -238,10 +238,21 @@ func (d *programHostDiagnostics) wrap(host streamexec.ProgramHost) streamexec.Pr
 		data, err := host(ctx, call)
 		if err == nil && call.Kind == "source.request" {
 			var response struct {
-				Status int `json:"status"`
+				Status int             `json:"status"`
+				Data   json.RawMessage `json:"data"`
 			}
 			if json.Unmarshal(data, &response) == nil {
 				if diagnostic := projectRunError("SOURCE_HTTP_" + strconv.Itoa(response.Status)); diagnostic != nil {
+					// Keep the failed response's explanation without copying HTTP headers.
+					if response.Status >= 400 && len(response.Data) > 0 && string(response.Data) != "null" {
+						var message string
+						if json.Unmarshal(response.Data, &message) != nil {
+							message = string(response.Data)
+						}
+						if message != "" {
+							diagnostic.Message = maskDiagnostic(message)
+						}
+					}
 					d.observe(call, diagnostic)
 				}
 			}
@@ -285,6 +296,8 @@ func (d *programHostDiagnostics) wrap(host streamexec.ProgramHost) streamexec.Pr
 					}
 					diagnostic = &RunError{Code: code, Stage: stage, Message: detail.Message}
 				}
+			} else if !errors.Is(err, ErrForbidden) && !errors.Is(err, streamexec.ErrSourceDenied) {
+				diagnostic.Message = maskDiagnostic(err.Error())
 			}
 			d.observe(call, diagnostic)
 		}
@@ -354,6 +367,9 @@ func recordExecutionFailure(summary map[string]any, cause error) {
 	summary["errorCode"] = executionFailureCode(cause)
 	if f := streamexec.ScriptFailureOf(cause); f != nil {
 		summary["scriptFailure"] = f
+		if f.Message != "" {
+			summary["error"] = f.Message
+		}
 	}
 	var observed observedProgramFailure
 	if errors.As(cause, &observed) && observed.hostError != nil {
@@ -403,6 +419,7 @@ func executionFailureCode(err error) string {
 }
 
 func recordCommitError(summary map[string]any, err error) {
+	delete(summary, "error")
 	delete(summary, "errorCode")
 	if err == nil {
 		return
@@ -416,6 +433,7 @@ func recordCommitError(summary map[string]any, err error) {
 		code = "COMPUTED_CONSTRAINT_FAILED"
 	}
 	summary["errorCode"] = code
+	summary["error"] = maskDiagnostic(err.Error())
 }
 
 func publicRunError(status string, summary map[string]any) *RunError {

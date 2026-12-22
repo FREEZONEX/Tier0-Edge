@@ -211,6 +211,13 @@ func apiError(err error) error {
 	if errors.As(err, &invalid) {
 		return respx.WrapHTTPErrorWithData(http.StatusBadRequest, "SourceStream.invalidConfiguration", err, invalid)
 	}
+	executionError := func(status int, message string) error {
+		var detail *domain.ExecutionDiagnostics
+		if errors.As(err, &detail) {
+			return respx.WrapHTTPErrorWithData(status, message, err, detail)
+		}
+		return respx.NewHTTPError(status, message)
+	}
 	switch {
 	case errors.Is(err, domain.ErrControlInvalidInput):
 		return respx.NewHTTPError(http.StatusBadRequest, err.Error())
@@ -229,15 +236,15 @@ func apiError(err error) error {
 	case errors.Is(err, domain.ErrUnavailable), errors.Is(err, domain.ErrCredentialKey):
 		return respx.NewHTTPError(http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, domain.ErrUnknownResult):
-		return respx.NewHTTPError(http.StatusGatewayTimeout, err.Error())
+		return executionError(http.StatusGatewayTimeout, err.Error())
 	case errors.Is(err, domain.ErrExecutionFailed):
-		return respx.NewHTTPError(http.StatusUnprocessableEntity, domain.ErrExecutionFailed.Error())
+		return executionError(http.StatusUnprocessableEntity, domain.ErrExecutionFailed.Error())
 	case errors.Is(err, domain.ErrSubscription), errors.Is(err, domain.ErrCredential), errors.Is(err, domain.ErrOAuthState), errors.Is(err, domain.ErrOAuthRequired):
 		return respx.NewHTTPError(http.StatusBadRequest, err.Error())
 	case strings.HasPrefix(err.Error(), "SourceStream.script"):
-		return respx.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
+		return executionError(http.StatusUnprocessableEntity, err.Error())
 	case strings.HasPrefix(err.Error(), "SourceStream."):
-		return respx.NewHTTPError(http.StatusBadGateway, err.Error())
+		return executionError(http.StatusBadGateway, err.Error())
 	default:
 		return logicx.Error(err)
 	}

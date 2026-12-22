@@ -96,13 +96,17 @@ func nativeRandom() string {
 }
 
 func (d *nativeDesktop) action(w http.ResponseWriter, r *http.Request) {
+	d.actionForOS(w, r, runtime.GOOS)
+}
+
+func (d *nativeDesktop) actionForOS(w http.ResponseWriter, r *http.Request, platform string) {
 	if r.Header.Get("Origin") != "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+d.secret)) != 1 {
 		http.Error(w, "Desktop authorization required", http.StatusForbidden)
 		return
 	}
 	var result nativedesktop.Result
 	action := r.URL.Query().Get("action")
-	if runtime.GOOS == "linux" && action != nativedesktop.DeviceStart && action != nativedesktop.DeviceStatus && action != "disconnect" {
+	if platform == "linux" && action != nativedesktop.DeviceStart && action != nativedesktop.DeviceStatus && action != "disconnect" {
 		http.NotFound(w, r)
 		return
 	}

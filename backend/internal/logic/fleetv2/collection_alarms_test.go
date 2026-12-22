@@ -542,8 +542,9 @@ func TestLocalAlarmRules_ActiveBindingScopeAndSharedRevision(t *testing.T) {
 			ID: id, Name: "fixture", Revision: 1, Kind: "teams", Enabled: true, SealedConfig: []byte("unused"),
 		}))
 		point := collectionalarm.Rule{Kind: collectionalarm.KindQuality, Enabled: true, Severity: collectionalarm.SeverityWarning,
-			Binding:    collectionalarm.Binding{StreamID: stream.ID, VersionID: version.ID, EntryID: "poll", CollectionID: outputID, RecordID: "point"},
-			Recipients: &collectionalarm.Recipients{Mode: "custom", ConnectorIDs: []string{id}}}
+			Binding: collectionalarm.Binding{StreamID: stream.ID, VersionID: version.ID, EntryID: "poll", CollectionID: outputID, RecordID: "point"},
+			Recipients: &collectionalarm.Recipients{Mode: "custom", ConnectorIDs: []string{id},
+				TitleTemplate: "Maintenance {{title}}", MessageTemplate: "Inspect {{pointName}}"}}
 		req := alarmRuleRequest{alarmRuleScope: streamScope, ExpectedRevision: &createRevision, Rule: point}
 		_, err := dispatch(dataSubject, put, req)
 		require.ErrorIs(t, err, cluster.ErrUnauthorized)
@@ -567,6 +568,10 @@ func TestLocalAlarmRules_ActiveBindingScopeAndSharedRevision(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, string(raw), id)
 		require.NotContains(t, string(raw), "connectorIds")
+		require.NotContains(t, string(raw), "titleTemplate")
+		require.NotContains(t, string(raw), "messageTemplate")
+		require.NotContains(t, string(raw), "Maintenance")
+		require.NotContains(t, string(raw), "Inspect")
 	})
 	t.Run("local and Fleet edit the same point with separate recipient directories", func(t *testing.T) {
 		local := &collectionalarm.Recipients{Mode: "custom", UserIDs: []string{"1"}}

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"backend/internal/config"
 	"backend/internal/contextx"
 )
 
@@ -54,10 +55,16 @@ var Definitions = []Definition{
 	{"offline_access", nil, false},
 }
 
+func enabled(scope string) bool {
+	return scope != MQTTManageScope || (config.Config{}).ManagedMQTTEnabled()
+}
+
 func Scopes() []string {
 	out := []string{}
 	for _, d := range Definitions {
-		out = append(out, d.Scope)
+		if enabled(d.Scope) {
+			out = append(out, d.Scope)
+		}
 	}
 	return out
 }
@@ -97,7 +104,7 @@ func CanDeployApp(subject contextx.Subject) bool {
 }
 
 func CanManageMQTT(subject contextx.Subject) bool {
-	return Has(subject, "uns.read") && hasUserGrant(subject, MQTTManageScope, mqttManageResources)
+	return enabled(MQTTManageScope) && Has(subject, "uns.read") && hasUserGrant(subject, MQTTManageScope, mqttManageResources)
 }
 
 // Workspace roles can affect other apps, so deployment alone is insufficient.
@@ -108,6 +115,9 @@ func CanManageAppRoles(subject contextx.Subject) bool {
 func Available(subject contextx.Subject) []string {
 	out := []string{}
 	for _, d := range Definitions {
+		if !enabled(d.Scope) {
+			continue
+		}
 		if (d.Scope == AppDeployScope || d.Scope == AppRolesScope || d.Scope == MQTTManageScope) && !userConsentPrincipal(subject) {
 			continue
 		}

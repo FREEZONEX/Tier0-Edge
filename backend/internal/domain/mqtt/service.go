@@ -15,7 +15,6 @@ import (
 	"backend/internal/fleetlink"
 	"backend/internal/infra/cache"
 	"backend/internal/repo"
-	"backend/internal/runtimeenv"
 	"backend/internal/secrets"
 
 	"github.com/zeromicro/go-zero/core/logx"
@@ -408,25 +407,15 @@ func (s *Service) DeleteDeviceClient(ctx context.Context, id, userID int64) (boo
 	return true, nil
 }
 
-// Native supports multiple simultaneous Client IDs per credential. Only use
-// this management extension with the bundled broker. A failed disconnect
-// must not hide a newly rotated password or suggest the DB mutation failed.
+// A failed disconnect must not hide a newly rotated password or suggest
+// the DB mutation failed. Report the two outcomes separately.
 func (s *Service) disconnectDevice(ctx context.Context, item repo.ConnectClient, out map[string]any) {
 	if item.Type != repo.ConnectClientTypeDevice {
 		return
 	}
-	key, _ := secrets.EMQXAPIKey()
-	if !runtimeenv.IsNative() || key != "native" {
-		s.kickClient(ctx, item.ClientID)
-		return
-	}
-	resp, err := s.brokerRequest(context.WithoutCancel(ctx), http.MethodDelete, "/api/v5/clients?username="+url.QueryEscape(item.Username))
-	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			err = brokerUnavailable{}
-		}
-	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := s.disconnectAccount(ctx, item.Username)
 	if out != nil {
 		out["sessionsRevoked"] = err == nil
 	}

@@ -179,7 +179,10 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 		}
 		started := time.Now()
 		defer func() {
+			guard, _ := ctx.Value(programSecretGuardKey{}).(*ProgramSecretGuard)
+			guard.observeData(call.Options)
 			if callErr == nil {
+				guard.observeData(data)
 				return
 			}
 			sourceID := "0"
@@ -191,10 +194,11 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 			case "source.read", "source.write", "source.invoke", "source.publish", "source.parameters", "source.secrets", "source.request", "uns.read", "uns.query", "checkpoint.get", "checkpoint.set":
 				kind = call.Kind
 			}
-			// Never interpolate driver errors, resource addresses, payloads or
-			// credentials. Protocol runtime logs carry their own lease generation.
-			programSDKCallLog.Errorf(callCtx, "Stream SDK call failed: runId=%s sourceId=%s callId=%d kind=%s code=%s durationMs=%d sourceConfigRevision=%d",
-				runID, sourceID, call.ID, kind, programV2CallCode(callErr), time.Since(started).Milliseconds(), byID[call.SourceKey()].ConfigRevision)
+			// Keep the bounded category for grouping. Quote the sanitized reason so
+			// multiline driver messages cannot create additional log records.
+			reason := guard.diagnosticRedactor(call.Input)(NativeErrorInfo(callErr).Message)
+			programSDKCallLog.Errorf(callCtx, "Stream SDK call failed: runId=%s sourceId=%s callId=%d kind=%s code=%s durationMs=%d sourceConfigRevision=%d reason=%q",
+				runID, sourceID, call.ID, kind, programV2CallCode(callErr), time.Since(started).Milliseconds(), byID[call.SourceKey()].ConfigRevision, reason)
 		}()
 		if subject, ok := contextx.SubjectFrom(ctx); ok {
 			if (call.Kind == "uns.read" || call.Kind == "uns.query") && !contextx.HasResource(subject, "uns.read") || !dryRun && call.Kind != "source.read" && call.Kind != "uns.read" && call.Kind != "uns.query" && !hasRequestExecutionGuard(ctx) && !contextx.HasResource(subject, "uns.stream.execute") {

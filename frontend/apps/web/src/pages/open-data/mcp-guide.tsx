@@ -200,7 +200,7 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
                   },
                 ]}
               />
-              <p>{t('mqttReauthorize')}</p>
+              {info?.oauth?.scopes?.includes(MCP_MQTT_MANAGE_SCOPE) && <p>{t('mqttReauthorize')}</p>}
               <details>
                 <summary>{t('grantsTitle')}</summary>
                 <div className={styles.grants}>

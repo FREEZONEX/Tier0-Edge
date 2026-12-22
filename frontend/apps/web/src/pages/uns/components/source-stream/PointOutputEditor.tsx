@@ -21,6 +21,7 @@ import {
 import styles from './point-output.module.scss';
 
 type EditorProps = {
+  compact?: boolean;
   value?: PointOutput;
   points: OutputPoint[];
   discoveryType?: string;
@@ -84,6 +85,7 @@ export function PointOutputSummary({
 }
 
 export default function PointOutputEditor({
+  compact,
   value = defaultOutput,
   points,
   disabled,
@@ -121,7 +123,7 @@ export default function PointOutputEditor({
           )}
         </div>
         <RuleFields
-          label={t('defaultRule')}
+          label={compact && value.policy.mode === 'every' && !count ? '' : t('defaultRule')}
           policy={value.policy}
           units={outputUnits(value, points)}
           setPolicy={(policy) => onChange(policy.mode === 'every' && !count ? undefined : { ...value, policy })}
@@ -178,6 +180,7 @@ function RuleFields({
       <label>
         {label}
         <select
+          aria-label={label || t('title')}
           value={policy?.mode ?? ''}
           onChange={(e) => {
             const mode = e.target.value as OutputPolicy['mode'];

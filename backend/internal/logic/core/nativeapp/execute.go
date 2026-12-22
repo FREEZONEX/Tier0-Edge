@@ -68,6 +68,13 @@ func execute(ctx context.Context, svcCtx *svc.ServiceContext, operation string, 
 		data, err = management.Preview(ctx, request.(*types.NativeAppPreviewReq).FileId)
 	case "NativeAppConfigurationGet":
 		data, err = management.Configuration(ctx, request.(*types.NativeAppIdReq).AppId)
+	case "NativeAppConfigurationUpdate":
+		input := request.(*types.NativeAppConfigurationUpdateReq)
+		environment := make([]appinstall.EnvironmentVariable, 0, len(input.Environment))
+		for _, variable := range input.Environment {
+			environment = append(environment, appinstall.EnvironmentVariable{Key: variable.Key, Value: variable.Value, Scope: variable.Scope, Secret: variable.Secret})
+		}
+		data, err = management.UpdateConfiguration(ctx, input.AppId, input.ExpectedRevision, environment)
 	case "NativeAppInstall":
 		input := request.(*types.NativeAppInstallReq)
 		grants := make([]unsv2.Grant, 0, len(input.Collections))

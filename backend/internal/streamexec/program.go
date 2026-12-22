@@ -415,7 +415,7 @@ func NormalizeOperationResources(entries []ProgramEntry) error {
 type ProgramRequest struct {
 	// AllowHTTPReply is trusted execution context, never a script declaration.
 	AllowHTTPReply bool `json:"allowHTTPReply,omitempty"`
-	// CaptureLogs is enabled only for trusted preview requests.
+	// Stream bounded logs independently so failed executions retain earlier entries.
 	CaptureLogs bool `json:"captureLogs,omitempty"`
 	// WorkerScope is private process affinity, never SDK authority or VM state.
 	WorkerScope   string                   `json:"workerScope,omitempty"`
@@ -606,7 +606,7 @@ func ExecuteProgram(parent context.Context, request ProgramRequest, host Program
 
 // A controlled process may cache the compiled program after checking that
 // every request has the same immutable scope. Each call creates its own VM.
-func executeProgram(parent context.Context, request ProgramRequest, host ProgramHost, compiled **goja.Program) (ProgramResult, error) {
+func executeProgram(parent context.Context, request ProgramRequest, host ProgramHost, compiled **goja.Program) (result ProgramResult, resultErr error) {
 	started := time.Now()
 	empty := ProgramResult{}
 	if len(request.DeferredMQTTSources) != 0 || len(request.Code) == 0 || len(request.Code) > MaxCodeBytes || request.TimeoutMs < 1 || request.TimeoutMs > MaxProgramTimeoutMs {
@@ -619,7 +619,7 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 	if program == nil {
 		candidate, err := goja.Compile("stream-program.js", "(function(module, exports) { 'use strict';\n"+request.Code+"\n})", true)
 		if err != nil {
-			return empty, ErrSyntax
+			return empty, syntaxFailure(err)
 		}
 		program = candidate
 		if compiled != nil {
@@ -629,6 +629,7 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 	ctx, cancel := context.WithTimeout(parent, time.Duration(request.TimeoutMs)*time.Millisecond)
 	defer cancel()
 	vm := goja.New()
+	diagnostics := newFailureReader(vm)
 	vm.SetMaxCallStackSize(512)
 	_ = vm.Set("atob", func(value string) string {
 		if len(value) > MaxProgramDataBytes {
@@ -662,6 +663,11 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 		sourceHandles: map[*goja.Object]ProgramSource{}, topicHandles: map[*goja.Object]string{}, topicObjects: map[string]*goja.Object{},
 		completions: make(chan programCompletion, MaxPendingProgramCalls), registering: true, unhandled: map[*goja.Promise]bool{},
 		result: ProgramResult{Manifest: ProgramManifest{Sources: []ProgramSource{}, Topics: []ProgramTopic{}, Entries: []ProgramEntry{}}, Outputs: []ProgramOutput{}, Logs: []Log{}}}
+	defer func() {
+		if resultErr != nil {
+			result.Logs = runner.result.Logs
+		}
+	}()
 	runner.sendLog, _ = ctx.Value(programLogSinkKey{}).(func(Log) error)
 	vm.SetPromiseRejectionTracker(func(p *goja.Promise, operation goja.PromiseRejectionOperation) {
 		if operation == goja.PromiseRejectionReject {
@@ -685,14 +691,14 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 	runner.installCrypto()
 	value, err := vm.RunProgram(program)
 	if err != nil {
-		return empty, exceptionFailure(ctx, err, "exception", "stream-program.js")
+		return empty, diagnostics.exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	loader, ok := goja.AssertFunction(value)
 	if !ok {
 		return empty, ErrExecution
 	}
 	if _, err = loader(goja.Undefined(), module, exports); err != nil {
-		return empty, exceptionFailure(ctx, err, "exception", "stream-program.js")
+		return empty, diagnostics.exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	register, ok := goja.AssertFunction(module.Get("exports"))
 	if !ok {
@@ -700,7 +706,7 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 	}
 	value, err = register(goja.Undefined(), runner.api())
 	if err != nil {
-		return empty, exceptionFailure(ctx, err, "exception", "stream-program.js")
+		return empty, diagnostics.exceptionFailure(ctx, err, "exception", "stream-program.js")
 	}
 	if _, async := value.Export().(*goja.Promise); async || len(runner.result.Manifest.Entries) == 0 || len(runner.unhandled) != 0 {
 		return empty, ErrExecution
@@ -806,7 +812,7 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 	}
 	value, err = handler(goja.Undefined(), contextObject)
 	if err != nil {
-		return empty, exceptionFailure(executionCtx, err, "exception", "stream-program.js")
+		return empty, diagnostics.exceptionFailure(executionCtx, err, "exception", "stream-program.js")
 	}
 	promise, asynchronous := value.Export().(*goja.Promise)
 	for runner.pending > 0 || (asynchronous && promise.State() == goja.PromiseStatePending) {
@@ -830,7 +836,7 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 				}
 			}
 			if err != nil {
-				return empty, exceptionFailure(executionCtx, err, "exception", "stream-program.js")
+				return empty, diagnostics.exceptionFailure(executionCtx, err, "exception", "stream-program.js")
 			}
 		}
 	}
@@ -841,10 +847,10 @@ func executeProgram(parent context.Context, request ProgramRequest, host Program
 		return empty, ErrSourceDenied
 	}
 	if asynchronous && promise.State() == goja.PromiseStateRejected {
-		return empty, rejectedFailure(executionCtx, vm, promise, "rejection", "stream-program.js")
+		return empty, diagnostics.rejectedFailure(executionCtx, promise, "rejection", "stream-program.js")
 	}
 	for unhandled := range runner.unhandled {
-		return empty, rejectedFailure(executionCtx, vm, unhandled, "unhandledRejection", "stream-program.js")
+		return empty, diagnostics.rejectedFailure(executionCtx, unhandled, "unhandledRejection", "stream-program.js")
 	}
 	if asynchronous {
 		value = promise.Result()

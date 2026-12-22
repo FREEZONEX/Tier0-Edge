@@ -25,8 +25,6 @@ type WebhookSettings = {
 };
 
 export type ChatSettings = {
-  titleTemplate?: string;
-  messageTemplate?: string;
   messageFormat?: 'text' | 'card' | 'markdown';
   detailUrl?: string;
   senderName?: string;

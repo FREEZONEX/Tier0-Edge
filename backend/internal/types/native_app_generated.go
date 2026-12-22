@@ -19,6 +19,12 @@ type NativeAppConfiguration struct {
 	Volumes      []NativeAppVolume              `json:"volumes,optional"`
 }
 
+type NativeAppConfigurationUpdateReq struct {
+	AppId            string                         `path:"appId"`
+	ExpectedRevision int64                          `json:"expectedRevision"`
+	Environment      []NativeAppEnvironmentVariable `json:"environment,optional"`
+}
+
 type NativeAppEnvironmentVariable struct {
 	Key    string  `json:"key"`
 	Value  *string `json:"value,optional"`

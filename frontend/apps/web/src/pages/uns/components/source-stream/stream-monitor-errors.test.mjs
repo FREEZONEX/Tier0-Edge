@@ -271,3 +271,16 @@ test('one timeline orders shared acquisition failures and run issues by observat
   assert.equal(items[1].code, 'BadTimeout');
   assert.equal(items[1].sourceId, '2');
 });
+
+test('script messages survive error grouping alongside the original status code', () => {
+  const run = {
+    id: 'run-7',
+    status: 'failed',
+    createdAt: 127,
+    error: { code: 'SCRIPT_EXCEPTION', message: 'The script failed.' },
+    summary: { scriptFailure: { message: 'sensor offline' } },
+  };
+  const [item] = buildMonitorErrors(undefined, [run]);
+  assert.equal(item.message, 'sensor offline');
+  assert.equal(item.code, 'SCRIPT_EXCEPTION');
+});

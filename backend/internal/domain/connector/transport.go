@@ -22,26 +22,24 @@ import (
 
 // Config is private to the connector. A webhook URL can contain a bearer secret.
 type Config struct {
-	URL             string   `json:"url,omitempty"`
-	Method          string   `json:"method,omitempty"`
-	AuthType        string   `json:"authType,omitempty"`
-	Token           string   `json:"token,omitempty"`
-	Headers         []Header `json:"headers,omitempty"`
-	BodyTemplate    string   `json:"bodyTemplate,omitempty"`
-	TitleTemplate   string   `json:"titleTemplate,omitempty"`
-	MessageTemplate string   `json:"messageTemplate,omitempty"`
-	DetailURL       string   `json:"detailUrl,omitempty"`
-	MessageFormat   string   `json:"messageFormat,omitempty"`
-	SenderName      string   `json:"senderName,omitempty"`
-	MentionUsers    []string `json:"mentionUsers,omitempty"`
-	MentionMobiles  []string `json:"mentionMobiles,omitempty"`
-	SigningSecret   string   `json:"signingSecret,omitempty"`
-	Host            string   `json:"host,omitempty"`
-	Port            int      `json:"port,omitempty"`
-	Username        string   `json:"username,omitempty"`
-	Password        string   `json:"password,omitempty"`
-	From            string   `json:"from,omitempty"`
-	To              string   `json:"to,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	Method         string   `json:"method,omitempty"`
+	AuthType       string   `json:"authType,omitempty"`
+	Token          string   `json:"token,omitempty"`
+	Headers        []Header `json:"headers,omitempty"`
+	BodyTemplate   string   `json:"bodyTemplate,omitempty"`
+	DetailURL      string   `json:"detailUrl,omitempty"`
+	MessageFormat  string   `json:"messageFormat,omitempty"`
+	SenderName     string   `json:"senderName,omitempty"`
+	MentionUsers   []string `json:"mentionUsers,omitempty"`
+	MentionMobiles []string `json:"mentionMobiles,omitempty"`
+	SigningSecret  string   `json:"signingSecret,omitempty"`
+	Host           string   `json:"host,omitempty"`
+	Port           int      `json:"port,omitempty"`
+	Username       string   `json:"username,omitempty"`
+	Password       string   `json:"password,omitempty"`
+	From           string   `json:"from,omitempty"`
+	To             string   `json:"to,omitempty"`
 }
 
 func validateConfig(kind string, cfg Config) error {
@@ -136,10 +134,6 @@ func webhookBody(kind string, cfg Config, msg Message) ([]byte, error) {
 			return renderWebhookTemplate(cfg.BodyTemplate, msg)
 		}
 		return json.Marshal(map[string]string{"title": msg.Title, "content": msg.Content})
-	}
-	msg, err := renderRobotMessage(cfg, msg)
-	if err != nil {
-		return nil, err
 	}
 	return marshalRobot(kind, cfg, msg)
 }

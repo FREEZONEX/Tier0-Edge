@@ -366,10 +366,10 @@ func TestOPCUAHandleEventScope(t *testing.T) {
 // 真正执行脚本，检查错误位置指向编辑器行号，并验证异步错误的内部堆栈不触发脚本属性读取。
 func TestScriptFailureLocations(t *testing.T) {
 	for _, tc := range []struct{ handler, body, kind string }{
-		{"function", "throw new Error('private input');", "exception"},
-		{"async function", "throw new Error('private input');", "rejection"},
-		{"function", "Promise.reject(new Error('private input'));", "unhandledRejection"},
-		{"async function", "const e = new Error('private input'); Object.defineProperty(e, 'stack', {get(){throw 'private getter'}}); throw e;", "rejection"},
+		{"function", "throw new Error('sensor pressure exceeded');", "exception"},
+		{"async function", "throw new Error('sensor pressure exceeded');", "rejection"},
+		{"function", "Promise.reject(new Error('sensor pressure exceeded'));", "unhandledRejection"},
+		{"async function", "const e = new Error('sensor pressure exceeded'); Object.defineProperty(e, 'stack', {get(){throw 'private getter'}}); throw e;", "rejection"},
 	} {
 		code := "module.exports = api => {\napi.stream.onRequest({id:'call'}," + tc.handler + "(ctx){\n" + tc.body + "\n});\n};"
 		_, err := ExecuteProgram(context.Background(), programRequest(code, "call"), nil)
@@ -381,9 +381,11 @@ func TestScriptFailureLocations(t *testing.T) {
 		require.Positive(t, f.Column)
 		raw, err := json.Marshal(f)
 		require.NoError(t, err)
-		require.NotContains(t, string(raw), "private")
+		require.Contains(t, string(raw), "sensor pressure exceeded")
+		require.NotContains(t, string(raw), "private getter")
+		require.EqualError(t, f, ErrExecution.Error())
 	}
-	_, err := Execute(context.Background(), Request{Code: "const a = 1;\nthrow new Error('private input')", Input: json.RawMessage("{}"), TimeoutMs: 500})
+	_, err := Execute(context.Background(), Request{Code: "const a = 1;\nthrow new Error('sensor pressure exceeded')", Input: json.RawMessage("{}"), TimeoutMs: 500})
 	require.Equal(t, 2, ScriptFailureOf(err).Line)
 	require.Same(t, ErrExecution, WithScriptFailure(ErrExecution, &ScriptFailure{Kind: "private"}))
 	require.Same(t, ErrTimeout, WithScriptFailure(ErrTimeout, &ScriptFailure{Kind: "exception"}))
@@ -428,4 +430,29 @@ func TestProgramBindingsKeepSameSourceAliasesIndependent(t *testing.T) {
 	request.Code = strings.ReplaceAll(request.Code, `api.sources.use("cold")`, `api.sources.use({id:"42",resources:["cold-point"]})`)
 	_, err = ExecuteProgram(context.Background(), request, nil)
 	require.Error(t, err)
+}
+
+func TestThrownMessageDoesNotInvokeAccessors(t *testing.T) {
+	for _, tc := range []struct{ body, message string }{
+		{"throw 'sensor offline'", "sensor offline"},
+		{"const e = new Error(); Object.defineProperty(e,'message',{get(){throw 'getter ran'}}); throw e;", ""},
+		{"const e = new Error(); e.message={toString(){throw 'coercion ran'}}; throw e;", ""},
+	} {
+		req := programRequest("module.exports=api=>api.stream.onRequest({id:'run'},()=>{api.log.info('before failure');"+tc.body+"});", "run")
+		result, err := ExecuteProgram(context.Background(), req, nil)
+		require.ErrorIs(t, err, ErrExecution)
+		require.Equal(t, tc.message, ScriptFailureOf(err).Message)
+		require.Equal(t, []Log{{Level: "info", Message: "before failure"}}, result.Logs)
+	}
+}
+
+func TestScriptSyntaxDiagnostic(t *testing.T) {
+	_, err := ExecuteProgram(context.Background(), programRequest("const bad = ;", "run"), nil)
+	require.ErrorIs(t, err, ErrSyntax)
+	f := ScriptFailureOf(err)
+	require.NotNil(t, f)
+	require.Equal(t, 1, f.Line)
+	require.Contains(t, f.Message, "Unexpected token")
+	require.Same(t, f, WithScriptFailure(ErrSyntax, f))
+	require.Same(t, ErrExecution, WithScriptFailure(ErrExecution, f))
 }

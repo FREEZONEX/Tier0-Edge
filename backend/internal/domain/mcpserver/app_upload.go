@@ -185,7 +185,7 @@ func (a *appTools) receive(ctx context.Context, ticket string, size int64, body 
 	}
 	// Validate the complete stream before persisting an asset. A truncated
 	// client request or a wrong digest must leave no usable upload behind.
-	file, err := os.CreateTemp("", "edge-app-*.zip")
+	file, err := os.CreateTemp("", "tier0-app-*.zip")
 	if err != nil {
 		return http.StatusInternalServerError
 	}

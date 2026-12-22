@@ -1,21 +1,17 @@
-import { type FC, useRef } from 'react';
+import type { FC } from 'react';
 import { Form, Input, Radio, Space } from 'antd';
-import type { TextAreaRef } from 'antd/es/input/TextArea';
 import HelpTooltip from '@/components/help-tooltip';
 import { useTranslate } from '@/hooks';
-import { previewBody, type EditorValues } from './webhook';
-import VariableMenu from './VariableMenu';
-import styles from './Webhook.module.scss';
+import { bodyIssue, JSON_VARIABLES, type EditorValues } from './webhook';
 
 const WebhookBody: FC = () => {
   const t = useTranslate();
   const form = Form.useFormInstance<EditorValues>();
   const mode = Form.useWatch('bodyMode', form);
-  const editor = useRef<TextAreaRef>(null);
   const templateRules = [
     {
       validator: async (_: unknown, value: string) => {
-        const { error } = previewBody(value, new Date().toISOString());
+        const error = bodyIssue(value);
         if (error) throw new Error(t(error));
       },
     },
@@ -26,27 +22,27 @@ const WebhookBody: FC = () => {
   ];
   return (
     <>
-      <Form.Item name="bodyMode" label={t('connector.body')}>
+      <Form.Item
+        name="bodyMode"
+        label={
+          <Space>
+            {t('connector.body')}
+            {mode === 'custom' && (
+              <HelpTooltip title={t('connector.templateHelp', { fields: JSON_VARIABLES.join(', ') })} />
+            )}
+          </Space>
+        }
+      >
         <Radio.Group options={bodyOptions} />
       </Form.Item>
       {mode === 'custom' && (
-        <>
-          <div className={styles.toolbar}>
-            <Space>
-              {t('connector.template')}
-              <HelpTooltip title={t('connector.templateHelp')} />
-            </Space>
-            <VariableMenu name="bodyTemplate" getInput={() => editor.current?.resizableTextArea?.textArea} />
-          </div>
-          <Form.Item name={['config', 'bodyTemplate']} rules={templateRules}>
-            <Input.TextArea
-              ref={editor}
-              aria-label={t('connector.template')}
-              spellCheck={false}
-              autoSize={{ minRows: 6, maxRows: 12 }}
-            />
-          </Form.Item>
-        </>
+        <Form.Item name={['config', 'bodyTemplate']} rules={templateRules}>
+          <Input.TextArea
+            aria-label={t('connector.template')}
+            spellCheck={false}
+            autoSize={{ minRows: 4, maxRows: 12 }}
+          />
+        </Form.Item>
       )}
     </>
   );

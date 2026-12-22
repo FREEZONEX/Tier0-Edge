@@ -150,27 +150,48 @@ func TestOutboxRetryAndDestinationChange(t *testing.T) {
 	require.ErrorIs(t, err, repo.ErrConflict)
 }
 
-func TestRobotMessageTemplates(t *testing.T) {
+func TestAlarmMessageTemplates(t *testing.T) {
 	input := Message{Title: "A {{content}}", Content: "line 1\r\nline 2", Severity: "critical", Timestamp: 1234}
-	out, err := renderRobotMessage(Config{TitleTemplate: "[{{severity}}] {{title}} · {{content}}", MessageTemplate: "{{content}}\n{{timestamp}} {{title}}"}, input)
-	require.NoError(t, err)
+	out := RenderAlarmMessage(input, "[{{severity}}] {{title}} · {{content}}", "{{content}}\n{{timestamp}} {{title}}")
 	require.Equal(t, "[critical] A {{content}} · line 1 line 2", out.Title)
 	require.Equal(t, "line 1\r\nline 2\n1970-01-01T00:00:01.234Z A {{content}}", out.Content)
 	require.Equal(t, input.Severity, out.Severity)
 	normal := Message{Title: "Log", Content: "nominal"}
-	out, err = renderRobotMessage(Config{TitleTemplate: "{{severity}}", MessageTemplate: " "}, normal)
-	require.NoError(t, err)
+	out = RenderAlarmMessage(normal, "{{severity}}", " ")
 	require.Equal(t, normal, out)
-	require.NoError(t, validateRobotTemplates(Config{TitleTemplate: strings.Repeat("泵", 200)}))
-	for _, cfg := range []Config{
-		{TitleTemplate: "{{token}}"}, {TitleTemplate: "abc\r\n"},
-		{MessageTemplate: "}}"}, {MessageTemplate: "{{timestamp"},
-		{TitleTemplate: strings.Repeat("泵", 201)}, {MessageTemplate: strings.Repeat("a", 4097)},
+	require.NoError(t, ValidateAlarmTemplates(strings.Repeat("泵", 200), ""))
+	for _, tc := range []struct{ title, body string }{
+		{"{{token}}", ""}, {"abc\r\n", ""},
+		{"", "}}"}, {"", "{{timestamp"},
+		{strings.Repeat("泵", 201), ""}, {"", strings.Repeat("a", 4097)},
 	} {
-		require.ErrorIs(t, validateRobotTemplates(cfg), errMessageTemplate)
+		require.ErrorIs(t, ValidateAlarmTemplates(tc.title, tc.body), errMessageTemplate)
 	}
-	_, err = renderRobotMessage(Config{MessageTemplate: strings.Repeat("{{content}}", 110)}, Message{Content: strings.Repeat("a", 10000)})
-	require.ErrorIs(t, err, errMessageTemplate)
+	for _, size := range []int{2, 110} {
+		long := Message{Title: "Original", Content: strings.Repeat("&", 10000)}
+		require.Equal(t, long, RenderAlarmMessage(long, "Custom", strings.Repeat("{{content}}", size)))
+	}
+}
+
+func TestAlarmPointVariables(t *testing.T) {
+	const title = "{{deviceName}} · {{pointName}}"
+	const body = "{{streamName}} | {{value}} {{unit}} | {{threshold}} {{unit}} | {{severity}}"
+	msg := Message{
+		DeviceName: "2 号空压机", StreamName: "空压站采集", PointName: "排气温度",
+		Value: "92.6", Threshold: "85", Unit: "°C", Severity: "critical",
+	}
+	require.NoError(t, ValidateAlarmTemplates(title, body))
+	out := RenderAlarmMessage(msg, title, body)
+	require.Equal(t, "2 号空压机 · 排气温度", out.Title)
+	require.Equal(t, "空压站采集 | 92.6 °C | 85 °C | critical", out.Content)
+	// Older deliveries and ordinary shares have no point metadata. Keep the
+	// original message when the whole template resolves to an empty string.
+	manual := Message{Title: "Report", Content: "Shift notes"}
+	out = RenderAlarmMessage(manual, "{{deviceName}}", "{{value}} {{unit}}")
+	require.Equal(t, manual, out)
+	empty, err := messageExpander(manual)("{{deviceName}}{{pointName}}{{streamName}}{{value}}{{unit}}{{threshold}}")
+	require.NoError(t, err)
+	require.Empty(t, empty)
 }
 
 func TestRobotDraftAndOptions(t *testing.T) {
@@ -186,8 +207,6 @@ func TestRobotDraftAndOptions(t *testing.T) {
 		"discord": {SenderName: "Maintenance"},
 	} {
 		settings.URL = endpoint
-		settings.TitleTemplate = "[Alarm] {{title}}"
-		settings.MessageTemplate = "{{severity}} / {{content}}"
 		in := SaveInput{Option: Option{Name: kind, Kind: kind}, Enabled: true, Config: settings}
 		saved, err := s.Save(ctx, in)
 		require.NoError(t, err)
@@ -205,21 +224,18 @@ func TestRobotDraftAndOptions(t *testing.T) {
 		actual, err := s.resolveConfig(ctx, draft)
 		require.NoError(t, err)
 		require.Equal(t, settings, actual, "nonsecret fields should survive editing %s", kind)
-		draft.Config.TitleTemplate = "draft {{title}}"
 		sent := 0
 		s.transport = func(_ context.Context, channel string, cfg Config, msg Message) error {
 			sent++
 			require.Equal(t, kind, channel)
 			require.Equal(t, endpoint, cfg.URL)
 			require.Equal(t, settings.SigningSecret, cfg.SigningSecret)
-			got, err := renderRobotMessage(cfg, msg)
-			require.NoError(t, err)
-			require.Equal(t, "draft Tier0", got.Title)
-			require.Equal(t, "warning / Connector test", got.Content)
+			require.Equal(t, "Tier0", msg.Title)
+			require.Equal(t, "Connector test", msg.Content)
 			return nil
 		}
 		require.NoError(t, s.TestWebhook(ctx, draft, "1"))
-		draft.Config.TitleTemplate = "{{secret}}"
+		draft.Config.Host = "unexpected-smtp.example.invalid"
 		require.ErrorIs(t, s.TestWebhook(ctx, draft, "1"), repo.ErrInvalidArgument)
 		require.Equal(t, 1, sent)
 	}
@@ -243,7 +259,7 @@ func TestWebhookDraftAndEncryptedDelivery(t *testing.T) {
 	in := SaveInput{Option: Option{Name: "MES", Kind: "webhook"}, Enabled: true, Config: Config{
 		URL: "http://mes.example.invalid/hooks?key=secret-url", Method: "PUT", AuthType: "bearer", Token: "secret-token",
 		Headers:      []Header{{Name: "X-API-Key", Value: "secret-header"}},
-		BodyTemplate: `{"text":"{{content}}","level":"{{severity}}","at":"{{timestamp}}"}`,
+		BodyTemplate: `{"subject":"{{title}}","text":"{{content}}","level":"{{severity}}","at":"{{timestamp}}","device":"{{deviceName}}","point":"{{pointName}}","stream":"{{streamName}}","value":"{{value}}","threshold":"{{threshold}}","unit":"{{unit}}"}`,
 	}}
 	var err error
 	in.Option, err = s.Save(ctx, in)
@@ -294,6 +310,10 @@ func TestWebhookDraftAndEncryptedDelivery(t *testing.T) {
 	require.Equal(t, "Connector test", sample.Body["text"])
 	require.Equal(t, "warning", sample.Body["level"])
 	require.NotEmpty(t, sample.Body["at"])
+	require.Equal(t, "92.6", sample.Body["value"])
+	require.Equal(t, "85", sample.Body["threshold"])
+	require.Equal(t, "°C", sample.Body["unit"])
+	require.NotEmpty(t, sample.Body["device"])
 	require.Empty(t, draft.Config.Headers[0].Value)
 	receipts, err := s.History(ctx)
 	require.NoError(t, err)
@@ -318,7 +338,12 @@ func TestWebhookDraftAndEncryptedDelivery(t *testing.T) {
 	require.ErrorIs(t, s.TestWebhook(ctx, draft, "1"), repo.ErrConflict)
 	require.NoError(t, s.store.Transaction(ctx, func(tx *gorm.DB) error {
 		return s.QueueAlarm(ctx, tx, "node", "event", []string{updated.ID}, func() (Message, error) {
-			return Message{Title: "High", Content: "line 1", Severity: "critical", Timestamp: 1234}, nil
+			raw := Message{
+				Title: "Low", Content: "line 1", Severity: "critical", Timestamp: 1234,
+				DeviceName: `pump "A" {{pointName}}`, StreamName: "Line 1", PointName: "Pressure",
+				Value: "0", Threshold: "4.2", Unit: "bar",
+			}
+			return RenderAlarmMessage(raw, "{{deviceName}} / {{title}}", "{{content}} / {{value}} {{unit}}"), nil
 		})
 	}))
 	receipts, err = s.History(ctx)
@@ -330,7 +355,12 @@ func TestWebhookDraftAndEncryptedDelivery(t *testing.T) {
 	require.Equal(t, "PUT", alarm.Method)
 	require.Equal(t, sample.Auth, alarm.Auth)
 	require.Equal(t, sample.Key, alarm.Key)
-	require.Equal(t, map[string]string{"text": "line 1", "level": "critical", "at": "1970-01-01T00:00:01.234Z"}, alarm.Body)
+	require.Equal(t, map[string]string{
+		"subject": `pump "A" {{pointName}} / Low`, "text": "line 1 / 0 bar",
+		"level": "critical", "at": "1970-01-01T00:00:01.234Z",
+		"device": `pump "A" {{pointName}}`, "stream": "Line 1", "point": "Pressure",
+		"value": "0", "threshold": "4.2", "unit": "bar",
+	}, alarm.Body)
 
 	edit := SaveInput{Option: updated, Config: Config{AuthType: "basic", Username: "mes", Password: "secret-pass"}}
 	edit.Option, err = s.Save(ctx, edit)

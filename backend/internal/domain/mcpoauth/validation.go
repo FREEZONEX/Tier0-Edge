@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,7 +26,6 @@ const grantTTL = 30 * 24 * time.Hour
 const requestTTL = 10 * time.Minute
 const codeTTL = 5 * time.Minute
 
-var supportedScopes = mcpaccess.Scopes()
 var verifierPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
 var challengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 var idPattern = regexp.MustCompile(`^mc(or|og|pc)_[0-9a-f]{64}$`)
@@ -64,7 +64,9 @@ func scopeList(text string) ([]string, error) {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, v := range strings.Fields(text) {
-		if !has(supportedScopes, v) {
+		// Stored grants may contain a scope disabled after registration.
+		// Parse the original grant, then constrain it to current capabilities.
+		if !slices.ContainsFunc(mcpaccess.Definitions, func(d mcpaccess.Definition) bool { return d.Scope == v }) {
 			return nil, invalid("invalid_scope")
 		}
 		if !seen[v] {
