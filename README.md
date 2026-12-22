@@ -1,6 +1,6 @@
 # Tier0 Edge
 
-`main` 提供 Tier0 Edge 3.0.1 源码，包含新版 UNS 的 Namespace、Collection、Record、Sample、Source/Stream、Web 工作区、OpenAPI v2 和原生安装包构建脚本。旧版代码在 `edge2.0` 分支。
+`main` 提供 Tier0 Edge 3.0.2 源码，包含新版 UNS 的 Namespace、Collection、Record、Sample、Source/Stream、Web 工作区、OpenAPI v2 和原生安装包构建脚本。旧版代码在 `edge2.0` 分支。
 
 旧版 UNS 的目录、Flow 和历史数据需要单独转换和核对。验证新版前请备份数据，使用独立的安装和数据目录。参见 [UNS 数据模型](doc/uns-data-model.md) 和 [原生包卸载与数据保留](doc/native-uninstall.md)。
 
@@ -45,7 +45,7 @@ Edge 原生安装包和 Docker 镜像全新安装时，管理员账号和初始�
 
 ## Docker 部署
 
-[Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。
+[Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.2`。请先确认该 Docker 标签已发布，再执行 `docker compose pull && docker compose up -d`。也可以在仓库根目录从源码启动。
 
 ```bash
 bash deploy/docker/build.sh
