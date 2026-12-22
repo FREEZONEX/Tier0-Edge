@@ -158,14 +158,25 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	require.Equal(t, logs["logs"], fromJob["logs"])
 	other := actor
 	other.MCPGrantID = "grant-2"
-	foreign := contextx.WithSubject(ctx, other)
-	_, err = api.Logs(foreign, "", jobID)
+	renewed := contextx.WithSubject(ctx, other)
+	// The same account with deployment scopes but without the admin role
+	// remains bound to the original grant, even after requesting another one.
+	setRole := func(roleID int64) {
+		t.Helper()
+		res := store.DB().Exec("UPDATE sys_workspace_user SET role_id=? WHERE user_id=? AND deleted_time=0", roleID, actor.UserID)
+		require.NoError(t, res.Error)
+		require.EqualValues(t, 1, res.RowsAffected)
+	}
+	setRole(repo.SystemRoleOperatorID)
+	_, err = api.Status(ctx, id)
+	require.NoError(t, err)
+	_, err = api.Logs(renewed, "", jobID)
 	require.ErrorIs(t, err, repo.ErrNotFound)
-	_, err = api.Logs(foreign, id, "")
+	_, err = api.Logs(renewed, id, "")
 	require.ErrorIs(t, err, repo.ErrNotFound)
-	_, err = api.Job(foreign, jobID)
+	_, err = api.Job(renewed, jobID)
 	require.ErrorIs(t, err, repo.ErrNotFound)
-	_, err = api.Action(foreign, id, "stop")
+	_, err = api.Action(renewed, id, "stop")
 	require.ErrorIs(t, err, repo.ErrNotFound)
 	_, err = api.Action(ctx, id, "uninstall")
 	require.Error(t, err)
@@ -177,8 +188,19 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 		require.Equal(t, action != "stop", result["healthy"])
 	}
 	second, sha := upload("mcp-test", "2", 1)
-	_, err = api.Preview(foreign, second, sha)
+	_, err = api.Preview(renewed, second, sha)
 	require.ErrorIs(t, err, repo.ErrNotFound)
+	setRole(repo.SystemRoleAdminID)
+	_, err = api.Status(renewed, id)
+	require.NoError(t, err)
+	_, err = api.Logs(renewed, "", jobID)
+	require.ErrorIs(t, err, repo.ErrNotFound)
+	_, err = api.Logs(renewed, id, "")
+	require.NoError(t, err)
+	limited := other
+	limited.MCPScopes = []string{"uns.read", "uns.app.manage"}
+	_, err = api.Status(contextx.WithSubject(ctx, limited), id)
+	require.Error(t, err)
 	update, err := api.Preview(ctx, second, sha)
 	require.NoError(t, err)
 	require.Equal(t, id, update["existingAppId"])
@@ -227,6 +249,81 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	waitFor(t, job["jobId"].(string), repo.AsyncJobStatusFailed)
 	_, err = repo.NewAppInstallationRepo(ctx).Get(ctx, job["appId"].(string))
 	require.ErrorIs(t, err, repo.ErrNotFound)
+
+	t.Run("App page installation", func(t *testing.T) {
+		// A different user installed this App in the UI with the default
+		// file and native data permissions, without a collection grant.
+		require.NoError(t, store.DB().Exec("INSERT INTO sys_user_info(user_id,user_name,nick_name,password,status) VALUES (11,'installer','Installer','unused-test-hash',1)").Error)
+		require.NoError(t, store.DB().Exec("INSERT INTO sys_workspace_user(id,workspace_id,user_id,role_id,role_code) VALUES(101,1,11,1,'admin')").Error)
+		session := contextx.WithSubject(ctx, contextx.Subject{UserID: 11, AuthType: "session", ResourceKeys: writer.ResourceKeys})
+		first, _ := upload("app-page", "1", 11)
+		job, err := m.Install(session, InstallRequest{FileID: first, IdempotencyKey: "app-page-install", Configuration: &DeploymentConfiguration{Name: "App page", AccessMode: "path"}})
+		require.NoError(t, err)
+		m.jobs.Wait()
+		state, err := m.Job(session, job["jobId"].(string))
+		require.NoError(t, err)
+		require.Equal(t, repo.AsyncJobStatusSucceeded, state["status"], "%v", state["error"])
+		appID := job["appId"].(string)
+		application, err := repo.NewAppInstallationRepo(ctx).Get(ctx, appID)
+		require.NoError(t, err)
+		var bundle Bundle
+		require.NoError(t, json.Unmarshal(application.Manifest, &bundle))
+		_, installedKey, keyErr := credentials.validate(session, appID)
+		require.NoError(t, keyErr)
+		require.EqualValues(t, 11, installedKey.OwnerID)
+		require.ElementsMatch(t, []string{"uns.read", "uns.write", "asset.file.upload"}, installedKey.ResourceKeys)
+		require.Empty(t, bundle.MCPOwner)
+		info, err := api.Status(renewed, appID)
+		require.NoError(t, err)
+		require.Equal(t, true, info["healthy"])
+		for _, action := range []string{"stop", "start"} {
+			_, err = api.Action(renewed, appID, action)
+			require.NoError(t, err)
+		}
+		next, hash := upload("app-page", "2", actor.UserID)
+		preview, err := api.Preview(ctx, next, hash)
+		require.NoError(t, err)
+		require.Equal(t, appID, preview["existingAppId"])
+		require.ElementsMatch(t, installedKey.ResourceKeys, preview["runtimePermissions"])
+		for i := 0; i < cap(m.installSlots); i++ {
+			m.installSlots <- struct{}{}
+		}
+		queued, err := api.Install(ctx, next, hash, "queued-admin", appID, preview["planDigest"].(string))
+		setRole(repo.SystemRoleOperatorID)
+		for i := 0; i < cap(m.installSlots); i++ {
+			<-m.installSlots
+		}
+		require.NoError(t, err)
+		waitFor(t, queued["jobId"].(string), repo.AsyncJobStatusFailed)
+		_, err = api.Status(ctx, appID)
+		require.ErrorIs(t, err, repo.ErrNotFound)
+		_, err = api.Install(ctx, next, hash, "without-admin", appID, preview["planDigest"].(string))
+		require.ErrorIs(t, err, repo.ErrNotFound)
+		setRole(repo.SystemRoleAdminID)
+		// An in-flight update cannot keep relying on an earlier admin check.
+		run, err := api.authorize(ctx)
+		require.NoError(t, err)
+		_, err = run.managedApp(ctx, appID)
+		require.NoError(t, err)
+		require.False(t, run.allowsRuntimeKey([]string{"uns.read", "control.execute"}))
+		setRole(repo.SystemRoleOperatorID)
+		require.ErrorIs(t, run.refresh(ctx), repo.ErrNotFound)
+		setRole(repo.SystemRoleAdminID)
+		updated, err := api.Install(ctx, next, hash, "update-ui-app", appID, preview["planDigest"].(string))
+		require.NoError(t, err)
+		waitFor(t, updated["jobId"].(string), repo.AsyncJobStatusSucceeded)
+		info, err = api.Status(renewed, appID)
+		require.NoError(t, err)
+		require.Equal(t, "2", info["version"])
+		require.True(t, info["healthy"].(bool))
+		_, currentKey, err := credentials.validate(session, appID)
+		require.NoError(t, err)
+		require.Equal(t, installedKey.ID, currentKey.ID)
+		setRole(repo.SystemRoleOperatorID)
+		_, err = api.Status(ctx, appID)
+		require.ErrorIs(t, err, repo.ErrNotFound)
+		setRole(repo.SystemRoleAdminID)
+	})
 
 	// An administrator may rotate to a broader key through the UI. Deployment
 	// consent must not let an agent reuse it for new code or a restart.

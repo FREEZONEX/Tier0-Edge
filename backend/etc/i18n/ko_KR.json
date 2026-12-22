@@ -9679,7 +9679,7 @@
   "nativeApp.configurationConflict": "다른 작업에서 앱 구성이 변경되었습니다. 새로고침 후 다시 시도하세요.",
   "nativeApp.configurationRestartTitle": "앱이 재시작됩니다",
   "MCPOAuth.scope.uns.app.deploy": "로컬 앱 관리 및 배포",
-  "MCPOAuth.deployWarning": "클라이언트는 앱의 컬렉션 권한을 관리하고 앱을 업로드, 설치, 업데이트, 시작 및 중지하며 로그를 읽을 수 있습니다. 앱 코드는 이 컴퓨터에서 Edge 서비스 계정의 권한으로 실행됩니다. 신뢰할 수 있는 클라이언트에만 허용하세요.",
+  "MCPOAuth.deployWarning": "관리자는 이 인스턴스의 모든 로컬 앱을 관리할 수 있습니다. 일반 사용자는 이번 승인으로 설치한 앱만 관리할 수 있습니다. 클라이언트는 앱의 컬렉션 권한을 관리하고 앱을 업로드, 설치, 업데이트, 시작 및 중지하며 로그를 읽을 수 있습니다. 앱 코드는 이 컴퓨터에서 Edge 서비스 계정의 권한으로 실행됩니다. 신뢰할 수 있는 클라이언트에만 허용하세요.",
   "MCP.mqttReauthorize": "기존 승인에 MQTT 권한이 자동으로 추가되지는 않습니다. 클라이언트에서 다시 로그인한 후 ‘전체’를 선택하거나 ‘MQTT 기기 계정 관리’를 체크하세요.",
   "nativeApp.configurationUnchanged": "환경 변수가 변경되지 않았습니다.",
   "nativeApp.configurationSaveTitle": "환경 변수 저장",

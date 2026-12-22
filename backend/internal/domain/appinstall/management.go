@@ -611,7 +611,7 @@ func (m *Management) action(ctx context.Context, id, action string) error {
 		if err := run.refresh(ctx); err != nil {
 			return err
 		}
-		row, err := run.owned(ctx, id)
+		row, err := run.managedApp(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -625,6 +625,11 @@ func (m *Management) action(ctx context.Context, id, action string) error {
 			}
 			if err := validateMCPConfiguration(bundle.Configuration); err != nil {
 				return err
+			}
+			if run.installOwner == "" {
+				if _, _, err := run.runtimeDefinition(ctx, id); err != nil {
+					return err
+				}
 			}
 			if _, _, err := m.credentials.validate(ctx, id); err != nil {
 				return err

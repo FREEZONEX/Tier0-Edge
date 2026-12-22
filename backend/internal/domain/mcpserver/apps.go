@@ -21,16 +21,16 @@ type appPreviewInput struct {
 type appImportInput struct {
 	UploadID       string `json:"uploadId"`
 	PlanDigest     string `json:"planDigest" jsonschema:"Exact planDigest returned by app_preview"`
-	Confirmed      bool   `json:"confirmed" jsonschema:"Only true after user approval of this package, visibility and any replacement"`
+	Confirmed      bool   `json:"confirmed" jsonschema:"Only true after user approval of this package, visibility, retained runtime permissions and any replacement"`
 	IdempotencyKey string `json:"idempotencyKey" jsonschema:"Stable key for retries of this exact import. Use a fresh UUID for a new import."`
 	ReplaceAppID   string `json:"replaceAppId,omitempty" jsonschema:"Only for an approved update. Must equal existingAppId in the preview."`
 }
 type appStatusInput struct {
-	JobID string `json:"jobId,omitempty" jsonschema:"Import job from app_import. Supply exactly one of jobId or appId."`
-	AppID string `json:"appId,omitempty" jsonschema:"Local App ID from app_import"`
+	JobID string `json:"jobId,omitempty" jsonschema:"Import job from this OAuth grant. Supply exactly one of jobId or appId."`
+	AppID string `json:"appId,omitempty" jsonschema:"Installed local App ID"`
 }
 type appTarget struct {
-	AppID string `json:"appId" jsonschema:"Local App ID from app_import"`
+	AppID string `json:"appId" jsonschema:"Installed local App ID"`
 }
 
 func appFault(code, message string) error { return &unsv2.Fault{Code: code, Message: message} }
@@ -59,7 +59,7 @@ func safeAppError(err error) error {
 	case errors.As(err, &req):
 		switch req.HTTPStatus() {
 		case http.StatusForbidden, http.StatusUnauthorized:
-			return appFault("FORBIDDEN", "Check Full Access, the current grant and App ownership. App role tools require uns.app.roles.")
+			return appFault("FORBIDDEN", "Check deployment consent and App access. App role tools also require uns.app.roles.")
 		case http.StatusConflict:
 			return appFault("APP_CONFLICT", "Review the current installation and preview the package again.")
 		case http.StatusBadRequest:
@@ -106,7 +106,7 @@ func (a *appTools) register(server *mcp.Server, actor contextx.Subject) {
 	appTool(a, server, actor, upload, func(ctx context.Context, in appUploadInput) (map[string]any, error) {
 		return a.prepare(ctx, actor, in)
 	})
-	appTool(a, server, actor, readOnlyTool("app_preview", "Review an uploaded ZIP without running it. Show name, version, SHA-256, visibility, any existingAppId and rolePlan. New roles are created and existing workspace roles keep their names and assignments. Obtain explicit approval before app_import. App code runs with the Edge service account's OS permissions."), func(ctx context.Context, in appPreviewInput) (map[string]any, error) {
+	appTool(a, server, actor, readOnlyTool("app_preview", "Review an uploaded ZIP without running it. Show name, version, SHA-256, visibility, any existingAppId, runtimePermissions and rolePlan. New roles are created and existing workspace roles keep their names and assignments. Obtain explicit approval before app_import. App code runs with the Edge service account's OS permissions."), func(ctx context.Context, in appPreviewInput) (map[string]any, error) {
 		fileID, digest, err := a.lookup(actor, in.UploadID)
 		if err != nil {
 			return nil, err
@@ -133,7 +133,7 @@ func (a *appTools) register(server *mcp.Server, actor contextx.Subject) {
 		return a.manager.Status(ctx, in.AppID)
 	})
 	for _, action := range []string{"start", "stop"} {
-		appTool(a, server, actor, operationTool("app_"+action, "Request "+action+" for a local App installed by this OAuth grant. Check app_status afterwards.", true), func(ctx context.Context, in appTarget) (map[string]any, error) {
+		appTool(a, server, actor, operationTool("app_"+action, "Request "+action+" for a local App. Admins can manage all local Apps. Other users can manage only Apps installed by this grant. Check app_status afterwards.", true), func(ctx context.Context, in appTarget) (map[string]any, error) {
 			return a.manager.Action(ctx, in.AppID, action)
 		})
 	}

@@ -216,7 +216,8 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	}
 	candidateCreated = true
 	if run := mcpRunFrom(ctx); run != nil {
-		bundle.MCPOwner = run.Owner
+		// An administrative update must not transfer ownership to the updating grant.
+		bundle.MCPOwner = run.installOwner
 	}
 	if len(configurations) > 0 && configurations[0] != nil {
 		bundle.Configuration = configurations[0]
@@ -341,6 +342,11 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	manifest, err := json.Marshal(bundle)
 	if err != nil {
 		return result, err
+	}
+	if run := mcpRunFrom(ctx); run != nil {
+		if err := run.refresh(ctx); err != nil {
+			return result, err
+		}
 	}
 	if err = s.options.Repository.Commit(ctx, id, operation, previous.Revision, release, manifest, digest, bundle.Configuration.Name, bundle.Version, nativeAccessRoutes(access)); err != nil {
 		return result, err

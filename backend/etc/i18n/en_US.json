@@ -9679,7 +9679,7 @@
   "nativeApp.configurationConflict": "The App configuration changed in another operation. Refresh and try again.",
   "nativeApp.configurationRestartTitle": "The App will restart",
   "MCPOAuth.scope.uns.app.deploy": "Manage and deploy local apps",
-  "MCPOAuth.deployWarning": "Upload, install, update, start and stop local apps and view their logs. Grant this only to clients you trust.",
+  "MCPOAuth.deployWarning": "Admins can manage all local apps on this instance. Other users can manage only apps installed under this grant. Upload, install, update, start and stop local apps and view their logs. Grant this only to clients you trust.",
   "MCP.mqttReauthorize": "Existing grants do not include new MQTT permissions. Sign in again from your client and select Full Access or check Manage MQTT device accounts.",
   "nativeApp.configurationUnchanged": "Environment variables are unchanged.",
   "nativeApp.configurationSaveTitle": "Save environment variables",
