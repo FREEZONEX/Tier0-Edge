@@ -46,8 +46,11 @@ func cloudOwnedUpgradeDecision(row repo.UnsMeta, old, doc unsmeta.Document, prev
 		return 2, nil
 	}
 	merged := old
+	if unsmeta.SchemaStructurallyEqual(old.RecordSchema, joined) {
+		joined = old.RecordSchema
+	}
 	merged.RecordSchema = joined
-	if !reflect.DeepEqual(old.SampleSchema, doc.SampleSchema) || old.Name != doc.Name || old.Description != doc.Description || old.ParentID != doc.ParentID {
+	if !unsmeta.SchemaStructurallyEqual(old.SampleSchema, doc.SampleSchema) || old.Name != doc.Name || old.Description != doc.Description || old.ParentID != doc.ParentID {
 		return 2, nil
 	}
 	merged.Indexes = append([]unsmeta.IndexSpec(nil), old.Indexes...)
@@ -96,7 +99,7 @@ func installedOwnedCollection(appID string, installed *Bundle, collectionID stri
 }
 
 func cloudSchemaDetails(before, after *unsmeta.Schema, base string) []MetadataPlanChange {
-	if reflect.DeepEqual(before, after) {
+	if unsmeta.SchemaStructurallyEqual(before, after) {
 		return nil
 	}
 	brief := func(s *unsmeta.Schema) string {
@@ -146,9 +149,9 @@ func cloudSchemaDetails(before, after *unsmeta.Schema, base string) []MetadataPl
 		return string(raw)
 	}
 	if before != nil && after != nil && before.Type == after.Type && before.Type == "array" {
-		beforeArray, afterArray := *before, *after
+		beforeArray, afterArray := unsmeta.NormalizeSchema(before), unsmeta.NormalizeSchema(after)
 		beforeArray.Items, afterArray.Items = nil, nil
-		if reflect.DeepEqual(&beforeArray, &afterArray) {
+		if reflect.DeepEqual(beforeArray, afterArray) {
 			return cloudSchemaDetails(before.Items, after.Items, base+"[]")
 		}
 	}
@@ -168,9 +171,9 @@ func cloudSchemaDetails(before, after *unsmeta.Schema, base string) []MetadataPl
 		var out []MetadataPlanChange
 		// Preserve object-level constraint changes (for example required or
 		// additionalProperties) alongside the per-property details below.
-		beforeObject, afterObject := *before, *after
+		beforeObject, afterObject := unsmeta.NormalizeSchema(before), unsmeta.NormalizeSchema(after)
 		beforeObject.Properties, afterObject.Properties = nil, nil
-		if !reflect.DeepEqual(&beforeObject, &afterObject) {
+		if !reflect.DeepEqual(beforeObject, afterObject) {
 			out = append(out, MetadataPlanChange{Kind: "schema", Path: base, Before: brief(before), After: brief(after)})
 		}
 		for _, key := range ordered {
@@ -195,10 +198,10 @@ func cloudSchemaDetails(before, after *unsmeta.Schema, base string) []MetadataPl
 
 func cloudPlanDetails(current, proposed unsmeta.Document) []MetadataPlanChange {
 	out := cloudSchemaDetails(current.RecordSchema, proposed.RecordSchema, "recordSchema")
-	if !reflect.DeepEqual(current.SampleSchema, proposed.SampleSchema) {
+	if !unsmeta.SchemaStructurallyEqual(current.SampleSchema, proposed.SampleSchema) {
 		out = append(out, cloudSchemaDetails(current.SampleSchema, proposed.SampleSchema, "sampleSchema")...)
 	}
-	if !reflect.DeepEqual(current.Indexes, proposed.Indexes) {
+	if !unsmeta.SameIndexes(current.Indexes, proposed.Indexes) {
 		before, _ := json.Marshal(current.Indexes)
 		after, _ := json.Marshal(proposed.Indexes)
 		out = append(out, MetadataPlanChange{Kind: "indexes", Path: "indexes", Before: string(before), After: string(after)})
@@ -208,13 +211,13 @@ func cloudPlanDetails(current, proposed unsmeta.Document) []MetadataPlanChange {
 
 func cloudUpgradeChanges(current, proposed unsmeta.Document) []string {
 	changes := []string{}
-	if !reflect.DeepEqual(current.RecordSchema, proposed.RecordSchema) {
+	if !unsmeta.SchemaStructurallyEqual(current.RecordSchema, proposed.RecordSchema) {
 		changes = append(changes, "schema")
 	}
-	if !reflect.DeepEqual(current.SampleSchema, proposed.SampleSchema) {
+	if !unsmeta.SchemaStructurallyEqual(current.SampleSchema, proposed.SampleSchema) {
 		changes = append(changes, "sampleSchema")
 	}
-	if !reflect.DeepEqual(current.Indexes, proposed.Indexes) {
+	if !unsmeta.SameIndexes(current.Indexes, proposed.Indexes) {
 		changes = append(changes, "indexes")
 	}
 	if current.Name != proposed.Name {
@@ -228,6 +231,20 @@ func cloudUpgradeChanges(current, proposed unsmeta.Document) []string {
 	}
 	slices.Sort(changes)
 	return changes
+}
+
+// cloudCollectionDocumentEquivalent compares a stored Collection definition
+// with a package declaration using semantic schema/index equality, ignoring
+// required-array order, empty optional arrays and index ordering.
+func cloudCollectionDocumentEquivalent(old, doc unsmeta.Document) bool {
+	if !unsmeta.SameIndexes(old.Indexes, doc.Indexes) {
+		return false
+	}
+	left, right := old, doc
+	left.RecordSchema, right.RecordSchema = unsmeta.NormalizeSchema(left.RecordSchema), unsmeta.NormalizeSchema(right.RecordSchema)
+	left.SampleSchema, right.SampleSchema = unsmeta.NormalizeSchema(left.SampleSchema), unsmeta.NormalizeSchema(right.SampleSchema)
+	left.Indexes, right.Indexes = nil, nil
+	return reflect.DeepEqual(left, right)
 }
 
 // cloudCollectionPlanDigest fences the preview to package content, installed

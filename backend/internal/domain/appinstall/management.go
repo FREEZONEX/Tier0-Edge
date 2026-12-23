@@ -66,6 +66,9 @@ func NewManagement(ctx context.Context, runtime *Service, credentials *Credentia
 	if err := recoverCollectionOwners(ctx); err != nil {
 		return nil, err
 	}
+	if err := reconcileCloudCollectionTTL(ctx); err != nil {
+		return nil, err
+	}
 	if err := repo.NewAsyncJobRepo(ctx).RecoverNativeAppJobs(ctx); err != nil {
 		return nil, err
 	}
@@ -517,13 +520,16 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 			if len(request.Collections) > 0 {
 				return repo.AppInstallation{}, invalidRequest("existing App grants cannot be changed by a repeated install")
 			}
-			if len(bundle.Roles) > 0 {
+			if len(bundle.Roles) > 0 || bundle.CloudCollections != nil {
 				if err := m.provisionDefinition(ctx, request, bundle); err != nil {
 					return repo.AppInstallation{}, err
 				}
 			}
 			if err := waitCloudCollectionIndexes(ctx, request.AppID, bundle.CloudCollections); err != nil {
 				return repo.AppInstallation{}, err
+			}
+			if err := m.activateCloudCollectionTTL(ctx, request.AppID, bundle.CloudCollections); err != nil {
+				return repo.AppInstallation{}, fmt.Errorf("activate Cloud Collection TTL: %w", err)
 			}
 			return *existing, nil
 		}
@@ -535,6 +541,8 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 	if request.ConfigurationRef != "" {
 		runtimeConfiguration = bundle.Configuration
 	}
+	rollbackOnFailure := targetErr == nil && target.ReleaseID != ""
+	var metadataSnapshot *installMetadataSnapshot
 	result, err := m.runtime.install(ctx, request.AppID, path, func(ctx context.Context, id string) error {
 		if run := mcpRunFrom(ctx); run != nil {
 			if err := run.checkInstall(ctx, request); err != nil {
@@ -542,11 +550,12 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 			}
 		}
 		m.metadataMu.Lock()
-		err := m.provisionDefinition(ctx, request, bundle)
+		snapshot, err := m.provisionInstallDefinition(ctx, request, bundle)
 		m.metadataMu.Unlock()
 		if err != nil {
 			return err
 		}
+		metadataSnapshot = snapshot
 		if err := waitCloudCollectionIndexes(ctx, id, bundle.CloudCollections); err != nil {
 			return err
 		}
@@ -554,9 +563,20 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 			return err
 		}
 		return m.credentials.Ensure(ctx, id)
-	}, runtimeConfiguration)
+	}, bundle.CloudCollections, runtimeConfiguration)
 	if err != nil {
+		if rollbackOnFailure && metadataSnapshot != nil {
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			rollbackErr := m.rollbackInstallMetadata(rollbackCtx, metadataSnapshot)
+			cancel()
+			if rollbackErr != nil {
+				return result, errors.Join(err, fmt.Errorf("restore App metadata after failed installation: %w", rollbackErr))
+			}
+		}
 		return result, err
+	}
+	if err := m.activateCloudCollectionTTL(ctx, request.AppID, bundle.CloudCollections); err != nil {
+		return result, fmt.Errorf("activate Cloud Collection TTL: %w", err)
 	}
 	return result, nil
 }
