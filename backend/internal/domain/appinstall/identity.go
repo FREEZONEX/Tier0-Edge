@@ -99,7 +99,7 @@ func (m *Management) matchingInstall(ctx context.Context, b Bundle, digest strin
 		if row.PackageSHA256 != digest && packageIdentity(old) != packageIdentity(b) {
 			continue
 		}
-		if run := mcpRunFrom(ctx); run != nil && old.MCPOwner != run.Owner {
+		if run := mcpRunFrom(ctx); run != nil && !run.canManage(old.MCPOwner) {
 			return nil, repo.ErrNotFound
 		}
 		if match != nil {

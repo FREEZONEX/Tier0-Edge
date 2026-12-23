@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,9 @@ type mcpConfirmation struct {
 type mcpRunKey struct{}
 type mcpRun struct {
 	mcpConfirmation
+	admin                    bool
+	installOwner             string // Original grant, empty for an App page installation.
+	runtimePermissions       []string
 	api                      *MCP
 	fileID, appID, releaseID string
 	initial                  *DeploymentConfiguration
@@ -60,6 +64,7 @@ func (api *MCP) authorize(ctx context.Context) (*mcpRun, error) {
 	}
 	r := &mcpRun{api: api}
 	r.Owner, _ = resourceDigest([]any{"native-app-mcp/v1", actor.UserID, actor.MCPGrantID})
+	r.installOwner = r.Owner
 	if err := r.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -83,19 +88,53 @@ func (r *mcpRun) refreshAccess(ctx context.Context, roles bool) error {
 	if roles && (!mcpaccess.CanManageAppRoles(actor) || !mcpaccess.CanManageAppRoles(current)) {
 		return forbiddenRequest("App role management consent required")
 	}
+	// Deployment consent and the current workspace role are independent.
+	// Recheck the role when an asynchronous operation revalidates its grant.
+	r.admin, err = repo.NewIAMRepo(ctx).IsAdmin(ctx, current.UserID)
+	if err != nil {
+		return err
+	}
+	if !r.canManage(r.installOwner) {
+		return repo.ErrNotFound
+	}
 	return nil
 }
 
-func (r *mcpRun) owned(ctx context.Context, id string) (repo.AppInstallation, error) {
+func (r *mcpRun) canManage(owner string) bool {
+	return r.admin || (owner != "" && owner == r.Owner)
+}
+
+func (r *mcpRun) managedApp(ctx context.Context, id string) (repo.AppInstallation, error) {
 	row, err := repo.NewAppInstallationRepo(ctx).Get(ctx, id)
 	if err != nil {
 		return repo.AppInstallation{}, err
 	}
 	var bundle Bundle
-	if row.ReleaseID == "" || json.Unmarshal(row.Manifest, &bundle) != nil || bundle.MCPOwner != r.Owner {
+	if row.ReleaseID == "" || json.Unmarshal(row.Manifest, &bundle) != nil || !r.canManage(bundle.MCPOwner) {
 		return repo.AppInstallation{}, repo.ErrNotFound
 	}
+	r.installOwner = bundle.MCPOwner
 	return row, nil
+}
+
+// A page installation may already have the default platform capabilities.
+// Custom grants still need review in the App page.
+func (r *mcpRun) runtimeDefinition(ctx context.Context, id string) (repo.UnsMeta, unsv2.AppData, error) {
+	var app unsv2.AppData
+	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
+	if err != nil {
+		return row, app, err
+	}
+	if row.MountID != nil || json.Unmarshal(row.Data, &app) != nil || app.Status == "disabled" ||
+		!unsv2.IsNativeAppEntry(id, app) || len(app.Collections) > 0 {
+		return row, app, forbiddenRequest("Use the App page to review existing grants")
+	}
+	for _, permission := range app.PlatformPermissions {
+		if r.installOwner != "" || !slices.Contains(unsv2.CloudAppPlatformPermissions(), permission) {
+			return row, app, forbiddenRequest("Use the App page to review existing grants")
+		}
+	}
+	return row, app, nil
 }
 
 // A package name or a predictable UUID never establishes ownership. Bind the
@@ -103,23 +142,20 @@ func (r *mcpRun) owned(ctx context.Context, id string) (repo.AppInstallation, er
 func (r *mcpRun) plan(ctx context.Context) (string, string, error) {
 	var row repo.AppInstallation
 	var definition repo.UnsMeta
+	var key repo.APIKeyValidation
 	var app unsv2.AppData
 	var err error
 	visibility := "workspaceMembers"
 	if r.ReplaceAppID != "" {
-		row, err = r.owned(ctx, r.appID)
+		row, err = r.managedApp(ctx, r.appID)
 		if err != nil {
 			return "", "", err
 		}
-		definition, err = repo.NewUnsMetaRepo(ctx).Get(ctx, r.appID, false, "app")
+		definition, app, err = r.runtimeDefinition(ctx, r.appID)
 		if err != nil {
 			return "", "", err
 		}
-		if definition.MountID != nil || json.Unmarshal(definition.Data, &app) != nil || app.Status == "disabled" ||
-			!unsv2.IsNativeAppEntry(r.appID, app) || len(app.Collections) > 0 || len(app.PlatformPermissions) > 0 {
-			return "", "", forbiddenRequest("Use the App page to review existing grants")
-		}
-		if _, _, err := r.api.management.credentials.validate(context.WithValue(ctx, mcpRunKey{}, r), r.appID); err != nil {
+		if _, key, err = r.api.management.credentials.validate(context.WithValue(ctx, mcpRunKey{}, r), r.appID); err != nil {
 			return "", "", forbiddenRequest("Use the App page to review existing credentials")
 		}
 		if len(app.Roles) > 0 {
@@ -147,6 +183,10 @@ func (r *mcpRun) plan(ctx context.Context) (string, string, error) {
 	}
 	binding := []any{"native-app-mcp/plan/v1", r.Owner, r.fileID, r.SHA256,
 		r.appID, r.ReplaceAppID, row.ReleaseID, row.PackageSHA256, row.Revision, definition.Revision, app.Roles, visibility}
+	if r.installOwner == "" {
+		r.runtimePermissions = key.ResourceKeys
+		binding = append(binding, key.ID, key.ResourceKeys)
+	}
 	if r.rolePlanDigest != "" {
 		binding = append(binding, r.rolePlanDigest)
 	}
@@ -232,6 +272,9 @@ func (r *mcpRun) preview(ctx context.Context, fileID, sha string) (map[string]an
 	}
 	r.PlanDigest = plan
 	result := map[string]any{"appId": r.appID, "existingAppId": r.ReplaceAppID, "planDigest": plan, "name": bundle.Name, "version": bundle.Version, "sha256": sha, "visibility": visibility}
+	if len(r.runtimePermissions) > 0 {
+		result["runtimePermissions"] = r.runtimePermissions
+	}
 	if bundle.RolePlan != nil {
 		result["rolePlan"] = mcpRolePlan(bundle.RolePlan)
 	}
@@ -328,7 +371,7 @@ func (api *MCP) Status(ctx context.Context, appID string) (map[string]any, error
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.owned(ctx, appID)
+	row, err := r.managedApp(ctx, appID)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +423,7 @@ func (api *MCP) Logs(ctx context.Context, appID, jobID string) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.owned(ctx, appID)
+	row, err := r.managedApp(ctx, appID)
 	if err != nil {
 		return nil, err
 	}

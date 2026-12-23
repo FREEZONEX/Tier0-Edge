@@ -361,14 +361,33 @@ func (c *Credentials) validate(ctx context.Context, id string) (appCredential, r
 	if err != nil || key.AppID != id || key.OwnerID != value.OwnerID || key.UsageType != repo.APIKeyUsageAppData {
 		return appCredential{}, repo.APIKeyValidation{}, errors.New("native App credential is unavailable or revoked")
 	}
-	if mcpRunFrom(ctx) != nil {
+	if run := mcpRunFrom(ctx); run != nil {
 		subject, _ := contextx.SubjectFrom(ctx)
-		if key.OwnerID != subject.UserID || !slices.Equal(key.ResourceKeys, []string{"uns.read"}) {
+		if (!run.admin && key.OwnerID != subject.UserID) || !run.allowsRuntimeKey(key.ResourceKeys) {
 			return appCredential{}, repo.APIKeyValidation{}, forbiddenRequest("Use the App page to review existing credentials")
 		}
 	}
 	return value, key, nil
 }
+
+// Never lend a broader key to an MCP installation. A page installation can
+// keep its default App-scoped permissions, without issuing or rotating a key.
+func (r *mcpRun) allowsRuntimeKey(resources []string) bool {
+	if !r.admin || r.installOwner != "" {
+		return slices.Equal(resources, []string{"uns.read"})
+	}
+	for _, resource := range resources {
+		switch resource {
+		case "uns.read", "uns.write", "uns.delete":
+		default:
+			if !slices.Contains(unsv2.CloudAppPlatformPermissions(), resource) {
+				return false
+			}
+		}
+	}
+	return slices.Contains(resources, "uns.read")
+}
+
 func (c *Credentials) Environment(ctx context.Context, id string) (map[string]string, error) {
 	value, _, err := c.validate(ctx, id)
 	if err != nil {

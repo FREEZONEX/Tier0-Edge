@@ -9679,7 +9679,7 @@
   "nativeApp.configurationConflict": "应用配置已被其他操作更新，请刷新后重试。",
   "nativeApp.configurationRestartTitle": "应用将重启",
   "MCPOAuth.scope.uns.app.deploy": "管理和部署本地应用",
-  "MCPOAuth.deployWarning": "上传、安装、更新、启动和停止本地应用，查看应用日志。仅对可信客户端开放此权限。",
+  "MCPOAuth.deployWarning": "管理员可管理本实例的所有本地应用，普通用户只能管理通过本次授权安装的应用。上传、安装、更新、启动和停止本地应用，查看应用日志。仅对可信客户端开放此权限。",
   "MCP.mqttReauthorize": "旧授权不会自动获得 MQTT 权限。请在客户端重新登录，选择“全部”或勾选“管理 MQTT 设备账号”。",
   "nativeApp.configurationUnchanged": "环境变量没有变化。",
   "nativeApp.configurationSaveTitle": "保存环境变量",
