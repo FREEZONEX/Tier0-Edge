@@ -1,7 +1,7 @@
 # Build for the local Linux architecture. Only public base images are needed.
 ARG GO_IMAGE=golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
 ARG NODE_IMAGE=node:22.24.0-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
-ARG NATS_IMAGE=nats:2.14.10@sha256:f73ccef1e5e5961462911cfafd59ab8e0532335b60b53bb10dc190571cd5df64
+ARG NATS_IMAGE=nats:2.14.11@sha256:58d48332a141c3659b2fae4aa1497ef6723cd7f106c6fe66635e9f79f142d85d
 ARG DB_IMAGE=timescale/timescaledb:2.32.3-pg17@sha256:5e9d87b4a007faff6d15c1c9cef8dfecdb7a178a5dcc5cc01aac942504c97764
 ARG REVISION=local
 ARG SITE_PROFILE=aws-prod
@@ -45,7 +45,7 @@ ENV TURBO_TELEMETRY_DISABLED=1
 COPY frontend/ ./
 COPY packages/app-data-client/ /src/packages/app-data-client/
 RUN --mount=type=cache,target=/pnpm-store \
-    npm install -g pnpm@10.13.1 --no-audit --no-fund && \
+    npm install -g pnpm@10.34.10 --no-audit --no-fund && \
     node /src/scripts/deploy/stage-native-app-tools.mjs /tools "linux/$TARGETARCH" /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/pnpm && \
     pnpm install --store-dir=/pnpm-store --config.shamefully-hoist=true --ignore-scripts --frozen-lockfile && pnpm build:web
 
@@ -60,6 +60,9 @@ FROM ${DB_IMAGE} AS edge
 RUN apk add --no-cache --upgrade \
     'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
     'krb5-libs>=1.22.4-r0' 'sqlite-libs>=3.54.1-r1'
+# Edge starts as postgres through native-launcher. The upstream root entrypoint
+# and its privilege helper, tuning CLI and bulk importer are not used.
+RUN rm -f /usr/local/bin/gosu /usr/local/bin/timescaledb-tune /usr/local/bin/timescaledb-parallel-copy
 ARG REVISION
 ARG SITE_PROFILE
 LABEL org.opencontainers.image.source="https://github.com/FREEZONEX/Tier0-Edge" \

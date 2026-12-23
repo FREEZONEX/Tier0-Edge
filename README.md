@@ -185,7 +185,7 @@ Edge includes the node client. Fleet center administration, enterprise projects,
 
 ## Build from source
 
-Use Git, Go 1.26.x, Node.js 22.20 or later, and pnpm 10.13.1. Run the commands in Bash from the repository root. Keep the Git checkout so the packager can record the commit. The backend uses local modules from `third_party` alongside public Go dependencies.
+Use Git, Go 1.26.x, Node.js 22.20 or later, and pnpm 10.34.10. Run the commands in Bash from the repository root. Keep the Git checkout so the packager can record the commit. The backend uses local modules from `third_party` alongside public Go dependencies.
 
 ```bash
 export GOTOOLCHAIN=go1.26.12
@@ -207,7 +207,7 @@ For source apps, point `APP_NPM_CLI` and `APP_PNPM_CLI` at `npm-cli.js` and `pnp
 <details>
 <summary>Build native installers for Linux, Windows, and macOS</summary>
 
-Build the web app first. Keep each platform and CPU cache separate and use a new output directory for each build. Installers include Node.js, npm, and pnpm. Use `--pnpm <directory>` to supply an unpacked pnpm 10.13.1 package, including when cross-compiling for Windows.
+Build the web app first. Keep each platform and CPU cache separate and use a new output directory for each build. Installers include Node.js, npm, and pnpm. Use `--pnpm <directory>` to supply an unpacked pnpm 10.34.10 package, including when cross-compiling for Windows.
 
 Inspect the five build plans below. The default site is `aws-prod`. Pass `--site-profile ali-prod` to target the Alibaba Cloud production site.
 

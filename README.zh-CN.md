@@ -185,7 +185,7 @@ Edge 包含 Fleet 节点客户端，不提供 Fleet 中心管理、企业版项�
 
 ## 从源码构建
 
-准备 Git、Go 1.26.x、Node.js 22.20 或以上及 pnpm 10.13.1。下面的命令从仓库根目录用 Bash 执行。保留 Git 检出目录，打包时会记录当前提交。Go 模块使用仓库内的 `third_party`，其余依赖从公开 Go 和 npm 源获取。
+准备 Git、Go 1.26.x、Node.js 22.20 或以上及 pnpm 10.34.10。下面的命令从仓库根目录用 Bash 执行。保留 Git 检出目录，打包时会记录当前提交。Go 模块使用仓库内的 `third_party`，其余依赖从公开 Go 和 npm 源获取。
 
 ```bash
 export GOTOOLCHAIN=go1.26.12
@@ -205,7 +205,7 @@ export GOTOOLCHAIN=go1.26.12
 <details>
 <summary>构建 Linux、Windows 和 macOS 原生安装包</summary>
 
-先构建 Web，再选择一个目标平台执行对应步骤。打包会随 Node.js 一起放入 npm 和 pnpm。可用 `--pnpm <目录>` 指向已解压的 pnpm 10.13.1 包根目录，在 Linux 上构建 Windows 包时也可使用此参数。以下示例使用 Bash，`WORK` 指向仓库外的临时目录。依赖缓存按平台和架构分开，输出目录每次用新路径。可先运行以下命令查看五个目标的版本、组件和站点配置。默认站点为 `aws-prod`。可在打包时加 `--site-profile ali-prod` 切换到阿里云生产站点。
+先构建 Web，再选择一个目标平台执行对应步骤。打包会随 Node.js 一起放入 npm 和 pnpm。可用 `--pnpm <目录>` 指向已解压的 pnpm 10.34.10 包根目录，在 Linux 上构建 Windows 包时也可使用此参数。以下示例使用 Bash，`WORK` 指向仓库外的临时目录。依赖缓存按平台和架构分开，输出目录每次用新路径。可先运行以下命令查看五个目标的版本、组件和站点配置。默认站点为 `aws-prod`。可在打包时加 `--site-profile ali-prod` 切换到阿里云生产站点。
 
 ```bash
 WORK=$(mktemp -d)

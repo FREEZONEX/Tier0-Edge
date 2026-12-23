@@ -52,9 +52,9 @@
     "typescript": "catalog:lint",
     "typescript-eslint": "catalog:lint"
   },
-  "packageManager": "pnpm@10.13.1",
+  "packageManager": "pnpm@10.34.10",
   "engines": {
-    "pnpm": ">=10.13.1",
+    "pnpm": ">=10.34.10",
     "node": ">=22.20.0"
   }
 }
