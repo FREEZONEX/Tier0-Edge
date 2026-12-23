@@ -8170,6 +8170,7 @@
   "nativeApp.scope.both": "Build and runtime",
   "nativeApp.scope.build": "Build",
   "nativeApp.scope.runtime": "Runtime",
+  "nativeApp.secretScopeChanged": "Re-enter the secret value after switching between build and runtime.",
   "nativeApp.secretRetained": "Saved; enter a value to replace",
   "nativeApp.secret": "Secret",
   "nativeApp.addVariable": "Add variable",

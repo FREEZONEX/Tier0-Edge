@@ -8145,6 +8145,7 @@
   "nativeApp.scope.both": "Строительство и runtime",
   "nativeApp.scope.build": "Построить",
   "nativeApp.scope.runtime": "Время выполнения",
+  "nativeApp.secretScopeChanged": "После перехода между сборкой и запуском заново введите секретное значение.",
   "nativeApp.secretRetained": "Сбереженный; введите стоимость, чтобы заменить",
   "nativeApp.secret": "Секрет",
   "nativeApp.addVariable": "Добавить переменную",

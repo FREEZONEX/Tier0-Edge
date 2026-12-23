@@ -106,7 +106,7 @@ func reservedEnvironment(key string) bool {
 		return true
 	}
 	switch strings.ToUpper(key) {
-	case "HOST", "HOSTNAME", "PORT", "APP_ID", "APP_BASE_PATH", "VITE_BASE_PATH", "NEXT_PUBLIC_BASE_PATH", "TIER0_APP_ID", "TIER0_UNS_APP_ID", "TIER0_RUNTIME", "TIER0_API_KEY", "TIER0_API_HOST", "DATABASE_URL", "DB_SCHEMA", "TIER0_PROJECT_ID", "TIER0_MQTT_HOST", "TIER0_MQTT_PORT", "NODE_ENV", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES":
+	case "HOST", "HOSTNAME", "PORT", "APP_ID", "APP_BASE_PATH", "VITE_BASE_PATH", "NEXT_PUBLIC_BASE_PATH", "TIER0_APP_ID", "TIER0_UNS_APP_ID", "TIER0_RUNTIME", "TIER0_API_KEY", "TIER0_API_HOST", "DATABASE_URL", "DB_SCHEMA", "TIER0_PROJECT_ID", "TIER0_MQTT_HOST", "TIER0_MQTT_PORT", "NODE_ENV", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "NPM_CONFIG_CACHE":
 		return true
 	}
 	return false
@@ -175,8 +175,6 @@ func normalizeConfiguration(input, previous *DeploymentConfiguration) (*Deployme
 	}
 	c.Environment = append([]EnvironmentVariable{}, input.Environment...)
 	used := map[string]map[string]bool{"build": {}, "runtime": {}}
-	size := 0
-	present := map[string]bool{}
 	for i := range c.Environment {
 		v := &c.Environment[i]
 		v.Key = strings.TrimSpace(v.Key)
@@ -194,22 +192,18 @@ func normalizeConfiguration(input, previous *DeploymentConfiguration) (*Deployme
 				used[scope][v.Key] = true
 			}
 		}
+	}
+	// Resolve omitted values only after all declarations are known, regardless of order.
+	size := 0
+	present := map[string]bool{}
+	for i := range c.Environment {
+		v := &c.Environment[i]
 		if v.Value == nil {
-			old, ok := prior[v.Scope+"/"+v.Key]
-			if ok && old.Secret {
-				v.Value = old.Value
-			} else {
-				matches := 0
-				for _, candidate := range prior {
-					if candidate.Key == v.Key && candidate.Secret {
-						matches++
-						v.Value = candidate.Value
-					}
-				}
-				if matches > 1 {
-					return nil, invalidRequest("Provide a new secret value when merging variable scopes: " + v.Key)
-				}
+			retained, err := retainPriorEnvironmentSecret(prior, used, *v)
+			if err != nil {
+				return nil, err
 			}
+			v.Value = retained
 		}
 		if v.Value != nil {
 			value := *v.Value
@@ -617,4 +611,44 @@ func (m *Management) applyConfigurationDetails(ctx context.Context, appID string
 		_, err = m.uns.Apply(txctx, unsv2.Batch{Mode: "sync", Items: []unsv2.Change{{OpID: "app", Action: "meta.replace", Kind: "app", ID: unsv2.Identity{ID: appID}, ExpectedRevision: row.Revision, Data: raw}}})
 		return err
 	})
+}
+
+// retainPriorEnvironmentSecret keeps write-only secrets scoped safely when Value is omitted:
+//   - build-only secrets never copy into runtime (and vice versa);
+//   - scope="both" covers runtime and build, and widening a single-scope secret to "both"
+//     still requires Secret=true (and fails when both build and runtime secrets exist);
+//   - existing secrets can never be downgraded to plaintext (Secret=false) without supplying a new value.
+func retainPriorEnvironmentSecret(prior map[string]EnvironmentVariable, used map[string]map[string]bool, v EnvironmentVariable) (*string, error) {
+	old, ok := prior[v.Scope+"/"+v.Key]
+	if !ok && v.Scope != "both" {
+		// A new declaration is a move only if its old stage was removed.
+		for stage, keys := range used {
+			from := prior[stage+"/"+v.Key]
+			if !keys[v.Key] && from.Secret && from.Value != nil {
+				return nil, invalidRequest("Provide a new secret value when moving between build and runtime: " + v.Key)
+			}
+		}
+	}
+	if !ok || !old.Secret {
+		if v.Scope != "both" {
+			old, ok = prior["both/"+v.Key]
+		} else {
+			b, r := prior["build/"+v.Key], prior["runtime/"+v.Key]
+			if b.Secret && r.Secret {
+				return nil, invalidRequest("Provide a new secret value when merging variable scopes: " + v.Key)
+			}
+			if b.Secret {
+				old, ok = b, true
+			} else if r.Secret {
+				old, ok = r, true
+			}
+		}
+	}
+	if !ok || !old.Secret {
+		return nil, nil
+	}
+	if !v.Secret {
+		return nil, invalidRequest("Secret environment variables must remain secret: " + v.Key)
+	}
+	return old.Value, nil
 }

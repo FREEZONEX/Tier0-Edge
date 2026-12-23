@@ -8145,6 +8145,7 @@
   "nativeApp.scope.both": "건설 및 runtime",
   "nativeApp.scope.build": "빌드",
   "nativeApp.scope.runtime": "런타임",
+  "nativeApp.secretScopeChanged": "빌드와 실행 단계 간에 전환한 후에는 비밀 값을 다시 입력하세요.",
   "nativeApp.secretRetained": "저장; 교체할 가치를 입력",
   "nativeApp.secret": "비밀",
   "nativeApp.addVariable": "변수 추가",

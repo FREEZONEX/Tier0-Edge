@@ -8170,6 +8170,7 @@
   "nativeApp.scope.both": "构建与运行",
   "nativeApp.scope.build": "构建",
   "nativeApp.scope.runtime": "运行",
+  "nativeApp.secretScopeChanged": "切换构建或运行阶段后，请重新输入保密变量的值。",
   "nativeApp.secretRetained": "已保存，输入新值以修改",
   "nativeApp.secret": "秘密",
   "nativeApp.addVariable": "添加变量",

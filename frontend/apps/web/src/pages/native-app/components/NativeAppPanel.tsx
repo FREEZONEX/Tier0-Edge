@@ -42,6 +42,7 @@ import { readAppBundleContents } from '@/utils/app-bundle-meta';
 import { useBaseStore } from '@/stores/base';
 import AppEditor, { type AppEditorState } from './AppEditor';
 import AppRoleCards from './AppRoleCards';
+import { savedSecretStatus } from '../environment';
 import styles from './NativeAppPanel.module.scss';
 
 const stages = ['queued', 'preparing', 'extracting', 'building', 'starting', 'ready'];
@@ -71,6 +72,7 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
   const [fileId, setFileId] = useState('');
   const [packageFile, setPackageFile] = useState<File>();
   const [configuration, setConfiguration] = useState<NativeAppConfiguration>();
+  const savedEnvironment = useRef<NativeAppConfiguration['environment']>([]);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [replace, setReplace] = useState<NativeAppInstallation>();
   const [grants, setGrants] = useState<NativeAppGrant[]>([]);
@@ -267,6 +269,7 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
       setRenameRoles([]);
       setFileId(result.filePath);
       setBundle(preview);
+      savedEnvironment.current = nextConfiguration.environment;
       setConfiguration(nextConfiguration);
     } catch (error) {
       if (mounted.current && !controller.signal.aborted) {
@@ -299,6 +302,14 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
     });
     if (invalidEnvironment || duplicateEnvironment) {
       setOperationError(t('nativeApp.invalidEnvironment'));
+      return;
+    }
+    if (
+      configuration.environment.some(
+        (item) => savedSecretStatus(savedEnvironment.current, configuration.environment, item) === 'moved'
+      )
+    ) {
+      setOperationError(t('nativeApp.secretScopeChanged'));
       return;
     }
     const aliases = grants.map((grant) => grant.alias.trim());
@@ -672,7 +683,13 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
         bundle={bundle}
         configuration={configuration}
         onConfigurationChange={(value) => {
-          setConfiguration(value);
+          const environment = value.environment.map((item) => {
+            if (!item.secret || item.value !== undefined) return item;
+            const status = savedSecretStatus(savedEnvironment.current, value.environment, item);
+            return { ...item, configured: status === 'retained' };
+          });
+          setConfiguration({ ...value, environment });
+          if (operationError === t('nativeApp.secretScopeChanged')) setOperationError('');
           installKey.current = uuid();
         }}
         onMediaBusyChange={setMediaBusy}
