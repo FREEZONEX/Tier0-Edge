@@ -25,7 +25,7 @@ func TestRobotConfig(t *testing.T) {
 		{"feishu", Config{MessageFormat: "card", SigningSecret: "test"}},
 		{"wecom", Config{MessageFormat: "markdown"}},
 		{"wecom", Config{MessageFormat: "text", MentionUsers: []string{"u.name-01@us", "A_1"}, MentionMobiles: []string{"+12345678"}}},
-		{"slack", Config{MessageTemplate: "{{content}}"}},
+		{"slack", Config{}},
 		{"discord", Config{SenderName: strings.Repeat("泵", common.NameMaxLen)}},
 	} {
 		tc.cfg.URL = endpoint
@@ -36,8 +36,6 @@ func TestRobotConfig(t *testing.T) {
 		kind string
 		cfg  Config
 	}{
-		{"webhook", Config{TitleTemplate: "{{title}}"}},
-		{"smtp", Config{MessageTemplate: "{{title}}", Host: "mail.example.invalid", From: "a@example.invalid", To: "b@example.invalid", Port: 587}},
 		{"teams", Config{MessageFormat: "text"}},
 		{"teams", Config{SigningSecret: "sensitive"}},
 		{"teams", Config{Username: "sensitive"}},
@@ -60,7 +58,6 @@ func TestRobotConfig(t *testing.T) {
 		{"slack", Config{DetailURL: "https://example.invalid"}},
 		{"discord", Config{SenderName: strings.Repeat("泵", common.NameMaxLen+1)}},
 		{"discord", Config{SenderName: "a\nb"}},
-		{"discord", Config{TitleTemplate: "{{invalid}}"}},
 	} {
 		if tc.kind != "smtp" {
 			tc.cfg.URL = endpoint
@@ -73,8 +70,9 @@ func TestRobotConfig(t *testing.T) {
 
 func TestRobotPayloads(t *testing.T) {
 	msg := Message{Title: "泵站", Content: "超温", Severity: "critical"}
-	cfg := Config{TitleTemplate: "[{{severity}}] {{title}}", MessageTemplate: "{{content}}!", DetailURL: "https://example.invalid/alarm"}
-	body, err := webhookBody("teams", cfg, msg)
+	cfg := Config{DetailURL: "https://example.invalid/alarm"}
+	alarm := RenderAlarmMessage(msg, "[{{severity}}] {{title}}", "{{content}}!")
+	body, err := webhookBody("teams", cfg, alarm)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"message","attachments":[{
 		"contentType":"application/vnd.microsoft.card.adaptive","contentUrl":null,

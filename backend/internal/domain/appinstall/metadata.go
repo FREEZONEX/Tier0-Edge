@@ -45,15 +45,24 @@ func (d CollectionDefinition) document() unsmeta.Document {
 	return unsmeta.Document{SchemaVersion: 1, Name: d.Name, Description: d.Description, RecordSchema: d.RecordSchema, SampleSchema: d.SampleSchema}
 }
 
+type MetadataPlanChange struct {
+	Kind   string `json:"kind"`
+	Path   string `json:"path"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
 type MetadataPlanItem struct {
-	Kind         string   `json:"kind"`
-	Key          string   `json:"key"`
-	ResourceID   string   `json:"resourceId,omitempty"`
-	Alias        string   `json:"alias"`
-	CollectionID string   `json:"collectionId"`
-	Name         string   `json:"name"`
-	Action       string   `json:"action"`
-	Permissions  []string `json:"permissions"`
+	Kind          string               `json:"kind"`
+	Key           string               `json:"key"`
+	ResourceID    string               `json:"resourceId,omitempty"`
+	Alias         string               `json:"alias"`
+	CollectionID  string               `json:"collectionId"`
+	Name          string               `json:"name"`
+	Action        string               `json:"action"`
+	Permissions   []string             `json:"permissions"`
+	Changes       []string             `json:"changes,omitempty"`
+	ChangeDetails []MetadataPlanChange `json:"changeDetails,omitempty"`
 }
 
 func parseBundleMetadata(raw []byte) (*BundleMetadata, error) {
@@ -88,6 +97,8 @@ func parseBundleMetadata(raw []byte) (*BundleMetadata, error) {
 			}
 		}
 		sort.Strings(c.Permissions)
+		c.Definition.RecordSchema = unsmeta.NormalizeSchema(c.Definition.RecordSchema)
+		c.Definition.SampleSchema = unsmeta.NormalizeSchema(c.Definition.SampleSchema)
 		if err := c.Definition.document().Validate("collection"); err != nil {
 			return nil, fmt.Errorf("metadata.json collection %s: %w", c.Key, err)
 		}
@@ -126,16 +137,15 @@ func (m *Management) planMetadata(ctx context.Context, appID string, metadata *B
 		} else {
 			var existing unsmeta.Document
 			decodeErr := unsv2.Decode(row.Data, &existing)
-			oldJSON, _ := json.Marshal(existing)
-			newJSON, _ := json.Marshal(doc)
-			reuse := false
-			if c.OwnedByApp && decodeErr == nil && !bytes.Equal(oldJSON, newJSON) {
+			same := decodeErr == nil && cloudCollectionDocumentEquivalent(existing, doc)
+			reuse := same
+			if !same && c.OwnedByApp && decodeErr == nil {
 				reuse, err = reusableInstalledOwnedCollection(ctx, appID, row, existing, doc)
 				if err != nil {
 					return nil, nil, nil, err
 				}
 			}
-			if row.DeletedAt != 0 || row.MountID != nil || row.NativeAppTrashRevision != 0 || existing.PurgeJobID != "" || decodeErr != nil || !bytes.Equal(oldJSON, newJSON) && !reuse {
+			if row.DeletedAt != 0 || row.MountID != nil || row.NativeAppTrashRevision != 0 || existing.PurgeJobID != "" || decodeErr != nil || !reuse {
 				return nil, nil, nil, invalidRequest(fmt.Sprintf("metadata conflict for %s (%s): existing definition differs, is archived or mounted; no data was overwritten", c.Alias, id))
 			}
 		}
@@ -149,6 +159,62 @@ func (m *Management) planMetadata(ctx context.Context, appID string, metadata *B
 // installation may subsequently fail; definitions and business data are retained
 // so an explicit retry can reuse them without overwriting a shared Collection.
 func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallRequest, bundle Bundle) error {
+	installed, err := installedPackageDefinition(ctx, request.AppID)
+	if err != nil {
+		return err
+	}
+	if bundle.CloudCollections != nil && installed != nil {
+		if err := validateCloudGrantEvolution(installed, request.AppID, bundle.CloudCollections); err != nil {
+			return err
+		}
+		if request.packageDigest != "" && request.CollectionPlanDigest == "" {
+			plan, err := m.previewCloudCollections(ctx, request.AppID, bundle.CloudCollections)
+			if err != nil {
+				return err
+			}
+			for _, item := range plan {
+				// Legacy clients do not submit collectionPlanDigest. Reuse and
+				// add-only plans are safe because they cannot overwrite an existing
+				// definition or grant; any update/retain/removal still requires the
+				// previewed digest from a current client.
+				if item.Action != "reuse" && item.Action != "create" {
+					return invalidRequest("Collection plan changed; refresh the page, preview the package again and confirm the updated plan")
+				}
+			}
+		}
+	}
+	if request.CollectionPlanDigest != "" && bundle.CloudCollections != nil {
+		actual, err := cloudCollectionPlanDigest(ctx, request.AppID, request.packageDigest, bundle.CloudCollections)
+		if err != nil {
+			return err
+		}
+		if actual != request.CollectionPlanDigest {
+			return invalidRequest("Collection plan changed after preview; preview the package again")
+		}
+	}
+	// Capture durable Collection row history before this import can create
+	// new Collections. A Collection created by this transaction is a new
+	// grant, not a previously revoked grant.
+	var lineage map[string]bool
+	var ttlArmedBefore map[string]bool
+	if bundle.CloudCollections != nil {
+		lineage, err = cloudCollectionLineage(ctx, request.AppID, bundle.CloudCollections)
+		if err != nil {
+			return err
+		}
+		ttlArmedBefore = map[string]bool{}
+		for _, c := range bundle.CloudCollections.Collections {
+			if c.Retired {
+				continue
+			}
+			id := cloudResourceID(request.AppID, "collection", c.CollectionID)
+			armed, e := unsmeta.RecordTTLTaskArmed(ctx, id)
+			if e != nil {
+				return e
+			}
+			ttlArmedBefore[id] = armed
+		}
+	}
 	_, grants, err := m.importMetadata(ctx, request.AppID, bundle.Metadata)
 	if err != nil {
 		return err
@@ -157,6 +223,24 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 		grants, err = m.importCloudCollections(ctx, request.AppID, bundle.CloudCollections)
 		if err != nil {
 			return err
+		}
+		for _, c := range bundle.CloudCollections.Collections {
+			if c.Retired {
+				continue
+			}
+			id := cloudResourceID(request.AppID, "collection", c.CollectionID)
+			doc, e := unsmeta.ReadCollectionDefinition(ctx, id)
+			if e != nil {
+				return e
+			}
+			if e := unsmeta.RescheduleCollectionQueryIndexes(ctx, id, doc, true); e != nil {
+				return e
+			}
+			if !ttlArmedBefore[id] {
+				if e := unsmeta.SetRecordTTLPending(ctx, id, true); e != nil {
+					return e
+				}
+			}
 		}
 	}
 	if (bundle.Metadata != nil || bundle.CloudCollections != nil) && len(request.Collections) != 0 {
@@ -221,10 +305,6 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 		}
 		grants = nil // Preserve duplicate validation in the UNS domain for manual grants.
 	}
-	installed, err := installedPackageDefinition(ctx, request.AppID)
-	if err != nil {
-		return err
-	}
 	for _, grant := range grants {
 		// An unchanged release declaration does not authorize restoring a grant
 		// or permission an administrator removed after the original install.
@@ -238,9 +318,62 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 				continue
 			}
 		}
+		if bundle.CloudCollections != nil {
+			known := false
+			if installed != nil && installed.CloudCollections != nil {
+				for _, prior := range installed.CloudCollections.Collections {
+					if cloudResourceID(request.AppID, "collection", prior.CollectionID) != grant.CollectionID {
+						continue
+					}
+					known = true
+					if !strings.EqualFold(prior.Alias, grant.Alias) {
+						return invalidRequest("existing App grant conflicts with Collection alias: " + grant.Alias)
+					}
+					break
+				}
+			}
+			// The UNS persistence layer is authoritative for install history.
+			// A deterministic Collection row survives a failed common manifest
+			// commit, so a previously granted (then revoked) Collection can
+			// never be resurrected by a newer package declaration.
+			if lineage[grant.CollectionID] {
+				known = true
+			}
+			if !known {
+				for _, current := range data.Collections {
+					if current.CollectionID == grant.CollectionID || strings.EqualFold(current.Alias, grant.Alias) {
+						return invalidRequest("new Collection conflicts with an existing App grant: " + grant.Alias)
+					}
+				}
+			} else {
+				found := false
+				for _, current := range data.Collections {
+					if !strings.EqualFold(current.Alias, grant.Alias) {
+						continue
+					}
+					found = true
+					permissions := append([]string(nil), current.Permissions...)
+					sort.Strings(permissions)
+					if current.CollectionID != grant.CollectionID || !reflect.DeepEqual(permissions, grant.Permissions) {
+						return invalidRequest("existing App grant conflicts with metadata alias: " + grant.Alias + "; review the App grants before replacement")
+					}
+				}
+				if !found {
+					// A previously declared or provisioned Collection without a
+					// current grant was revoked by an administrator. Keep it
+					// revoked instead of re-adding the package grant.
+					for _, current := range data.Collections {
+						if current.CollectionID == grant.CollectionID {
+							return invalidRequest("existing App grant conflicts with Collection alias: " + grant.Alias)
+						}
+					}
+					continue
+				}
+			}
+		}
 		found := false
 		for _, old := range data.Collections {
-			if old.Alias != grant.Alias {
+			if !strings.EqualFold(old.Alias, grant.Alias) {
 				continue
 			}
 			found = true
@@ -260,7 +393,10 @@ func (m *Management) provisionDefinitionTx(ctx context.Context, request InstallR
 	}
 	changes := []unsv2.Change{{OpID: "app", Action: action, Kind: "app", ID: unsv2.Identity{ID: request.AppID}, ExpectedRevision: revision, Data: raw}}
 	_, err = m.uns.Apply(ctx, unsv2.Batch{Mode: "sync", Items: changes})
-	return err
+	if err != nil {
+		return fmt.Errorf("save App definition: %w", err)
+	}
+	return nil
 }
 
 // An App written against the shared SDK expects the platform capabilities a
@@ -365,9 +501,7 @@ func reusableInstalledOwnedCollection(ctx context.Context, appID string, row rep
 	if original == nil {
 		return false, nil
 	}
-	before, _ := json.Marshal(original)
-	proposed, _ := json.Marshal(declaration)
-	if !bytes.Equal(before, proposed) || !unsmeta.SchemaWidens(declaration.RecordSchema, current.RecordSchema) {
+	if !cloudCollectionDocumentEquivalent(*original, declaration) || !unsmeta.SchemaWidens(declaration.RecordSchema, current.RecordSchema) {
 		return false, nil
 	}
 	for _, required := range declaration.Indexes {
@@ -385,6 +519,5 @@ func reusableInstalledOwnedCollection(ctx context.Context, appID string, row rep
 	// Runtime evolution may change only Record schema/indexes and their retired
 	// history. Namespace, names, Sample configuration and other metadata stay exact.
 	current.RecordSchema, current.Indexes, current.Retired = declaration.RecordSchema, declaration.Indexes, declaration.Retired
-	stored, _ := json.Marshal(current)
-	return bytes.Equal(stored, proposed), nil
+	return cloudCollectionDocumentEquivalent(current, declaration), nil
 }

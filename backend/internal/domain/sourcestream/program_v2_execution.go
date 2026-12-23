@@ -126,9 +126,9 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 		if stored.Status == "failed" {
 			// The admitted execution already ended without recoverable outputs.
 			// Do not rerun it, but do not misreport a known failure as unknown.
-			return repo.StreamTask{}, true, ErrExecutionFailed
+			return repo.StreamTask{}, true, recordedDiagnostics(ErrExecutionFailed, stored.Summary)
 		}
-		return repo.StreamTask{}, true, ErrUnknownResult
+		return repo.StreamTask{}, true, recordedDiagnostics(ErrUnknownResult, stored.Summary)
 	}
 	executor, ok := s.executor.(interface {
 		ExecuteProgram(context.Context, streamexec.ProgramRequest, streamexec.ProgramHost) (streamexec.ProgramResult, error)
@@ -141,6 +141,7 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 		return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, err)
 	}
 	ctx, guard := WithProgramSecretGuard(ctx)
+	guard.observeData(raw)
 	ctx, checkpoint := withProgramCheckpoint(ctx, nil)
 	host, err := s.programV2Host(ctx, manifest, snapshots, runID, ref.EntryID, s.programReader, false, nil, nil, run)
 	if err != nil {
@@ -174,7 +175,7 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 		}
 		return data, callErr
 	}
-	result, err := executor.ExecuteProgram(workerCtx, streamexec.ProgramRequest{SourceAliases: def.sourceAliases(), Code: def.Script.Code, TimeoutMs: def.Script.TimeoutMs,
+	result, err := executor.ExecuteProgram(workerCtx, streamexec.ProgramRequest{CaptureLogs: true, SourceAliases: def.sourceAliases(), Code: def.Script.Code, TimeoutMs: def.Script.TimeoutMs,
 		Input: raw, Context: metadata, EntryID: ref.EntryID, ExpectedManifest: &manifest, WorkerScope: workerScope}, guardedHost)
 	if cause := context.Cause(workerCtx); errors.Is(cause, ErrUnknownResult) {
 		err = cause
@@ -182,23 +183,36 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 	if observed.dependencyWasDeleted() {
 		err = errors.Join(err, repo.ErrStreamDependencyDeleted)
 	}
+	err = observed.failure(err)
+	redactExecution(ctx, nil, result.Logs, err)
+	if len(result.Logs) > 0 {
+		addRunLogs(summaryFields, result.Logs)
+		encoded, _ := json.Marshal(summaryFields)
+		run.Summary = string(encoded)
+	}
 	if err != nil {
-		return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, observed.failure(err))
+		return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, err)
+	}
+	// A caught host failure can still explain a later validation error.
+	fail := func(cause error) error {
+		failure := observed.failure(cause)
+		redactExecution(ctx, nil, nil, failure)
+		return s.failProgramV2Run(ctx, run, failure)
 	}
 	result.Checkpoint = checkpoint.result()
 	if err := checkRequestExecution(ctx); err != nil {
-		return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, observed.failure(err))
+		return repo.StreamTask{}, false, fail(err)
 	}
 	guard.RedactResult(&result)
 	if err = manifest.ValidateRequestEffects(ref.EntryID, result); err != nil {
-		return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, observed.failure(err))
+		return repo.StreamTask{}, false, fail(err)
 	}
 	if err = validateProgramV2Outputs(manifest, result); err != nil {
-		return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, observed.failure(errors.Join(streamexec.ErrOutput, err)))
+		return repo.StreamTask{}, false, fail(errors.Join(streamexec.ErrOutput, err))
 	}
 	output, err := json.Marshal(result)
 	if err != nil || len(output) > streamexec.MaxProgramDataBytes {
-		return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, observed.failure(errors.Join(streamexec.ErrOutput, repo.ErrInvalidArgument)))
+		return repo.StreamTask{}, false, fail(errors.Join(streamexec.ErrOutput, repo.ErrInvalidArgument))
 	}
 	task := repo.StreamTask{ID: runID, SourceID: ref.SourceID, StreamID: ref.StreamID, VersionID: ref.VersionID, EntryID: ref.EntryID,
 		SourceRevision: ref.SourceRevision, Model: "program", Output: string(output), ReceivedAt: receivedAt}
@@ -254,6 +268,7 @@ func (s *Service) failProgramV2Run(ctx context.Context, run repo.StreamRun, caus
 	summary["phase"], summary["operationRepeated"] = "execution", false
 	recordExecutionFailure(summary, cause)
 	encoded, _ := json.Marshal(summary)
+	cause = recordedDiagnostics(cause, string(encoded))
 	var elapsed int64
 	if run.CreatedAt > 0 {
 		elapsed = max(0, time.Now().UnixMilli()-run.CreatedAt)
@@ -505,6 +520,7 @@ func (s *Service) commitProgramV2Task(ctx context.Context, task repo.StreamTask,
 		return result, repo.ErrInvalidArgument
 	}
 	summary["phase"], summary["targets"], summary["usesNATS"], summary["operationRepeated"] = "uns-commit", targets, usesNATS, false
+	addRunLogs(summary, result.Logs)
 	recordCommitError(summary, errors.Join(failures...))
 	encoded, _ := json.Marshal(summary)
 	status := "succeeded"

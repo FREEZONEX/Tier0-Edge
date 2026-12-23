@@ -21,10 +21,25 @@ type Message struct {
 	Title, Content string
 	Severity       string
 	Timestamp      int64
+	// Alarm values are captured before enqueue. Empty fields represent missing
+	// data, while a reported zero is the string "0". They are never read from
+	// manual send requests or refreshed on retries.
+	DeviceName string `json:",omitempty"`
+	StreamName string `json:",omitempty"`
+	PointName  string `json:",omitempty"`
+	Value      string `json:",omitempty"`
+	Threshold  string `json:",omitempty"`
+	Unit       string `json:",omitempty"`
 }
 
 func TestMessage() Message {
-	return Message{Title: "Tier0", Content: "Connector test", Severity: "warning", Timestamp: time.Now().UnixMilli()}
+	// Keep the existing connectivity test identifiable and supply example
+	// readings when an administrator tries a point-specific template.
+	return Message{
+		Title: "Tier0", Content: "Connector test", Severity: "warning", Timestamp: time.Now().UnixMilli(),
+		DeviceName: "Test compressor 2", StreamName: "Test stream", PointName: "Discharge temperature",
+		Value: "92.6", Threshold: "85", Unit: "°C",
+	}
 }
 
 type SendInput struct {

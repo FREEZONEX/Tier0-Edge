@@ -281,7 +281,7 @@ func runProgramChildExchange(ctx context.Context, reader *ExchangeReader, writeF
 		return reply.ProgramReply.Data, nil
 	}, compiled)
 	if executeErr != nil {
-		result = ProgramResult{Error: executeErr.Error(), ScriptFailure: ScriptFailureOf(executeErr)}
+		result = ProgramResult{Error: executeErr.Error(), ScriptFailure: ScriptFailureOf(executeErr), Logs: result.Logs}
 	}
 	// A timed-out VM may finish while the host goroutine is waiting for its
 	// reply. Serialize only writes: locking the whole pipe here would deadlock.

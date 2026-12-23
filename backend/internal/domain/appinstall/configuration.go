@@ -274,13 +274,18 @@ func (s *Service) configurationPath(appID, ref string) (string, error) {
 	return filepath.Join(s.options.Root, appID, "configuration", ref+".enc"), nil
 }
 func (s *Service) saveConfiguration(appID string, c *DeploymentConfiguration) (string, error) {
+	ref, _, err := s.saveConfigurationTracked(appID, c)
+	return ref, err
+}
+
+func (s *Service) saveConfigurationTracked(appID string, c *DeploymentConfiguration) (string, bool, error) {
 	raw, err := json.Marshal(c)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	aead, key, err := s.configurationCipher()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(appID + "\x00"))
@@ -288,53 +293,64 @@ func (s *Service) saveConfiguration(appID string, c *DeploymentConfiguration) (s
 	ref := hex.EncodeToString(mac.Sum(nil))
 	name, err := s.configurationPath(appID, ref)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if _, err := os.Lstat(name); err == nil {
 		if _, err := s.configurationForRef(ref, appID); err != nil {
-			return "", err
+			return "", false, err
 		}
-		return ref, nil
+		return ref, false, nil
 	} else if !os.IsNotExist(err) {
-		return "", err
+		return "", false, err
 	}
 	nonce := make([]byte, aead.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
-		return "", err
+		return "", false, err
 	}
 	encrypted := aead.Seal(nonce, nonce, raw, []byte(appID+"/"+ref))
 	dir := filepath.Dir(name)
 	if err = os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !privatefs.IsPrivate(dir, info) {
-		return "", errors.New("App configuration directory permissions invalid")
+		return "", false, errors.New("App configuration directory permissions invalid")
 	}
 	file, err := os.CreateTemp(dir, "configuration-*.tmp")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer os.Remove(file.Name())
 	if _, err = file.Write(encrypted); err != nil {
 		file.Close()
-		return "", err
+		return "", false, err
 	}
 	if err = file.Sync(); err != nil {
 		file.Close()
-		return "", err
+		return "", false, err
 	}
 	if err = file.Close(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err = os.Rename(file.Name(), name); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err = privatefs.SyncDir(dir); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return ref, nil
+	return ref, true, nil
 }
+func (s *Service) removeConfiguration(appID, ref string) error {
+	name, err := s.configurationPath(appID, ref)
+	if err != nil {
+		return err
+	}
+	if err = os.Remove(name); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return privatefs.SyncDir(filepath.Dir(name))
+}
+
 func (s *Service) configurationForRef(ref, appID string) (*DeploymentConfiguration, error) {
 	name, err := s.configurationPath(appID, ref)
 	if err != nil {
@@ -472,7 +488,7 @@ func (m *Management) Configuration(ctx context.Context, appID string) (map[strin
 		return nil, errors.New("App definition invalid")
 	}
 	b.Configuration.Name, b.Configuration.Description = header.Name, header.Description
-	return map[string]any{"configuration": maskedConfiguration(b.Configuration), "capabilities": m.runtime.configurationCapabilities()}, nil
+	return map[string]any{"configuration": maskedConfiguration(b.Configuration), "capabilities": m.runtime.configurationCapabilities(), "revision": row.Revision}, nil
 }
 
 type commonAppHeader struct {

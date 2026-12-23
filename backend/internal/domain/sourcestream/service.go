@@ -94,10 +94,7 @@ func (d StreamDefinition) OutputTargets(result ScriptResult) ([]TopicOutput, err
 	return result.Outputs, nil
 }
 
-type ScriptLog struct {
-	Level   string `json:"level"`
-	Message string `json:"message"`
-}
+type ScriptLog = streamexec.Log
 type ScriptExecutor interface {
 	Check(context.Context, ScriptDefinition) error
 	Transform(context.Context, ScriptDefinition, any, map[string]any) (ScriptResult, error)
@@ -825,6 +822,8 @@ func (s *Service) connectionSnapshot(ctx context.Context, id int64, input any) (
 		}
 	}
 	def, credential, err := s.resolveSourceTLS(ctx, id, def, credential)
+	guard, _ := ctx.Value(programSecretGuardKey{}).(*ProgramSecretGuard)
+	guard.observeCredential(credential)
 	return def, credential, source, err
 }
 func (s *Service) probeData(ctx context.Context, id int64, input any, timeoutMs int) (map[string]any, error) {
@@ -1389,6 +1388,17 @@ func runView(run repo.StreamRun) map[string]any {
 	var rawSummary any
 	_ = json.Unmarshal([]byte(run.Summary), &rawSummary)
 	summary, _ := rawSummary.(map[string]any)
+	// Older receipts may predate redaction at write time.
+	if host, ok := summary["hostError"].(map[string]any); ok {
+		for _, key := range []string{"code", "message"} {
+			if value, ok := host[key].(string); ok {
+				host[key] = maskDiagnostic(value)
+			}
+		}
+	}
+	if message, ok := summary["error"].(string); ok {
+		summary["error"] = maskDiagnostic(message)
+	}
 	view := map[string]any{"id": run.ID, "sourceId": run.SourceID, "streamId": run.StreamID, "versionId": run.VersionID, "entryId": run.EntryID, "model": run.Model, "status": run.Status, "summary": rawSummary, "durationMs": run.DurationMs, "messageId": run.MessageID, "createdAt": run.CreatedAt}
 	if run.DiagnosticAt > 0 {
 		view["diagnosticAt"], view["diagnosticCode"] = run.DiagnosticAt, run.DiagnosticCode

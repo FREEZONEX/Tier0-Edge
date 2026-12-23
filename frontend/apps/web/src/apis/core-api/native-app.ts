@@ -21,6 +21,12 @@ const configurationErrors: Record<string, string> = {
   'App access port is already in use': 'nativeApp.accessPortConflict',
   'App domain is already in use': 'nativeApp.domainConflict',
   'App domain conflicts with a platform entry': 'nativeApp.platformDomainConflict',
+  'App operation conflicts with an existing request': 'nativeApp.configurationConflict',
+  'App configuration unavailable': 'nativeApp.configurationUpdateFailed',
+  'App configuration update failed; previous configuration restored': 'nativeApp.configurationRestored',
+  'App configuration update failed and rollback failed': 'nativeApp.configurationRollbackFailed',
+  'Only runtime environment variables can be updated here': 'nativeApp.runtimeEnvironmentOnly',
+  'Secret environment variables must remain secret': 'nativeApp.secretRequired',
 };
 export const nativeAppErrorMessage = (error: unknown, fallback: string, format?: NativeAppErrorFormatter): string => {
   const translated = (key: string, values: Record<string, string | number> = {}, original = key) =>
@@ -35,6 +41,8 @@ export const nativeAppErrorMessage = (error: unknown, fallback: string, format?:
         : '';
   if (/^timeout of \d+ms exceeded$/i.test(message)) return translated('common.requestTimeout');
   if (message === 'Network Error') return translated('common.networkFailed');
+  if (message === 'This App is in the Recycle Bin; restore it before updating')
+    return translated('nativeApp.recycleBinUpdateBlocked', {}, message);
   if (configurationErrors[message]) return translated(configurationErrors[message], {}, message);
   if (message.startsWith('App gateway TLS certificate: '))
     return translated(
@@ -77,6 +85,14 @@ export interface NativeAppCapabilities {
   access?: NativeAppAccessCapabilities;
   reason?: string;
 }
+export type NativeAppMetadataChange =
+  'schema' | 'sampleSchema' | 'indexes' | 'name' | 'description' | 'directory' | 'permissions';
+export interface NativeAppMetadataChangeDetail {
+  kind: string;
+  path: string;
+  before: string;
+  after: string;
+}
 export interface NativeAppBundle {
   configuration?: NativeAppConfiguration;
   capabilities?: NativeAppCapabilities;
@@ -100,6 +116,7 @@ export interface NativeAppBundle {
     }[];
   };
   metadata?: { schemaVersion: number; namespace: string };
+  collectionPlanDigest?: string;
   cloudCollections?: {
     collections: {
       alias: string;
@@ -116,7 +133,9 @@ export interface NativeAppBundle {
     alias: string;
     collectionId: string;
     name: string;
-    action: 'create' | 'reuse';
+    action: 'create' | 'reuse' | 'update' | 'retain';
+    changes?: NativeAppMetadataChange[];
+    changeDetails?: NativeAppMetadataChangeDetail[];
     permissions: string[];
   }[];
 }
@@ -224,6 +243,28 @@ export const getNativeAppConfiguration = (appId: string) =>
   coreApi.get(`/app-runtime/apps/${encodeURIComponent(appId)}/configuration`, quiet) as Promise<{
     configuration: NativeAppConfiguration;
     capabilities: NativeAppCapabilities;
+    revision: number;
+  }>;
+export const updateNativeAppConfiguration = (
+  appId: string,
+  data: { expectedRevision: number; environment: NativeAppEnvironment[] }
+) =>
+  coreApi.put(
+    `/app-runtime/apps/${encodeURIComponent(appId)}/configuration`,
+    {
+      expectedRevision: data.expectedRevision,
+      environment: data.environment.map(({ key, value, scope, secret }) => ({ key, value, scope, secret })),
+    },
+    {
+      ...quiet,
+      timeout: 180000,
+    }
+  ) as Promise<{
+    appId: string;
+    configuration: NativeAppConfiguration;
+    revision: number;
+    changed: boolean;
+    restarted: boolean;
   }>;
 export const nativeAppAssetUrl = (assetId?: string) =>
   assetId ? `/api/core/assets/${encodeURIComponent(assetId)}/download` : undefined;
@@ -235,6 +276,7 @@ export const installNativeApp = (data: {
   collections: NativeAppGrant[];
   skipInvalidRoles?: boolean;
   rolePlanDigest?: string;
+  collectionPlanDigest?: string;
   renameRoleKeys?: string[];
 }) => coreApi.post('/app-runtime/install', data, quiet) as Promise<NativeAppJob>;
 export const getNativeAppJob = (jobId: string) =>

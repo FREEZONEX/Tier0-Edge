@@ -3,7 +3,14 @@ import test from 'node:test';
 import { editorProgramDocument, nativeProgramDocument } from '../../../../apis/core-api/source-stream-program-codec.ts';
 import { acquisitionProgram, initialAcquisition } from './opcua-collection.ts';
 import { programPreview } from './program-preview.ts';
-import { collectionWorkflow, readWorkflow, withWorkflow } from './program-workflow.ts';
+import {
+  collectionWorkflow,
+  newWorkflow,
+  newWorkflowAction,
+  readWorkflow,
+  withWorkflow,
+  workflowCodeDraft,
+} from './program-workflow.ts';
 import { initialTagTableSpec, tagTableProgram } from './tag-table-acquisition.ts';
 import { initialWritebackSpec, writebackProgram } from './writeback-program.ts';
 
@@ -34,6 +41,30 @@ test('a quick collection and its converted Workflow show the same points, output
   assert.equal(converted.kind, 'workflow');
   assert.deepEqual(converted.points, quick.points);
   assert.equal(programPreview({ ...document, script: document.script + '\n// changed' }), undefined);
+});
+
+test('switching to code preserves the draft and its bindings and never converts a placeholder script', () => {
+  const flow = newWorkflow();
+  flow.actions = [newWorkflowAction('write', 'save', 'trigger')];
+  assert.equal(workflowCodeDraft(withWorkflow(base, flow)), undefined);
+
+  flow.actions = [newWorkflowAction('script', 'normalize', 'trigger')];
+  const original = withWorkflow(
+    {
+      ...base,
+      sourceBindings: [{ sourceId: source.id, configRevision: 3 }],
+      extensions: { custom: { enabled: true } },
+    },
+    flow
+  );
+  const before = structuredClone(original);
+  const code = workflowCodeDraft(original);
+  assert.equal(code.script, original.script.slice(original.script.indexOf('\n') + 1));
+  assert.deepEqual(code.extensions, { custom: { enabled: true } });
+  assert.deepEqual(code.sourceBindings, before.sourceBindings);
+  assert.equal(programPreview(code), undefined);
+  assert.equal(programPreview(original).kind, 'workflow');
+  assert.deepEqual(original, before);
 });
 
 test('tag table preview counts enabled points under their actual target collections', () => {

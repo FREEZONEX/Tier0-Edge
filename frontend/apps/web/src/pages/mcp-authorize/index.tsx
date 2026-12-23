@@ -90,18 +90,20 @@ function ConsentForm({ requestId }: { requestId: string }) {
   const selected = request
     ? mcpPresetScopes(preset, request.requestedScopes, request.availableScopes, { deploy, mqtt })
     : [];
-  const writeScopes = request ? mcpPresetScopes('write', request.requestedScopes, request.availableScopes) : [];
   const readScopes = request ? mcpPresetScopes('read', request.requestedScopes, request.availableScopes) : [];
-  const changeScopes = selected.filter((scope) => !readScopes.includes(scope));
+  const writeScopes = request ? mcpPresetScopes('write', request.requestedScopes, request.availableScopes) : [];
+  const allScopes = request ? mcpPresetScopes('all', request.requestedScopes, request.availableScopes) : [];
   const canWrite = writeScopes.length > readScopes.length;
-  const requestedWrite = request
-    ? mcpPresetScopes('write', request.requestedScopes, request.requestedScopes).length >
+  const canSelectAll = allScopes.length > writeScopes.length;
+  const requestedMoreThanRead = request
+    ? mcpPresetScopes('all', request.requestedScopes, request.requestedScopes).length >
       mcpPresetScopes('read', request.requestedScopes, request.requestedScopes).length
     : false;
   const canDeploy = !!request && mcpCanRequestAppDeploy(request.requestedScopes, request.availableScopes);
   const canMQTT = !!request && mcpCanRequestMQTT(request.requestedScopes, request.availableScopes);
-  const canDelete = !!request?.requestedScopes.includes('uns.delete') && request.availableScopes.includes('uns.delete');
+  const canDelete = allScopes.includes('uns.delete');
 
+  const changeScopes = selected.filter((scope) => !readScopes.includes(scope));
   const decide = async (allow: boolean) => {
     if (!request || request.requestId !== requestId || submitting) return;
     setDecision(allow ? 'allow' : 'deny');
@@ -150,7 +152,7 @@ function ConsentForm({ requestId }: { requestId: string }) {
     [
       { value: 'read', color: 'gold', disabled: false },
       { value: 'write', color: 'purple', disabled: !canWrite },
-      { value: 'all', color: 'blue', disabled: !canDelete && !canDeploy && !canMQTT },
+      { value: 'all', color: 'blue', disabled: !canSelectAll },
     ] as const
   ).map(({ value, color, disabled }) => ({
     value,
@@ -210,14 +212,8 @@ function ConsentForm({ requestId }: { requestId: string }) {
                   options={options}
                 />
                 <p id="scope-description">{t(`presetDesc.${preset}`)}</p>
-                {!canWrite && !canMQTT && !canDelete && !canDeploy && (
-                  <p>
-                    {t(
-                      requestedWrite || request.requestedScopes.includes(MCP_MQTT_MANAGE_SCOPE)
-                        ? 'accountReadOnly'
-                        : 'requestReadOnly'
-                    )}
-                  </p>
+                {!canWrite && !canSelectAll && (
+                  <p>{t(requestedMoreThanRead ? 'accountReadOnly' : 'requestReadOnly')}</p>
                 )}
               </div>
               {preset === 'all' && canDelete && <Alert type="warning" showIcon message={t('deleteIncluded')} />}

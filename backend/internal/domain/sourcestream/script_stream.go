@@ -133,7 +133,7 @@ func (s *Service) transformScript(ctx context.Context, def StreamDefinition, inp
 	})
 	if sub != nil {
 		if f := streamexec.ScriptFailureOf(err); f != nil {
-			err = &streamexec.ScriptFailure{Kind: f.Kind}
+			err = &streamexec.ScriptFailure{Kind: f.Kind, Message: f.Message}
 		}
 	}
 	if err == nil && result.Outputs != nil {

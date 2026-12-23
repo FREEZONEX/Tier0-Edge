@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC } from '
 import { useRequest } from 'ahooks';
 import { Alert, App, Input, Segmented, Select, Space } from 'antd';
 import { Checkmark, Edit, Play } from '@carbon/icons-react';
-import { Database, GitBranch, Send, SquareCode } from 'lucide-react';
+import { Database, GitBranch, Send, SquareCode, Undo2 } from 'lucide-react';
 import { v4 as uuid } from 'uuid';
 import { type ProgramDocument, type ProgramManifest, type Source, type Stream } from '@/apis/core-api/source-stream';
 import { MetadataWriteRejected, type UnsMetadata } from '@/apis/core-api/uns-metadata';
@@ -13,16 +13,21 @@ import { hasPermission } from '@/utils/auth';
 import { permitsStream } from '@/apis/core-api/engineer-site-access';
 import { MAX_LENGTHS } from '@/utils/limits';
 import { useTranslate } from '@/hooks';
+import { useBaseStore } from '@/stores/base';
 import ComButton from '@/components/com-button';
 import { openConfirmModal } from '@/components/confirm-modal';
 import ProModal from '@/components/pro-modal';
-import ProgramWorkflowEditor from './ProgramWorkflowEditor';
+import ProgramWorkflowEditor, { type WorkflowTestHandle } from './ProgramWorkflowEditor';
+import { clearWorkflowDraft, readWorkflowDraft, workflowDraftKey, writeWorkflowDraft } from './workflow-local-draft';
+import WorkflowMore from './WorkflowMore';
+import { formatProgramScript } from './program-format';
 import useWorkflowMetadata from './use-workflow-metadata';
 import { collectorAcquisition, collectorTags } from './workflow-collector';
 import outputStyles from './point-output.module.scss';
 import {
   collectionWorkflow,
   withWorkflow,
+  workflowCodeDraft,
   workflowIssues,
   workflowJSON,
   workflowResourceRefs,
@@ -128,7 +133,8 @@ const ProgramDraftModal: FC<{
   onSaved,
   onClose,
 }) => {
-  const { api: sourceStreamApi, saveMetadata, engineerSite } = useSourceStreamScope();
+  const { api: sourceStreamApi, saveMetadata, engineerSite, nodeId } = useSourceStreamScope();
+  const userId = useBaseStore((state) => state.currentUserInfo?.sub || state.currentUserInfo?.preferredUsername);
   const t = useTranslate();
   const { message, modal } = App.useApp();
   // 冻结打开时的版本；后台刷新不能使旧草稿悄悄获得新 revision 的覆盖权。
@@ -138,7 +144,6 @@ const ProgramDraftModal: FC<{
       return { id: undefined, revision: 0, raw: JSON.stringify({ ...initial, name: initialName }, null, 2) };
     return { id: stream?.id, revision: stream?.revision ?? 0, raw: JSON.stringify(initial, null, 2) };
   });
-  // 三种编辑方式共用完整文档，切换视图时不需要重建脚本。
   const [raw, setRaw] = useState(baseline.raw);
   const [templateSource, setTemplateSource] = useState(initialSource);
   const [createIntent, setCreateIntent] = useState<StreamIntent>(() =>
@@ -232,8 +237,9 @@ const ProgramDraftModal: FC<{
   const workflowMetadata = useWorkflowMetadata(
     !!collector || !!workflow?.actions.some((action) => action.kind === 'write')
   );
-  const [openedAsFlow] = useState(!!stream && !!workflow);
-  const flowPage = fullPage && (workflowWizard || (openedAsFlow && !editingCollector));
+  const [openedAsFlow] = useState(!!stream && !!document && (!!workflow || !supportsGuided));
+  const [conversion, setConversion] = useState<{ original: string; generated: string }>();
+  const flowPage = fullPage && (workflowWizard || !!conversion || (openedAsFlow && !editingCollector));
   const [openedAsAcquisition] = useState(!!stream && !!form);
   const acquisitionPage = fullPage && (guided ? !!form && !workflowWizard : openedAsAcquisition && !collector);
   const pointWizard = guided && !!form && !workflowWizard;
@@ -255,7 +261,18 @@ const ProgramDraftModal: FC<{
   const [validated, setValidated] = useState<{ raw: string; manifest: ProgramManifest }>();
   const [tagSample, setTagSample] = useState<{ source: string; data: string }>();
   const [testing, setTesting] = useState<false | 'flow' | 'sample'>(false);
-  const dirty = raw !== baseline.raw || creatingTarget;
+  const workflowTestRef = useRef<WorkflowTestHandle>(null);
+  const draftKey =
+    fullPage && !confirmDocument ? workflowDraftKey(userId, nodeId ?? engineerSite?.nodeId, baseline.id) : undefined;
+  const [checkpoint, setCheckpoint] = useState<{ raw: string; tables: PlannedTagTable[] }>();
+  const [dismissed, setDismissed] = useState(false);
+  const pendingDraft = useMemo(
+    () => (!dismissed && !checkpoint ? readWorkflowDraft(draftKey, baseline.revision) : null),
+    [draftKey, baseline.revision, dismissed, checkpoint]
+  );
+  const dirty =
+    creatingTarget ||
+    (checkpoint ? raw !== checkpoint.raw || plannedTagTables !== checkpoint.tables : raw !== baseline.raw);
   const lastStep = pointWizard || writebackWizard || tagTableWizard ? 1 : 0;
   const currentStep = Math.min(step, lastStep);
   const allowed =
@@ -356,6 +373,73 @@ const ProgramDraftModal: FC<{
     !!document.name.trim() &&
     Array.from(document.name.trim()).length <= MAX_LENGTHS.name &&
     Array.from(document.description ?? '').length <= MAX_LENGTHS.description;
+  // Incomplete workflows compile to a placeholder. Never send that script to the server.
+  const localOnly = workflowWizard && !valid && !!draftKey && !uncertainWrite;
+  const pendingName = pendingDraft && readProgramDocument(pendingDraft.raw)?.name;
+  const saveInTab = (confirmed = false) => {
+    if (
+      !localOnly ||
+      !document ||
+      !live.current.allowed ||
+      !live.current.mounted ||
+      live.current.raw !== raw ||
+      busy ||
+      !nameReady
+    )
+      return;
+    if (pendingDraft && !confirmed) {
+      openConfirmModal(modal, {
+        title: t('Workflow.stash'),
+        content: t('Workflow.replaceStash', { name: pendingName || title }),
+        okText: t('common.confirm'),
+        cancelText: t('common.cancel'),
+        onOk: () => saveInTab(true),
+      });
+      return;
+    }
+    const snapshot = suggestedName ? JSON.stringify(document) : raw;
+    if (
+      !writeWorkflowDraft(draftKey, {
+        revision: baseline.revision,
+        raw: snapshot,
+        plannedTagTables,
+        ...(creating ? { sourceId: templateSource?.id, createIntent } : {}),
+      })
+    ) {
+      message.error(t('Workflow.stashFailed'));
+      return;
+    }
+    setCheckpoint({ raw, tables: plannedTagTables });
+    setFailure(undefined);
+    message.success(t('Workflow.stashed'));
+  };
+  const resumeDraft = async () => {
+    if (!pendingDraft || dirty || busy || !allowed || live.current.running) return;
+    live.current.running = true;
+    setBusy(true);
+    try {
+      const source =
+        creating && pendingDraft.sourceId ? await sourceStreamApi.source(pendingDraft.sourceId) : undefined;
+      if (!live.current.mounted || !live.current.allowed || live.current.raw !== raw) return;
+      if (creating) {
+        setTemplateSource(source);
+        setCreateIntent(pendingDraft.createIntent ?? 'workflow');
+      }
+      setNameEdited(true);
+      setRaw(pendingDraft.raw);
+      setPlannedTagTables(pendingDraft.plannedTagTables);
+      setCheckpoint({ raw: pendingDraft.raw, tables: pendingDraft.plannedTagTables });
+      setMode('guided');
+      setStep(0);
+      setFailure(undefined);
+      setValidated(undefined);
+    } catch (error) {
+      if (live.current.mounted) message.error(sourceRequestErrorMessage(error, t));
+    } finally {
+      live.current.running = false;
+      if (live.current.mounted) setBusy(false);
+    }
+  };
   const perform = async (action: 'save' | 'save-and-publish' | 'validate' | 'test') => {
     const saving = action === 'save' || action === 'save-and-publish';
     if (
@@ -383,7 +467,9 @@ const ProgramDraftModal: FC<{
       if (saving) {
         let value = { ...output, name: document.name.trim() };
         if (value.sources?.length || value.sourceBindings?.length) {
-          async function refresh<T extends { sourceId: string; configRevision: RuntimeInt64 }>(bindings: T[]): Promise<T[]> {
+          async function refresh<T extends { sourceId: string; configRevision: RuntimeInt64 }>(
+            bindings: T[]
+          ): Promise<T[]> {
             return Promise.all(
               bindings.map(async (binding) => ({
                 ...binding,
@@ -457,6 +543,7 @@ const ProgramDraftModal: FC<{
             : await sourceStreamApi.createStream(value);
         if (!live.current.mounted || !live.current.allowed || live.current.raw !== snapshot) return;
         savedDraft = true;
+        if (checkpoint || baseline.id) clearWorkflowDraft(draftKey);
         markSaved();
         if (action === 'save-and-publish') {
           try {
@@ -651,7 +738,7 @@ const ProgramDraftModal: FC<{
           disabled={!allowed || !valid || busy || !!pendingTableCount}
           onClick={() => perform('test')}
         >
-          {t(flowPage ? 'Workflow.testFlow' : 'SourceStream.testRun')}
+          {t(workflowWizard && flowPage ? 'Workflow.testFlow' : 'SourceStream.testRun')}
         </ComButton>
       )}
     </>
@@ -661,13 +748,19 @@ const ProgramDraftModal: FC<{
       <ComButton
         type={(pointWizard || writebackWizard || tagTableWizard || workflowWizard) && canDeploy ? 'default' : 'primary'}
         disabled={
-          !allowed || !valid || !nameReady || busy || ((pointWizard || writebackWizard || tagTableWizard) && !stepReady)
+          !allowed ||
+          (!valid && !localOnly) ||
+          !nameReady ||
+          busy ||
+          ((pointWizard || writebackWizard || tagTableWizard) && !stepReady)
         }
-        onClick={() => perform('save')}
+        onClick={() => (localOnly ? saveInTab() : perform('save'))}
       >
-        {pendingTableCount
-          ? t('Acquisition.createTablesAndSave', { count: pendingTableCount })
-          : t('SourceStream.saveDraft')}
+        {localOnly
+          ? t('Workflow.stash')
+          : pendingTableCount
+            ? t('Acquisition.createTablesAndSave', { count: pendingTableCount })
+            : t('SourceStream.saveDraft')}
       </ComButton>
       {(pointWizard || writebackWizard || tagTableWizard || workflowWizard) && canDeploy && (
         <ComButton
@@ -815,6 +908,41 @@ const ProgramDraftModal: FC<{
     setFailure(undefined);
     setTesting(false);
   };
+  const codeDraft = workflowWizard && document && !creating ? workflowCodeDraft(document) : undefined;
+  const convertToCode = () => {
+    if (!codeDraft || !allowed || busy || pendingTableCount) return;
+    openConfirmModal(modal, {
+      title: t('Workflow.toCode'),
+      content: t('Workflow.toCodeConfirm'),
+      okText: t('Workflow.toCode'),
+      cancelText: t('common.cancel'),
+      onOk: () => {
+        if (!live.current.allowed || live.current.running || live.current.raw !== raw) return;
+        const formatted = { ...codeDraft, script: formatProgramScript(codeDraft.script).code };
+        // Pretty-printing a compact point table can exceed the script size limit.
+        const generated = JSON.stringify(acquisitionLimit(formatted) ? codeDraft : formatted, null, 2);
+        setConversion({ original: raw, generated });
+        setRaw(generated);
+        changeMode('code');
+      },
+    });
+  };
+  const undoConversion = () => {
+    if (!conversion || busy || !allowed) return;
+    const restore = () => {
+      setRaw(conversion.original);
+      setConversion(undefined);
+      changeMode('guided');
+    };
+    if (conversion.generated === raw) return restore();
+    openConfirmModal(modal, {
+      title: t('Workflow.undoCode'),
+      content: t('Workflow.undoCodeConfirm'),
+      okText: t('Workflow.undoCode'),
+      cancelText: t('common.cancel'),
+      onOk: restore,
+    });
+  };
   const modeSwitch =
     !creating &&
     !editingCollector &&
@@ -861,8 +989,33 @@ const ProgramDraftModal: FC<{
   }, [collector, form, tagTable, planned, plannedTagTables, pendingTableCount, workflowMetadata.items]);
   const content = (
     <div className={flowPage && workflowWizard ? pageStyles['flow-stage'] : styles.section}>
-      {stream && !guided && <Alert type="info" showIcon message={t('SourceStream.deployHint')} />}
+      {stream && !guided && !flowPage && <Alert type="info" showIcon message={t('SourceStream.deployHint')} />}
       {!allowed && <Alert type="warning" showIcon message={t('SourceStream.forbidden')} />}
+      {allowed && pendingDraft && !dirty && (
+        <Alert
+          type="info"
+          showIcon
+          message={t('Workflow.stashFound', { name: pendingName || title })}
+          action={
+            <Space>
+              <ComButton size="small" type="link" disabled={busy} onClick={resumeDraft}>
+                {t('Workflow.resume')}
+              </ComButton>
+              <ComButton
+                size="small"
+                type="text"
+                disabled={busy}
+                onClick={() => {
+                  clearWorkflowDraft(draftKey);
+                  setDismissed(true);
+                }}
+              >
+                {t('Workflow.discardStash')}
+              </ComButton>
+            </Space>
+          }
+        />
+      )}
       {pointLimit && <Alert type="error" showIcon message={t(pointLimit, { limit: MAX_SOURCE_RESOURCES })} />}
       {failure && (
         <Alert
@@ -920,6 +1073,7 @@ const ProgramDraftModal: FC<{
       )}
       {workflowWizard && (
         <ProgramWorkflowEditor
+          testRef={workflowTestRef}
           onTestSample={setTagSample}
           metadata={workflowMetadata}
           collector={collectorSetup}
@@ -987,11 +1141,44 @@ const ProgramDraftModal: FC<{
           backLabel={t(creating ? 'StreamRegistry.allStreams' : 'common.back')}
           nameInput={inlineNameNode}
           headerContent={inlineSourceHeader && !flowPage ? sourceHeaderNode : undefined}
-          headerActions={flowPage ? <Space wrap>{saveActions}</Space> : acquisitionPage ? modeSwitch : undefined}
+          headerActions={
+            flowPage ? (
+              <Space wrap>
+                {saveActions}
+                {document && (
+                  <WorkflowMore
+                    document={document}
+                    onConvert={workflowWizard && !creating ? convertToCode : undefined}
+                    disabled={!codeDraft || !allowed || busy || !!pendingTableCount}
+                  />
+                )}
+              </Space>
+            ) : acquisitionPage ? (
+              modeSwitch
+            ) : undefined
+          }
           toolbar={
             flowPage && (
               <>
-                {creating ? sourceHeaderNode : modeSwitch}
+                {creating ? (
+                  sourceHeaderNode
+                ) : (
+                  <span className={pageStyles['editor-kind']}>
+                    {workflowWizard ? <GitBranch size={16} /> : <SquareCode size={16} />}
+                    {t(workflowWizard ? 'Workflow.workflow' : 'Workflow.codeMode')}
+                  </span>
+                )}
+                {conversion && (
+                  <ComButton
+                    type="link"
+                    size="small"
+                    disabled={busy || !allowed}
+                    icon={<Undo2 size={14} />}
+                    onClick={undoConversion}
+                  >
+                    {t('Workflow.undoCode')}
+                  </ComButton>
+                )}
                 <div className={pageStyles['flow-checks']}>{checkActions}</div>
               </>
             )
@@ -1017,6 +1204,15 @@ const ProgramDraftModal: FC<{
       )}
       {testing === 'flow' && allowed && document && workflow && (
         <WorkflowTestModal
+          onResult={(run) => workflowTestRef.current?.apply(run)}
+          onEditStep={
+            workflowWizard
+              ? (id) => {
+                  setTesting(false);
+                  workflowTestRef.current?.edit(id);
+                }
+              : undefined
+          }
           initialInput={tagSample?.source === workflowJSON(workflow.trigger) ? tagSample.data : undefined}
           document={document}
           workflow={workflow}

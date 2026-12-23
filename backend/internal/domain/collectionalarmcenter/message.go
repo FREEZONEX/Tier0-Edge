@@ -3,6 +3,7 @@ package collectionalarmcenter
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"backend/internal/domain/collectionalarm"
+	"backend/internal/domain/common"
 	"backend/internal/domain/connector"
 	"backend/internal/domain/notify"
 	"backend/internal/i18n"
@@ -19,23 +21,30 @@ import (
 	"gorm.io/gorm"
 )
 
-func (s *Service) queueAlarm(ctx context.Context, tx *gorm.DB, event collectionalarm.Event, name string, connectorIDs []string) error {
-	return s.connectors.QueueAlarm(ctx, tx, "", event.ID, connectorIDs, func() (connector.Message, error) {
+func (s *Service) queueAlarm(ctx context.Context, tx *gorm.DB, event collectionalarm.Event, point pointMetadata, config collectionalarm.Recipients) error {
+	return s.connectors.QueueAlarm(ctx, tx, "", event.ID, config.ConnectorIDs, func() (connector.Message, error) {
 		labels, err := s.alarmLabels(i18n.ConfiguredLanguage())
 		if err != nil {
 			return connector.Message{}, err
 		}
+		var name string
+		if point.name != "" {
+			if metadataText(point.name) == "" {
+				point.name = pointName(event.Rule.Binding, nil)
+			}
+			name = point.label(event.Rule.Binding)
+		}
 		msg := inboxMessage(event, labels, name)
 		msg.Content += " · " + time.UnixMilli(event.OccurredAt).UTC().Format(time.RFC3339)
-		return connector.Message{
+		result := connector.Message{
 			Title: msg.Title + " · " + event.Rule.Severity, Content: msg.Content,
 			Severity: event.Rule.Severity, Timestamp: event.OccurredAt,
-		}, nil
+		}
+		fillAlarmFields(&result, event, point)
+		return connector.RenderAlarmMessage(result, config.TitleTemplate, config.MessageTemplate), nil
 	})
 }
 
-// The message text and recipient links are committed with the event receipt.
-// Each language shares one message.
 func (s *Service) sendAlarmMessages(ctx context.Context, tx *gorm.DB, event collectionalarm.Event, recipients []int64, pointName string) error {
 	groups, err := notify.RecipientsByLanguage(ctx, tx, recipients)
 	if err != nil {
@@ -105,23 +114,52 @@ func inboxMessage(event collectionalarm.Event, labels map[string]string, pointNa
 	return msg
 }
 
-// Read display metadata only when a transition is delivered, never on the sampling path.
-func localPointName(ctx context.Context, b collectionalarm.Binding) string {
-	if repo.GetUnsConn(ctx) == nil {
-		return pointLabel(b, nil)
+type pointMetadata struct {
+	name, stream, device, unit string
+}
+
+func localStreamName(ctx context.Context, id int64) string {
+	if id == 0 || repo.GetUnsConn(ctx) == nil {
+		return ""
 	}
-	stream, _ := repo.NewSourceStreamRepo(ctx).Stream(ctx, b.StreamID)
+	stream, _ := repo.NewSourceStreamRepo(ctx).Stream(ctx, id)
+	return stream.Name
+}
+
+// Read display metadata only when a transition is delivered, never on the sampling path.
+func localPointMetadata(ctx context.Context, b collectionalarm.Binding) pointMetadata {
+	if repo.GetUnsConn(ctx) == nil {
+		return pointMetadata{name: pointName(b, nil)}
+	}
 	record, _ := repo.NewUnsMetaRepo(ctx).Record(ctx, b.CollectionID, b.RecordID)
 	var data map[string]any
 	_ = json.Unmarshal(record.Data, &data)
-	label := pointLabel(b, data)
-	if stream.Name != "" {
-		return stream.Name + " · " + label
+	device := metadataText(data["deviceName"])
+	if device == "" {
+		nested, _ := data["device"].(map[string]any)
+		device = metadataText(nested["name"])
 	}
-	return label
+	return pointMetadata{
+		name: pointName(b, data), stream: localStreamName(ctx, b.StreamID),
+		device: device, unit: metadataText(data["unit"]),
+	}
+}
+
+// Record attributes can be arbitrary JSON. Only short, single-line text
+// belongs in a notification, whose encrypted payload is bounded.
+func metadataText(value any) string {
+	text, ok := value.(string)
+	if !ok || common.ExceedMaxLength(text, common.DisplayNameMaxLen) {
+		return ""
+	}
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func pointLabel(b collectionalarm.Binding, data map[string]any) string {
+	return pointMetadata{name: pointName(b, data)}.label(b)
+}
+
+func pointName(b collectionalarm.Binding, data map[string]any) string {
 	name := b.RecordID
 	for _, key := range []string{"name", "displayName", "title", "tagCode", "nodeId", "address", "alias"} {
 		if v, ok := data[key].(string); ok && strings.TrimSpace(v) != "" {
@@ -132,8 +170,70 @@ func pointLabel(b collectionalarm.Binding, data map[string]any) string {
 	if len(name) == 64 && strings.Trim(name, "0123456789abcdefABCDEF") == "" {
 		name = name[:8] + "…"
 	}
+	return name
+}
+
+func (p pointMetadata) label(b collectionalarm.Binding) string {
+	name := p.name
 	if b.Field != "" && b.Field != "value" && name != b.Field {
 		name += " · " + b.Field
 	}
+	if p.stream != "" {
+		return p.stream + " · " + name
+	}
 	return name
+}
+
+func fillAlarmFields(msg *connector.Message, event collectionalarm.Event, point pointMetadata) {
+	b := event.Rule.Binding
+	msg.DeviceName, msg.PointName, msg.StreamName = point.device, metadataText(point.name), point.stream
+	if msg.PointName == "" {
+		msg.PointName = pointName(b, nil)
+	}
+	msg.Unit = b.Unit
+	// Rate, age and frequency deviations are not raw point readings.
+	switch event.Rule.Kind {
+	case collectionalarm.KindThreshold:
+		if event.Value != nil {
+			msg.Value = strconv.FormatFloat(*event.Value, 'f', -1, 64)
+		}
+		if limit := alarmThreshold(event); limit != nil {
+			msg.Threshold = strconv.FormatFloat(*limit, 'f', -1, 64)
+		}
+		if msg.Unit == "" {
+			msg.Unit = point.unit
+		}
+	case collectionalarm.KindState:
+		if value, err := collectionalarm.DecodeStateValue(event.ObservedState); err == nil {
+			msg.Value = fmt.Sprint(value)
+		}
+	}
+}
+
+// The evaluator records the same side on opening and normal recovery. A
+// recovery reading can even be beyond the opposite bound, so only use a
+// reading to disambiguate older opening events that lack a side.
+func alarmThreshold(event collectionalarm.Event) *float64 {
+	r := event.Rule
+	switch event.Reason {
+	case "high":
+		return r.High
+	case "low":
+		return r.Low
+	}
+	if r.High == nil {
+		return r.Low
+	}
+	if r.Low == nil {
+		return r.High
+	}
+	if event.State == collectionalarm.StateOpen && event.Value != nil {
+		if *event.Value > *r.High {
+			return r.High
+		}
+		if *event.Value < *r.Low {
+			return r.Low
+		}
+	}
+	return nil
 }

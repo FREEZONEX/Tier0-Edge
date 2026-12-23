@@ -37,7 +37,12 @@ export interface AlarmBinding {
   unit?: string;
 }
 
-export interface AlarmRecipients {
+export interface AlarmConnectorMessage {
+  titleTemplate?: string;
+  messageTemplate?: string;
+}
+
+export interface AlarmRecipients extends AlarmConnectorMessage {
   mode: 'inherit' | 'custom';
   userIds?: string[];
   groupIds?: string[];

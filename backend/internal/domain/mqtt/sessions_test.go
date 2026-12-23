@@ -152,3 +152,40 @@ func TestNativeDeviceRevocation(t *testing.T) {
 		t.Fatal("revocation failure must still deliver new credentials with a warning")
 	}
 }
+
+func TestEMQXDisconnectCollectsAllDeviceIDsBeforeKicking(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "docker")
+	// The native-only collection DELETE must never reach an EMQX installation.
+	t.Setenv("EMQX_API_KEY", "native")
+	t.Setenv("EMQX_API_SECRET", "test-only")
+	var calls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			q := r.URL.Query()
+			if q.Get("like_username") != "42" || q.Get("conn_state") != "connected" {
+				t.Error("unexpected account filter")
+			}
+			calls = append(calls, "page "+q.Get("page"))
+			if q.Get("page") == "1" {
+				fmt.Fprint(w, `{"data":[{"username":"42","clientid":"42-one"},{"username":"142","clientid":"142-other"}],"meta":{"hasnext":true}}`)
+			} else {
+				fmt.Fprint(w, `{"data":[{"username":"42&edgeNode","clientid":"42_two"}],"meta":{"hasnext":false}}`)
+			}
+			return
+		}
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.URL.Path == "/api/v5/clients/42-one" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	svc := &Service{emqxURL: server.URL, httpClient: server.Client()}
+	if err := svc.disconnectAccount(t.Context(), "42"); err == nil {
+		t.Fatal("partial failure not reported")
+	}
+	if got := fmt.Sprint(calls); got != "[page 1 page 2 DELETE /api/v5/clients/42-one DELETE /api/v5/clients/42_two]" {
+		t.Fatal(got)
+	}
+}

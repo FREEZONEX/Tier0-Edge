@@ -186,7 +186,7 @@ func TestNativePackageOwnershipAndLegacyRecovery(t *testing.T) {
 	require.NoError(t, m.provisionDefinition(ctx, InstallRequest{AppID: cloudID}, cloud))
 	target := cloudResourceID(cloudID, "collection", cloud.CloudCollections.Collections[0].CollectionID)
 	// Simulate a legacy row and its recorded successful installation.
-	require.NoError(t, db.Table("uns_meta").Where("kind='collection' AND id=?", target).Update("native_owner_app", nil).Error)
+	require.NoError(t, db.Table("uns_meta").Where("kind='collection' AND id=?", target).Updates(map[string]any{"native_owner_app": nil, "native_app_alias": nil}).Error)
 	manifest, err := json.Marshal(cloud)
 	require.NoError(t, err)
 	require.NoError(t, store.DB().Create(&repo.AppInstallation{AppID: cloudID, ReleaseID: uuid.NewString(), Manifest: manifest, DesiredState: "stopped", Status: "stopped", Stage: "ready", CreatedAt: 1, UpdatedAt: 1}).Error)

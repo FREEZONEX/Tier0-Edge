@@ -71,8 +71,12 @@ func (s *Service) SampleTest(ctx context.Context, document, input json.RawMessag
 		if logs == nil {
 			logs = []streamexec.Log{}
 		}
-		return map[string]any{"status": status, "errorCode": code, "snapshot": hex.EncodeToString(digest[:]), "entryId": entryID,
+		view := map[string]any{"status": status, "errorCode": code, "snapshot": hex.EncodeToString(digest[:]), "entryId": entryID,
 			"data": result.Data, "writePreview": outputs, "logs": logs, "durationMs": result.DurationMs, "mode": "isolated-sample"}
+		if result.ScriptFailure != nil {
+			view["scriptFailure"] = result.ScriptFailure
+		}
+		return view
 	}
 	bounded, cancel := context.WithTimeout(ctx, SampleTimeoutMs*time.Millisecond)
 	defer cancel()
@@ -89,7 +93,7 @@ func (s *Service) SampleTest(ctx context.Context, document, input json.RawMessag
 			return finish(streamexec.ProgramResult{}, "SAMPLE_SOURCE_BINDING_INVALID"), nil
 		}
 		if isSampleExecutionError(err) {
-			return finish(streamexec.ProgramResult{}, sampleErrorCode(err)), nil
+			return finish(streamexec.ProgramResult{ScriptFailure: streamexec.ScriptFailureOf(err)}, sampleErrorCode(err)), nil
 		}
 		return nil, err
 	}
@@ -121,11 +125,12 @@ func (s *Service) SampleTest(ctx context.Context, document, input json.RawMessag
 		blocked.Store(true)
 		return nil, streamexec.ErrSourceCall
 	})
+	redactExecution(ctx, input, result.Logs, err)
 	if blocked.Load() {
 		return finish(streamexec.ProgramResult{Logs: result.Logs}, "SAMPLE_EXTERNAL_IO_BLOCKED"), nil
 	}
 	if err != nil {
-		return finish(streamexec.ProgramResult{Logs: result.Logs}, sampleErrorCode(err)), nil
+		return finish(streamexec.ProgramResult{Logs: result.Logs, ScriptFailure: streamexec.ScriptFailureOf(err)}, sampleErrorCode(err)), nil
 	}
 	if result.Error != "" || !reflect.DeepEqual(manifest, result.Manifest) || validateProgramV2Outputs(manifest, result) != nil || manifest.ValidateRequestEffects(entryID, result) != nil {
 		return finish(streamexec.ProgramResult{Logs: result.Logs}, "SAMPLE_EXECUTION_FAILED"), nil

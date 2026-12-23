@@ -65,6 +65,10 @@ type queryIndexTask struct {
 	ReadyAt int64 `json:"readyAt,omitempty"`
 	// P95AfterMs 就绪 24 小时后同一形状的真实 p95；未复核为空
 	P95AfterMs *float64 `json:"p95AfterMs,omitempty"`
+	// TTLPending keeps a newly declared TTL from expiring records until the App
+	// release that declared it is healthy and committed. Existing/manual tasks
+	// omit this field and remain active.
+	TTLPending bool `json:"ttlPending,omitempty"`
 	// Replaces 重建时被本任务替换的旧任务 ID；新索引就绪且复核通过后旧任务才标 removing
 	Replaces []string `json:"replaces,omitempty"`
 }
@@ -287,6 +291,16 @@ func scheduleQueryIndexes(tx *gorm.DB, collectionID string, doc Document, retryF
 	if active {
 		if err := checkWorkspaceIndexQuota(tx, collectionID, wanted); err != nil {
 			return err
+		}
+	}
+	for _, row := range existing {
+		var task queryIndexTask
+		if err := json.Unmarshal(row.Data, &task); err != nil {
+			return err
+		}
+		if pendingTask, ok := wanted[row.ID]; ok && task.TTLPending {
+			pendingTask.TTLPending = true
+			wanted[row.ID] = pendingTask
 		}
 	}
 	for _, row := range existing {

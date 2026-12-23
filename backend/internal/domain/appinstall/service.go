@@ -141,10 +141,19 @@ func (s *Service) environment(ctx context.Context, id string) (map[string]string
 	return s.options.Environment(ctx, id)
 }
 func (s *Service) Install(ctx context.Context, id, filename string) (repo.AppInstallation, error) {
-	return s.install(ctx, id, filename, nil)
+	return s.install(ctx, id, filename, nil, nil)
 }
 
-func (s *Service) install(ctx context.Context, id, filename string, prepareCredentials func(context.Context, string) error, configurations ...*DeploymentConfiguration) (result repo.AppInstallation, resultErr error) {
+// applyPreparedCloudCollections makes the committed installation manifest
+// match the effective declarations (including retired lineage) used during
+// provisioning, instead of the raw ZIP's shorter list.
+func applyPreparedCloudCollections(bundle *Bundle, prepared *CloudCollections) {
+	if bundle != nil && prepared != nil {
+		bundle.CloudCollections = prepared
+	}
+}
+
+func (s *Service) install(ctx context.Context, id, filename string, prepareCredentials func(context.Context, string) error, preparedCloudCollections *CloudCollections, configurations ...*DeploymentConfiguration) (result repo.AppInstallation, resultErr error) {
 	state, leave, err := s.enter(id)
 	if err != nil {
 		return result, err
@@ -215,8 +224,10 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 		return result, err
 	}
 	candidateCreated = true
+	applyPreparedCloudCollections(&bundle, preparedCloudCollections)
 	if run := mcpRunFrom(ctx); run != nil {
-		bundle.MCPOwner = run.Owner
+		// An administrative update must not transfer ownership to the updating grant.
+		bundle.MCPOwner = run.installOwner
 	}
 	if len(configurations) > 0 && configurations[0] != nil {
 		bundle.Configuration = configurations[0]
@@ -251,6 +262,10 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 		}
 		if old.SourceAppID != "" && bundle.SourceAppID != "" && old.SourceAppID != bundle.SourceAppID {
 			return result, errors.New("replacement package belongs to a different source App")
+		}
+		// Direct installs have no prepared manifest to carry retired declarations.
+		if preparedCloudCollections == nil && bundle.CloudCollections != nil {
+			bundle.CloudCollections = mergeCloudRetired(old.CloudCollections, bundle.CloudCollections)
 		}
 	}
 	// Each release owns its log. It remains available after failed builds and
@@ -336,6 +351,11 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	manifest, err := json.Marshal(bundle)
 	if err != nil {
 		return result, err
+	}
+	if run := mcpRunFrom(ctx); run != nil {
+		if err := run.refresh(ctx); err != nil {
+			return result, err
+		}
 	}
 	if err = s.options.Repository.Commit(ctx, id, operation, previous.Revision, release, manifest, digest, bundle.Configuration.Name, bundle.Version, nativeAccessRoutes(access)); err != nil {
 		return result, err

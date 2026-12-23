@@ -19,6 +19,12 @@ type NativeAppConfiguration struct {
 	Volumes      []NativeAppVolume              `json:"volumes,optional"`
 }
 
+type NativeAppConfigurationUpdateReq struct {
+	AppId            string                         `path:"appId"`
+	ExpectedRevision int64                          `json:"expectedRevision"`
+	Environment      []NativeAppEnvironmentVariable `json:"environment,optional"`
+}
+
 type NativeAppEnvironmentVariable struct {
 	Key    string  `json:"key"`
 	Value  *string `json:"value,optional"`
@@ -37,14 +43,15 @@ type NativeAppIdReq struct {
 }
 
 type NativeAppInstallReq struct {
-	Configuration    *NativeAppConfiguration `json:"configuration,optional"`
-	FileId           string                  `json:"fileId"`
-	AppId            string                  `json:"appId,optional"`
-	IdempotencyKey   string                  `json:"idempotencyKey"`
-	SkipInvalidRoles bool                    `json:"skipInvalidRoles,optional"`
-	RolePlanDigest   string                  `json:"rolePlanDigest,optional"`
-	RenameRoleKeys   []string                `json:"renameRoleKeys,optional"`
-	Collections      []NativeAppGrant        `json:"collections,optional"`
+	Configuration        *NativeAppConfiguration `json:"configuration,optional"`
+	FileId               string                  `json:"fileId"`
+	AppId                string                  `json:"appId,optional"`
+	IdempotencyKey       string                  `json:"idempotencyKey"`
+	SkipInvalidRoles     bool                    `json:"skipInvalidRoles,optional"`
+	RolePlanDigest       string                  `json:"rolePlanDigest,optional"`
+	CollectionPlanDigest string                  `json:"collectionPlanDigest,optional"`
+	RenameRoleKeys       []string                `json:"renameRoleKeys,optional"`
+	Collections          []NativeAppGrant        `json:"collections,optional"`
 }
 
 type NativeAppJobReq struct {

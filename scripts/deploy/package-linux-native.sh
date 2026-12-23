@@ -24,7 +24,6 @@ node_dir=$(printf '%s' "$dependency_plan" | node -p 'JSON.parse(require("fs").re
 nats_dir=$(printf '%s' "$dependency_plan" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).dependencies.find(d=>d.id==="nats").name.replace(/\.tar\.gz$/,"")')
 export PATH="$cache/$node_dir/bin:$PATH"
 version=$(node "$repo/scripts/deploy/product-package.mjs" plan edge "linux/$arch" native | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).productVersion')
-revision=$(git -C "$repo" rev-parse HEAD)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 payload="$out/payload"

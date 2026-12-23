@@ -39,6 +39,11 @@ import (
 // already logged-in test user is injected directly.
 func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, extra ...string) string {
 	t.Helper()
+	return userToken(t, oauth, resource, append([]string{"uns.app.manage"}, extra...)...)
+}
+
+func userToken(t *testing.T, oauth *mcpoauth.Service, resource string, extra ...string) string {
+	t.Helper()
 	ctx := t.Context()
 	const redirect = "http://127.0.0.1/callback"
 	registration, err := oauth.Register(ctx, types.McpOAuthRegisterReq{RedirectUris: []string{redirect}})
@@ -48,7 +53,7 @@ func appToken(t *testing.T, oauth *mcpoauth.Service, resource string, extra ...s
 	hash := sha256.Sum256([]byte(verifier))
 	pending, browser, err := oauth.Begin(ctx, types.McpOAuthAuthorizeReq{ClientId: clientID, RedirectUri: redirect, Resource: resource, State: "local", ResponseType: "code", CodeChallenge: base64.RawURLEncoding.EncodeToString(hash[:]), CodeChallengeMethod: "S256"})
 	require.NoError(t, err)
-	scopes := append([]string{"uns.read", "uns.app.manage"}, extra...)
+	scopes := append([]string{"uns.read"}, extra...)
 	session := contextx.WithSubject(ctx, contextx.Subject{AuthType: "session", UserID: 1})
 	decision, err := oauth.Decide(session, types.McpOAuthDecisionReq{RequestId: pending.RequestID, Allow: true, Scopes: scopes}, browser)
 	require.NoError(t, err)
@@ -166,7 +171,10 @@ func TestLocalAppDeployment(t *testing.T) {
 		}
 		return names
 	}
-	require.NotContains(t, list(limited, false), "app_import")
+	limitedTools := list(limited, false)
+	for _, name := range []string{"app_import", "app_status", "app_logs", "app_start", "app_stop"} {
+		require.NotContains(t, limitedTools, name)
+	}
 	require.Contains(t, list(token, false), "app_import")
 	require.NotContains(t, list(token, true), "app_import")
 	call := func(auth, tool string, args any, success bool) map[string]any {
@@ -226,6 +234,9 @@ func TestLocalAppDeployment(t *testing.T) {
 			importArgs.ReplaceAppID = appID
 		}
 		installed := call(token, "app_import", importArgs, true)
+		if appID != "" {
+			require.Equal(t, appID, installed["appId"])
+		}
 		appID = installed["appId"].(string)
 		job := appStatusInput{JobID: installed["jobId"].(string)}
 		call(other, "app_status", job, false)
@@ -240,7 +251,16 @@ func TestLocalAppDeployment(t *testing.T) {
 		}
 		require.Equal(t, job.JobID, call(token, "app_import", importArgs, true)["jobId"])
 		target := appTarget{AppID: appID}
-		call(other, "app_stop", target, false)
+		if revision == "initial" {
+			// Re-register the same administrator after installation. Only the App
+			// is shared across grants, never uploads, import attempts or job logs.
+			require.Contains(t, call(token, "app_logs", job, true), "logs")
+			token = appToken(t, oauth, config.PublicURL, mcpaccess.AppDeployScope)
+			call(token, "app_preview", previewArgs, false)
+			call(token, "app_import", importArgs, false)
+			call(token, "app_status", job, false)
+			call(token, "app_logs", job, false)
+		}
 		status := call(token, "app_status", target, true)
 		require.Equal(t, true, status["running"])
 		require.Equal(t, true, status["healthy"])
@@ -261,7 +281,7 @@ func TestLocalAppDeployment(t *testing.T) {
 			t.Logf("MCP %s, HTTP %d, Node %s", revision, resp.StatusCode, info.Node)
 		}
 		check()
-		call(other, "app_logs", target, false)
+		call(other, "app_logs", job, false)
 		call(token, "app_logs", appStatusInput{JobID: job.JobID, AppID: appID}, false)
 		require.Contains(t, call(token, "app_logs", target, true), "logs")
 		require.Equal(t, false, call(token, "app_stop", target, true)["running"])
@@ -299,7 +319,7 @@ func TestLocalAppDeployment(t *testing.T) {
 		require.NotContains(t, deployTools, name)
 		require.NotContains(t, proxiedTools, name)
 	}
-	testLocalAppRoles(t, store, rolesToken, secondGrant, call)
+	testLocalAppRoles(t, store, rolesToken, secondGrant, token, call)
 
 	data := localAppZIP(t, "revoked")
 	in := appUploadInput{SizeBytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
@@ -313,7 +333,7 @@ func TestLocalAppDeployment(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, post(pending["ticket"].(string), data))
 }
 
-func testLocalAppRoles(t *testing.T, store *repo.Store, token, other string, call func(string, string, any, bool) map[string]any) {
+func testLocalAppRoles(t *testing.T, store *repo.Store, token, other, deployOnly string, call func(string, string, any, bool) map[string]any) {
 	t.Helper()
 	ctx := t.Context()
 	require.NoError(t, store.DB().Exec("INSERT INTO sys_user_info(user_id,user_name,nick_name,password,status) VALUES (11,'role-member','Test Member','unused-test-hash',1)").Error)
@@ -322,7 +342,10 @@ func testLocalAppRoles(t *testing.T, store *repo.Store, token, other string, cal
 	require.NoError(t, store.DB().Exec("INSERT INTO sys_user_group_member(user_id,group_id) VALUES(11,32)").Error)
 	require.NoError(t, repo.SaveBusinessRole(ctx, repo.BusinessRole{Key: "separate", Name: "Other team", UserIDs: []string{"11"}, GroupIDs: []string{}}))
 	raw := localAppZIP(t, "roles")
-	uploaded := call(token, "app_upload", appUploadInput{SizeBytes: int64(len(raw)), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), ZIPBase64: base64.StdEncoding.EncodeToString(raw)}, true)
+	pkg := appUploadInput{SizeBytes: int64(len(raw)), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), ZIPBase64: base64.StdEncoding.EncodeToString(raw)}
+	limited := call(deployOnly, "app_upload", pkg, true)
+	call(deployOnly, "app_preview", appPreviewInput{UploadID: limited["uploadId"].(string)}, false)
+	uploaded := call(token, "app_upload", pkg, true)
 	uploadID := uploaded["uploadId"].(string)
 	plan := call(token, "app_preview", appPreviewInput{UploadID: uploadID}, true)
 	require.Equal(t, "businessRoles", plan["visibility"])
@@ -349,18 +372,17 @@ func testLocalAppRoles(t *testing.T, store *repo.Store, token, other string, cal
 	}
 	checkAccess(false)
 	sync := roleSyncInput{AppID: id, Roles: []appinstall.BundleRole{{Key: "reviewer", Name: "Reviewers"}}, DryRun: true}
-	call(other, "sync_business_roles", sync, false)
 	call(token, "sync_business_roles", sync, true)
 	lookup := func() float64 {
 		return call(token, "list_business_roles", roleCatalogInput{Search: "reviewer"}, true)["total"].(float64)
 	}
 	require.Zero(t, lookup())
 	sync.DryRun = false
-	require.NotEmpty(t, call(token, "sync_business_roles", sync, true)["roleKeys"])
+	require.NotEmpty(t, call(other, "sync_business_roles", sync, true)["roleKeys"])
 	require.Equal(t, 1., lookup())
 	require.Empty(t, call(token, "sync_business_roles", sync, true)["roleKeys"])
 	user := roleMemberInput{AppID: id, Search: "role-member"}
-	call(other, "list_app_role_members", user, false)
+	require.Equal(t, call(token, "list_app_role_members", user, true)["items"], call(other, "list_app_role_members", user, true)["items"])
 	target := func(in roleMemberInput) map[string]any {
 		t.Helper()
 		items := call(token, "list_app_role_members", in, true)["items"].([]any)
@@ -371,7 +393,6 @@ func testLocalAppRoles(t *testing.T, store *repo.Store, token, other string, cal
 	group := roleMemberInput{AppID: id, TargetType: "group", Search: "Quality"}
 	require.Equal(t, "32", target(group)["targetId"])
 	grant := roleAssignmentInput{AppID: id, TargetType: "user", TargetID: "11", Action: "grant", RoleKeys: []string{"operator"}, DryRun: true}
-	call(other, "assign_app_roles", grant, false)
 	require.NotEmpty(t, call(token, "assign_app_roles", grant, true)["affectedApps"])
 	checkAccess(false)
 	grant.DryRun = false
@@ -381,7 +402,7 @@ func testLocalAppRoles(t *testing.T, store *repo.Store, token, other string, cal
 		call(token, "assign_app_roles", invalid, false)
 	}
 	checkAccess(false)
-	call(token, "assign_app_roles", grant, true)
+	call(other, "assign_app_roles", grant, true)
 	require.Empty(t, call(token, "assign_app_roles", grant, true)["changedRoleKeys"])
 	checkAccess(true)
 	byGroup := roleAssignmentInput{AppID: id, TargetType: "group", TargetID: "32", RoleKeys: []string{"reviewer"}, Action: "grant"}

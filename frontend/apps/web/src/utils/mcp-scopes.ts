@@ -13,6 +13,14 @@ const writeScopes = [
   'uns.stream.manage',
   'uns.app.manage',
 ];
+const fullOnlyScopes = [
+  'uns.stream.deploy',
+  'uns.stream.execute',
+  'stream.requests.read',
+  'stream.requests.invoke',
+  'stream.requests.write',
+  'uns.delete',
+];
 
 export const mcpCanRequestAppDeploy = (requested: string[], available: string[]) =>
   deployScopes.every((scope) => requested.includes(scope) && available.includes(scope));
@@ -28,7 +36,7 @@ export const mcpPresetScopes = (
   options: { deploy?: boolean; mqtt?: boolean } = {}
 ) => {
   const scopes = preset === 'read' ? readScopes : [...readScopes, ...writeScopes];
-  const allowed = preset === 'all' ? [...scopes, 'uns.delete'] : scopes;
+  const allowed = preset === 'all' ? [...scopes, ...fullOnlyScopes] : scopes;
   const selected = new Set(allowed.filter((scope) => requested.includes(scope) && available.includes(scope)));
   if ((preset === 'all' || options.deploy) && mcpCanRequestAppDeploy(requested, available)) {
     deployScopes.forEach((scope) => selected.add(scope));
@@ -43,7 +51,7 @@ export const mcpPresetScopes = (
 };
 
 export const mcpGrantPreset = (scopes: string[]): McpAccessPreset => {
-  if (scopes.includes('uns.delete') || scopes.includes(MCP_APP_ROLES_SCOPE)) return 'all';
+  if (scopes.includes(MCP_APP_ROLES_SCOPE) || fullOnlyScopes.some((scope) => scopes.includes(scope))) return 'all';
   const hasDeploy = scopes.includes(MCP_APP_DEPLOY_SCOPE);
   return scopes.some((scope) => writeScopes.includes(scope) && !(hasDeploy && scope === 'uns.app.manage'))
     ? 'write'

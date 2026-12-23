@@ -35,10 +35,10 @@ func (api *MCP) roleAccess(ctx context.Context) (*mcpRun, error) {
 }
 
 // Only the workspace role catalog is global. Reading membership or changing
-// access also requires ownership of the installed App under this grant.
+// access also requires management access to the installed local App.
 func (r *mcpRun) roleApp(ctx context.Context, id string) (unsv2.AppData, error) {
 	var app unsv2.AppData
-	if _, err := r.owned(ctx, id); err != nil {
+	if _, err := r.managedApp(ctx, id); err != nil {
 		return app, err
 	}
 	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, false, "app")
@@ -193,7 +193,7 @@ func (api *MCP) changeRoles(ctx context.Context, id string, change func(context.
 	if err != nil {
 		return nil, err
 	}
-	if _, err = run.owned(ctx, id); err != nil {
+	if _, err = run.managedApp(ctx, id); err != nil {
 		return nil, err
 	}
 	m := api.management

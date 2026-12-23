@@ -33,8 +33,7 @@ var (
 )
 
 func validateRobotSettings(kind string, cfg Config) error {
-	if !isRobot(kind) && (cfg.TitleTemplate != "" || cfg.MessageTemplate != "") ||
-		kind != "teams" && cfg.DetailURL != "" ||
+	if kind != "teams" && cfg.DetailURL != "" ||
 		kind != "discord" && cfg.SenderName != "" ||
 		kind != "feishu" && kind != "wecom" && cfg.MessageFormat != "" {
 		return errors.New("unexpected message settings for connector type")
@@ -73,9 +72,6 @@ func validateRobotSettings(kind string, cfg Config) error {
 				return errors.New("invalid WeCom mobile number")
 			}
 		}
-	}
-	if isRobot(kind) {
-		return validateRobotTemplates(cfg)
 	}
 	return nil
 }

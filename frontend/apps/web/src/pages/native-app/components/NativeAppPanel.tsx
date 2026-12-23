@@ -315,12 +315,16 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
     setSubmitting(true);
     setOperationError('');
     try {
-      if (bundle?.rolePlan) {
+      if (bundle?.rolePlan || bundle?.collectionPlanDigest) {
         const latest = await previewNativeApp(fileId);
-        if (latest.rolePlan?.digest !== bundle.rolePlan.digest) {
+        const rolePlanChanged = !!bundle.rolePlan && latest.rolePlan?.digest !== bundle.rolePlan.digest;
+        const collectionPlanChanged = latest.collectionPlanDigest !== bundle.collectionPlanDigest;
+        if (rolePlanChanged || collectionPlanChanged) {
           setBundle(latest);
           setRenameRoles([]);
-          setOperationError(t('nativeApp.rolePlanChanged'));
+          setOperationError(
+            collectionPlanChanged ? t('nativeApp.collectionPlanChanged') : t('nativeApp.rolePlanChanged')
+          );
           return;
         }
       }
@@ -361,6 +365,7 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
         idempotencyKey: installKey.current,
         skipInvalidRoles,
         rolePlanDigest: bundle?.rolePlan?.digest,
+        collectionPlanDigest: bundle?.collectionPlanDigest,
         renameRoleKeys: renameRoles,
         collections:
           retainGrants || bundle?.metadata || bundle?.cloudCollections

@@ -76,7 +76,10 @@ func (s *Service) runScript(ctx context.Context, stream repo.Stream, version rep
 			runContext[key] = value
 		}
 	}
+	operationCtx, _ = WithProgramSecretGuard(operationCtx)
 	result, executionErr := s.transformScript(operationCtx, def, input, runContext)
+	redactExecution(operationCtx, raw, result.Logs, executionErr)
+	addRunLogs(summary, result.Logs)
 	status := "succeeded"
 	if executionErr != nil {
 		status = "failed"
@@ -94,7 +97,7 @@ func (s *Service) runScript(ctx context.Context, stream repo.Stream, version rep
 		return nil, ErrUnknownResult
 	}
 	if executionErr != nil {
-		return nil, executionErr
+		return nil, withExecutionDiagnostics(executionErr, result.Logs)
 	}
 	return map[string]any{"runId": runID, "versionId": version.ID, "status": status, "result": result, "data": result.Data, "operationRepeated": false}, nil
 }

@@ -26,18 +26,20 @@ import (
 )
 
 type InstallRequest struct {
-	MCP              *mcpConfirmation         `json:"mcp,omitempty"`
-	Configuration    *DeploymentConfiguration `json:"configuration,omitempty"`
-	ConfigurationRef string                   `json:"configurationRef,omitempty"`
-	SkipInvalidRoles bool                     `json:"skipInvalidRoles,omitempty"`
-	RolePlanDigest   string                   `json:"rolePlanDigest,omitempty"`
-	RenameRoleKeys   []string                 `json:"renameRoleKeys,omitempty"`
-	FileID           string                   `json:"fileId"`
-	AppID            string                   `json:"appId,omitempty"`
-	IdempotencyKey   string                   `json:"idempotencyKey"`
-	Collections      []unsv2.Grant            `json:"collections,omitempty"`
-	AllowReplace     bool                     `json:"allowReplace,omitempty"`
-	PackageIdentity  string                   `json:"packageIdentity,omitempty"`
+	MCP                  *mcpConfirmation         `json:"mcp,omitempty"`
+	Configuration        *DeploymentConfiguration `json:"configuration,omitempty"`
+	ConfigurationRef     string                   `json:"configurationRef,omitempty"`
+	SkipInvalidRoles     bool                     `json:"skipInvalidRoles,omitempty"`
+	RolePlanDigest       string                   `json:"rolePlanDigest,omitempty"`
+	CollectionPlanDigest string                   `json:"collectionPlanDigest,omitempty"`
+	packageDigest        string
+	RenameRoleKeys       []string      `json:"renameRoleKeys,omitempty"`
+	FileID               string        `json:"fileId"`
+	AppID                string        `json:"appId,omitempty"`
+	IdempotencyKey       string        `json:"idempotencyKey"`
+	Collections          []unsv2.Grant `json:"collections,omitempty"`
+	AllowReplace         bool          `json:"allowReplace,omitempty"`
+	PackageIdentity      string        `json:"packageIdentity,omitempty"`
 }
 type Management struct {
 	runtime              *Service
@@ -62,6 +64,9 @@ func NewManagement(ctx context.Context, runtime *Service, credentials *Credentia
 		return nil, errors.New("native App management unavailable")
 	}
 	if err := recoverCollectionOwners(ctx); err != nil {
+		return nil, err
+	}
+	if err := reconcileCloudCollectionTTL(ctx); err != nil {
 		return nil, err
 	}
 	if err := repo.NewAsyncJobRepo(ctx).RecoverNativeAppJobs(ctx); err != nil {
@@ -191,14 +196,26 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 		return Bundle{}, err
 	}
 	if existing != nil {
+		if row, e := repo.NewUnsMetaRepo(ctx).Get(ctx, existing.AppID, true, "app"); e == nil && (row.DeletedAt != 0 || row.NativeAppTrashRevision != 0) {
+			return Bundle{}, invalidRequest(recycleBinAppMessage)
+		} else if e != nil && !errors.Is(e, repo.ErrNotFound) {
+			return Bundle{}, e
+		}
 		bundle.ExistingApp = &ExistingApp{AppID: existing.AppID, Name: existing.Name, Version: existing.Version, SamePackage: existing.PackageSHA256 == digest}
 		if existing.PackageSHA256 != digest {
 			old, err := m.installedBundle(*existing)
 			if err != nil {
 				return Bundle{}, err
 			}
+			if old.CloudCollections != nil && bundle.Metadata != nil {
+				return Bundle{}, invalidRequest("Cloud Collection to metadata.json format switch is unsupported; keep the Cloud Collection format or import as a separate App")
+			}
 			if err := validateCloudSnapshotReplacement(old.CloudCollections, bundle.CloudCollections); err != nil {
 				return Bundle{}, err
+			}
+			bundle.CloudCollections = mergeCloudRetired(old.CloudCollections, bundle.CloudCollections)
+			if bundle.CloudCollections != nil {
+				bundle.CloudCollections.AppName = bundle.Name
 			}
 		}
 	}
@@ -207,7 +224,14 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 		id = existing.AppID
 	}
 	if bundle.CloudCollections != nil {
-		bundle.MetadataPlan, err = m.previewCloudCollections(ctx, id, bundle.CloudCollections)
+		err = metadataTransaction(ctx, func(ctx context.Context) error {
+			var previewErr error
+			bundle.MetadataPlan, previewErr = m.previewCloudCollections(ctx, id, bundle.CloudCollections)
+			if previewErr == nil && existing != nil {
+				bundle.CollectionPlanDigest, previewErr = cloudCollectionPlanDigest(ctx, id, digest, bundle.CloudCollections)
+			}
+			return previewErr
+		})
 	} else {
 		bundle.MetadataPlan, err = m.previewMetadata(ctx, id, bundle.Metadata)
 	}
@@ -275,8 +299,8 @@ func (m *Management) enqueueInstall(ctx context.Context, subject contextx.Subjec
 	configurationLock := m.appLock("configuration/" + request.AppID)
 	configurationLock.Lock()
 	defer configurationLock.Unlock()
-	if row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, request.AppID, true, "app"); err == nil && row.DeletedAt != 0 {
-		return nil, repo.ErrConflict
+	if row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, request.AppID, true, "app"); err == nil && (row.DeletedAt != 0 || row.NativeAppTrashRevision != 0) {
+		return nil, invalidRequest(recycleBinAppMessage)
 	} else if err != nil && !errors.Is(err, repo.ErrNotFound) {
 		return nil, err
 	}
@@ -446,12 +470,18 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 	if err != nil {
 		return repo.AppInstallation{}, err
 	}
+	request.packageDigest = digest
 	if packageIdentity(bundle) != request.PackageIdentity {
 		return repo.AppInstallation{}, invalidRequest("App package identity changed after submission")
 	}
 	target, targetErr := repo.NewAppInstallationRepo(ctx).Get(ctx, request.AppID)
 	if targetErr != nil && !errors.Is(targetErr, repo.ErrNotFound) {
 		return repo.AppInstallation{}, targetErr
+	}
+	if appRow, appErr := repo.NewUnsMetaRepo(ctx).Get(ctx, request.AppID, true, "app"); appErr == nil && (appRow.DeletedAt != 0 || appRow.NativeAppTrashRevision != 0) {
+		return repo.AppInstallation{}, invalidRequest(recycleBinAppMessage)
+	} else if appErr != nil && !errors.Is(appErr, repo.ErrNotFound) {
+		return repo.AppInstallation{}, appErr
 	}
 	if targetErr == nil && target.ReleaseID != "" {
 		old, err := m.installedBundle(target)
@@ -462,8 +492,15 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 			return repo.AppInstallation{}, invalidRequest("replacement package belongs to a different App")
 		}
 		if target.PackageSHA256 != digest {
+			if old.CloudCollections != nil && bundle.Metadata != nil {
+				return repo.AppInstallation{}, invalidRequest("Cloud Collection to metadata.json format switch is unsupported; keep the Cloud Collection format or import as a separate App")
+			}
 			if err := validateCloudSnapshotReplacement(old.CloudCollections, bundle.CloudCollections); err != nil {
 				return repo.AppInstallation{}, err
+			}
+			bundle.CloudCollections = mergeCloudRetired(old.CloudCollections, bundle.CloudCollections)
+			if bundle.CloudCollections != nil {
+				bundle.CloudCollections.AppName = bundle.Name
 			}
 		}
 	}
@@ -483,13 +520,16 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 			if len(request.Collections) > 0 {
 				return repo.AppInstallation{}, invalidRequest("existing App grants cannot be changed by a repeated install")
 			}
-			if len(bundle.Roles) > 0 {
+			if len(bundle.Roles) > 0 || bundle.CloudCollections != nil {
 				if err := m.provisionDefinition(ctx, request, bundle); err != nil {
 					return repo.AppInstallation{}, err
 				}
 			}
 			if err := waitCloudCollectionIndexes(ctx, request.AppID, bundle.CloudCollections); err != nil {
 				return repo.AppInstallation{}, err
+			}
+			if err := m.activateCloudCollectionTTL(ctx, request.AppID, bundle.CloudCollections); err != nil {
+				return repo.AppInstallation{}, fmt.Errorf("activate Cloud Collection TTL: %w", err)
 			}
 			return *existing, nil
 		}
@@ -501,6 +541,8 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 	if request.ConfigurationRef != "" {
 		runtimeConfiguration = bundle.Configuration
 	}
+	rollbackOnFailure := targetErr == nil && target.ReleaseID != ""
+	var metadataSnapshot *installMetadataSnapshot
 	result, err := m.runtime.install(ctx, request.AppID, path, func(ctx context.Context, id string) error {
 		if run := mcpRunFrom(ctx); run != nil {
 			if err := run.checkInstall(ctx, request); err != nil {
@@ -508,11 +550,12 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 			}
 		}
 		m.metadataMu.Lock()
-		err := m.provisionDefinition(ctx, request, bundle)
+		snapshot, err := m.provisionInstallDefinition(ctx, request, bundle)
 		m.metadataMu.Unlock()
 		if err != nil {
 			return err
 		}
+		metadataSnapshot = snapshot
 		if err := waitCloudCollectionIndexes(ctx, id, bundle.CloudCollections); err != nil {
 			return err
 		}
@@ -520,9 +563,20 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 			return err
 		}
 		return m.credentials.Ensure(ctx, id)
-	}, runtimeConfiguration)
+	}, bundle.CloudCollections, runtimeConfiguration)
 	if err != nil {
+		if rollbackOnFailure && metadataSnapshot != nil {
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			rollbackErr := m.rollbackInstallMetadata(rollbackCtx, metadataSnapshot)
+			cancel()
+			if rollbackErr != nil {
+				return result, errors.Join(err, fmt.Errorf("restore App metadata after failed installation: %w", rollbackErr))
+			}
+		}
 		return result, err
+	}
+	if err := m.activateCloudCollectionTTL(ctx, request.AppID, bundle.CloudCollections); err != nil {
+		return result, fmt.Errorf("activate Cloud Collection TTL: %w", err)
 	}
 	return result, nil
 }
@@ -577,7 +631,7 @@ func (m *Management) action(ctx context.Context, id, action string) error {
 		if err := run.refresh(ctx); err != nil {
 			return err
 		}
-		row, err := run.owned(ctx, id)
+		row, err := run.managedApp(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -591,6 +645,11 @@ func (m *Management) action(ctx context.Context, id, action string) error {
 			}
 			if err := validateMCPConfiguration(bundle.Configuration); err != nil {
 				return err
+			}
+			if run.installOwner == "" {
+				if _, _, err := run.runtimeDefinition(ctx, id); err != nil {
+					return err
+				}
 			}
 			if _, _, err := m.credentials.validate(ctx, id); err != nil {
 				return err

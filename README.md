@@ -1,43 +1,92 @@
-# Tier0 Edge
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="frontend/apps/web/src/assets/custom-nav/logo-edge-dark.svg">
+    <img src="frontend/apps/web/src/assets/custom-nav/logo-edge-light.svg" width="255" alt="Tier0 Edge">
+  </picture>
+</h1>
 
-`main` 提供 Tier0 Edge 3.0.1 源码，包含新版 UNS 的 Namespace、Collection、Record、Sample、Source/Stream、Web 工作区、OpenAPI v2 和原生安装包构建脚本。旧版代码在 `edge2.0` 分支。
+<p align="center"><strong>An open-source Unified Namespace (UNS) for industrial data</strong></p>
 
-旧版 UNS 的目录、Flow 和历史数据需要单独转换和核对。验证新版前请备份数据，使用独立的安装和数据目录。参见 [UNS 数据模型](doc/uns-data-model.md) 和 [原生包卸载与数据保留](doc/native-uninstall.md)。
+<p align="center">
+  <a href="https://github.com/FREEZONEX/Tier0-Edge/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/FREEZONEX/Tier0-Edge?label=Download&amp;color=669900"></a>
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/License-Apache_2.0-blue"></a>
+  <a href="https://tier0.app/"><img alt="Try Tier0 Cloud" src="https://img.shields.io/badge/Tier0_Cloud-Free_trial-555"></a>
+</p>
 
-## 源码范围和远程连接
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-本仓库包含本地采集、告警、原生 Node.js App 管理、应用角色、Launchpad 和 Fleet 节点客户端。Fleet 中心管理、企业版项目和容器应用部署仍不可用，Edge 会拒绝这些功能的兼容路由请求。
+Tier0 Edge connects industrial equipment to a local workspace. Collect readings from PLCs and sensors, organize them by plant and machine, and use the same data in dashboards, alarms, and Node.js apps. Collection and local apps keep running without a cloud connection.
 
-连接 Fleet 前请核实目标站点和令牌来源。Edge 首次初始化时允许远程控制和元数据写入，连接页保存时会将这两项和 SSH 授权标志设为开启。远程请求仍需通过会话和操作权限校验。可查看[连接页](frontend/apps/web/src/pages/fleet-management/FleetCenterConnection.tsx)、[本地授权逻辑](backend/internal/domain/cluster/fleet_access.go)和[通道说明](backend/internal/fleetlink/README.md)。
+[Install Edge](#install-edge) · [Collect your first reading](#collect-your-first-reading) · [Run an app](#run-an-app) · [Connect an AI client](#connect-an-ai-client) · [Build from source](#build-from-source)
 
-## 运行本地 App
+## Architecture
 
-1. 登录 Edge，在用户管理中创建本地账号或用户组。账号和应用角色可离线使用。平台角色决定谁能导入、更新和管理应用。
-2. 在 App 页面选择「更多 → 导入应用」，上传可信 ZIP，确认应用角色、环境变量和 UNS 数据授权。可从 [Node.js 示例](runtime/native-app-examples/) 开始。
-3. 如果包内的 `roles.json` 声明了应用角色，在应用访问设置或用户管理中把对应角色分配给账号或用户组。如果应用未限制角色，所有有效工作区成员都可以访问。需要限权时，请在导入前确认角色声明。
-4. 用户从 Launchpad 打开应用。默认使用 Edge 的 Web 端口和 `/apps/<id>/` 路径。网关对每次访问校验登录会话和应用角色。平台管理员也需匹配受限应用的角色。应用内部的业务操作由应用根据角色自行授权。
+Follow the temperature reading from a pump controller to a local app.
 
-**只安装可信应用。** Edge 使用随包提供的 Node.js 直接启动子进程。构建脚本和应用拥有 Edge 服务账号的系统权限，没有独立的系统沙箱。应用的数据凭据和用户的访问角色分别管理。源码包安装依赖时可能访问 npm 仓库，离线环境请使用含运行依赖的预构建包。
+```mermaid
+flowchart LR
+    PLC["PLC or sensor"] --> Source["Source"]
+    Source --> Stream["Published Stream"]
+    Stream --> Collection["Collection<br/>Records and Samples"]
+    Collection --> Topic["UNS topic"]
+    Collection --> Apps["Local apps"]
+    Collection --> API["OpenAPI v2 and MCP"]
+```
 
-本地开发 Agent 可通过 [MCP 部署、测试 Node.js App 并分配角色](doc/local-app-mcp.md)。在 Edge 的 OAuth 页面选择「全部 / Full Access」，核对权限详情中包含本地应用部署和工作区业务角色。只部署应用时，可选「读」并勾选「允许管理和部署本地应用」。请只授权可信客户端，应用代码会以 Edge 服务账号运行。
+| Component | What it does | Pump example |
+| --- | --- | --- |
+| Source | Stores the connection settings for a device. | A Modbus TCP connection to the pump controller. |
+| Stream | Reads data from a Source, transforms it, and writes it to a Collection. | Convert the temperature register to degrees Celsius. |
+| Collection | Defines the schema for Records and optional time-stamped Samples. | The `pump01_temp` Record identifies the sensor. Samples hold readings such as 21.2 °C and 21.4 °C. |
+| Namespace | Organizes directories and topics that display Collections or selected fields. | `Plant A / Line 1 / Pump 01` shows the latest temperature. |
 
-## MQTT 设备账号
+Edge bundles PostgreSQL and TimescaleDB for local storage, MQTT for device messaging, and Node.js for apps. See the [UNS data model](backend/internal/domain/mcpserver/documents/uns.en-US.md).
 
-在「MQTT 连接」页面可以查看在线客户端和管理设备凭据。Agent 可通过 [MCP 管理设备账号](doc/mqtt-mcp.md)，包括创建、查询、重置密码、启停和删除。普通设备保持原有的业务 Topic 访问规则。
+## Install Edge
 
-## 登录与密码
+[Download a native installer](https://github.com/FREEZONEX/Tier0-Edge/releases/latest) for your operating system and CPU. Native installers include the runtime and database. You can also [run Edge with Docker](#docker).
 
-Edge 原生安装包和 Docker 镜像全新安装时，管理员账号和初始密码均为 `tier0`。保留数据升级或重装会沿用已有密码。默认凭据是公开的，任何能访问登录页的人都可以在改密前以管理员身份登录。请只在可信网络使用，建议尽快改密。
+> [!IMPORTANT]
+> A fresh installation uses **`tier0`** for both the administrator username and password. Anyone who can reach the login page can use these public credentials. Install on a trusted network and change the password before allowing other devices to connect.
 
-- macOS 菜单栏或 Windows 托盘的「打开平台」会在本机自动登录。忘记密码时，从本机托盘的「设置 → 设置或重置访问密码」打开一次性页面，直接设置新密码。链接有效期为 5 分钟。
-- macOS 和 Windows 原生版支持在运行 Edge 的同一系统账号下，从浏览器直接打开本机首页、Launchpad 和业务 App。请使用 `127.0.0.1` 或 `localhost` 加实际端口。新会话使用 `tier0`，已有会话继续使用当前账号。App 仍校验角色。
-- 本机免密信任运行 Edge 的系统账号。请只在可信的个人系统账号下使用，避免多人共用该账号。无法确认浏览器进程、从代理或局域网访问、使用 Linux 或 Docker 版时，仍需登录。
-- 在账号安全设置中输入旧密码即可修改。新密码为 8 至 32 个字符，最多 72 个 UTF-8 字节。改密后旧会话失效。本机可从托盘重新「打开平台」，其他设备用新密码登录。
-- 登录页和账号设置不会显示当前密码。`state/LOGIN.txt` 只记录安装时的地址和初始凭据，不随改密更新。
+### Native installers
 
-## Docker 部署
+| Platform | Package | Start Edge |
+| --- | --- | --- |
+| [Windows x64](deploy/windows-native/README.txt) | `Tier0-Edge-Windows-x64-Setup.exe` | Run Setup as your regular user, choose a writable folder, then open Edge from the system tray. |
+| [macOS](deploy/macos-native/README.en.txt) | `Tier0-Edge-macOS-arm64.dmg` for Apple silicon or `Tier0-Edge-macOS-amd64.dmg` for Intel | Open the disk image, double-click **Install**, then open Edge from the menu bar. |
+| [Linux](deploy/linux-native/README.md) | `Tier0-Edge-linux-amd64.run` for x86-64 or `Tier0-Edge-linux-arm64.run` for ARM64 | Run the matching installer with `sudo`. The systemd service starts automatically. |
 
-[Docker 使用和手动发布说明](deploy/docker/README.md) 包含固定版本的 Compose 配置和独立的本地构建入口。默认镜像为 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.1`。发布说明确认版本可用后，可直接执行 `docker compose pull && docker compose up -d`。首次镜像发布前，在仓库根目录从源码启动。
+Linux builds target Ubuntu 24.04 with systemd. Allow at least 2 GB of free RAM and 2 GB of free disk space for installation, plus space for history, apps, and backups. Size storage for the number of signals, sampling frequency, and retention period.
+
+To limit access to the Linux host, run these commands from the download directory. On ARM64, substitute `arm64` for `amd64`.
+
+```bash
+bash ./Tier0-Edge-linux-amd64.run --check
+sudo bash ./Tier0-Edge-linux-amd64.run --listen-ip 127.0.0.1 --no-connect
+sudo systemctl status tier0-edge.service
+```
+
+### Docker
+
+For a fresh install with Docker Compose v2 and Linux containers, run the following from a terminal. The published `3.0.2` image targets Linux AMD64. If you already run 3.0.1, read the [upgrade notes](#upgrades-and-remote-access) first.
+
+```bash
+git clone https://github.com/FREEZONEX/Tier0-Edge.git
+cd Tier0-Edge
+docker compose pull
+docker compose up -d --no-build --wait --wait-timeout 200
+docker compose ps
+```
+
+Compose publishes only the web port and stores data, credentials, and node identity in the `edge-data` volume. `docker compose down` keeps the volume. Adding `-v` deletes it.
+
+<details>
+<summary>Build the Docker image from this checkout</summary>
+
+Native installers and Docker images ship separately. To run the code in your checkout, use Bash from the repository root.
 
 ```bash
 bash deploy/docker/build.sh
@@ -45,11 +94,98 @@ export TIER0_EDGE_REPOSITORY=tier0-edge-local
 docker compose up -d --no-build --pull never --wait --wait-timeout 200
 ```
 
-默认访问 <http://127.0.0.1:18080>，新装登录信息见[登录与密码](#登录与密码)。命名卷 `edge-data` 保存数据库及节点身份。通过 Fleet 新同步的账号如需本地密码登录，请由管理员设置密码。新构建默认连接 AWS 生产站点 <https://studio.tier0.app>，参见 [授权和切换站点](deploy/docker/README.md#授权和切换站点)。
+See the [Docker guide](deploy/docker/README.md) for ports, logs, site selection, and upgrades.
 
-## 从源码构建
+</details>
 
-准备 Git、Go 1.26.x、Node.js 22.20 或以上及 pnpm 10.13.1。下面的命令从仓库根目录执行。保留 Git 检出目录，打包时会记录当前提交。Go 模块使用仓库内的 `third_party`，其余依赖从公开 Go 和 npm 源获取。单独运行后端时，请通过安全配置提供独立的 `JWT_SECRET` 和 `ADMIN_INITIAL_PASSWORD`，不要提交到仓库。手动配置 MQTT 服务时请显式提供 `MQTT_BACKEND_PASSWORD`、`EMQX_API_KEY` 和 `EMQX_API_SECRET`。Docker 和原生包会自动配置。
+### First sign-in
+
+Use the address shown by the installer or launcher. The default web address on the same computer is <http://127.0.0.1:18080>. Native installations can use a LAN address, and desktop installers can select another available port.
+
+- **Windows and macOS** can sign you in automatically on `127.0.0.1` or `localhost` when the browser runs under the same OS account as Edge. New sessions use `tier0`. Existing sessions keep their current account. Avoid sharing this OS account.
+- **Linux, Docker, LAN, and proxy access** require sign-in. Change the initial password in account security settings. Upgrading with existing data preserves your password.
+- **Forgot your desktop password?** Open **Settings → Set or reset access password** from the tray or menu bar. The one-time page expires in five minutes. `state/LOGIN.txt` contains installation details and does not track password changes.
+
+<details>
+<summary>Password changes and Fleet accounts</summary>
+
+Use 8–32 characters and at most 72 UTF-8 bytes. Changing the password invalidates old sessions. Reopen Edge from the tray or menu bar, or sign in again with the new password.
+
+New accounts synced from Fleet share a public initial password and must change it on first local sign-in. Restrict access until these users have signed in and changed their passwords. Subsequent syncs preserve their passwords.
+
+</details>
+
+## Collect your first reading
+
+The native runtime supports Modbus, OPC UA, S7, KNXnet/IP, and BACnet/IP. For this example, use a Modbus TCP test controller or simulator with a known temperature register.
+
+1. **Connect the controller.** Create a Modbus TCP Source. Enter the host, port, and unit ID. Save the Source, test the connection, and enable it.
+2. **Map the temperature.** Create an acquisition Stream for this Source. In the tag table, add a read-only tag with code `pump01_temp`. Set the register address, data type, scale, and unit using the device manual. For example, if the register reports tenths of a degree, a raw value of `214` should give `21.4 °C`.
+3. **Store the readings.** Select **Single table · Samples** and **Auto-create**. Name the Collection `Pumps`. Save and publish the Stream. The first reading creates a Record with the tag code as its ID.
+4. **Check the result.** Verify that the Stream is running. Open `Pumps` and inspect the Samples for `pump01_temp`. Compare the `value` and timestamp with the controller. Once three Samples arrive, you can also query them with an [AI client](#connect-an-ai-client).
+
+For MQTT devices, manage credentials and inspect online clients in **MQTT Access**. See [MQTT device management](doc/mqtt-mcp.md).
+
+## Run an app
+
+[Native Hello](runtime/native-app-examples/hello/) works without a controller or data grants. If you installed Edge without cloning the repository, [download the source ZIP](https://github.com/FREEZONEX/Tier0-Edge/archive/refs/heads/main.zip) and extract it first. From the repository root, run this command to put the four files at the root of `hello.zip`.
+
+```bash
+(cd runtime/native-app-examples/hello && zip -q ../../../hello.zip meta.json package.json server.mjs index.html)
+```
+
+On Windows, use PowerShell 7 to package [all three examples](runtime/native-app-examples/). You’ll find `hello.zip` in the new `app-examples` directory.
+
+```powershell
+./scripts/deploy/package-native-app-examples.ps1 -OutputDirectory ./app-examples
+```
+
+Choose **App → More → Import App**, select `hello.zip`, and review access before importing. Open **Native Hello** in **Launchpad**. The page receives a new timestamp from the app every second. Apps share Edge's web port at `/apps/<appId>/`.
+
+> [!WARNING]
+> Install only trusted ZIPs. Build scripts and apps run with the OS permissions of the Edge service account. Apps without role restrictions are available to all active workspace members. Restricted apps require a matching role, including for platform administrators.
+
+<details>
+<summary>App permissions, offline installation, and Cloud App upgrades</summary>
+
+- Platform roles control who can manage apps. Assign app roles from `roles.json` to users or groups. Review the app's Collection grants separately. The app enforces its own business actions.
+- Source packages may download dependencies. For offline installs, include production dependencies in a prebuilt ZIP compatible with the target OS, CPU, and Node.js runtime.
+- To update a Cloud App, import a new ZIP from the same source. Restore the original app first if it is in the recycle bin. Review which Collections Edge will create, reuse, update, or retain. Refresh the page and preview again if the schema or grants change.
+- Packages with `tier0-collections/manifest.json` can create app-owned Collections and add compatible fields and indexes. Review conflicts such as narrower field types or shorter retention periods separately.
+- Only new Collections receive initial records. Existing records, local edits, deletions, and revoked grants are preserved. Removing a Collection from a package keeps its local data and existing grants.
+- On `main`, Edge tries to restore previous definitions and grants if an upgrade fails. New expiration tasks wait for a healthy, committed release. Review the installation log and index status before retrying.
+
+</details>
+
+## Connect an AI client
+
+Set the client's Streamable HTTP endpoint to `http://127.0.0.1:18080/mcp`, adjusting the port to match your instance. To connect Codex on the same computer, run this command.
+
+```bash
+codex mcp add tier0-uns --url http://127.0.0.1:18080/mcp
+```
+
+Confirm the client and permissions in the browser. Even if the desktop signs you in automatically, you must approve the OAuth request. For this example, select **Read only** and leave local app deployment unchecked. Confirm that data access (`uns.read`) and Source status (`uns.source`) are included.
+
+> In the `Pumps` Collection, show the last three values and timestamps for `pump01_temp` in °C. Check the Source status. Leave the configuration unchanged.
+
+To deploy local apps, connect directly over loopback and request `uns.read`, `uns.app.manage`, and `uns.app.deploy`. Importing or assigning app roles also requires `uns.app.roles`. Only grant deployment access to trusted clients. They can run code with the Edge service account's permissions.
+
+On `main`, a workspace administrator who approves deployment grants the client access to manage **all local apps on the instance**, including those installed through the UI or under an earlier authorization.
+
+[OAuth setup](backend/internal/domain/mcpserver/documents/connect.en-US.md) · [Local app deployment](doc/local-app-mcp.md) · [OpenAPI v2](backend/internal/domain/mcpserver/documents/clients.en-US.md)
+
+## Upgrades and remote access
+
+- **Edge 2.0** — Back up the old instance and use separate installation and data directories for the new version. Migrate and verify the UNS tree, flows, and history separately. The [2.0 branch](https://github.com/FREEZONEX/Tier0-Edge/tree/edge2.0) documents the legacy stack.
+- **Docker 3.0.1** — Keep the old image, volume, and backup. Mounting the old volume directly in 3.0.2 triggers `UPGRADE_APPROVAL_REQUIRED`. Read the [upgrade notes](deploy/docker/README.md#持久化与升级) first.
+- **Fleet** — Edge can join a Fleet as a node. Verify the site and token before connecting. The [default site](deploy/docker/README.md#授权和切换站点) is `aws-prod` (<https://studio.tier0.app>). Remote control and metadata writes are enabled by default. Saving the connection also enables SSH authorization. Requests still require permission checks. See the [Fleet connection guide](backend/internal/fleetlink/README.md).
+
+Edge includes the node client. Fleet center administration, enterprise projects, and container app deployment are outside this edition.
+
+## Build from source
+
+Use Git, Go 1.26.x, Node.js 22.20 or later, and pnpm 10.13.1. Run the commands in Bash from the repository root. Keep the Git checkout so the packager can record the commit. The backend uses local modules from `third_party` alongside public Go dependencies.
 
 ```bash
 export GOTOOLCHAIN=go1.26.12
@@ -57,11 +193,23 @@ export GOTOOLCHAIN=go1.26.12
 (cd backend && go build -mod=readonly -tags ts_omit_useproxy ./...)
 ```
 
-从源码单独启动后端时，设置 `TIER0_RUNTIME_MODE=native`、`APP_RUNTIME_ROOT`（可写持久目录的绝对路径）、`APP_NODE_BINARY`（Node.js 可执行文件的绝对路径）和独立的 `APP_CREDENTIAL_KEY`。可用 `openssl rand -hex 32` 生成密钥，妥善备份并在重启和升级时保持不变。源码包还需将 `APP_NPM_CLI` 和 `APP_PNPM_CLI` 指向 `npm-cli.js` 和 `pnpm.cjs`。使用 `APP_GATEWAY_ACCESS_MODE=path` 可复用 Web 入口。
+<details>
+<summary>Run the backend separately</summary>
 
-## 构建原生一键包
+Use independent, private values for `JWT_SECRET` and `ADMIN_INITIAL_PASSWORD`. For a manually configured MQTT service, also supply `MQTT_BACKEND_PASSWORD`, `EMQX_API_KEY`, and `EMQX_API_SECRET`. Native and Docker installations configure these automatically.
 
-先构建 Web，再选择一个目标平台执行对应步骤。打包会随 Node.js 一起放入 npm 和 pnpm。可用 `--pnpm <目录>` 指向已解压的 pnpm 10.13.1 包根目录，在 Linux 上构建 Windows 包时也可使用此参数。以下示例使用 Bash，`WORK` 指向仓库外的临时目录。依赖缓存按平台和架构分开，输出目录每次用新路径。可先运行以下命令查看五个目标的版本、组件和站点配置。默认站点为 `aws-prod`。可在打包时加 `--site-profile ali-prod` 切换到阿里云生产站点。
+Set `TIER0_RUNTIME_MODE=native`, `APP_RUNTIME_ROOT` to an absolute, writable, persistent path, and `APP_NODE_BINARY` to the absolute path of Node.js. Generate an independent `APP_CREDENTIAL_KEY` with `openssl rand -hex 32`. Back it up and keep it unchanged across restarts and upgrades. Keep secrets out of Git.
+
+For source apps, point `APP_NPM_CLI` and `APP_PNPM_CLI` at `npm-cli.js` and `pnpm.cjs`. Set `APP_GATEWAY_ACCESS_MODE=path` to share the web port.
+
+</details>
+
+<details>
+<summary>Build native installers for Linux, Windows, and macOS</summary>
+
+Build the web app first. Keep each platform and CPU cache separate and use a new output directory for each build. Installers include Node.js, npm, and pnpm. Use `--pnpm <directory>` to supply an unpacked pnpm 10.13.1 package, including when cross-compiling for Windows.
+
+Inspect the five build plans below. The default site is `aws-prod`. Pass `--site-profile ali-prod` to target the Alibaba Cloud production site.
 
 ```bash
 WORK=$(mktemp -d)
@@ -70,9 +218,9 @@ for platform in linux/amd64 linux/arm64 windows/amd64 darwin/arm64 darwin/amd64;
 done
 ```
 
-### Linux AMD64 和 ARM64
+### Linux AMD64 and ARM64
 
-在与目标架构相同的 Ubuntu 24.04 主机上准备 PostgreSQL 和 TimescaleDB 编译依赖。运行 `bash scripts/deploy/fetch-linux-native.sh --help` 查看工具清单。ARM64 主机将下面的 `arch` 设为 `arm64`。
+Use an Ubuntu 24.04 host matching the target architecture. Check `bash scripts/deploy/fetch-linux-native.sh --help` for PostgreSQL and TimescaleDB build dependencies. Set `arch=arm64` on ARM64.
 
 ```bash
 arch=amd64
@@ -83,11 +231,11 @@ node scripts/deploy/package.mjs --edition edge --deployment native \
 bash "$WORK/linux/Tier0-Edge-linux-$arch.run" --check
 ```
 
-单独运行 `build-linux-native-binaries.sh` 可生成 backend、stream-executor、source-runtime、fleet-agent 和 native-launcher。省略预编译步骤和 `--binaries` 时，打包脚本会自动编译。使用自定义站点时，预编译前也要设置同名的 `TIER0_NATIVE_SITE_PROFILE`。安装步骤见 [Linux 安装说明](deploy/linux-native/README.md)。
+The binary build produces the backend, Stream executor, Source runtime, Fleet agent, and launcher. Omit the binary build step and `--binaries` to let the packager compile them. When precompiling for another site, set `TIER0_NATIVE_SITE_PROFILE` to the same site profile first.
 
 ### Windows x64
 
-准备 PowerShell 7、7-Zip 和 MinGW-w64（含 windres）。Windows 上构建需要启用 Microsoft Defender 实时防护。Linux x64 主机额外需要 Wine x64，必要时用 `TIER0_WINDOWS_WINE` 指定可执行文件。
+Install PowerShell 7, 7-Zip, and MinGW-w64 with `windres`. Native Windows builds require Microsoft Defender real-time protection. Linux x64 cross-builds also require Wine x64. Set `TIER0_WINDOWS_WINE` if necessary.
 
 ```bash
 (cd runtime/mqtt-native && npm ci --omit=dev --bin-links=false)
@@ -96,11 +244,11 @@ node scripts/deploy/package.mjs --edition edge --deployment native \
   --platform windows/amd64 --cache "$WORK/win-cache" --output "$WORK/windows"
 ```
 
-Windows 本机构建的安装程序位于输出目录的 `release/`，Linux 交叉构建的 EXE 位于 `candidate/`。交叉构建后在 Windows 上用 `scripts/deploy/test-windows-native-defender.ps1 -ScanPath` 分别扫描载荷和安装程序，并验证安装启动。参见 [Windows 安装说明](deploy/windows-native/README.txt)。
+Windows builds write to `release/`. Cross-builds write to `candidate/`. On Windows, scan both the payload and the cross-built installer with `scripts/deploy/test-windows-native-defender.ps1 -ScanPath`, then verify installation and startup.
 
-### macOS Apple Silicon 和 Intel
+### macOS Apple silicon and Intel
 
-在 Mac 上准备 Xcode 工具链和 Python 3。Apple Silicon 使用 `arm64`，Intel 使用 `amd64`。
+Install the Xcode toolchain and Python 3. Use `arm64` for Apple silicon and `amd64` for Intel.
 
 ```bash
 arch=arm64
@@ -109,18 +257,28 @@ node scripts/deploy/package.mjs --edition edge --deployment native \
   --platform "darwin/$arch" --cache "$WORK/mac-cache" --output "$WORK/mac"
 ```
 
-Linux x64 交叉构建需要 7-Zip、`rcodesign` 和带 macOS SDK 的 Swift、Clang 交叉工具链。通过 `TIER0_MACOS_SWIFTC` 和 `TIER0_MACOS_CLANG` 指定目标编译器，或配置 `TIER0_MACOS_SDK`、`TIER0_MACOS_SWIFT_ROOT`、`TIER0_MACOS_SWIFT_RESOURCE` 和 `TIER0_MACOS_LD64`。将上面的缓存准备步骤替换为对应架构的命令，再运行相同的打包命令。
+On Linux x64, install 7-Zip, `rcodesign`, Swift and Clang cross-compilers, and a macOS SDK. Configure `TIER0_MACOS_SWIFTC` and `TIER0_MACOS_CLANG` or set `TIER0_MACOS_SDK`, `TIER0_MACOS_SWIFT_ROOT`, `TIER0_MACOS_SWIFT_RESOURCE`, and `TIER0_MACOS_LD64`. Replace the cache download step above with the command for your target.
 
 ```bash
-# Apple Silicon 使用脚本内固定校验值的参考 DMG
+# Apple silicon uses the reference DMG checksum pinned in the script.
 bash scripts/deploy/prepare-macos-cross-cache.sh "$WORK/mac-cache"
 
-# Intel 需要预先将可信参考包的 SHA-256 写入环境变量 TIER0_MACOS_REFERENCE_SHA256
+# For Intel, first set TIER0_MACOS_REFERENCE_SHA256 to the trusted reference DMG digest.
 # bash scripts/deploy/prepare-macos-cross-cache.sh "$WORK/mac-cache" /path/to/Tier0-Edge-v3.0.0-macOS-amd64.dmg amd64
 ```
 
-交叉构建沿用参考包的 PostgreSQL、TimescaleDB 和 Finder 素材，使用当前源码编译 Tier0 组件。将 DMG 和 SHA256SUMS 一同复制到对应架构的 Mac，运行 `bash scripts/deploy/verify-macos-cross-dmg.sh DMG` 校验。正式签名和公证由发布方完成。参见 [macOS 安装说明](deploy/macos-native/README.txt)。
+The cross-build reuses PostgreSQL, TimescaleDB, and Finder assets from the reference DMG and compiles Edge from your checkout. Copy the DMG and `SHA256SUMS` to a matching Mac. Run `bash scripts/deploy/verify-macos-cross-dmg.sh DMG` before distribution. The publisher handles signing and notarization.
 
-## 维护打包脚本
+</details>
 
-维护者可用 `node scripts/deploy/sync-edge-packagers.mjs /path/to/upstream REF --check` 比对指定提交的打包文件。显式指定 `--write` 才会写入干净的检出目录。该工具仅同步列出的打包文件，业务源码和依赖变更需单独审核。
+## Support and license
+
+- [Report a bug or request a feature](https://github.com/FREEZONEX/Tier0-Edge/issues). Include the Edge version, OS, and steps to reproduce. Remove credentials from logs.
+- [Report a security issue](SECURITY.md) · [Contributing guide](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)
+- [Native uninstall and data retention](doc/native-uninstall.md) · [Windows networking](doc/windows-native-network.md)
+
+## Contributors
+
+Thanks to the [Tier0 Edge contributors](https://github.com/FREEZONEX/Tier0-Edge/graphs/contributors), including the team credited in the 2.0 release.
+
+**Wenhao Yu**, **Liebo**, **Weipeng Dong**, **Kangxi**, **Lifang Sun**, **Minghe Zhuang**, **Wangji Xin**, **Fayue Zheng & Yue Yang**, **Yanqiu Liu**, **Dongdong An**, **Jianan Zhu**

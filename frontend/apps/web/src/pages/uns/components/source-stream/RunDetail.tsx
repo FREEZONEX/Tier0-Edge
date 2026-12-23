@@ -5,6 +5,7 @@ import ComButton from '@/components/com-button';
 import { useTranslate } from '@/hooks';
 import { formatTimestamp } from '@/utils/format';
 import { useIntegrationRoute } from './IntegrationTabs';
+import { executionLogs } from './configuration-error';
 import DetailFacts, { type DetailFact } from './DetailFacts';
 import RunStatusTag from './RunStatusTag';
 import { extractRunHostDetail, genericRunFailure, runFailureTitle, runSummaryError } from './stream-monitor-errors';
@@ -55,6 +56,7 @@ export default function RunDetail({
   const call = hostError && typeof hostError === 'object' ? hostError : undefined;
   const sourceId = positiveRuntimeInt64(call?.sourceId) ?? run.sourceId;
   const summaryError = runSummaryError(run);
+  const logs = executionLogs(run.summary?.logs);
   const fault = run.summary?.scriptFailure;
   const line = fault && typeof fault === 'object' && 'line' in fault && typeof fault.line === 'number' ? fault.line : 0;
   const column =
@@ -120,7 +122,9 @@ export default function RunDetail({
               )}
             />
           )}
-          {summaryError && summaryError !== headline && <p>{summaryError}</p>}
+          {summaryError && summaryError !== headline && (
+            <pre className={styles['run-detail-host-pre']}>{summaryError}</pre>
+          )}
           {related && <p>{t('SourceStream.runDetail.underlying', { cause: related })}</p>}
           {showMissingCause && <p>{t('SourceStream.runDetail.noCause')}</p>}
           {host && host !== headline && (
@@ -191,6 +195,12 @@ export default function RunDetail({
             </ComButton>
           )}
         </div>
+      )}
+      {logs && (
+        <section>
+          <strong>{t('SourceStream.logs')}</strong>
+          <pre className={styles['run-detail-host-pre']}>{logs}</pre>
+        </section>
       )}
       <DetailFacts
         facts={[

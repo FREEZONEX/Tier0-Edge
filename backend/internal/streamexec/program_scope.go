@@ -21,7 +21,7 @@ func ProgramProcessScope(r ProgramRequest) string {
 	if !allowed {
 		return ""
 	}
-	raw, err := json.Marshal([]any{r.WorkerScope, r.Code, r.ExpectedManifest, r.SourceAliases, r.EntryID})
+	raw, err := json.Marshal([]any{r.WorkerScope, r.Code, r.ExpectedManifest, r.SourceAliases, r.EntryID, r.CaptureLogs})
 	if err != nil {
 		return ""
 	}
