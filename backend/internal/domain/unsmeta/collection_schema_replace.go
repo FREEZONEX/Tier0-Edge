@@ -121,9 +121,9 @@ func (s *Service) ReplaceOwnedCollectionSchema(ctx context.Context, appID, id st
 	return result, err
 }
 
-// Compare the complete spec, including TTL options, independently of order and
-// shorthand/default spelling. Index scheduling remains the existing Save path.
-func sameReplacementIndexes(a, b []IndexSpec) bool {
+// SameIndexes compares complete index specs, including TTL options,
+// independently of order and shorthand/default spelling.
+func SameIndexes(a, b []IndexSpec) bool {
 	canonical := func(specs []IndexSpec) string {
 		out := make([]string, 0, len(specs))
 		for _, spec := range specs {
@@ -138,6 +138,8 @@ func sameReplacementIndexes(a, b []IndexSpec) bool {
 	}
 	return canonical(a) == canonical(b)
 }
+
+func sameReplacementIndexes(a, b []IndexSpec) bool { return SameIndexes(a, b) }
 
 func checkReplacementRecords(ctx context.Context, tx *gorm.DB, id string, schema *Schema) (int, error) {
 	var size struct{ Records, Bytes int64 }

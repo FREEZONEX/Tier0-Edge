@@ -113,6 +113,11 @@ func inspectCloudCollections(b Bundle) (*CloudCollections, error) {
 	ids, aliases, paths := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i := range manifest.Collections {
 		c := &manifest.Collections[i]
+		c.RecordSchema = unsmeta.NormalizeSchema(c.RecordSchema)
+		c.SampleSchema = unsmeta.NormalizeSchema(c.SampleSchema)
+		if len(c.Indexes) == 0 {
+			c.Indexes = nil
+		}
 		if c.Retired {
 			return nil, errors.New("retired is a platform-internal flag and cannot be declared in a package manifest")
 		}
@@ -289,6 +294,83 @@ func cloudResourceID(appID, kind, source string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("native-cloud-import/"+appID+"/"+kind+"/"+source)).String()
 }
 
+func cloudCollectionDeclaresTTL(c CloudCollection) bool {
+	for _, index := range c.Indexes {
+		if index.ExpireAfterSeconds > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileCloudCollectionTTL disarms TTL rules left in UNS metadata by an
+// earlier failed upgrade where the committed installation manifest does not
+// declare them. This protects records on instances upgraded to this fix before
+// the failed package is retried or reverted.
+func reconcileCloudCollectionTTL(ctx context.Context) error {
+	var installs []struct {
+		AppID    string
+		Manifest json.RawMessage
+	}
+	err := repo.GetCommonConn(ctx).Model(&repo.AppInstallation{}).
+		Select("app_id, manifest->'cloudCollections' AS manifest").
+		Where("release_id<>'' AND stage<>'uninstalled' AND jsonb_typeof(manifest->'cloudCollections')='object'").Find(&installs).Error
+	if err != nil {
+		return err
+	}
+	if len(installs) == 0 {
+		return nil
+	}
+	return metadataTransaction(ctx, func(ctx context.Context) error {
+		for _, install := range installs {
+			var manifest CloudCollections
+			if err := json.Unmarshal(install.Manifest, &manifest); err != nil {
+				return err
+			}
+			for _, c := range manifest.Collections {
+				id := cloudResourceID(install.AppID, "collection", c.CollectionID)
+				doc, err := unsmeta.ReadCollectionDefinition(ctx, id)
+				if errors.Is(err, repo.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if doc.TTL() == nil {
+					continue
+				}
+				if cloudCollectionDeclaresTTL(c) {
+					continue
+				}
+				if err := unsmeta.SetRecordTTLPending(ctx, id, true); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// activateCloudCollectionTTL arms TTL cleanup only after the new release has
+// passed its health check and the installation manifest has been committed.
+func (m *Management) activateCloudCollectionTTL(ctx context.Context, appID string, manifest *CloudCollections) error {
+	if manifest == nil {
+		return nil
+	}
+	return metadataTransaction(ctx, func(ctx context.Context) error {
+		for _, c := range manifest.Collections {
+			if c.Retired || !cloudCollectionDeclaresTTL(c) {
+				continue
+			}
+			id := cloudResourceID(appID, "collection", c.CollectionID)
+			if err := unsmeta.SetRecordTTLPending(ctx, id, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (m *Management) previewCloudCollections(ctx context.Context, appID string, manifest *CloudCollections) ([]MetadataPlanItem, error) {
 	if manifest == nil {
 		return nil, nil
@@ -370,16 +452,7 @@ func (m *Management) previewCloudCollections(ctx context.Context, appID string, 
 			parent = cloudResourceID(appID, "directory", strings.Join(c.DirectoryPath, "/"))
 		}
 		declaration := unsmeta.Document{SchemaVersion: 1, Name: c.Name, Description: c.Description, ParentID: parent, RecordSchema: c.RecordSchema, SampleSchema: c.SampleSchema, Indexes: c.Indexes}
-		// Match ensureCloudDefinition: optional empty arrays are omitted on disk.
-		stored, err := json.Marshal(current)
-		if err != nil {
-			return nil, err
-		}
-		raw, err := json.Marshal(declaration)
-		if err != nil {
-			return nil, err
-		}
-		changed := !bytes.Equal(stored, raw)
+		changed := !cloudCollectionDocumentEquivalent(current, declaration)
 		if !appGrants[id] {
 			if changed {
 				return nil, cloudPlanConflict(c.Alias, "the App grant was revoked; review the grant before changing this Collection definition")
@@ -439,7 +512,7 @@ func (m *Management) importCloudCollections(ctx context.Context, appID string, m
 		}
 	}
 	if activeCollections > 0 {
-		if err := m.ensureCloudDirectory(ctx, appID, root, unsmeta.Document{SchemaVersion: 1, Name: string(name) + suffix}); err != nil {
+		if err := m.ensureCloudRootDirectory(ctx, appID, root, unsmeta.Document{SchemaVersion: 1, Name: string(name) + suffix}); err != nil {
 			return nil, fmt.Errorf("create Cloud Collection root directory: %w", err)
 		}
 	}
@@ -507,6 +580,119 @@ func (m *Management) ensureCloudDirectory(ctx context.Context, appID, id string,
 	return repo.GetUnsConn(ctx).Exec("UPDATE uns_meta SET native_owner_app=? WHERE kind='directory' AND id=?", appID, id).Error
 }
 
+// ensureCloudRootDirectory owns the App-level Cloud Collection root. Its name
+// follows the App display name, so an App rename updates only that managed
+// directory instead of being reported as an unrelated directory conflict.
+func (m *Management) ensureCloudRootDirectory(ctx context.Context, appID, id string, doc unsmeta.Document) error {
+	row, err := repo.NewUnsMetaRepo(ctx).Get(ctx, id, true, "directory")
+	if errors.Is(err, repo.ErrNotFound) {
+		return m.ensureCloudDirectory(ctx, appID, id, doc)
+	}
+	if err != nil {
+		return err
+	}
+	if row.DeletedAt != 0 || row.MountID != nil || row.NativeAppTrashRevision != 0 {
+		return invalidRequest("Cloud import conflicts with an existing directory: " + id)
+	}
+	if row.NativeOwnerApp != "" && row.NativeOwnerApp != appID {
+		return invalidRequest("Cloud import conflicts with an existing directory: " + id)
+	}
+	var old unsmeta.Document
+	if unsv2.Decode(row.Data, &old) != nil || old.PurgeJobID != "" {
+		return invalidRequest("Cloud import conflicts with an existing directory: " + id)
+	}
+	if old.ParentID != doc.ParentID || old.SchemaVersion != doc.SchemaVersion {
+		return invalidRequest("Cloud import conflicts with an existing directory: " + id)
+	}
+	changed := old.Name != doc.Name
+	if !changed {
+		if row.NativeOwnerApp == "" {
+			return repo.GetUnsConn(ctx).Exec("UPDATE uns_meta SET native_owner_app=? WHERE kind='directory' AND id=?", appID, id).Error
+		}
+		return nil
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if _, err := m.uns.Apply(ctx, unsv2.Batch{Mode: "sync", Items: []unsv2.Change{{OpID: "cloud-root-directory", Action: "meta.replace", Kind: "directory", ID: unsv2.Identity{ID: id}, ExpectedRevision: row.Revision, Data: raw}}}); err != nil {
+		return fmt.Errorf("update Cloud Collection root directory: %w", err)
+	}
+	if row.NativeOwnerApp == "" {
+		return repo.GetUnsConn(ctx).Exec("UPDATE uns_meta SET native_owner_app=? WHERE kind='directory' AND id=?", appID, id).Error
+	}
+	return nil
+}
+
+func cloudFailedUndeclaredIndexes(ctx context.Context, id string, old, doc unsmeta.Document, previous *CloudCollection) (unsmeta.Document, error) {
+	if len(old.Indexes) == 0 {
+		return old, nil
+	}
+	states, err := unsmeta.QueryIndexStates(ctx, id, old)
+	if err != nil {
+		return old, err
+	}
+	failed := map[string]bool{}
+	for _, state := range unsmeta.IndexStates(states, old) {
+		if state.State == "failed" {
+			failed[unsmeta.IndexDefinitionKey(state.Spec)] = true
+		}
+	}
+	ttlPending, err := unsmeta.RecordTTLTaskPending(ctx, id)
+	if err != nil {
+		return old, err
+	}
+	declared := func(specs []unsmeta.IndexSpec) map[string]bool {
+		out := map[string]bool{}
+		for _, spec := range specs {
+			out[unsmeta.IndexDefinitionKey(spec)] = true
+		}
+		return out
+	}
+	declaresTTL := func(specs []unsmeta.IndexSpec, target unsmeta.IndexSpec) bool {
+		key := unsmeta.IndexDefinitionKey(target)
+		for _, spec := range specs {
+			if spec.ExpireAfterSeconds > 0 && unsmeta.IndexDefinitionKey(spec) == key {
+				return true
+			}
+		}
+		return false
+	}
+	currentDeclared := declared(doc.Indexes)
+	var previousSpecs []unsmeta.IndexSpec
+	var previousDeclared map[string]bool
+	if previous != nil {
+		previousSpecs = previous.Indexes
+		previousDeclared = declared(previous.Indexes)
+	}
+	kept := make([]unsmeta.IndexSpec, 0, len(old.Indexes))
+	for _, spec := range old.Indexes {
+		key := unsmeta.IndexDefinitionKey(spec)
+		if spec.ExpireAfterSeconds > 0 {
+			if ttlPending {
+				// A TTL added by an uncommitted/failed install was never active.
+				// Let the current package declaration recreate it (pending again)
+				// or leave it removed when reverting to a non-TTL package.
+				continue
+			}
+			if !declaresTTL(doc.Indexes, spec) && !declaresTTL(previousSpecs, spec) {
+				// A residual TTL that is neither declared by the committed
+				// release nor by the incoming package must not stay destructive.
+				continue
+			}
+		}
+		if failed[key] && !currentDeclared[key] && !previousDeclared[key] {
+			continue
+		}
+		kept = append(kept, spec)
+	}
+	if len(kept) == len(old.Indexes) {
+		return old, nil
+	}
+	old.Indexes = kept
+	return old, nil
+}
+
 func (m *Management) ensureCloudDefinition(ctx context.Context, kind, id string, doc unsmeta.Document, owner string) (bool, error) {
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -524,6 +710,9 @@ func (m *Management) ensureCloudDefinition(ctx context.Context, kind, id string,
 		if err != nil {
 			return false, err
 		}
+		if kind == "collection" && cloudCollectionDocumentEquivalent(old, doc) {
+			return false, nil
+		}
 		if !bytes.Equal(stored, raw) {
 			if kind == "collection" && owner != "" {
 				installed, e := installedPackageDefinition(ctx, owner)
@@ -540,7 +729,11 @@ func (m *Management) ensureCloudDefinition(ctx context.Context, kind, id string,
 						}
 					}
 				}
-				decision, merged := cloudOwnedUpgradeDecision(row, old, doc, previous, owner)
+				oldForDecision, e := cloudFailedUndeclaredIndexes(ctx, id, old, doc, previous)
+				if e != nil {
+					return false, e
+				}
+				decision, merged := cloudOwnedUpgradeDecision(row, oldForDecision, doc, previous, owner)
 				if decision == 1 && merged != nil {
 					updated, marshalErr := json.Marshal(merged)
 					if marshalErr != nil {

@@ -115,6 +115,13 @@ func expireRecordTTLBatch(ctx context.Context, collectionID string) error {
 		if ttl == nil {
 			return nil
 		}
+		pending, err := recordTTLTaskPending(tx, collectionID, doc)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return nil
+		}
 		states, err := QueryIndexStates(repo.WithUnsTransaction(ctx, tx), collectionID, doc)
 		if err != nil {
 			return err
