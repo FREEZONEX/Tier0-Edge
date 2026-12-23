@@ -20,6 +20,7 @@ import {
   mcpPresetScopes,
   type McpAccessPreset,
 } from '@/utils/mcp-scopes';
+import { deliverMcpCallback } from './callback';
 import styles from './index.module.scss';
 
 export default function McpAuthorizePage() {
@@ -110,36 +111,8 @@ function ConsentForm({ requestId }: { requestId: string }) {
     setError('');
     try {
       const value = await decideMcpOAuth(requestId, allow, selected);
-      const redirect = new URL(value.redirectUri);
-      const expected = new URL(request.redirectUri);
-      // 服务端验证并签发的 callback 才可打开，不使用页面查询参数当跳转目标。
-      if (redirect.origin !== expected.origin || redirect.pathname !== expected.pathname)
-        throw new Error('callback mismatch');
-      // A loopback callback on a different port still shares the host's cookies.
-      // Deliver only the OAuth result without cookies or redirect following.
-      const isLoopbackHost = (host: string) =>
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host === '::1' ||
-        host === '[::1]' ||
-        /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
-      if (
-        redirect.protocol === 'http:' &&
-        (localDesktop ||
-          redirect.hostname === window.location.hostname ||
-          (isLoopbackHost(window.location.hostname) && isLoopbackHost(redirect.hostname)))
-      ) {
-        await fetch(redirect.href, {
-          mode: 'no-cors',
-          credentials: 'omit',
-          redirect: 'manual',
-          referrerPolicy: 'no-referrer',
-          cache: 'no-store',
-        });
-        setCompleted(true);
-        return;
-      }
-      window.location.assign(redirect.href);
+      await deliverMcpCallback(value.redirectUri, request.redirectUri, localDesktop);
+      setCompleted(true);
     } catch {
       // A completed decision consumes the request, even if the client has already closed.
       setRequest(undefined);
