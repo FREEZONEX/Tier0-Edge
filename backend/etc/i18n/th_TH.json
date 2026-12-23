@@ -8145,6 +8145,7 @@
   "nativeApp.scope.both": "สร้างและ runtime",
   "nativeApp.scope.build": "สร้าง",
   "nativeApp.scope.runtime": "รันไทม์",
+  "nativeApp.secretScopeChanged": "เมื่อสลับระหว่างขั้นตอนการสร้างและการรัน ให้ป้อนค่าลับอีกครั้ง",
   "nativeApp.secretRetained": "การประหยัด; ใส่ค่าที่จะเปลี่ยน",
   "nativeApp.secret": "ความลับ",
   "nativeApp.addVariable": "เพิ่มตัวแปร",

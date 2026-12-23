@@ -8145,6 +8145,7 @@
   "nativeApp.scope.both": "建設・ランタイム",
   "nativeApp.scope.build": "ビルド",
   "nativeApp.scope.runtime": "ランタイム",
+  "nativeApp.secretScopeChanged": "ビルド時と実行時を切り替えた場合は、シークレットの値を再入力してください。",
   "nativeApp.secretRetained": "保存; 代わる値を入力",
   "nativeApp.secret": "機密",
   "nativeApp.addVariable": "変数を追加",
