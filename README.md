@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/FREEZONEX/Tier0-Edge/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/FREEZONEX/Tier0-Edge?label=Download&amp;color=669900"></a>
   <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/License-Apache_2.0-blue"></a>
-  <a href="https://tier0.app/trial"><img alt="Try Tier0 Cloud" src="https://img.shields.io/badge/Tier0_Cloud-Free_trial-555"></a>
+  <a href="https://tier0.app/"><img alt="Try Tier0 Cloud" src="https://img.shields.io/badge/Tier0_Cloud-Free_trial-555"></a>
 </p>
 
 <p align="center">
