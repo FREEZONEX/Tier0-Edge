@@ -360,3 +360,33 @@ func TestSecurity_BuildSecretCannotDowngradeOrLeakAcrossScopes(t *testing.T) {
 	require.NotNil(t, retained.Environment[0].Value)
 	require.Equal(t, bothSecret, *retained.Environment[0].Value)
 }
+
+func TestSecretScopeMoveRequiresNewValue(t *testing.T) {
+	for _, tt := range []struct{ from, to string }{{"build", "runtime"}, {"runtime", "build"}} {
+		t.Run(tt.from+"-to-"+tt.to, func(t *testing.T) {
+			oldValue, newValue := "original", "replacement"
+			previous := &DeploymentConfiguration{Name: "Demo", Environment: []EnvironmentVariable{
+				{Key: "TOKEN", Scope: tt.from, Secret: true, Value: &oldValue},
+			}}
+			input := &DeploymentConfiguration{Name: "Demo", Environment: []EnvironmentVariable{
+				{Key: "TOKEN", Scope: tt.to, Secret: true},
+			}}
+			_, err := normalizeConfiguration(input, previous)
+			require.ErrorContains(t, err, "Provide a new secret value")
+
+			input.Environment[0].Value = &newValue
+			moved, err := normalizeConfiguration(input, previous)
+			require.NoError(t, err)
+			require.Equal(t, newValue, moved.EnvironmentValues(tt.to)["TOKEN"])
+			require.NotContains(t, moved.EnvironmentValues(tt.from), "TOKEN")
+
+			// Adding a second declaration leaves the original secret in its own stage.
+			input.Environment[0].Value = nil
+			input.Environment = append(input.Environment, EnvironmentVariable{Key: "TOKEN", Scope: tt.from, Secret: true})
+			added, err := normalizeConfiguration(input, previous)
+			require.NoError(t, err)
+			require.Equal(t, oldValue, added.EnvironmentValues(tt.from)["TOKEN"])
+			require.NotContains(t, added.EnvironmentValues(tt.to), "TOKEN")
+		})
+	}
+}

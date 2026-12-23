@@ -175,8 +175,6 @@ func normalizeConfiguration(input, previous *DeploymentConfiguration) (*Deployme
 	}
 	c.Environment = append([]EnvironmentVariable{}, input.Environment...)
 	used := map[string]map[string]bool{"build": {}, "runtime": {}}
-	size := 0
-	present := map[string]bool{}
 	for i := range c.Environment {
 		v := &c.Environment[i]
 		v.Key = strings.TrimSpace(v.Key)
@@ -194,8 +192,14 @@ func normalizeConfiguration(input, previous *DeploymentConfiguration) (*Deployme
 				used[scope][v.Key] = true
 			}
 		}
+	}
+	// Resolve omitted values only after all declarations are known, regardless of order.
+	size := 0
+	present := map[string]bool{}
+	for i := range c.Environment {
+		v := &c.Environment[i]
 		if v.Value == nil {
-			retained, err := retainPriorEnvironmentSecret(prior, *v)
+			retained, err := retainPriorEnvironmentSecret(prior, used, *v)
 			if err != nil {
 				return nil, err
 			}
@@ -598,8 +602,17 @@ func (m *Management) applyConfigurationDetails(ctx context.Context, appID string
 //   - scope="both" covers runtime and build, and widening a single-scope secret to "both"
 //     still requires Secret=true (and fails when both build and runtime secrets exist);
 //   - existing secrets can never be downgraded to plaintext (Secret=false) without supplying a new value.
-func retainPriorEnvironmentSecret(prior map[string]EnvironmentVariable, v EnvironmentVariable) (*string, error) {
+func retainPriorEnvironmentSecret(prior map[string]EnvironmentVariable, used map[string]map[string]bool, v EnvironmentVariable) (*string, error) {
 	old, ok := prior[v.Scope+"/"+v.Key]
+	if !ok && v.Scope != "both" {
+		// A new declaration is a move only if its old stage was removed.
+		for stage, keys := range used {
+			from := prior[stage+"/"+v.Key]
+			if !keys[v.Key] && from.Secret && from.Value != nil {
+				return nil, invalidRequest("Provide a new secret value when moving between build and runtime: " + v.Key)
+			}
+		}
+	}
 	if !ok || !old.Secret {
 		if v.Scope != "both" {
 			old, ok = prior["both/"+v.Key]
