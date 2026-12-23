@@ -1,6 +1,6 @@
 # Build for the local Linux architecture. Only public base images are needed.
-ARG GO_IMAGE=golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab
-ARG NODE_IMAGE=node:22.23.5-alpine3.25@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694
+ARG GO_IMAGE=golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
+ARG NODE_IMAGE=node:22.24.0-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 ARG NATS_IMAGE=nats:2.14.10@sha256:f73ccef1e5e5961462911cfafd59ab8e0532335b60b53bb10dc190571cd5df64
 ARG DB_IMAGE=timescale/timescaledb:2.32.3-pg17@sha256:5e9d87b4a007faff6d15c1c9cef8dfecdb7a178a5dcc5cc01aac942504c97764
 ARG REVISION=local
@@ -25,7 +25,19 @@ ARG SITE_PROFILE
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     TIER0_NATIVE_SITE_PROFILE="$SITE_PROFILE" sh scripts/deploy/build-linux-native-binaries.sh "$TARGETARCH" /bin-out "$REVISION"
 
+# Node 22 ships npm 10. Keep npm's bundled tar on its supported 7.x line.
+FROM scratch AS npm-archives
+ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-11.21.3.tgz /npm.tgz
+ADD --checksum=sha256:c6720e7bb10839d1bc01261741b12ec0e5f46d16f15f5e5691ce6bae561d85f6 https://registry.npmjs.org/tar/-/tar-7.5.24.tgz /tar.tgz
+
 FROM node AS web
+RUN --mount=type=bind,from=npm-archives,target=/archives \
+    set -eu; root=/usr/local/lib/node_modules/npm; \
+    rm -rf "$root"; mkdir -p "$root"; \
+    tar -xzf /archives/npm.tgz --strip-components=1 -C "$root"; \
+    rm -rf "$root/node_modules/tar"; mkdir -p "$root/node_modules/tar"; \
+    tar -xzf /archives/tar.tgz --strip-components=1 -C "$root/node_modules/tar"; \
+    npm --version && node -p "require('$root/node_modules/tar/package.json').version"
 ARG TARGETARCH
 COPY scripts/deploy/stage-native-app-tools.mjs /src/scripts/deploy/
 WORKDIR /src/frontend
