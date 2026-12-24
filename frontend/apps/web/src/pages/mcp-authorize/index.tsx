@@ -1,3 +1,4 @@
+import { mcpPrefix } from '@/utils/mcp-page';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Alert, Avatar, Button, Checkbox, Select, Spin, Tag } from 'antd';
@@ -46,7 +47,7 @@ function ConsentForm({ requestId }: { requestId: string }) {
     const controller = new AbortController();
     if (!hasSession()) {
       window.location.replace(
-        `${LOGIN_URL}?redirectUri=${encodeURIComponent(window.location.pathname + window.location.search)}`
+        `${mcpPrefix}${LOGIN_URL}?redirectUri=${encodeURIComponent(window.location.pathname + window.location.search)}`
       );
       return () => controller.abort();
     }
@@ -68,7 +69,7 @@ function ConsentForm({ requestId }: { requestId: string }) {
         if (controller.signal.aborted) return;
         if ((err as { response?: { status?: number } }).response?.status === 401) {
           window.location.replace(
-            `${LOGIN_URL}?redirectUri=${encodeURIComponent(window.location.pathname + window.location.search)}`
+            `${mcpPrefix}${LOGIN_URL}?redirectUri=${encodeURIComponent(window.location.pathname + window.location.search)}`
           );
           return;
         }

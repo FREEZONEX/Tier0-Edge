@@ -1,3 +1,4 @@
+import { mcpPrefix } from '@/utils/mcp-page';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { App as AntApp, Modal } from 'antd';
 import { BrowserRouter, useLocation } from 'react-router';
@@ -64,7 +65,7 @@ const PublicPageThemeBoundary = () => {
 };
 
 function App() {
-  const currentPath = window.location.pathname;
+  const currentPath = window.location.pathname.slice(mcpPrefix.length);
   const isLaunchpadAllowedPath = isLaunchpadStandaloneAllowedPath(currentPath);
   const isLaunchpadSite = isLaunchpadSiteRequest(currentPath);
   const { systemInfo, loading, routesStatus, currentUserInfo, menuGroup } = useBaseStore((state) => ({
@@ -185,7 +186,7 @@ function App() {
       return;
     }
     removeToken();
-    const loginPath = systemInfo?.loginPath || LOGIN_URL;
+    const loginPath = mcpPrefix ? mcpPrefix + LOGIN_URL : systemInfo?.loginPath || LOGIN_URL;
     if (isLaunchpadExplicitLogoutInProgress()) {
       window.location.replace(loginPath);
       return;
@@ -217,7 +218,7 @@ function App() {
         {/*antd缁勪欢搴撶殑涓婚*/}
         <UnsTreeMapProvider>
           <AntApp>
-            <BrowserRouter>
+            <BrowserRouter basename={mcpPrefix || '/'}>
               <PublicPageThemeBoundary />
               <RouteModalCleanup />
               <DefaultPasswordReminder>

@@ -1,3 +1,4 @@
+import { mcpPrefix } from '@/utils/mcp-page';
 import axios, { type AxiosRequestConfig } from 'axios';
 import { getToken } from './auth-token';
 import { message, notification } from 'antd';
@@ -329,7 +330,7 @@ export class ApiWrapper {
   baseUrl = '';
   constructor(requestBaseUrl = '') {
     const hostUrl = `${window.location.host}`;
-    this.baseUrl = `//${hostUrl}${requestBaseUrl}`;
+    this.baseUrl = `//${hostUrl}${mcpPrefix}${requestBaseUrl}`;
   }
 
   private request = async (apiConfig: AxiosWrapperRequestConfig): Promise<any> => {
