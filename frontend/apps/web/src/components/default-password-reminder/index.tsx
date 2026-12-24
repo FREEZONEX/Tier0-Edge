@@ -1,3 +1,4 @@
+import { mcpPrefix } from '@/utils/mcp-page';
 import { type ReactNode, useMemo, useState } from 'react';
 import { App, Form, Modal, Typography, theme } from 'antd';
 import { isLocalEdgeDesktop } from '@/utils/product-edition';
@@ -46,7 +47,8 @@ const DefaultPasswordReminder = ({ children }: { children?: ReactNode }) => {
   const localDesktop = useBaseStore((state) => isLocalEdgeDesktop(state.systemInfo));
   const isMcpAuthorization =
     pathname === '/mcp-authorize' ||
-    (pathname === LOGIN_URL && new URLSearchParams(search).get('redirectUri')?.split(/[?#]/)[0] === '/mcp-authorize');
+    (pathname === LOGIN_URL &&
+      new URLSearchParams(search).get('redirectUri')?.split(/[?#]/)[0] === mcpPrefix + '/mcp-authorize');
   const formatMessage = useTranslate();
   const { message } = App.useApp();
   const [form] = Form.useForm();

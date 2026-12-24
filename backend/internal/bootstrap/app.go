@@ -378,6 +378,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	app.Gateway = domaingateway.New(ctx)
 	app.HTTPGateway = gateway.NewHTTPGateway(ctx, c.Gateway, app.Auth, app.Permission,
 		gateway.NewS3Proxy(c.Storage.Driver, c.Storage.S3.Endpoint, c.Storage.S3.Bucket, c.Storage.S3.PublicBucket))
+	app.HTTPGateway.SetMCPPublicURL(c.MCP.PublicURL)
 	if app.NativeApps != nil {
 		app.AppGateway = appgateway.NewGateway(c)
 		app.HTTPGateway.BindNativeApps(app.NativeApps)

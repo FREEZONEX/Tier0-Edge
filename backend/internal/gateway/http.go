@@ -32,6 +32,7 @@ import (
 )
 
 type HTTPGateway struct {
+	mcpPublicURL string
 	nativeApps          NativeAppResolver
 	nativeEntries       *appgateway.Gateway
 	nativeEntryStore    *cache.Client
@@ -513,6 +514,9 @@ func (g *HTTPGateway) serveStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	indexPath := filepath.Join(webDir, "index.html")
 	if _, err := os.Stat(indexPath); err == nil {
+		if g.serveMCPPage(w, r, indexPath) {
+			return
+		}
 		serveSPAFile(w, r, indexPath)
 		return
 	}
