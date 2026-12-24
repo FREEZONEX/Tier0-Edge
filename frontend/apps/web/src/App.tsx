@@ -1,4 +1,4 @@
-import { mcpPrefix } from '@/utils/mcp-page';
+import { mcpPrefix, mcpRoutePath } from '@/utils/mcp-page';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { App as AntApp, Modal } from 'antd';
 import { BrowserRouter, useLocation } from 'react-router';
@@ -65,7 +65,7 @@ const PublicPageThemeBoundary = () => {
 };
 
 function App() {
-  const currentPath = window.location.pathname.slice(mcpPrefix.length);
+  const currentPath = mcpRoutePath(window.location.pathname);
   const isLaunchpadAllowedPath = isLaunchpadStandaloneAllowedPath(currentPath);
   const isLaunchpadSite = isLaunchpadSiteRequest(currentPath);
   const { systemInfo, loading, routesStatus, currentUserInfo, menuGroup } = useBaseStore((state) => ({
