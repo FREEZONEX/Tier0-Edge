@@ -31,6 +31,7 @@ export const parseConfig = (config: any) => {
 // agent-svc: uns-agent 集成（2026-07-15）——网关路由 /agent-svc/** 反代 uns-agent-api，dev 模式同样要转发，否则 Agent tab 的聊天/画布接口在本地开发态 404。
 export const proxyList = [
   'runtime-env.js',
+  '__tier0/kiosk/',
   'api',
   'openapi',
   'gateway',

@@ -115,3 +115,44 @@ func TestUploadTicketBoundToAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestAppDeploymentAfterProxyFilter(t *testing.T) {
+	const host = "127.0.0.1:28080"
+	s := Service{apps: &appTools{}, dockerHost: dockerHost{
+		gateway:   netip.MustParseAddr("172.21.0.1"),
+		published: netip.MustParseAddrPort(host),
+		port:      18081,
+	}}
+	for _, tc := range []struct {
+		name, peer, header string
+		want               bool
+	}{
+		{"direct", "127.0.0.1:4321", "", true},
+		{"filtered loopback", "127.0.0.1:4321", "X-Forwarded-For", false},
+		{"via", "127.0.0.1:4321", "Via", false},
+		{"direct Docker", "172.21.0.1:4321", "", true},
+		{"filtered Docker", "172.21.0.1:4321", "Forwarded", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "http://"+host+AppUploadPath, nil)
+			r.RemoteAddr = tc.peer
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{Port: 18081}))
+			if tc.header != "" {
+				r.Header.Set(tc.header, "192.0.2.10")
+			}
+			w := httptest.NewRecorder()
+			httpx.FilterProxyHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.header != "" && tc.header != "Via" && r.Header.Get(tc.header) != "" {
+					t.Fatal("proxy filter did not strip the forwarding header")
+				}
+				if s.appRequest(r) != tc.want {
+					t.Error("unexpected deployment tool visibility after header filtering")
+				}
+				s.ServeAppUpload(w, r)
+			}), []netip.Prefix{netip.MustParsePrefix("10.0.0.1/32")}).ServeHTTP(w, r)
+			if (w.Code == http.StatusNotFound) == tc.want {
+				t.Fatalf("upload status %d", w.Code)
+			}
+		})
+	}
+}

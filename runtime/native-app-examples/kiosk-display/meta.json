@@ -1,0 +1,11 @@
+{
+  "name": "Kiosk Display",
+  "version": "1.0.0",
+  "description": "Read-only line speed display using simulated samples.",
+  "runtime": {
+    "artifactMode": "prebuilt",
+    "entry": "server.mjs",
+    "healthPath": "/healthz",
+    "prebuiltPaths": ["index.html"]
+  }
+}

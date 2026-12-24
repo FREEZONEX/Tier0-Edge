@@ -84,6 +84,7 @@ type Bundle struct {
 	PackageName          string                   `json:"packageName,omitempty"`
 	ExistingApp          *ExistingApp             `json:"existingApp,omitempty"`
 	Runtime              RuntimeManifest          `json:"runtime"`
+	Kiosk                *BundleKiosk             `json:"kiosk,omitempty"`
 	Ignored              []string                 `json:"ignoredResources"`
 	Metadata             *BundleMetadata          `json:"metadata,omitempty"`
 	MetadataPlan         []MetadataPlanItem       `json:"metadataPlan,omitempty"`
@@ -313,6 +314,19 @@ func inspectArchive(z *zip.ReadCloser, strictRoles bool) (Bundle, error) {
 			continue
 		}
 		b.files = append(b.files, f)
+		if first, _, _ := strings.Cut(rel, "/"); strings.EqualFold(first, "kiosk.json") {
+			if rel != "kiosk.json" || f.FileInfo().IsDir() {
+				return b, errors.New("expected a kiosk.json file at the package root")
+			}
+			raw, err := readSmall(f)
+			if err != nil {
+				return b, fmt.Errorf("kiosk.json: %w", err)
+			}
+			b.Kiosk, err = parseBundleKiosk(raw)
+			if err != nil {
+				return b, err
+			}
+		}
 		if rel == "metadata.json" {
 			raw, err := readSmall(f)
 			if err != nil {

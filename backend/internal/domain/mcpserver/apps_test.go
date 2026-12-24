@@ -97,6 +97,12 @@ func localAppZIP(t *testing.T, version string) []byte {
 		_, err = w.Write([]byte(`{"roles":[{"role_key":"operator","name":"Operators"}]}`))
 		require.NoError(t, err)
 	}
+	if version == "kiosk" {
+		w, err := z.Create("kiosk.json")
+		require.NoError(t, err)
+		_, err = w.Write([]byte(`{"schemaVersion":1,"views":[{"key":"line","entryPath":"/display","readPaths":["/private-events"]}]}`))
+		require.NoError(t, err)
+	}
 	require.NoError(t, z.Close())
 	return buf.Bytes()
 }
@@ -221,6 +227,36 @@ func testAppDeployment(t *testing.T, scheme string) {
 		defer res.Body.Close()
 		return res.StatusCode
 	}
+
+	requireKioskReview := func(t *testing.T, id, digest, replaceID string) {
+		t.Helper()
+		installCount := func() int64 {
+			var count int64
+			require.NoError(t, store.DB().Model(&repo.AsyncJob{}).Where("job_type = ?", repo.NativeAppInstallJob).Count(&count).Error)
+			return count
+		}
+		before := installCount()
+		for name, args := range map[string]any{
+			"app_preview": appPreviewInput{UploadID: id},
+			"app_import":  appImportInput{UploadID: id, PlanDigest: digest, ReplaceAppID: replaceID, Confirmed: true, IdempotencyKey: uuid.NewString()},
+		} {
+			res := rpc(token, "tools/call", map[string]any{"name": name, "arguments": args}, false)
+			require.Equal(t, true, res["isError"], name)
+			text := res["content"].([]any)[0].(map[string]any)["text"].(string)
+			require.Contains(t, text, "INVALID_APP_REQUEST")
+			require.Contains(t, text, "Use the App page")
+			require.NotContains(t, text, "/private-events")
+			require.NotContains(t, text, "/display")
+			require.NotContains(t, text, "planDigest")
+			require.NotContains(t, res, "structuredContent")
+		}
+		require.Equal(t, before, installCount())
+	}
+	t.Run("kiosk deployment directs the user to the App page", func(t *testing.T) {
+		data := localAppZIP(t, "kiosk")
+		upload := call(token, "app_upload", appUploadInput{SizeBytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), ZIPBase64: base64.StdEncoding.EncodeToString(data)}, true)
+		requireKioskReview(t, upload["uploadId"].(string), strings.Repeat("a", 64), "")
+	})
 	var appID string
 	for _, revision := range []string{"initial", "updated"} {
 		data := localAppZIP(t, revision)
@@ -235,7 +271,7 @@ func testAppDeployment(t *testing.T, scheme string) {
 			call(token, "app_preview", previewArgs, false)
 			path := filepath.Join(t.TempDir(), "local.zip")
 			require.NoError(t, os.WriteFile(path, data, 0600))
-			cmd := exec.CommandContext(ctx, node, filepath.Join("..", "..", "..", "..", "scripts", "mcp-app-upload.mjs"), path, "--url", server.URL+AppUploadPath)
+			cmd := exec.CommandContext(ctx, node, filepath.Join("..", "..", "..", "..", "scripts", "mcp-app-upload.mjs"), path, "--mcp-url", server.URL+EndpointPath)
 			cmd.Stdin = strings.NewReader(ticket)
 			result, err := cmd.Output()
 			require.NoError(t, err)
@@ -308,6 +344,44 @@ func testAppDeployment(t *testing.T, scheme string) {
 		require.Equal(t, true, call(token, "app_start", target, true)["running"])
 		check()
 	}
+
+	t.Run("kiosk added after ordinary preview", func(t *testing.T) {
+		plain := localAppZIP(t, "remove-screen")
+		upload := call(token, "app_upload", appUploadInput{SizeBytes: int64(len(plain)), SHA256: fmt.Sprintf("%x", sha256.Sum256(plain))}, true)
+		ticket := upload["ticket"].(string)
+		require.Equal(t, http.StatusNoContent, post(ticket, plain))
+		require.Equal(t, http.StatusUnauthorized, post(ticket, plain))
+		id := upload["uploadId"].(string)
+		preview := call(token, "app_preview", appPreviewInput{UploadID: id}, true)
+		require.Equal(t, appID, preview["existingAppId"])
+
+		// Publish a kiosk release via the App page before confirming the old plan.
+		page := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{
+			"uns.read": {}, "uns.write": {}, "uns.app.read": {}, "uns.app.manage": {}, "uns.app.credentials": {}, "asset.file.upload": {},
+		}})
+		screen := localAppZIP(t, "kiosk")
+		file, err := files.UploadContent(page, asset.UploadContentCommand{
+			FileName: "screen.zip", ContentType: "application/zip", Size: int64(len(screen)), UserID: 1, Reader: bytes.NewReader(screen),
+		})
+		require.NoError(t, err)
+		job, err := management.Install(page, appinstall.InstallRequest{FileID: file["filePath"].(string), AppID: appID, IdempotencyKey: uuid.NewString()})
+		require.NoError(t, err)
+		var state map[string]any
+		require.Eventually(t, func() bool {
+			state, err = management.Job(page, job["jobId"].(string))
+			return err == nil && (state["status"] == repo.AsyncJobStatusSucceeded || state["status"] == repo.AsyncJobStatusFailed)
+		}, 30*time.Second, 100*time.Millisecond)
+		require.Equal(t, repo.AsyncJobStatusSucceeded, state["status"], "%v", state["error"])
+
+		requireKioskReview(t, id, preview["planDigest"].(string), appID)
+		row, err := repo.NewAppInstallationRepo(store).Get(ctx, appID)
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(screen)), row.PackageSHA256)
+		require.Contains(t, string(row.Manifest), "/private-events")
+		status := call(token, "app_status", appTarget{AppID: appID}, true)
+		require.Equal(t, row.PackageSHA256, status["sha256"])
+		require.Equal(t, true, status["running"])
+	})
 	broken := localAppZIP(t, "broken")
 	upload := call(token, "app_upload", appUploadInput{SizeBytes: int64(len(broken)), SHA256: fmt.Sprintf("%x", sha256.Sum256(broken)), ZIPBase64: base64.StdEncoding.EncodeToString(broken)}, true)
 	preview := call(token, "app_preview", appPreviewInput{UploadID: upload["uploadId"].(string)}, true)

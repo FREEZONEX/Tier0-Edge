@@ -32,7 +32,8 @@ import (
 )
 
 type HTTPGateway struct {
-	mcpPublicURL string
+	kiosk               *nativeKiosk
+	mcpPublicURL        string
 	nativeApps          NativeAppResolver
 	nativeEntries       *appgateway.Gateway
 	nativeEntryStore    *cache.Client
@@ -70,6 +71,7 @@ func legacyFlowPath(path string) bool {
 
 func NewHTTPGateway(ctx context.Context, c config.GatewayConf, authSvc *auth.Service, perm *permission.Evaluator, s3Proxy *S3Proxy) *HTTPGateway {
 	return &HTTPGateway{
+		kiosk:      newNativeKiosk(ctx),
 		config:     c,
 		auth:       authSvc,
 		permission: perm,
@@ -87,6 +89,10 @@ func (g *HTTPGateway) HandleLaunchpad(w http.ResponseWriter, r *http.Request) bo
 }
 
 func (g *HTTPGateway) handle(w http.ResponseWriter, r *http.Request, launchpadStandalone bool) bool {
+	if strings.HasPrefix(r.URL.Path, kioskPrefix) {
+		g.serveKiosk(w, r)
+		return true
+	}
 	if g.handleNativeEntryRequests(w, r) {
 		return true
 	}

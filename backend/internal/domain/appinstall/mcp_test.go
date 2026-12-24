@@ -23,6 +23,7 @@ import (
 	"backend/internal/repo"
 	"backend/internal/testkit"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,6 +110,29 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 	})
 	_, err = api.Preview(ctx, restricted, hash)
 	require.ErrorContains(t, err, "Use the App page")
+	kiosk := map[string]string{
+		"kiosk.json": `{"schemaVersion":1,"views":[{"key":"line","entryPath":"/display","readPaths":["/events"]}]}`,
+	}
+	t.Run("kiosk upload requires App page", func(t *testing.T) {
+		fileID, sha := upload("mcp-screen", "1", actor.UserID, kiosk)
+		_, err := api.Preview(ctx, fileID, sha)
+		require.ErrorIs(t, err, ErrMCPKioskReview)
+		_, err = api.Install(ctx, fileID, sha, "new-screen", "", strings.Repeat("a", 64))
+		require.ErrorIs(t, err, ErrMCPKioskReview)
+
+		// Model a job confirmed before the installer knew about kiosk.json.
+		run, err := api.authorize(ctx)
+		require.NoError(t, err)
+		run.fileID, run.SHA256, run.appID = fileID, sha, uuid.NewString()
+		run.PlanDigest, _, err = run.plan(ctx)
+		require.NoError(t, err)
+		_, err = m.install(context.WithValue(ctx, mcpRunKey{}, run), InstallRequest{
+			FileID: fileID, AppID: run.appID, MCP: &run.mcpConfirmation, PackageIdentity: "package/mcp-screen",
+		})
+		require.ErrorIs(t, err, ErrMCPKioskReview)
+		_, err = repo.NewAppInstallationRepo(ctx).Get(ctx, run.appID)
+		require.ErrorIs(t, err, repo.ErrNotFound)
+	})
 	otherFile, otherDigest := upload("mcp-other", "1", 2)
 	_, err = api.Preview(ctx, otherFile, otherDigest)
 	require.Error(t, err)
@@ -323,6 +347,46 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 		_, err = api.Status(ctx, appID)
 		require.ErrorIs(t, err, repo.ErrNotFound)
 		setRole(repo.SystemRoleAdminID)
+
+		t.Run("kiosk views added after MCP preview", func(t *testing.T) {
+			plain, sha := upload("app-page", "4", actor.UserID)
+			pending, err := api.authorize(ctx)
+			require.NoError(t, err)
+			_, err = pending.preview(ctx, plain, sha)
+			require.NoError(t, err)
+			require.Equal(t, appID, pending.ReplaceAppID)
+
+			// The App page publishes a kiosk release while the MCP update waits.
+			screen, screenSHA := upload("app-page", "3", 11, kiosk)
+			chosen, err := m.Install(session, InstallRequest{FileID: screen, AppID: appID, IdempotencyKey: "add-screen"})
+			require.NoError(t, err)
+			m.jobs.Wait()
+			state, err := m.Job(session, chosen["jobId"].(string))
+			require.NoError(t, err)
+			require.Equal(t, repo.AsyncJobStatusSucceeded, state["status"], "%v", state["error"])
+
+			_, err = m.install(context.WithValue(ctx, mcpRunKey{}, pending), InstallRequest{
+				FileID: plain, AppID: appID, MCP: &pending.mcpConfirmation, PackageIdentity: "package/app-page", AllowReplace: true,
+			})
+			require.ErrorIs(t, err, ErrMCPKioskReview)
+			_, err = api.Preview(ctx, plain, sha)
+			require.ErrorIs(t, err, ErrMCPKioskReview)
+			_, err = api.Install(ctx, plain, sha, "remove-screen", appID, pending.PlanDigest)
+			require.ErrorIs(t, err, ErrMCPKioskReview)
+			info, err := api.Status(ctx, appID)
+			require.NoError(t, err)
+			require.Equal(t, screenSHA, info["sha256"])
+			// Role operations also bind the App ID but never replace the package.
+			manager := actor
+			manager.MCPScopes = append(manager.MCPScopes, mcpaccess.AppRolesScope)
+			roleCtx := contextx.WithSubject(ctx, manager)
+			_, err = api.SyncBusinessRoles(roleCtx, appID, []BundleRole{{Key: "viewer", Name: "Viewer"}}, true)
+			require.NoError(t, err)
+			setRole(repo.SystemRoleOperatorID)
+			_, err = api.Preview(ctx, plain, sha)
+			setRole(repo.SystemRoleAdminID)
+			require.ErrorIs(t, err, repo.ErrNotFound)
+		})
 	})
 
 	// An administrator may rotate to a broader key through the UI. Deployment

@@ -99,8 +99,10 @@ func (m *Management) matchingInstall(ctx context.Context, b Bundle, digest strin
 		if row.PackageSHA256 != digest && packageIdentity(old) != packageIdentity(b) {
 			continue
 		}
-		if run := mcpRunFrom(ctx); run != nil && !run.canManage(old.MCPOwner) {
-			return nil, repo.ErrNotFound
+		if run := mcpRunFrom(ctx); run != nil {
+			if err := run.checkManagedBundle(old, true); err != nil {
+				return nil, err
+			}
 		}
 		if match != nil {
 			return nil, invalidRequest("multiple installations already exist for this App; uninstall the duplicate before updating")

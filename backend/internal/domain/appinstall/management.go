@@ -168,6 +168,9 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 		return Bundle{}, invalidRequest(err.Error())
 	}
 	if run != nil {
+		if bundle.Kiosk != nil {
+			return Bundle{}, ErrMCPKioskReview
+		}
 		if bundle.InvalidRoles {
 			return Bundle{}, invalidRequest("Invalid roles.json. Only role definitions are allowed.")
 		}
@@ -448,6 +451,9 @@ func (m *Management) installLocked(ctx context.Context, request InstallRequest) 
 	bundle, err := inspectBundle(path, request.MCP != nil)
 	if err != nil {
 		return repo.AppInstallation{}, err
+	}
+	if request.MCP != nil && bundle.Kiosk != nil {
+		return repo.AppInstallation{}, ErrMCPKioskReview
 	}
 	if err := ValidateRuntimeTarget(bundle.Runtime.Target, m.runtime.runtimeEnvironment()); err != nil {
 		return repo.AppInstallation{}, invalidRequest(err.Error())

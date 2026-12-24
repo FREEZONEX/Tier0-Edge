@@ -36,6 +36,63 @@ To restrict a fresh Hello installation to operators, include a `roles.json` file
 
 Review the role mapping during import. Role keys are shared across the workspace. An existing role may already have members. In **App access**, assign Line Operator to a local account or user group. Verify that an assigned user can launch Hello, then remove the assignment and reload Launchpad. The tile should disappear and authenticated requests to `/apps/<appId>/api/info` should return HTTP 403. Administrators need a matching role to enter a restricted App, too. An App with no role restrictions is open to all active workspace members.
 
+## Declare read-only kiosk views
+
+An App can describe candidate display views in an optional `kiosk.json` beside
+`meta.json` at the package root. The standalone [Kiosk Display](kiosk-display/)
+example includes a self-contained display page, a sample endpoint and an
+event stream. Package this example separately using its README.
+
+```json
+{
+  "schemaVersion": 1,
+  "views": [
+    {
+      "key": "line",
+      "name": "Line speed",
+      "entryPath": "/display",
+      "readPaths": ["/sample", "/events"]
+    }
+  ]
+}
+```
+
+The App import preview API returns the declaration as `kiosk`. A successful
+install stores it in the release manifest. Omit the file to declare no views,
+including when replacing a release. Existing installations are unchanged until
+a new package is installed. Uploading an identical ZIP can leave the installed
+release unchanged.
+
+Use the App page for imports if either the ZIP or the installed release
+declares kiosk views. MCP deployment rejects both cases, including attempts
+to remove existing views by replacing the App with a ZIP that omits the file.
+
+- Use 1–32 views. Keys are case-sensitive and unique within the package. Each
+  key must contain 1–128 ASCII characters matching `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`.
+  The prefix `tier0.system.stream.` is reserved.
+- A view may include a display `name` and a `description`. Both are optional.
+  If present, each must be a nonblank string without NUL. Edge trims surrounding
+  whitespace before applying the limits of 63 Unicode code points for the name
+  and 512 for the description.
+- Give each view one page and 1–32 distinct read endpoints. The page cannot
+  also be a read endpoint for that view.
+- Paths describe exact GET requests relative to `APP_BASE_PATH`. Start with
+  `/` and use up to 512 ASCII characters from letters, digits, `-`, `.`, `_`,
+  `~` and `/`. Only the root can end with `/`. Empty segments, dot segments,
+  URL escapes, wildcards, queries and fragments are invalid. Kiosk declarations
+  exclude `/__tier0` and its descendants in every mount mode to avoid conflicts
+  with the native gateway.
+- The root name `kiosk.json` is reserved. Move unrelated files with that name
+  into a subdirectory. The installer rejects wrong casing, directories,
+  duplicate or unknown JSON fields and files larger than 1 MiB.
+
+**This declaration grants no access.** The App author must ensure the listed
+handlers are read-only. A GET path alone cannot prove this or restrict which
+records an App returns. The App must restrict the selected view on its server.
+See [native kiosk access](../../doc/native-app-kiosk.md) for the separate
+device grant, automatic renewal and display protocol. Ordinary App routes
+retain their existing login and role checks.
+
 ## Try data grants
 
 [`create-app.json`](create-app.json) is a separate OpenAPI v2 example. Its ordered requests create a Collection, register an external App and grant read and write access to that Collection. It does not install a ZIP or give users access to a local App.

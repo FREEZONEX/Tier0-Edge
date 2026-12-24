@@ -187,6 +187,9 @@ func (g *HTTPGateway) sealNativeEntry(value nativeEntryGrant, purpose string) (s
 	return base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, raw, []byte(purpose))), nil
 }
 func (g *HTTPGateway) openNativeEntry(value, purpose string) (nativeEntryGrant, error) {
+	return g.openNativeEntryAt(value, purpose, time.Now())
+}
+func (g *HTTPGateway) openNativeEntryAt(value, purpose string, now time.Time) (nativeEntryGrant, error) {
 	var grant nativeEntryGrant
 	if len(g.nativeEntryKey) < 24 {
 		return grant, errors.New("App session bridge is unavailable")
@@ -205,7 +208,7 @@ func (g *HTTPGateway) openNativeEntry(value, purpose string) (nativeEntryGrant, 
 		return grant, errors.New("invalid App entry")
 	}
 	decoded, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(purpose))
-	if err != nil || json.Unmarshal(decoded, &grant) != nil || grant.Token == "" || grant.Expires <= time.Now().Unix() {
+	if err != nil || json.Unmarshal(decoded, &grant) != nil || grant.Token == "" || grant.Expires <= now.Unix() {
 		return grant, errors.New("invalid App entry")
 	}
 	return grant, nil

@@ -41,7 +41,7 @@ import { useTranslate } from '@/hooks';
 import { readAppBundleContents } from '@/utils/app-bundle-meta';
 import { useBaseStore } from '@/stores/base';
 import AppEditor, { type AppEditorState } from './AppEditor';
-import AppRoleCards from './AppRoleCards';
+import AppAccessSettings from './AppAccessSettings';
 import { savedSecretStatus } from '../environment';
 import styles from './NativeAppPanel.module.scss';
 
@@ -136,7 +136,7 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
   const section = canManage && params.get('tab') === 'roles' ? 'roles' : 'overview';
   const sections = [
     { key: 'overview', label: t('settings.basicInfo') },
-    ...(canManage ? [{ key: 'roles', label: t('project.tabRoles') }] : []),
+    ...(canManage ? [{ key: 'roles', label: t('nativeApp.access') }] : []),
   ];
   const changeArchive = (next: boolean) => {
     const target = new URLSearchParams(listParams);
@@ -518,13 +518,13 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
     return (
       <ComLayout>
         <ComContent
-          title={app ? t('nativeApp.appRolesTitle', { name: app.name }) : t('nativeApp.businessRoles')}
+          title={app ? t('nativeApp.kiosk.accessTitle', { name: app.name }) : t('nativeApp.access')}
           backPath={{ pathname: '/app', search: listParams.toString() }}
           style={{ padding: '24px' }}
         >
           <section data-app-role-page="">
             {app ? (
-              <AppRoleCards key={app.appId} appId={app.appId} />
+              <AppAccessSettings key={app.appId} app={app} />
             ) : listError ? (
               <Alert
                 type="error"
@@ -639,7 +639,7 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
                 <NativeAppOverview key={detail.appId} app={detail} editable={canManage && !busy} onSaved={load} />
               ) : (
                 <section data-app-role-page="">
-                  <AppRoleCards key={detail.appId} appId={detail.appId} />
+                  <AppAccessSettings key={detail.appId} app={detail} />
                 </section>
               )}
             </section>
