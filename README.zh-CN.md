@@ -171,9 +171,9 @@ codex mcp add tier0-uns --url http://127.0.0.1:18080/mcp
 
 通过本机或远程 MCP 部署应用时，需由管理员用 OAuth 授权并申请 `uns.read`、`uns.app.manage` 和 `uns.app.deploy`。导入或分配应用角色另需 `uns.app.roles`。HTTPS 实例不能降级。仅在隔离可信网络使用 HTTP，并显式设置 HTTP 地址的 `MCP_PUBLIC_URL`。部署权限允许客户端以 Edge 服务账号的权限运行代码，请仅授予可信客户端。
 
-在 `main` 分支中，工作区管理员明确授权部署后，客户端可以管理**本实例的所有本地应用**，包括从管理页或通过旧授权安装的应用。
+仅工作区管理员可授予 MCP 部署权限。授权后，客户端可以管理**本实例的所有本地应用**，包括从管理页或通过旧授权安装的应用。若新 ZIP 包或已安装版本声明了专屏视图，请前往「应用管理」页面审核并确认安装或更新。即使新包已移除 `kiosk.json`，`app_preview` 和 `app_import` 也会拒绝此类部署。
 
-[OAuth 连接与排障](backend/internal/domain/mcpserver/documents/connect.zh-CN.md) · [本地应用部署](doc/local-app-mcp.md) · [OpenAPI v2](backend/internal/domain/mcpserver/documents/clients.zh-CN.md)
+[OAuth 连接与排障](backend/internal/domain/mcpserver/documents/connect.zh-CN.md) · [MCP 应用部署](doc/local-app-mcp.md) · [OpenAPI v2](backend/internal/domain/mcpserver/documents/clients.zh-CN.md)
 
 ## 升级与远程连接
 

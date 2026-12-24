@@ -70,6 +70,7 @@ func TestNativeAppGatewayReadsLiveRoles(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+login.Token)
 		}
 		req.Header.Set("X-Tier0-Active-Role", "forged")
+		req.Header.Set("X-Tier0-Kiosk-View", "forged")
 		req.Header.Set("X-App-User-Role", "forged")
 		req.Header.Set("X-Tier0-Visitor", "forged")
 		req.Header.Set("X-Tier0-Runtime-Token", "forged")
@@ -87,6 +88,7 @@ func TestNativeAppGatewayReadsLiveRoles(t *testing.T) {
 	require.Empty(t, h.Get("Authorization"))
 	require.Empty(t, h.Get("X-App-User-Role"))
 	require.Empty(t, h.Get("X-Tier0-Active-Role"))
+	require.Empty(t, h.Get("X-Tier0-Kiosk-View"))
 	require.Equal(t, "deployed", h.Get("X-Tier0-Runtime"))
 	require.Equal(t, "/assets/test.js", h.Get("X-Test-Path"))
 	require.Equal(t, "example.com", h.Get("X-Test-Host"))

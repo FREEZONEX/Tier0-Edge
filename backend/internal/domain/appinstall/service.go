@@ -745,6 +745,10 @@ func (s *Service) ServesAtRoot(id string) bool {
 	if route == nil {
 		return false
 	}
+	return route.servesAtRoot()
+}
+
+func (route *appRoute) servesAtRoot() bool {
 	return route.artifactMode == "prebuilt" && (route.accessMode == "subdomain" || route.accessMode == "port")
 }
 

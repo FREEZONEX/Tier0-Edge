@@ -43,6 +43,8 @@ func safeAppError(err error) error {
 	var fault *unsv2.Fault
 	var req interface{ HTTPStatus() int }
 	switch {
+	case errors.Is(err, appinstall.ErrMCPKioskReview):
+		return appFault("INVALID_APP_REQUEST", appinstall.ErrMCPKioskReview.Error())
 	case errors.As(err, &fault):
 		switch fault.Code {
 		case "INVALID_PACKAGE", "UPLOAD_BUSY", "UPLOAD_FAILED", "UPLOAD_NOT_FOUND", "CONFIRMATION_REQUIRED", "INVALID_APP_REQUEST":
@@ -106,14 +108,14 @@ func (a *appTools) register(server *mcp.Server, actor contextx.Subject) {
 	appTool(a, server, actor, upload, func(ctx context.Context, in appUploadInput) (map[string]any, error) {
 		return a.prepare(ctx, actor, in)
 	})
-	appTool(a, server, actor, readOnlyTool("app_preview", "Review an uploaded ZIP without running it. Show name, version, SHA-256, visibility, any existingAppId, runtimePermissions and rolePlan. New roles are created and existing workspace roles keep their names and assignments. Obtain explicit approval before app_import. App code runs with the Edge service account's OS permissions."), func(ctx context.Context, in appPreviewInput) (map[string]any, error) {
+	appTool(a, server, actor, readOnlyTool("app_preview", "Review an uploaded ZIP without running it. Requires administrator consent for MCP deployment. Use the App page to review and approve the installation or update if the ZIP or installed App declares kiosk views. Show name, version, SHA-256, visibility, any existingAppId, runtimePermissions and rolePlan. New roles are created and existing workspace roles keep their names and assignments. Obtain explicit approval before app_import. App code runs with the Edge service account's OS permissions."), func(ctx context.Context, in appPreviewInput) (map[string]any, error) {
 		fileID, digest, err := a.lookup(actor, in.UploadID)
 		if err != nil {
 			return nil, err
 		}
 		return a.manager.Preview(ctx, fileID, digest)
 	})
-	appTool(a, server, actor, operationTool("app_import", "Install and automatically start a reviewed local Node.js App. Requires the user's explicit confirmation of the specific preview. To update, pass the approved existingAppId as replaceAppId. Poll app_status with jobId, then appId.", true), func(ctx context.Context, in appImportInput) (map[string]any, error) {
+	appTool(a, server, actor, operationTool("app_import", "Install and automatically start a reviewed local Node.js App. Requires administrator consent for MCP deployment and the user's explicit confirmation of the specific preview. Use the App page to review and approve the installation or update if the ZIP or installed App declares kiosk views. To update, pass the approved existingAppId as replaceAppId. Poll app_status with jobId, then appId.", true), func(ctx context.Context, in appImportInput) (map[string]any, error) {
 		if !in.Confirmed || in.PlanDigest == "" {
 			return nil, appFault("CONFIRMATION_REQUIRED", "Preview the ZIP and ask the user to approve running this exact package.")
 		}
@@ -133,7 +135,7 @@ func (a *appTools) register(server *mcp.Server, actor contextx.Subject) {
 		return a.manager.Status(ctx, in.AppID)
 	})
 	for _, action := range []string{"start", "stop"} {
-		appTool(a, server, actor, operationTool("app_"+action, "Request "+action+" for a local App. Admins can manage all local Apps. Other users can manage only Apps installed by this grant. Check app_status afterwards.", true), func(ctx context.Context, in appTarget) (map[string]any, error) {
+		appTool(a, server, actor, operationTool("app_"+action, "Request "+action+" for a local App. Requires administrator consent for MCP deployment, which covers all local Apps on this instance. Check app_status afterwards.", true), func(ctx context.Context, in appTarget) (map[string]any, error) {
 			return a.manager.Action(ctx, in.AppID, action)
 		})
 	}

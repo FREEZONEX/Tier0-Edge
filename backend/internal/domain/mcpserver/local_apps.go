@@ -45,11 +45,8 @@ func (s *Service) appRequest(r *http.Request) bool {
 }
 
 func (s *Service) localAppRequest(r *http.Request) bool {
-	for name := range r.Header {
-		key := strings.ToLower(name)
-		if key == "forwarded" || key == "x-real-ip" || strings.HasPrefix(key, "x-forwarded-") {
-			return false
-		}
+	if httpx.HasForwardingMetadata(r) {
+		return false
 	}
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {

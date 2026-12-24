@@ -19,6 +19,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// ErrMCPKioskReview is safe to report without disclosing any view paths.
+var ErrMCPKioskReview = invalidRequest("Use the App page to install or replace an App with kiosk views.")
+
 // MCP is the deployment surface for delegated users. Its private context marker
 // never changes the authenticated principal into a browser session.
 type MCP struct {
@@ -104,14 +107,35 @@ func (r *mcpRun) canManage(owner string) bool {
 	return r.admin || (owner != "" && owner == r.Owner)
 }
 
+// Check ownership before revealing whether an existing release has views.
+// The check applies to replacement plans, including queued revalidation,
+// without changing access to status, logs or lifecycle operations.
+func (r *mcpRun) checkManagedBundle(b Bundle, replacing bool) error {
+	if !r.canManage(b.MCPOwner) {
+		return repo.ErrNotFound
+	}
+	if replacing && b.Kiosk != nil {
+		return ErrMCPKioskReview
+	}
+	return nil
+}
+
 func (r *mcpRun) managedApp(ctx context.Context, id string) (repo.AppInstallation, error) {
+	return r.loadManagedApp(ctx, id, false)
+}
+
+// Role changes also set ReplaceAppID. Only a deployment plan replaces code.
+func (r *mcpRun) loadManagedApp(ctx context.Context, id string, replacing bool) (repo.AppInstallation, error) {
 	row, err := repo.NewAppInstallationRepo(ctx).Get(ctx, id)
 	if err != nil {
 		return repo.AppInstallation{}, err
 	}
 	var bundle Bundle
-	if row.ReleaseID == "" || json.Unmarshal(row.Manifest, &bundle) != nil || !r.canManage(bundle.MCPOwner) {
+	if row.ReleaseID == "" || json.Unmarshal(row.Manifest, &bundle) != nil {
 		return repo.AppInstallation{}, repo.ErrNotFound
+	}
+	if err := r.checkManagedBundle(bundle, replacing); err != nil {
+		return repo.AppInstallation{}, err
 	}
 	r.installOwner = bundle.MCPOwner
 	return row, nil
@@ -147,7 +171,7 @@ func (r *mcpRun) plan(ctx context.Context) (string, string, error) {
 	var err error
 	visibility := "workspaceMembers"
 	if r.ReplaceAppID != "" {
-		row, err = r.managedApp(ctx, r.appID)
+		row, err = r.loadManagedApp(ctx, r.appID, true)
 		if err != nil {
 			return "", "", err
 		}

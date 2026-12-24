@@ -171,9 +171,9 @@ Confirm the client and permissions in the browser. Even if the desktop signs you
 
 To deploy apps locally or remotely, sign in as an administrator through OAuth and request `uns.read`, `uns.app.manage`, and `uns.app.deploy`. Importing or assigning app roles also requires `uns.app.roles`. Use the configured HTTPS endpoint without downgrading. For HTTP on an isolated trusted network, explicitly set an HTTP `MCP_PUBLIC_URL`. Only grant deployment access to trusted clients. They can run code with the Edge service account's permissions.
 
-On `main`, a workspace administrator who approves deployment grants the client access to manage **all local apps on the instance**, including those installed through the UI or under an earlier authorization.
+Only workspace administrators can authorize MCP deployment. This grants the client access to manage **all local apps on the instance**, including those installed through the UI or under an earlier authorization. If the new ZIP or the installed version declares kiosk views, use the **App** page to review and approve the installation or update. Both `app_preview` and `app_import` reject these packages, even when the update removes `kiosk.json`.
 
-[OAuth setup](backend/internal/domain/mcpserver/documents/connect.en-US.md) · [Local app deployment](doc/local-app-mcp.md) · [OpenAPI v2](backend/internal/domain/mcpserver/documents/clients.en-US.md)
+[OAuth setup](backend/internal/domain/mcpserver/documents/connect.en-US.md) · [MCP app deployment](doc/local-app-mcp.md) · [OpenAPI v2](backend/internal/domain/mcpserver/documents/clients.en-US.md)
 
 ## Upgrades and remote access
 

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一号线 · 模拟线速度</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    margin: 0; min-height: 100dvh; padding: 5vmin 7vw; color: #f1faf9;
+    background: radial-gradient(ellipse at 20% 35%, #103439, #09141c 68%);
+    display: grid; grid-template-rows: auto 1fr auto;
+    font: 500 clamp(16px, 3.5vmin, 48px)/1.5 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  header, footer, .scale { display: flex; justify-content: space-between; align-items: center; gap: .6em; flex-wrap: wrap }
+  strong { letter-spacing: .07em }
+  small { font-size: .78em; color: #f5cc81; margin-left: 1em }
+  #state { color: #f5cc81 }
+  #state.live { color: #5be6bb }
+  #state::before { content: ''; background: currentColor; display: inline-block; width: .48em; height: .48em; border-radius: 50%; margin-right: .48em; vertical-align: .12em }
+  main { align-self: center; padding: 5vmin 0 }
+  h1, footer, .scale, .unit { color: #a6bbc3; font-weight: 500 }
+  h1 { margin: 0; font-size: 1em }
+  output { font-size: min(24vw, 34vh); line-height: 1.15; font-weight: 650; letter-spacing: -.055em }
+  .unit { margin-left: .5em; font-size: 1.3em }
+  .track { background: #28414a; border-radius: 2px; margin-top: 3vmin; height: 1.8vmin; overflow: hidden }
+  #fill { height: 100%; background: #5be6bb; width: 0 }
+  .scale { margin-top: .65em; font-size: .72em }
+  footer { border-top: 1px solid #28414a; padding-top: 3vmin; font-size: .85em }
+  time { color: #e0eff0 }
+</style>
+<header>
+  <div><strong>一号线</strong><small>模拟数据</small></div>
+  <span id="state">等待采样</span>
+</header>
+<main>
+  <h1>当前线速度</h1>
+  <output id="value">—</output><span class="unit">m/min</span>
+  <div class="track"><div id="fill"></div></div>
+  <div class="scale"><span>0</span><span>30</span><span>60</span><span>90</span><span>120</span></div>
+</main>
+<footer>
+  <span>最后采样 · UTC+8</span>
+  <time id="stamp">—</time>
+</footer>
+<script>
+  const state = document.getElementById('state');
+  const value = document.getElementById('value');
+  const fill = document.getElementById('fill');
+  const stamp = document.getElementById('stamp');
+  const maxAge = 5000;
+  let latest = 0;
+  let received = performance.now();
+
+  function read() {
+    parent.postMessage({ type: 'tier0-read', path: '/sample' }, '*');
+  }
+  addEventListener('message', ({ source, data }) => {
+    if (source !== parent || !['/events', '/sample'].includes(data?.path)) return;
+    if (data.type === 'tier0-error' && data.path === '/events') return read();
+    if (data.type !== 'tier0-data' || typeof data.data !== 'string') return;
+    let frame;
+    try { frame = JSON.parse(data.data); } catch { return; }
+    if (!Number.isSafeInteger(frame?.at) || frame.at <= latest ||
+        !Number.isFinite(frame.speed) || frame.speed < 0 || frame.speed > 120) return;
+    const age = Date.now() - frame.at;
+    if (age >= maxAge || age < -1000) return;
+    latest = frame.at;
+    received = performance.now();
+    value.textContent = frame.speed.toFixed(1);
+    fill.style.width = (100 * frame.speed / 120) + '%';
+    stamp.textContent = new Date(latest + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+    state.textContent = '数据正常';
+    state.className = 'live';
+  });
+
+  parent.postMessage({ type: 'tier0-ready' }, '*');
+  parent.postMessage({ type: 'tier0-stream', path: '/events' }, '*');
+  read();
+  setInterval(() => {
+    if (performance.now() - received >= 2000) read();
+  }, 2000);
+  setInterval(() => {
+    if ((latest && Date.now() - latest >= maxAge) || performance.now() - received >= maxAge) {
+      value.textContent = '—';
+      fill.style.width = '0%';
+      state.textContent = '数据源中断';
+      state.className = '';
+    }
+  }, 250);
+</script>
+</html>

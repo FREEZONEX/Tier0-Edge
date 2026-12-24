@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>专屏 · Tier0 Edge</title>
+<style>
+:root{color-scheme:dark;font:clamp(16px,1.65vw,36px)/1.6 system-ui,sans-serif;color:#f3f7fc;background:#0d131b}
+*{box-sizing:border-box}body{margin:0}main{min-height:100vh;min-height:100dvh;display:grid;place-content:center;text-align:center;padding:5vw}
+header{font-weight:600;color:#84d8c2;letter-spacing:.05em}
+h1{font-size:clamp(1.55rem,3.6vw,2.8rem);line-height:1.25;margin:.7em 0 .4em}
+p{margin:.35em auto;color:#c1cfdf;overflow-wrap:anywhere;max-width:34em}
+strong{display:block;font:650 clamp(1.9rem,8.5vw,10rem)/1.25 ui-monospace,monospace;letter-spacing:.09em;
+  color:#a3efdb;background:#152833;border:1px solid #29584f;border-radius:.16em;padding:.15em .25em;margin:.25em 0;overflow-wrap:anywhere}
+small{color:#a5b3c6}code{color:#f3f7fc}button{background:#91e6d1;border:0;border-radius:.55em;color:#10231e;font:inherit;
+  font-weight:600;padding:.65em 1.6em;margin:1.4em auto 0;cursor:pointer}button:focus-visible{outline:3px solid white;outline-offset:4px}
+iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0d131b}[hidden]{display:none}
+</style>
+<main id="status">
+  <header>Tier0 Edge · 车间专屏</header>
+  <h1 id="title" role="status">正在验证专屏授权</h1>
+  <p id="detail">请稍候</p>
+  <section id="pairing" hidden>
+    <strong id="code"></strong>
+    <small id="until"></small>
+    <p>请管理员在自己的终端登录同一平台，在 App 的「访问权限」中选择「车间专屏」，输入配对码并确认展示范围。</p>
+    <small id="adminHint">也可打开管理页<br><code id="adminURL"></code></small>
+  </section>
+  <button id="restart" hidden>重新配对</button>
+</main>
+<script>
+'use strict';
+const base = '/__tier0/kiosk/';
+const screenApp = location.pathname?.startsWith(base + 'screen/') ? location.pathname.slice((base + 'screen/').length) : '';
+const el = id => document.getElementById(id);
+el('adminHint').hidden = !!screenApp;
+el('adminURL').textContent = location.origin + base + 'admin';
+const reasons = {
+  revoked: '专屏授权已撤销', expired: '专屏授权已到期',
+  release_changed: '应用版本已更新', view_removed: '展示视图已移除'
+};
+let view, request, next, deadline, codeUntil = 0, blocked = false, suspended = false;
+
+function unmount() {
+  if (!view) return;
+  const old = view;
+  view = null;
+  clearTimeout(old.watchdog);
+  for (const read of old.reads.values()) read.abort();
+  for (const stream of old.streams.values()) stream.close();
+  for (const timer of old.retries.values()) clearTimeout(timer);
+  old.frame.remove();
+}
+function reset() {
+  clearTimeout(next);
+  clearTimeout(deadline);
+  request?.abort();
+  request = null;
+  codeUntil = 0;
+  el('code').textContent = '';
+  el('pairing').hidden = el('restart').hidden = true;
+  unmount();
+  el('status').hidden = false;
+}
+function statusText(title, detail = '') {
+  el('title').textContent = title;
+  el('detail').textContent = detail;
+}
+function deny(reason) {
+  reset();
+  blocked = true;
+  if (reason === 'network_denied' || reason === 'https_required') {
+    statusText('当前网络不允许专屏展示', '请管理员核对本应用的内网 HTTP 开关、专屏地址和来源网段。确认后刷新此页重试。');
+    return;
+  }
+  if (reason === 'invalid_app_response') {
+    statusText('授权响应与当前应用不符', '已停止展示。请管理员核对专屏地址和授权服务后刷新此页。');
+    return;
+  }
+  if (reason === 'app_mismatch') {
+    statusText('此浏览器已绑定其他应用', '如需保留原绑定，请使用独立的浏览器配置文件。要改绑当前应用，请点击「重新配对」。原授权需由管理员另行撤销。');
+  } else {
+    statusText(Object.hasOwn(reasons, reason) ? reasons[reason] : '专屏授权不可用', '展示已停止。请管理员核对授权后重新配对。');
+  }
+  el('restart').hidden = false;
+}
+function recover(title = '授权服务暂不可用') {
+  if (suspended || blocked) return;
+  reset();
+  statusText(title, '已暂停展示，连接恢复后将自动重新加载。');
+  next = setTimeout(() => renew(), 5000);
+}
+
+// The sandbox gives the child an opaque origin. Address only its current window.
+function reply(v, path, data, requestStartedAt) {
+  if (v !== view) return;
+  const type = data === undefined ? 'tier0-error' : 'tier0-data';
+  v.frame.contentWindow.postMessage({type, path, data, requestStartedAt}, '*');
+}
+async function read(v, path) {
+  if (v.reads.has(path)) return;
+  const ctl = new AbortController();
+  v.reads.set(path, ctl);
+  const timeout = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const started = performance.timeOrigin + performance.now();
+    const res = await fetch(v.base + path, {signal: ctl.signal, cache: 'no-store', redirect: 'error'});
+    if (v !== view) return;
+    if (res.status === 403) {
+      const problem = await res.json().catch(() => ({}));
+      if (v === view) deny(problem?.error);
+      return;
+    }
+    if (res.status === 401) return recover();
+    if (res.status === 503) {
+      const problem = await res.json().catch(() => ({}));
+      if (v === view) recover(problem?.error === 'app_unavailable' ? '应用暂未启动' : undefined);
+      return;
+    }
+    if (res.headers.get('Content-Type')?.startsWith('text/event-stream')) {
+      ctl.abort();
+      return reply(v, path);
+    }
+    reply(v, path, res.ok ? await res.text() : undefined, started);
+  } catch {
+    reply(v, path);
+  } finally {
+    clearTimeout(timeout);
+    v.reads.delete(path);
+  }
+}
+function stream(v, path) {
+  if (v !== view || v.streams.has(path) || v.retries.has(path)) return;
+  // The child has a different time origin. Timestamp each actual request,
+  // including reconnects, so the view can charge transport delay to its TTL.
+  const started = performance.timeOrigin + performance.now();
+  let received = false;
+  const source = new EventSource(v.base + path);
+  v.streams.set(path, source);
+  source.onmessage = e => {
+    if (v.streams.get(path) !== source) return;
+    received = true;
+    reply(v, path, e.data, started);
+  };
+  source.onerror = () => {
+    if (v !== view || v.streams.get(path) !== source) return;
+    // Native EventSource retries hide the time the next request was started.
+    source.close();
+    v.streams.delete(path);
+    reply(v, path);
+    if (!request) renew();
+    const delay = received && performance.timeOrigin + performance.now() - started >= 1000 ? 250 : 5000;
+    v.retries.set(path, setTimeout(() => { v.retries.delete(path); stream(v, path); }, delay));
+  };
+}
+window.addEventListener('message', event => {
+  const v = view;
+  if (!v || event.source !== v.frame.contentWindow || event.origin !== 'null') return;
+  const {type, path} = event.data || {};
+  if (type === 'tier0-ready') {
+    clearTimeout(v.watchdog);
+    v.frame.hidden = false;
+    el('status').hidden = true;
+    return;
+  }
+  if (v.frame.hidden || !v.paths.has(path)) return;
+  if (type === 'tier0-read') read(v, path);
+  if (type === 'tier0-stream') stream(v, path);
+});
+function display(grant) {
+  const {grantId, appId, viewKey, entryPath, readPaths, expiresAt, renewAfterSeconds} = grant;
+  if (screenApp && screenApp !== appId) return deny('invalid_app_response');
+  if (!grantId || !appId || !viewKey || !entryPath || !Array.isArray(readPaths) || !readPaths.length) return recover();
+  if (expiresAt && expiresAt <= Date.now()) return deny('expired');
+  const key = JSON.stringify([grantId, appId, viewKey, entryPath, readPaths]);
+  if (view?.key !== key) {
+    reset();
+    statusText('正在加载看板');
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    frame.title = '只读看板';
+    frame.referrerPolicy = 'no-referrer';
+    frame.setAttribute('sandbox', 'allow-scripts');
+    const root = base + 'view/' + encodeURIComponent(grantId);
+    frame.src = root + entryPath;
+    view = {frame, key, base: root, paths: new Set(readPaths), reads: new Map(), streams: new Map(), retries: new Map()};
+    view.watchdog = setTimeout(() => recover('看板暂时无法加载'), 20000);
+    document.body.append(frame);
+  }
+  clearTimeout(deadline);
+  if (expiresAt && expiresAt - Date.now() <= 2147483647) {
+    deadline = setTimeout(() => deny('expired'), expiresAt - Date.now());
+  }
+  next = setTimeout(() => renew(), Math.max(1, renewAfterSeconds || 30) * 1000);
+}
+async function renew(pair = false) {
+  if (request || suspended || blocked) return;
+  clearTimeout(next);
+  const ctl = request = new AbortController();
+  const timeout = setTimeout(() => ctl.abort(), 12000);
+  try {
+    const res = await fetch(base + (pair ? 'device/pair' : 'device/renew'), {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: screenApp ? JSON.stringify({appId: screenApp}) : '{}',
+      cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin', signal: ctl.signal
+    });
+    const body = await res.json().catch(() => ({}));
+    if (ctl !== request) return;
+    request = null;
+    if (res.status === 403) return deny(body?.error);
+    if (!pair && (res.status === 401 || (res.status === 202 && (body?.expiresAt || codeUntil) <= Date.now()))) {
+      reset();
+      statusText('正在获取配对码');
+      return renew(true);
+    }
+    if (!res.ok || !body) return recover(body?.error === 'app_unavailable' ? '应用暂未启动' : undefined);
+    if (!pair && res.status === 200) return display(body);
+    if (pair || body.code) {
+      if (!body.code || !(body.expiresAt > Date.now())) return recover();
+      if (view) reset();
+      codeUntil = body.expiresAt;
+      statusText('等待管理员配对');
+      el('code').textContent = body.code;
+      const time = new Date(codeUntil + 8 * 3600000).toISOString().slice(11, 19);
+      el('until').textContent = time + ' UTC+8 到期 · 到期后自动刷新';
+      el('pairing').hidden = false;
+    }
+    next = setTimeout(() => renew(), Math.min(3000, Math.max(1, codeUntil - Date.now())));
+  } catch {
+    if (ctl === request) recover(navigator.onLine ? undefined : '网络已断开');
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+el('restart').onclick = () => {
+  blocked = false;
+  reset();
+  statusText('正在获取配对码');
+  renew(true);
+};
+window.addEventListener('offline', () => {
+  if (suspended || blocked) return;
+  // A browser can report offline on an isolated but reachable LAN. Drop
+  // live readings immediately, then check the gateway before showing an
+  // outage. Keep an in-flight pairing request and its pending code intact.
+  if (view) {
+    reset();
+    statusText('正在验证专屏授权');
+  }
+  renew();
+});
+window.addEventListener('online', () => renew());
+window.addEventListener('pagehide', () => { suspended = true; if (!blocked) reset(); });
+window.addEventListener('pageshow', () => {
+  if (!suspended) return;
+  suspended = false;
+  if (!blocked) renew();
+});
+renew();
+</script>
+</html>

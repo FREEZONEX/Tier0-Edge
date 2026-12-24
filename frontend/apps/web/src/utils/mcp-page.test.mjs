@@ -14,6 +14,14 @@ test('OAuth consent and login share the configured mount path', () => {
   }
 });
 
+test('MCP authorization does not rebase App management or kiosk routes', () => {
+  const prefix = '/site/edge';
+  for (const path of ['/app', '/__tier0/kiosk/', '/__tier0/kiosk/admin/apps', '/__tier0/kiosk/screen/line']) {
+    assert.equal(mcpPagePrefix(path, prefix), '');
+    assert.equal(mcpPagePrefix(prefix + path, prefix), '');
+  }
+});
+
 test('rejects unsafe mount paths and leaves the root entry alone', () => {
   for (const prefix of ['', '/', '//other', '/a//b', '/a/..', '/.', '/%2e', '/path?', '/path#', '/a\\b']) {
     assert.equal(mcpPagePrefix(prefix + '/mcp-authorize', prefix), '');

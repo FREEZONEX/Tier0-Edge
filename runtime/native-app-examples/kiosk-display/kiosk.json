@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "views": [
+    {
+      "key": "line",
+      "name": "一号线 · 线速度",
+      "description": "仅展示模拟的当前线速度与采样时间。",
+      "entryPath": "/display",
+      "readPaths": ["/sample", "/events"]
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 package appinstall
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/contextx"
+	"backend/internal/domain/asset"
 	"backend/internal/repo"
 	"backend/internal/testkit"
 	"github.com/google/uuid"
@@ -50,6 +53,7 @@ func TestNativeHelloBundleRunsViaLoopback(t *testing.T) {
 		require.NoError(t, err)
 		files["hello/"+name] = string(contents)
 	}
+	files["hello/kiosk.json"] = `{"schemaVersion":1,"views":[{"key":"hello","entryPath":"/","readPaths":["/api/info","/events"]}]}`
 	store, _ := testkit.NewTestDB(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -68,13 +72,36 @@ func TestNativeHelloBundleRunsViaLoopback(t *testing.T) {
 	require.NoError(t, err)
 	defer service.Close()
 
-	installation, err := service.Install(ctx, id, writeBundleZip(t, files))
+	archive := writeBundleZip(t, files)
+	raw, err := os.ReadFile(archive)
+	require.NoError(t, err)
+	assets, err := asset.New(ctx, asset.Config{FileRoot: t.TempDir()})
+	require.NoError(t, err)
+	session := contextx.WithSubject(ctx, contextx.Subject{UserID: 1, AuthType: "session"})
+	item, err := assets.UploadContent(session, asset.UploadContentCommand{
+		FileName: "hello.zip", ContentType: "application/zip", Size: int64(len(raw)), UserID: 1, Reader: bytes.NewReader(raw),
+	})
+	require.NoError(t, err)
+	management := &Management{runtime: service, assets: assets, root: t.TempDir()}
+	preview, err := management.Preview(session, item["filePath"].(string))
+	require.NoError(t, err)
+	require.Equal(t, &BundleKiosk{SchemaVersion: 1, Views: []KioskView{
+		{Key: "hello", EntryPath: "/", ReadPaths: []string{"/api/info", "/events"}},
+	}}, preview.Kiosk)
+
+	installation, err := service.Install(ctx, id, archive)
 	require.NoError(t, err)
 	require.Equal(t, "running", installation.Status)
 	require.NoError(t, service.Stop(ctx, id))
 	_, _, err = service.Upstream(id)
 	require.Error(t, err)
 	require.NoError(t, service.Start(ctx, id))
+
+	saved, err := service.options.Repository.Get(ctx, id)
+	require.NoError(t, err)
+	bundle, err := management.installedBundle(saved)
+	require.NoError(t, err)
+	require.Equal(t, preview.Kiosk, bundle.Kiosk)
 
 	upstream, _, err := service.Upstream(id)
 	require.NoError(t, err)
@@ -104,6 +131,14 @@ func TestNativeHelloBundleRunsViaLoopback(t *testing.T) {
 	require.Contains(t, string(body), "<title>Native Hello</title>")
 	require.Contains(t, string(body), "./api/info")
 	require.Contains(t, string(body), "./events")
+
+	// Removing the declaration on upgrade must not retain the old views.
+	delete(files, "hello/kiosk.json")
+	_, err = service.Install(ctx, id, writeBundleZip(t, files))
+	require.NoError(t, err)
+	saved, err = service.options.Repository.Get(ctx, id)
+	require.NoError(t, err)
+	require.NotContains(t, string(saved.Manifest), `"kiosk"`)
 
 	require.NoError(t, service.Uninstall(ctx, id))
 	_, _, err = service.Upstream(id)
