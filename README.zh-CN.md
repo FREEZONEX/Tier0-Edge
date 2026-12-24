@@ -169,7 +169,7 @@ codex mcp add tier0-uns --url http://127.0.0.1:18080/mcp
 
 > 查询 `Pumps` 集合中 `pump01_temp` 最近三次采样的温度（°C）和时间，检查数据源状态。保持配置不变。
 
-部署本地应用需通过本机回环地址直连，并申请 `uns.read`、`uns.app.manage` 和 `uns.app.deploy`。导入或分配应用角色另需 `uns.app.roles`。部署权限允许客户端以 Edge 服务账号的权限运行代码，请仅授予可信客户端。
+通过本机或远程 MCP 部署应用时，需由管理员用 OAuth 授权并申请 `uns.read`、`uns.app.manage` 和 `uns.app.deploy`。导入或分配应用角色另需 `uns.app.roles`。HTTPS 实例不能降级。仅在隔离可信网络使用 HTTP，并显式设置 HTTP 地址的 `MCP_PUBLIC_URL`。部署权限允许客户端以 Edge 服务账号的权限运行代码，请仅授予可信客户端。
 
 在 `main` 分支中，工作区管理员明确授权部署后，客户端可以管理**本实例的所有本地应用**，包括从管理页或通过旧授权安装的应用。
 

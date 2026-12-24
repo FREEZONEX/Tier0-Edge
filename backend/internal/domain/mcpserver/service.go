@@ -249,7 +249,7 @@ func (s *Service) buildServer(r *http.Request) *mcp.Server {
 	if s.mqtt != nil && mcpaccess.CanManageMQTT(subject) {
 		s.mqtt.register(server, subject)
 	}
-	if s.apps != nil && s.localAppRequest(r) && mcpaccess.CanDeployApp(subject) {
+	if s.apps != nil && s.appRequest(r) && mcpaccess.CanDeployApp(subject) {
 		s.apps.register(server, subject)
 	}
 	if r.URL.Query().Get("codemode") != "false" {

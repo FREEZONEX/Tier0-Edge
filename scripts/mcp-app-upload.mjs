@@ -17,6 +17,18 @@ function parseTarget(raw) {
   return new URL(raw);
 }
 
+// Use the configured MCP endpoint, never an upload URL from a package or tool response.
+function fromEndpoint(raw) {
+  const url = URL.canParse(raw) && new URL(raw);
+  const match = /^https?:\/\/[^/]+((?:\/[A-Za-z0-9._~-]+)*\/mcp)$/.exec(raw);
+  if (!url || !match || url.username || url.password ||
+      /[\s\\?#@]/.test(raw) || match[1] !== url.pathname) {
+    throw new InputError("Expected the configured HTTP(S) MCP endpoint ending in /mcp.");
+  }
+  url.pathname += "/app-upload";
+  return url;
+}
+
 async function readTicket() {
   if (process.stdin.isTTY) {
     throw new InputError("Pipe the single-use upload ticket through standard input.");
@@ -66,10 +78,10 @@ async function upload(url, ticket, stream, sizeBytes) {
 
 async function main(args) {
   const [path, flag, target] = args;
-  if (!/\.zip$/i.test(path) || !(args.length === 1 || (args.length === 3 && flag === "--url"))) {
-    throw new InputError("Usage: node scripts/mcp-app-upload.mjs ./app.zip [--url <loopback URL>]");
+  if (!/\.zip$/i.test(path) || !(args.length === 1 || (args.length === 3 && (flag === "--url" || flag === "--mcp-url")))) {
+    throw new InputError("Usage: node scripts/mcp-app-upload.mjs ./app.zip [--mcp-url <configured MCP endpoint> | --url <loopback URL>]");
   }
-  const url = target === undefined ? null : parseTarget(target);
+  const url = target === undefined ? null : flag === "--mcp-url" ? fromEndpoint(target) : parseTarget(target);
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const info = await file.stat();

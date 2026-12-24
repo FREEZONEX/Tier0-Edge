@@ -133,7 +133,15 @@ func endpoints(ctx context.Context, c config.MCPConf) (resource, issuer string, 
 		return "", "", err
 	}
 	u, _ := url.Parse(resource)
-	if u.Scheme == "http" && !loopbackHost(u.Hostname()) {
+	// An external HTTP issuer must be configured explicitly. Never infer a
+	// plaintext issuer from an untrusted Host or permit a TLS downgrade.
+	if scheme, _, ok := httpx.AuthorityFrom(ctx); ok && scheme != u.Scheme {
+		if u.Scheme == "https" {
+			return "", "", &Failure{Code: "https_required", Status: 400}
+		}
+		return "", "", invalid("invalid_target")
+	}
+	if c.PublicURL == "" && u.Scheme == "http" && !loopbackHost(u.Hostname()) {
 		return "", "", &Failure{Code: "https_required", Status: 400}
 	}
 	if !strings.HasSuffix(u.Path, "/mcp") {

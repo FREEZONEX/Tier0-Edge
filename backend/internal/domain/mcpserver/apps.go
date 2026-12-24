@@ -75,7 +75,7 @@ func appTool[Input any](a *appTools, server *mcp.Server, subject contextx.Subjec
 	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, any, error) {
 		actor, err := a.refresh(ctx, subject)
 		if err != nil || !mcpaccess.CanDeployApp(actor) || actor.UserID != subject.UserID || actor.MCPGrantID != subject.MCPGrantID {
-			return finish(nil, appFault("FORBIDDEN", "Local App deployment consent is missing or expired."))
+			return finish(nil, appFault("FORBIDDEN", "Admin App deployment consent is missing or expired."))
 		}
 		ctx = contextx.WithSubject(ctx, actor)
 		out, err := run(ctx, in)
@@ -101,7 +101,7 @@ func appTool[Input any](a *appTools, server *mcp.Server, subject contextx.Subjec
 }
 
 func (a *appTools) register(server *mcp.Server, actor contextx.Subject) {
-	upload := operationTool("app_upload", "Stage a local Node.js ZIP. Get sha256 and sizeBytes with node scripts/mcp-app-upload.mjs FILE.zip. Either include zipBase64 (up to 8 MiB), or pipe the returned one-use ticket to that helper with FILE.zip --url <local Edge origin>/mcp/app-upload. Never print the ticket. Call app_preview after upload.", false)
+	upload := operationTool("app_upload", "Stage a Node.js ZIP on this Tier0 instance. Get sha256 and sizeBytes with node scripts/mcp-app-upload.mjs FILE.zip. Either include zipBase64 (up to 8 MiB), or pipe the returned one-use ticket to that helper with FILE.zip --mcp-url <configured MCP endpoint ending in /mcp> (keep its scheme, host, port and prefix). Never print the ticket. Call app_preview after upload.", false)
 	upload.Annotations.IdempotentHint = false
 	appTool(a, server, actor, upload, func(ctx context.Context, in appUploadInput) (map[string]any, error) {
 		return a.prepare(ctx, actor, in)

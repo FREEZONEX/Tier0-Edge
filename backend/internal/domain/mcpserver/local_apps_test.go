@@ -1,12 +1,14 @@
 package mcpserver
 
 import (
+	"backend/internal/httpx"
 	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestDockerHostAppRequests(t *testing.T) {
@@ -60,6 +62,56 @@ func TestDockerBridgeRoute(t *testing.T) {
 	for _, input := range []string{"", route + route, "eth0 00000000 broken 0003 0 0 0 00000000", "eth0 00000000 010015AC 0001 0 0 0 00000000"} {
 		if defaultBridgeGateway(input).IsValid() {
 			t.Fatal("trusted unknown or ambiguous route")
+		}
+	}
+}
+
+func TestAppDeploymentAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, target, trustedScheme string
+		want                                  bool
+	}{
+		{"direct TLS", "https://example.org/mcp", "https://example.org", "", true},
+		{"trusted TLS termination", "https://example.org/site/mcp", "http://internal", "https", true},
+		{"spoofed TLS header", "https://example.org/mcp", "http://example.org", "", false},
+		{"wrong host", "https://example.org/mcp", "https://other.org", "", false},
+		{"wrong port", "https://example.org/mcp", "https://example.org:444", "", false},
+		{"configured HTTP", "http://example.org/mcp", "http://example.org", "", true},
+		{"inferred TLS", "", "https://example.org", "", true},
+		{"unconfigured HTTP", "", "http://example.org", "", false},
+		{"pretend loopback", "http://localhost/mcp", "http://localhost", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s Service
+			s.configuration.PublicURL = tc.endpoint
+			r := httptest.NewRequest("POST", tc.target+AppUploadPath, nil)
+			r.Header.Set("X-Forwarded-Proto", "https")
+			if tc.trustedScheme != "" {
+				r = r.WithContext(httpx.WithAuthority(r.Context(), tc.trustedScheme, "example.org"))
+			}
+			if s.appRequest(r) != tc.want {
+				t.Fatal("unexpected deployment access")
+			}
+			s.apps = &appTools{}
+			w := httptest.NewRecorder()
+			s.ServeAppUpload(w, r)
+			if (w.Code == http.StatusNotFound) == tc.want {
+				t.Fatalf("upload status %d", w.Code)
+			}
+		})
+	}
+}
+
+func TestUploadTicketBoundToAuthority(t *testing.T) {
+	const ticket = "test"
+	entry := &appUpload{scheme: "https", host: "tier0.example:8443", size: 1, expires: time.Now().Add(time.Minute)}
+	a := appTools{uploads: map[string]*appUpload{uploadID(ticket): entry}}
+	for _, tc := range []struct{ scheme, host string }{
+		{"http", "tier0.example:8443"}, {"https", "other.example:8443"}, {"https", "tier0.example"},
+	} {
+		ctx := httpx.WithAuthority(t.Context(), tc.scheme, tc.host)
+		if a.receive(ctx, ticket, 1, nil) != http.StatusUnauthorized || entry.claimed {
+			t.Fatal("ticket accepted or consumed on another origin")
 		}
 	}
 }
