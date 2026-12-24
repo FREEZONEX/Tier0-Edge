@@ -15,7 +15,7 @@ Choose Read / Write / All in the consent page. Read includes available requested
 
 New connections discover candidate scopes through protected-resource metadata. Consent still defaults to Read; writing requires selecting Write / All explicitly. An omitted scope uses the client's registered ceiling; an explicit read-only request remains read-only. The page distinguishes a read-only client request from missing account write permissions. Remove and re-add a connection if the client cached a read-only registration; existing grants and refresh tokens never gain writes automatically. The initial-password reminder is hidden during MCP consent and its login redirect, while normal platform pages retain it.
 
-Desktop and CLI share configuration on the same host. Both the client and browser must reach the instance; the callback returns to the client computer. Localhost does not identify another server. Use HTTPS for remote/production access; loopback HTTP works for local development. Trusted proxy prefixes and MCP_PUBLIC_URL determine the deployed endpoint.
+Desktop and CLI share configuration on the same host. Both the client and browser must reach the instance; the callback returns to the client computer. Localhost does not identify another server. Use HTTPS for HTTPS deployments. For an HTTP deployment explicitly set MCP_PUBLIC_URL=http://host[:port][/prefix]/mcp. Use plaintext HTTP only on an isolated trusted network. Trusted proxy prefixes and MCP_PUBLIC_URL determine the deployed endpoint.
 
 ## Claude Code
 
@@ -49,7 +49,7 @@ X-API-Key: <API_KEY> also works. Copy a clear key at creation; masked values can
 | 403 / missing tools | Check current permissions and granted optional read scopes |
 | invalid_scope | Refresh scope expansion is not supported; request and explicitly consent to additional scopes through a new login |
 | invalid_grant | The code expired/was consumed, PKCE/redirect/resource mismatched, or refresh rotated; authorize again |
-| https_required | Remote/production access requires HTTPS; local loopback HTTP is supported |
+| https_required | Use the instance's HTTPS endpoint. Only explicitly configured HTTP deployments and loopback may use HTTP |
 | Consent request invalid | Start, sign in and consent in the same browser; restart expired/processed requests |
 | 503 / disabled | Check MCP_ENABLED and backend health using the deployment workflow |
 | GET/DELETE 405 | Stateless MCP uses POST JSON-RPC, not a GET event stream |

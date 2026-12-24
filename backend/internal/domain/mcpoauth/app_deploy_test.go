@@ -13,7 +13,9 @@ import (
 	"backend/internal/config"
 	"backend/internal/contextx"
 	"backend/internal/domain/auth"
+	"backend/internal/httpx"
 	"backend/internal/mcpaccess"
+	"backend/internal/repo"
 	"backend/internal/testkit"
 	"backend/internal/types"
 	"github.com/stretchr/testify/require"
@@ -117,4 +119,44 @@ func TestAppDeployRequiresSeparateUserConsent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeploymentProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name, public, scheme, want string
+	}{
+		{"direct HTTPS", "", "https", "https://example.org/mcp"},
+		{"explicit HTTP", "http://example.org/site/mcp", "http", "http://example.org/site/mcp"},
+		{"reject implicit plaintext", "", "http", ""},
+		{"reject downgrade", "https://example.org/mcp", "http", ""},
+		{"reject HTTP issuer on TLS", "http://example.org/mcp", "https", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := httpx.WithAuthority(t.Context(), tc.scheme, "example.org")
+			resource, _, err := endpoints(ctx, config.MCPConf{PublicURL: tc.public})
+			if tc.want == "" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resource)
+		})
+	}
+}
+
+func TestAppDeploymentRequiresCurrentAdmin(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := t.Context()
+	iam := repo.NewIAMRepo(ctx)
+	user, err := iam.CreateUser(ctx, repo.UserCreate{UserName: "deploy-test", RoleID: repo.SystemRoleAdminID, UserID: 1, Password: "unused", Status: 1})
+	require.NoError(t, err)
+	id := user["userId"].(int64)
+	scopes := []string{"uns.read", "uns.app.manage", mcpaccess.AppDeployScope, mcpaccess.AppRolesScope}
+	require.Equal(t, scopes, adminAppScopes(ctx, id, scopes))
+	role, err := iam.CreateRole(ctx, "MCP deployer", "", 1)
+	require.NoError(t, err)
+	require.NoError(t, iam.UpdateRole(ctx, role.ID, role.Name, []string{"uns.read", "uns.app.read", "uns.app.manage", "uns.app.credentials", "asset.file.upload"}, "", 1))
+	_, err = iam.UpdateUser(ctx, repo.UserUpdate{UserID: id, Status: 1, RoleID: role.ID, HasRole: true, ActorID: 1})
+	require.NoError(t, err)
+	require.Equal(t, []string{"uns.read", "uns.app.manage"}, adminAppScopes(ctx, id, scopes))
 }

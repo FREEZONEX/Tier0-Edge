@@ -19,6 +19,7 @@ import (
 	"backend/internal/domain/appinstall"
 	"backend/internal/domain/asset"
 	"backend/internal/domain/audit"
+	"backend/internal/httpx"
 	"backend/internal/mcpaccess"
 )
 
@@ -42,6 +43,7 @@ type appTools struct {
 type appUpload struct {
 	userID          int64
 	grantID, digest string
+	scheme, host    string
 	scopes          []string
 	size            int64
 	expires         time.Time
@@ -84,7 +86,8 @@ func (a *appTools) prepare(ctx context.Context, subject contextx.Subject, in app
 	ticket := "mcap_" + hex.EncodeToString(secret[:])
 	id := uploadID(ticket)
 	now := time.Now()
-	entry := &appUpload{userID: subject.UserID, grantID: subject.MCPGrantID, scopes: append([]string(nil), subject.MCPScopes...), digest: in.SHA256, size: in.SizeBytes, expires: now.Add(5 * time.Minute)}
+	scheme, host, _ := httpx.AuthorityFrom(ctx)
+	entry := &appUpload{scheme: scheme, host: host, userID: subject.UserID, grantID: subject.MCPGrantID, scopes: append([]string(nil), subject.MCPScopes...), digest: in.SHA256, size: in.SizeBytes, expires: now.Add(5 * time.Minute)}
 	a.mu.Lock()
 	active := 0
 	for k, v := range a.uploads {
@@ -134,7 +137,7 @@ func uploadError(code int) error {
 // browser session, OAuth bearer or general API key is accepted here.
 func (s *Service) ServeAppUpload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.apps == nil || s.configuration.Disabled || !s.localAppRequest(r) {
+	if s.apps == nil || s.configuration.Disabled || !s.appRequest(r) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -155,7 +158,8 @@ func (a *appTools) receive(ctx context.Context, ticket string, size int64, body 
 	id := uploadID(ticket)
 	a.mu.Lock()
 	entry := a.uploads[id]
-	if entry == nil || entry.claimed || !time.Now().Before(entry.expires) || entry.size != size {
+	scheme, host, _ := httpx.AuthorityFrom(ctx)
+	if entry == nil || entry.scheme != scheme || !strings.EqualFold(entry.host, host) || entry.claimed || !time.Now().Before(entry.expires) || entry.size != size {
 		a.mu.Unlock()
 		return http.StatusUnauthorized
 	}

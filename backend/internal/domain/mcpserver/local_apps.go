@@ -1,10 +1,12 @@
 package mcpserver
 
 import (
+	"backend/internal/httpx"
 	"encoding/binary"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -16,6 +18,30 @@ type dockerHost struct {
 	gateway   netip.Addr
 	published netip.AddrPort
 	port      int
+}
+
+// Use the effective authority resolved by the gateway. Raw forwarded headers
+// cannot authorize an external deployment or change the configured protocol.
+func (s *Service) appRequest(r *http.Request) bool {
+	scheme, host, ok := httpx.AuthorityFrom(r.Context())
+	if !ok {
+		scheme, host = httpx.Authority(r, false)
+	}
+	endpoint := s.configuration.PublicURL
+	if endpoint == "" {
+		if scheme == "http" {
+			return s.localAppRequest(r)
+		}
+		endpoint = scheme + "://" + host + EndpointPath
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.User != nil || u.Hostname() == "" || u.Scheme != scheme || !strings.EqualFold(u.Host, host) {
+		return false
+	}
+	if strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback() {
+		return s.localAppRequest(r)
+	}
+	return true
 }
 
 func (s *Service) localAppRequest(r *http.Request) bool {

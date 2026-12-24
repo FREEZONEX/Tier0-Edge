@@ -15,7 +15,7 @@ add 会启动浏览器授权，完成后用 /mcp 查看工具，无需再执行 
 
 首次连接通过资源元数据发现可申请范围，授权页仍默认选择“读”，只有主动选择“写 / 全部”才授予对应权限。客户端未传 scope 时沿用该客户端注册的范围上限；显式只读请求不会自动扩大。授权页会区分“客户端只申请读”和“账号无相应写权限”。旧客户端若缓存了只读注册，需要删除并重新添加连接；旧 grant 和刷新令牌不会自动获得写权限。MCP 授权页及其登录跳转不弹出初始密码提醒，正常平台页面仍保留提醒。
 
-桌面端与 CLI 共用同一主机的 MCP 配置。客户端和浏览器都必须访问该实例；loopback 回调返回客户端所在电脑。localhost 不指向另一台服务器。远程/正式入口使用 HTTPS；本机 loopback 开发支持 HTTP。路径代理按可信转发配置或 MCP_PUBLIC_URL 生成地址。
+桌面端与 CLI 共用同一主机的 MCP 配置。客户端和浏览器都必须访问该实例；loopback 回调返回客户端所在电脑。localhost 不指向另一台服务器。HTTPS 实例必须使用 HTTPS。远程 HTTP 实例需显式配置 MCP_PUBLIC_URL=http://host[:port][/prefix]/mcp，明文 HTTP 仅适用于隔离可信网络。路径代理按可信转发配置或 MCP_PUBLIC_URL 生成地址。
 
 ## Claude Code
 
@@ -49,7 +49,7 @@ codex mcp add tier0-uns-key --url "<MCP_URL>" --bearer-token-env-var TIER0_API_K
 | 403 / 工具未出现 | 核对实际权限与已确认范围；Source/Stream/App 要求额外授权 |
 | invalid_scope | 不能在刷新时扩大范围；旧读取授权不能自动获得写入；重新从客户端申请所需范围并明确确认 |
 | invalid_grant | code 已使用/过期、verifier/redirect/resource 不匹配，或 refresh 已轮换；重新授权 |
-| https_required | 正式/远程访问需要 HTTPS，本机 loopback 可使用 HTTP |
+| https_required | 请沿用实例的 HTTPS 地址。仅在明确部署为 HTTP 时设置对应的 MCP_PUBLIC_URL |
 | 授权页失效 | 必须在同一浏览器完成发起、登录和确认；请求已过期/处理时重新发起 |
 | 503 / 未启用 | 检查 MCP_ENABLED 和后端健康，通过正常部署流程启用 |
 | GET/DELETE 405 | 无状态 MCP 通过 POST 使用 JSON-RPC；没有 GET 事件流 |

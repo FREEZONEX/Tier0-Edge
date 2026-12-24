@@ -169,7 +169,7 @@ Confirm the client and permissions in the browser. Even if the desktop signs you
 
 > In the `Pumps` Collection, show the last three values and timestamps for `pump01_temp` in °C. Check the Source status. Leave the configuration unchanged.
 
-To deploy local apps, connect directly over loopback and request `uns.read`, `uns.app.manage`, and `uns.app.deploy`. Importing or assigning app roles also requires `uns.app.roles`. Only grant deployment access to trusted clients. They can run code with the Edge service account's permissions.
+To deploy apps locally or remotely, sign in as an administrator through OAuth and request `uns.read`, `uns.app.manage`, and `uns.app.deploy`. Importing or assigning app roles also requires `uns.app.roles`. Use the configured HTTPS endpoint without downgrading. For HTTP on an isolated trusted network, explicitly set an HTTP `MCP_PUBLIC_URL`. Only grant deployment access to trusted clients. They can run code with the Edge service account's permissions.
 
 On `main`, a workspace administrator who approves deployment grants the client access to manage **all local apps on the instance**, including those installed through the UI or under an earlier authorization.
 

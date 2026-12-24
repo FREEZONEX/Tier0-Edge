@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"backend/internal/config"
@@ -208,6 +209,21 @@ func sessionSubject(ctx context.Context) (contextx.Subject, error) {
 	}
 	return subject, nil
 }
+
+// The deployment scope executes code as the service account. Recheck the
+// workspace role both on consent and when rebuilding an existing grant.
+func adminAppScopes(ctx context.Context, userID int64, scopes []string) []string {
+	if !has(scopes, mcpaccess.AppDeployScope) && !has(scopes, mcpaccess.AppRolesScope) {
+		return scopes
+	}
+	if admin, err := repo.NewIAMRepo(ctx).IsAdmin(ctx, userID); err == nil && admin {
+		return scopes
+	}
+	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool {
+		return scope == mcpaccess.AppDeployScope || scope == mcpaccess.AppRolesScope
+	})
+}
+
 func (s *Service) Request(ctx context.Context, id, browser string) (any, error) {
 	subject, err := sessionSubject(ctx)
 	if err != nil {
@@ -224,7 +240,7 @@ func (s *Service) Request(ctx context.Context, id, browser string) (any, error) 
 	requested, _ := scopeList(pending.Scope)
 	requested = intersect(requested, mcpaccess.Scopes())
 	limited := mcpaccess.Constrain(subject, requested)
-	return map[string]any{"requestId": id, "clientName": client.Name, "clientVerified": false, "resource": pending.Resource, "redirectUri": pending.RedirectURI, "userName": subject.UserName, "requestedScopes": requested, "availableScopes": subjectScopes(subject, requested), "expiresAt": pending.ExpiresAt, "readOnly": !mcpaccess.CanWrite(limited)}, nil
+	return map[string]any{"requestId": id, "clientName": client.Name, "clientVerified": false, "resource": pending.Resource, "redirectUri": pending.RedirectURI, "userName": subject.UserName, "requestedScopes": requested, "availableScopes": adminAppScopes(ctx, subject.UserID, subjectScopes(subject, requested)), "expiresAt": pending.ExpiresAt, "readOnly": !mcpaccess.CanWrite(limited)}, nil
 }
 func (s *Service) Decide(ctx context.Context, input types.McpOAuthDecisionReq, browser string) (any, error) {
 	subject, err := sessionSubject(ctx)
@@ -259,7 +275,7 @@ func (s *Service) Decide(ctx context.Context, input types.McpOAuthDecisionReq, b
 			current.ResourceKeys[key] = struct{}{}
 		}
 		scopes, err := scopeList(strings.Join(input.Scopes, " "))
-		if err != nil || !has(scopes, "uns.read") || !subset(scopes, intersect(requested, clientScopes)) || !subset(scopes, subjectScopes(current, requested)) {
+		if err != nil || !has(scopes, "uns.read") || !subset(scopes, intersect(requested, clientScopes)) || !subset(scopes, adminAppScopes(ctx, current.UserID, subjectScopes(current, scopes))) {
 			return invalid("invalid_scope")
 		}
 		if has(requested, "offline_access") && has(clientScopes, "offline_access") && !has(scopes, "offline_access") {
@@ -311,7 +327,7 @@ func (s *Service) subject(ctx context.Context, g repo.McpOAuthGrant, scope strin
 		out.ResourceKeys[key] = struct{}{}
 	}
 	out.MCPGrantID = g.GrantID
-	return mcpaccess.Constrain(out, allowed), nil
+	return mcpaccess.Constrain(out, adminAppScopes(ctx, user.ID, allowed)), nil
 }
 
 // 异步任务保持提交时的范围上限，重新读取 grant 和实际权限，不保存 access token。

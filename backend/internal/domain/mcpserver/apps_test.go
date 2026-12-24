@@ -26,6 +26,7 @@ import (
 	"backend/internal/domain/mcpoauth"
 	"backend/internal/domain/unsmeta"
 	"backend/internal/domain/unsv2"
+	"backend/internal/httpx"
 	"backend/internal/mcpaccess"
 	"backend/internal/permission"
 	"backend/internal/repo"
@@ -100,7 +101,13 @@ func localAppZIP(t *testing.T, version string) []byte {
 	return buf.Bytes()
 }
 
-func TestLocalAppDeployment(t *testing.T) {
+func TestLocalAppDeployment(t *testing.T) { testAppDeployment(t, "") }
+func TestRemoteAppDeployment(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) { testAppDeployment(t, scheme) })
+	}
+}
+func testAppDeployment(t *testing.T, scheme string) {
 	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -109,9 +116,18 @@ func TestLocalAppDeployment(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)
 	ctx := t.Context()
 	mux := http.NewServeMux()
-	server := httptest.NewServer(mux)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if scheme != "" {
+			r.RemoteAddr = "192.0.2.10:54321"
+			r = r.WithContext(httpx.WithAuthority(r.Context(), scheme, "tier0.example"))
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	config := config.MCPConf{PublicURL: server.URL + EndpointPath}
+	if scheme != "" {
+		config.PublicURL = scheme + "://tier0.example/site" + EndpointPath
+	}
 	oauth := mcpoauth.New(ctx, auth.New(ctx, uuid.NewString()), config)
 	uns := unsv2.New(unsmeta.New(), oauth.RefreshSubject)
 	files, err := asset.New(ctx, asset.Config{FileRoot: t.TempDir(), PublicBaseURL: server.URL})
@@ -141,7 +157,7 @@ func TestLocalAppDeployment(t *testing.T) {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 		require.NoError(t, err)
-		req, err := http.NewRequestWithContext(ctx, "POST", config.PublicURL, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, "POST", server.URL+EndpointPath, bytes.NewReader(body))
 		require.NoError(t, err)
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Content-Type", "application/json")
@@ -176,7 +192,11 @@ func TestLocalAppDeployment(t *testing.T) {
 		require.NotContains(t, limitedTools, name)
 	}
 	require.Contains(t, list(token, false), "app_import")
-	require.NotContains(t, list(token, true), "app_import")
+	if scheme == "" {
+		require.NotContains(t, list(token, true), "app_import")
+	} else {
+		require.Contains(t, list(token, true), "app_import")
+	}
 	call := func(auth, tool string, args any, success bool) map[string]any {
 		t.Helper()
 		result := rpc(auth, "tools/call", map[string]any{"name": tool, "arguments": args}, false)
@@ -317,7 +337,11 @@ func TestLocalAppDeployment(t *testing.T) {
 	for _, name := range []string{"list_business_roles", "sync_business_roles", "list_app_role_members", "assign_app_roles"} {
 		require.Contains(t, roleTools, name)
 		require.NotContains(t, deployTools, name)
-		require.NotContains(t, proxiedTools, name)
+		if scheme == "" {
+			require.NotContains(t, proxiedTools, name)
+		} else {
+			require.Contains(t, proxiedTools, name)
+		}
 	}
 	testLocalAppRoles(t, store, rolesToken, secondGrant, token, call)
 

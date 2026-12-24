@@ -125,3 +125,24 @@ test("rejects missing, empty, and oversized files", async (t) => {
     assert.match(result.err, /512 MiB/);
   }
 });
+
+test("the configured MCP endpoint determines the upload scheme, host, port and proxy prefix", async (t) => {
+  const file = await fixture(t);
+  const { requests, port } = await listen(t, "127.0.0.1");
+  const base = "http://127.0.0.1:" + port;
+  const endpoint = base + "/site-1/mcp";
+  const result = await run([file, "--mcp-url", endpoint], ticket);
+  assert.equal(result.code, 0);
+  assert.equal(requests[0].path, "/site-1/mcp/app-upload");
+  assert.equal(requests[0].authorized, true);
+  assert.notEqual((await run([file, "--mcp-url", endpoint.replace("http:", "https:")], ticket)).code, 0);
+  for (const target of [
+    endpoint + "/app-upload", endpoint + "?query", endpoint + "#", base + "/x/../mcp",
+    base + "/%2e/mcp", endpoint.replace("http:", "file:"), endpoint.replace("//", "//user@"),
+  ]) {
+    const bad = await run([file, "--mcp-url", target], ticket);
+    assert.notEqual(bad.code, 0);
+    assert.match(bad.err, /endpoint/);
+  }
+  assert.equal(requests.length, 1);
+});
