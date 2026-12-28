@@ -136,7 +136,7 @@ func TestSessionWatchObservesLocalAndPersistentRevocation(t *testing.T) {
 	}
 }
 
-func TestPasswordChangeRevokesOnlyPriorBrowserSessions(t *testing.T) {
+func TestPasswordChangeRevokesPriorSessionsAndAppTokens(t *testing.T) {
 	s, ctx := newTestAuth(t)
 	admin, err := s.LoginNativeAdmin(ctx)
 	require.NoError(t, err)
@@ -166,6 +166,9 @@ func TestPasswordChangeRevokesOnlyPriorBrowserSessions(t *testing.T) {
 	require.NoError(t, err)
 
 	peer := New(ctx, "test-jwt-secret")
+	subject, err := peer.AuthenticateRequest(request(oauth))
+	require.NoError(t, err)
+	require.Equal(t, "oauth", subject.AuthType)
 	_, err = peer.AuthenticateRequest(request(legacy))
 	require.NoError(t, err, "a restart alone must not revoke a legacy login")
 	stream, closeStream, err := peer.WatchBrowserSession(request(admin.Token))
@@ -175,7 +178,7 @@ func TestPasswordChangeRevokesOnlyPriorBrowserSessions(t *testing.T) {
 	require.NoError(t, err)
 	defer closeOther()
 
-	require.NoError(t, s.iam.ChangeUserPassword(ctx, admin.User.ID, hash("new-password")))
+	require.NoError(t, s.iam.ChangeUserPassword(ctx, admin.User, hash("new-password")))
 	_, err = s.loginUser(ctx, admin.User, false)
 	require.True(t, IsUnauthorized(err), "an in-flight login with a stale user must not obtain the new version")
 	fresh, err := s.Login(ctx, admin.User.UserName, "new-password")
@@ -195,11 +198,8 @@ func TestPasswordChangeRevokesOnlyPriorBrowserSessions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = restarted.AuthenticateAPIKey(ctx, key)
 	require.NoError(t, err)
-	access := httptest.NewRequest(http.MethodGet, "/", nil)
-	access.Header.Set("Authorization", "Bearer "+oauth)
-	subject, err := restarted.AuthenticateRequest(access)
-	require.NoError(t, err)
-	require.Equal(t, "oauth", subject.AuthType)
+	_, err = restarted.AuthenticateRequest(request(oauth))
+	require.True(t, IsUnauthorized(err), "App OAuth access must not survive a password change")
 	select {
 	case <-stream.Done():
 	case <-time.After(5 * time.Second):
@@ -207,7 +207,8 @@ func TestPasswordChangeRevokesOnlyPriorBrowserSessions(t *testing.T) {
 	}
 	require.NoError(t, otherStream.Err())
 
-	require.NoError(t, s.iam.ChangeUserPassword(ctx, admin.User.ID, hash("next-password")))
+	require.ErrorIs(t, s.iam.ChangeUserPassword(ctx, admin.User, hash("stale-change")), repo.ErrNotFound)
+	require.NoError(t, s.iam.ChangeUserPassword(ctx, fresh.User, hash("next-password")))
 	_, err = restarted.AuthenticateRequest(request(fresh.Token))
 	require.True(t, IsUnauthorized(err), "a second reset must replace the password version")
 	fresh, err = restarted.LoginNativeAdmin(ctx)
@@ -231,13 +232,19 @@ func TestPasswordChangeRollsBackWhenRevocationFails(t *testing.T) {
 	login, err := s.LoginNativeAdmin(ctx)
 	require.NoError(t, err)
 	db := repo.GetCommonConn(ctx)
+	access, _, err := s.oauth.CreateOAuthAccessToken(ctx, "oc_test", login.User.ID, "openid", 3600)
+	require.NoError(t, err)
 	require.NoError(t, db.Exec("ALTER TABLE sys_browser_session_revocation ADD CONSTRAINT reject_writes CHECK (FALSE) NOT VALID").Error)
 	hash, err := bcrypt.GenerateFromPassword([]byte("uncommitted-password"), bcrypt.MinCost)
 	require.NoError(t, err)
-	require.Error(t, s.iam.ChangeUserPassword(ctx, login.User.ID, string(hash)))
+	require.Error(t, s.iam.ChangeUserPassword(ctx, login.User, string(hash)))
 	current, err := s.iam.GetUserByID(ctx, login.User.ID)
 	require.NoError(t, err)
 	require.True(t, current.Password == login.User.Password, "the password must roll back with the failed revocation")
 	_, _, err = s.ValidateMiniEntrySession(ctx, login.Token)
 	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Authorization", "Bearer "+access)
+	_, err = s.AuthenticateRequest(request)
+	require.NoError(t, err, "a rolled-back password change must not revoke App OAuth")
 }

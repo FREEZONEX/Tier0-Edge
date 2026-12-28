@@ -54,7 +54,7 @@ func errorStatus(err error) (int, string) {
 		return 400, err.Error()
 	case errors.Is(err, dataquality.ErrFeatureDisabled):
 		return 503, err.Error()
-	case errors.Is(err, uns.ErrInvalid), errors.Is(err, uns.ErrInvalidJSON), errors.Is(err, repo.ErrInvalidArgument), errors.Is(err, repo.ErrFlowFolderCannotDeploy), errors.Is(err, asset.ErrInvalid), errors.Is(err, apikey.ErrInvalid), errors.Is(err, oauth.ErrInvalid), errors.Is(err, oauth.ErrInvalidRedirect), errors.Is(err, cluster.ErrInvalid), errors.Is(err, cluster.ErrInvalidJSON), errors.Is(err, mqtt.ErrInvalid), errors.Is(err, iam.ErrInvalidRole), errors.Is(err, iam.ErrInvalidUser), errors.Is(err, iam.ErrInvalidPassword):
+	case errors.Is(err, uns.ErrInvalid), errors.Is(err, uns.ErrInvalidJSON), errors.Is(err, repo.ErrInvalidArgument), errors.Is(err, repo.ErrFlowFolderCannotDeploy), errors.Is(err, asset.ErrInvalid), errors.Is(err, apikey.ErrInvalid), errors.Is(err, oauth.ErrInvalid), errors.Is(err, oauth.ErrInvalidRedirect), errors.Is(err, oauth.ErrInvalidCode), errors.Is(err, cluster.ErrInvalid), errors.Is(err, cluster.ErrInvalidJSON), errors.Is(err, mqtt.ErrInvalid), errors.Is(err, iam.ErrInvalidRole), errors.Is(err, iam.ErrInvalidUser), errors.Is(err, iam.ErrInvalidPassword):
 		return 400, err.Error()
 	case errors.Is(err, cluster.ErrUnauthorized):
 		return 401, err.Error()
@@ -86,7 +86,7 @@ func errorStatus(err error) (int, string) {
 		return 400, err.Error()
 	case errors.Is(err, uns.ErrRestoreConflict):
 		return 409, err.Error()
-	case errors.Is(err, repo.ErrNotFound), errors.Is(err, uns.ErrNotFound), errors.Is(err, uns.ErrNotInRecycle), errors.Is(err, asset.ErrNotFound), errors.Is(err, apikey.ErrNotFound), errors.Is(err, oauth.ErrNotFound), errors.Is(err, oauth.ErrInvalidCode), errors.Is(err, audit.ErrNotFound), errors.Is(err, mqtt.ErrNotFound):
+	case errors.Is(err, repo.ErrNotFound), errors.Is(err, uns.ErrNotFound), errors.Is(err, uns.ErrNotInRecycle), errors.Is(err, asset.ErrNotFound), errors.Is(err, apikey.ErrNotFound), errors.Is(err, oauth.ErrNotFound), errors.Is(err, audit.ErrNotFound), errors.Is(err, mqtt.ErrNotFound):
 		return 404, err.Error()
 	default:
 		return 0, ""

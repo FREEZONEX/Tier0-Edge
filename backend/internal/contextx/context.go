@@ -25,6 +25,7 @@ type Subject struct {
 	UserName         string
 	Email            string
 	AuthType         string
+	PasswordVersion  int64 `json:"-"`
 	APIKeyID         int64
 	APIKeyName       string
 	APIKeyPrefix     string

@@ -30,6 +30,17 @@ func passwordMarker(userID int64) string {
 }
 
 func revokePasswordSessions(tx *gorm.DB, userID int64) error {
+	// The password update holds the user row lock. Persist all three
+	// revocations in its transaction, or leave the old password untouched.
+	now := time.Now().UTC().UnixMilli()
+	if err := tx.Model(&McpOAuthGrant{}).Where("user_id = ? AND revoked_at = 0 AND expires_at > ?", userID, now).
+		Update("revoked_at", now).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&sysOAuthToken{}).Where("user_id = ? AND revoked_time = 0 AND expires_time > ?", userID, now).
+		Update("revoked_time", now).Error; err != nil {
+		return err
+	}
 	return tx.Exec(`INSERT INTO sys_browser_session_revocation (token_hash, expires_at, revoked_at)
 		VALUES (?, '9999-12-31 00:00:00+00', clock_timestamp())
 		ON CONFLICT (token_hash) DO UPDATE SET revoked_at =

@@ -672,21 +672,23 @@ func (r *IAMRepo) ResetUserPassword(ctx context.Context, userID int64, passwordH
 		if strings.EqualFold(strings.TrimSpace(current.UserName), "tier0") {
 			return ErrSystemReadonly
 		}
-		return updateUserPassword(tx, userID, passwordHash, actorID)
+		return updateUserPassword(tx, userID, current.Password, passwordHash, actorID)
 	}))
 }
 
-func (r *IAMRepo) ChangeUserPassword(ctx context.Context, userID int64, passwordHash string) error {
-	if userID <= 0 || strings.TrimSpace(passwordHash) == "" {
+func (r *IAMRepo) ChangeUserPassword(ctx context.Context, user User, passwordHash string) error {
+	if user.ID <= 0 || strings.TrimSpace(passwordHash) == "" {
 		return ErrInvalidArgument
 	}
 	return normalizeDBError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return updateUserPassword(tx, userID, passwordHash, userID)
+		return updateUserPassword(tx, user.ID, user.Password, passwordHash, user.ID)
 	}))
 }
 
-func updateUserPassword(tx *gorm.DB, userID int64, passwordHash string, actorID int64) error {
-	result := tx.Model(&sysUserInfo{}).Where("user_id = ? AND deleted_time = 0", userID).
+func updateUserPassword(tx *gorm.DB, userID int64, previousHash, passwordHash string, actorID int64) error {
+	// An in-flight password change cannot overwrite a reset that committed
+	// after verification of the previous password.
+	result := tx.Model(&sysUserInfo{}).Where("user_id = ? AND password = ? AND deleted_time = 0", userID, previousHash).
 		Updates(touchByValues(map[string]any{
 			"password":      passwordHash,
 			"is_random_pwd": false,

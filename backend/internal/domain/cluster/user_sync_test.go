@@ -71,7 +71,7 @@ func TestFleetFirstLoginAndResync(t *testing.T) {
 	password := rand.Text()
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 	require.NoError(t, err)
-	require.NoError(t, repo.NewIAMRepo(store.CommonDB()).ChangeUserPassword(ctx, first.User.ID, string(hash)))
+	require.NoError(t, repo.NewIAMRepo(store.CommonDB()).ChangeUserPassword(ctx, first.User, string(hash)))
 	req.EventID, req.Snapshot.Revision = "next", 2
 	_, err = svc.ApplyFleetUserSnapshot(ctx, claims, req)
 	require.NoError(t, err)
