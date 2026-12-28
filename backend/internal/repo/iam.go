@@ -15,40 +15,43 @@ import (
 // ---- public DTOs ----
 
 type User struct {
-	ID          int64  `gorm:"column:user_id;primaryKey"`
-	UserName    string `gorm:"column:user_name"`
-	NickName    string `gorm:"column:nick_name"`
-	Email       string `gorm:"column:email"`
-	Phone       string `gorm:"column:phone"`
-	Password    string `gorm:"column:password"`
-	Status      int64  `gorm:"column:status"`
-	IsRandomPwd bool   `gorm:"column:is_random_pwd"`
+	ID                   int64  `gorm:"column:user_id;primaryKey"`
+	UserName             string `gorm:"column:user_name"`
+	NickName             string `gorm:"column:nick_name"`
+	Email                string `gorm:"column:email"`
+	Phone                string `gorm:"column:phone"`
+	Password             string `gorm:"column:password"`
+	LoginSessionDuration string `gorm:"column:login_session_duration"`
+	Status               int64  `gorm:"column:status"`
+	IsRandomPwd          bool   `gorm:"column:is_random_pwd"`
 }
 
 func (User) TableName() string { return "sys_user_info" }
 
 type UserCreate struct {
-	UserName    string
-	NickName    string
-	Email       string
-	Phone       string
-	Password    string
-	Status      int64
-	IsRandomPwd bool
-	RoleID      int64
-	UserID      int64
+	UserName             string
+	NickName             string
+	Email                string
+	Phone                string
+	Password             string
+	LoginSessionDuration string
+	Status               int64
+	IsRandomPwd          bool
+	RoleID               int64
+	UserID               int64
 }
 
 type UserUpdate struct {
-	UserID   int64
-	UserName string
-	NickName string
-	Email    string
-	Phone    string
-	Status   int64
-	RoleID   int64
-	HasRole  bool
-	ActorID  int64
+	UserID               int64
+	UserName             string
+	NickName             string
+	Email                string
+	Phone                string
+	LoginSessionDuration *string
+	Status               int64
+	RoleID               int64
+	HasRole              bool
+	ActorID              int64
 }
 
 type UserBatchUpdate struct {
@@ -100,14 +103,15 @@ type ResourceAction struct {
 // ---- internal gorm models for the sys_* tables (shared with seed/apikey) ----
 
 type sysUserInfo struct {
-	ID          int64  `gorm:"column:user_id;primaryKey"`
-	UserName    string `gorm:"column:user_name"`
-	NickName    string `gorm:"column:nick_name"`
-	Password    string `gorm:"column:password"`
-	Email       string `gorm:"column:email"`
-	Phone       string `gorm:"column:phone"`
-	Status      int64  `gorm:"column:status"`
-	IsRandomPwd bool   `gorm:"column:is_random_pwd"`
+	ID                   int64  `gorm:"column:user_id;primaryKey"`
+	UserName             string `gorm:"column:user_name"`
+	NickName             string `gorm:"column:nick_name"`
+	Password             string `gorm:"column:password"`
+	Email                string `gorm:"column:email"`
+	Phone                string `gorm:"column:phone"`
+	LoginSessionDuration string `gorm:"column:login_session_duration"`
+	Status               int64  `gorm:"column:status"`
+	IsRandomPwd          bool   `gorm:"column:is_random_pwd"`
 	SoftNoDelByTime
 }
 
@@ -208,20 +212,21 @@ func (r *IAMRepo) MarkLogin(ctx context.Context, userID int64) error {
 
 func (r *IAMRepo) ListUsers(ctx context.Context) ([]map[string]any, error) {
 	type userRow struct {
-		UserID      int64     `gorm:"column:user_id"`
-		UserName    string    `gorm:"column:user_name"`
-		NickName    string    `gorm:"column:nick_name"`
-		Email       string    `gorm:"column:email"`
-		Phone       string    `gorm:"column:phone"`
-		Status      int64     `gorm:"column:status"`
-		LastLogin   int64     `gorm:"column:last_login"`
-		IsRandomPwd bool      `gorm:"column:is_random_pwd"`
-		HomePage    string    `gorm:"column:home_page"`
-		CreatedTime time.Time `gorm:"column:created_time"`
+		UserID               int64     `gorm:"column:user_id"`
+		UserName             string    `gorm:"column:user_name"`
+		NickName             string    `gorm:"column:nick_name"`
+		Email                string    `gorm:"column:email"`
+		Phone                string    `gorm:"column:phone"`
+		Status               int64     `gorm:"column:status"`
+		LastLogin            int64     `gorm:"column:last_login"`
+		IsRandomPwd          bool      `gorm:"column:is_random_pwd"`
+		LoginSessionDuration string    `gorm:"column:login_session_duration"`
+		HomePage             string    `gorm:"column:home_page"`
+		CreatedTime          time.Time `gorm:"column:created_time"`
 	}
 	var rows []userRow
 	if err := r.db.WithContext(ctx).Table("sys_user_info u").
-		Select("u.user_id, u.user_name, u.nick_name, u.email, u.phone, u.status, u.last_login, u.is_random_pwd, COALESCE(uc.home_page, '') AS home_page, u.created_time").
+		Select("u.user_id, u.user_name, u.nick_name, u.email, u.phone, u.status, u.last_login, u.is_random_pwd, u.login_session_duration, COALESCE(uc.home_page, '') AS home_page, u.created_time").
 		Joins("LEFT JOIN sys_user_config uc ON uc.user_id = u.user_id").
 		Where("u.deleted_time = 0").Order("u.user_id").Scan(&rows).Error; err != nil {
 		return nil, err
@@ -245,17 +250,18 @@ func (r *IAMRepo) ListUsers(ctx context.Context) ([]map[string]any, error) {
 			createdTime = r.CreatedTime.UTC().UnixMilli()
 		}
 		out = append(out, map[string]any{
-			"userId":      r.UserID,
-			"userName":    r.UserName,
-			"nickName":    r.NickName,
-			"email":       email,
-			"phone":       phone,
-			"status":      r.Status,
-			"lastLogin":   r.LastLogin,
-			"createdTime": createdTime,
-			"isRandomPwd": r.IsRandomPwd,
-			"homePage":    normalizeUserHomePage(r.HomePage),
-			"roleList":    roleMap[r.UserID],
+			"userId":               r.UserID,
+			"userName":             r.UserName,
+			"nickName":             r.NickName,
+			"email":                email,
+			"phone":                phone,
+			"status":               r.Status,
+			"lastLogin":            r.LastLogin,
+			"createdTime":          createdTime,
+			"isRandomPwd":          r.IsRandomPwd,
+			"loginSessionDuration": r.LoginSessionDuration,
+			"homePage":             normalizeUserHomePage(r.HomePage),
+			"roleList":             roleMap[r.UserID],
 		})
 	}
 	return out, nil
@@ -288,15 +294,16 @@ func (r *IAMRepo) CreateUser(ctx context.Context, input UserCreate) (map[string]
 		"roleCode": role.Code,
 	}}
 	return map[string]any{
-		"userId":      created.ID,
-		"userName":    username,
-		"nickName":    nickName,
-		"email":       email,
-		"phone":       phone,
-		"status":      created.Status,
-		"lastLogin":   int64(0),
-		"isRandomPwd": input.IsRandomPwd,
-		"roleList":    roleList,
+		"userId":               created.ID,
+		"userName":             username,
+		"nickName":             nickName,
+		"email":                email,
+		"phone":                phone,
+		"status":               created.Status,
+		"lastLogin":            int64(0),
+		"isRandomPwd":          input.IsRandomPwd,
+		"loginSessionDuration": input.LoginSessionDuration,
+		"roleList":             roleList,
 	}, nil
 }
 
@@ -342,6 +349,7 @@ func createUserInTx(tx *gorm.DB, input UserCreate) (User, sysRoleInfo, error) {
 	row := sysUserInfo{
 		ID: userID, UserName: username, NickName: nickName, Password: input.Password,
 		Email: encryptedEmail, Phone: encryptedPhone, Status: status, IsRandomPwd: input.IsRandomPwd,
+		LoginSessionDuration: input.LoginSessionDuration,
 	}
 	row.CreatedBy, row.UpdatedBy = input.UserID, input.UserID
 	row.CreatedTime, row.UpdatedTime = ts, ts
@@ -372,6 +380,7 @@ func createUserInTx(tx *gorm.DB, input UserCreate) (User, sysRoleInfo, error) {
 	return User{
 		ID: userID, UserName: username, NickName: nickName, Email: email, Phone: phone,
 		Password: input.Password, Status: status, IsRandomPwd: input.IsRandomPwd,
+		LoginSessionDuration: input.LoginSessionDuration,
 	}, role, nil
 }
 
@@ -442,14 +451,18 @@ func (r *IAMRepo) UpdateUser(ctx context.Context, input UserUpdate) (map[string]
 		if err != nil {
 			return err
 		}
+		updates := map[string]any{
+			"user_name": username,
+			"nick_name": nickName,
+			"email":     encryptedEmail,
+			"phone":     encryptedPhone,
+			"status":    status,
+		}
+		if input.LoginSessionDuration != nil {
+			updates["login_session_duration"] = *input.LoginSessionDuration
+		}
 		if err := tx.Model(&sysUserInfo{}).Where("user_id = ? AND deleted_time = 0", input.UserID).
-			Updates(touchByValues(map[string]any{
-				"user_name": username,
-				"nick_name": nickName,
-				"email":     encryptedEmail,
-				"phone":     encryptedPhone,
-				"status":    status,
-			}, input.ActorID, now)).Error; err != nil {
+			Updates(touchByValues(updates, input.ActorID, now)).Error; err != nil {
 			return err
 		}
 		if !input.HasRole {

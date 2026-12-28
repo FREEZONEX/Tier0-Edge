@@ -2,6 +2,7 @@ import { useEffect, useState, type FC } from 'react';
 import { App } from 'antd';
 import ComSelect from '@/components/com-select';
 import HelpTooltip from '@/components/help-tooltip';
+import { useLoginSessionOptions } from '@/hooks/useLoginSessionOptions';
 import { useTranslate } from '@/hooks';
 import {
   DEFAULT_LOGIN_SESSION_DURATION,
@@ -20,13 +21,7 @@ const SystemConfiguration: FC<SystemConfigurationProps> = ({ title }) => {
   const { message } = App.useApp();
   const [sessionDuration, setSessionDuration] = useState<LoginSessionDurationValue>(DEFAULT_LOGIN_SESSION_DURATION);
   const [durationLoading, setDurationLoading] = useState(false);
-  const sessionDurationOptions = [
-    { value: '12h', label: formatMessage('settings.session12Hours') },
-    { value: '1d', label: formatMessage('settings.session1Day') },
-    { value: '7d', label: formatMessage('settings.session7Days') },
-    { value: '30d', label: formatMessage('settings.session30Days') },
-    { value: 'permanent', label: formatMessage('settings.sessionPermanent') },
-  ];
+  const sessionDurationOptions = useLoginSessionOptions('system');
 
   useEffect(() => {
     let mounted = true;

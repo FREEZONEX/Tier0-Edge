@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslate } from '@/hooks';
+import { useLoginSessionOptions } from '@/hooks/useLoginSessionOptions';
 import { App, Button, Col, Form, Input, Row, Switch } from 'antd';
 import { createUser, getRoleList, updateUser } from '@/apis/core-api/user-manage';
 import styles from './RoleSetting.module.scss';
@@ -14,12 +15,16 @@ import HelpTooltip from '@/components/help-tooltip';
 const useAddUser = ({ onSaveBack }: any) => {
   const { message } = App.useApp();
   const [open, setOpen] = useState(false);
-  const [isEdit, setEdit] = useState(false);
+  const [editingUser, setEditingUser] = useState<{ preferredUsername: string; loginSessionDuration?: string }>();
+  const isEdit = Boolean(editingUser);
+  const isSystemUser = editingUser?.preferredUsername === 'tier0';
   const [options, setOptions] = useState([]);
   const [form] = Form.useForm();
   const formatMessage = useTranslate();
   const [loading, setLoading] = useState(false);
   const [isLocalEditableUser, setLocalEditableUser] = useState(false);
+  const canManageSessions = useBaseStore((state) => state.currentUserInfo?.superAdmin === true);
+  const sessionOptions = useLoginSessionOptions('account');
   const ldapEnable = useBaseStore((state) => state?.systemInfo?.ldapEnable);
   const menuGroupNoSub = useBaseStore((state) => state.menuGroup?.filter((item) => !item.subMenu));
 
@@ -37,11 +42,12 @@ const useAddUser = ({ onSaveBack }: any) => {
   }, [open]);
 
   const onAddOpen = (data?: any) => {
+    setEditingUser(data);
     if (data) {
-      setEdit(true);
       setLocalEditableUser(data?.source !== 'external' || data?.preferredUsername === 'tier0');
       form.setFieldsValue({
         ...data,
+        loginSessionDuration: data.loginSessionDuration ?? '',
         username: data.preferredUsername,
         userId: data.id,
         roleList:
@@ -53,9 +59,8 @@ const useAddUser = ({ onSaveBack }: any) => {
             : undefined,
       });
     } else {
-      setEdit(false);
       setLocalEditableUser(false);
-      form.setFieldsValue({ forceChangePassword: false });
+      form.setFieldsValue({ forceChangePassword: false, loginSessionDuration: '' });
     }
     setOpen(true);
   };
@@ -68,11 +73,13 @@ const useAddUser = ({ onSaveBack }: any) => {
     const info = await form.validateFields();
     setLoading(true);
     const api = isEdit ? updateUser : createUser;
+    const durationChanged = info.loginSessionDuration !== (editingUser?.loginSessionDuration ?? '');
     try {
       await api({
         ...info,
-        roleList: info?.roleList ? [{ roleId: info?.roleList?.value, roleName: info?.roleList?.label }] : [],
-        enabled: true,
+        roleList:
+          !isSystemUser && info?.roleList ? [{ roleId: info?.roleList?.value, roleName: info?.roleList?.label }] : [],
+        loginSessionDuration: canManageSessions && durationChanged ? info.loginSessionDuration : undefined,
         operateRole: isEdit ? true : undefined,
       });
       message.success(formatMessage('common.optsuccess'));
@@ -198,6 +205,7 @@ const useAddUser = ({ onSaveBack }: any) => {
               ]}
             >
               <ComSelect
+                disabled={isSystemUser}
                 placeholder={formatMessage('account.role')}
                 options={options}
                 // mode="multiple"
@@ -210,7 +218,7 @@ const useAddUser = ({ onSaveBack }: any) => {
             </Form.Item>
           </Col>
           {!isEdit && (
-            <Col span={24}>
+            <Col xs={24} sm={canManageSessions ? 12 : 24}>
               <Form.Item
                 label={
                   <span className="flex items-center gap-1">
@@ -234,6 +242,21 @@ const useAddUser = ({ onSaveBack }: any) => {
                   allowClear
                   showSearch
                 />
+              </Form.Item>
+            </Col>
+          )}
+          {canManageSessions && (
+            <Col xs={24} sm={isEdit ? 24 : 12}>
+              <Form.Item
+                label={
+                  <span className="flex items-center gap-1">
+                    {formatMessage('settings.sessionValidity')}
+                    <HelpTooltip title={formatMessage('account.sessionHint')} />
+                  </span>
+                }
+                name="loginSessionDuration"
+              >
+                <ComSelect options={sessionOptions} />
               </Form.Item>
             </Col>
           )}

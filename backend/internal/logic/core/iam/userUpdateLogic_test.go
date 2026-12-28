@@ -31,7 +31,7 @@ func TestUserUpdate_Success(t *testing.T) {
 		Username:  "alice2",
 		FirstName: "Alice New",
 		Email:     "alice2@example.com",
-		Enabled:   true,
+		Enabled:   new(true),
 		RoleList:  []types.UserRoleReq{{RoleId: roleID, RoleName: "Admin"}},
 	})
 	require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestUserUpdate_StatusRecordsOneAction(t *testing.T) {
 	roleID := adminRoleID(t, svcCtx)
 	id := mustCreateUser(t, svcCtx, ctx, "status_audit", roleID)
 	require.NoError(t, svcCtx.App.Store.CommonDB().Model(&repo.User{}).Where("user_id = ?", id).Update("status", 1).Error)
-	_, err := NewUserUpdateLogic(ctx, svcCtx).UserUpdate(&types.UserUpdateReq{Id: id, Username: "status_audit", Enabled: false, RoleList: []types.UserRoleReq{{RoleId: roleID, RoleName: "Admin"}}})
+	_, err := NewUserUpdateLogic(ctx, svcCtx).UserUpdate(&types.UserUpdateReq{Id: id, Username: "status_audit", Enabled: new(false), RoleList: []types.UserRoleReq{{RoleId: roleID, RoleName: "Admin"}}})
 	require.NoError(t, err)
 	state := domainaudit.StateFromContext(ctx)
 	require.NotNil(t, state.Record)
@@ -119,7 +119,7 @@ func TestUserUpdateStatusSurvivesHomePageFailure(t *testing.T) {
 		}
 	}))
 	t.Cleanup(func() { db.Callback().Create().Remove("fail_homepage") })
-	_, err := NewUserUpdateLogic(ctx, svcCtx).UserUpdate(&types.UserUpdateReq{Id: id, Enabled: false, HomePage: "/home"})
+	_, err := NewUserUpdateLogic(ctx, svcCtx).UserUpdate(&types.UserUpdateReq{Id: id, Enabled: new(false), HomePage: "/home"})
 	require.Error(t, err)
 	var user repo.User
 	require.NoError(t, db.First(&user, "user_id = ?", id).Error)

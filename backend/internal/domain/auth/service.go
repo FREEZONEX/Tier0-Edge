@@ -490,11 +490,10 @@ func UsesDefaultPassword(user repo.User) bool {
 	return hint.(bool)
 }
 
-// issueToken signs a login session JWT whose lifetime comes from the stored
-// login-session-duration setting ("仅对新会话生效" — existing tokens keep their exp).
+// Resolve the lifetime only at sign-in. Existing sessions keep their expiry.
 func (s *Service) issueToken(ctx context.Context, user repo.User, passwordVersion int64) (string, time.Time, error) {
 	now := time.Now()
-	expireAt := now.Add(s.loginSessionTTL(ctx))
+	expireAt := now.Add(s.loginSessionTTL(ctx, user.LoginSessionDuration))
 	claims := browserClaims{
 		UserID: user.ID, PasswordVersion: passwordVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -508,9 +507,11 @@ func (s *Service) issueToken(ctx context.Context, user repo.User, passwordVersio
 	return token, expireAt, err
 }
 
-// loginSessionTTL resolves the configured duration; any read failure falls back
-// to the 12h default so a broken settings row cannot block logins entirely.
-func (s *Service) loginSessionTTL(ctx context.Context) time.Duration {
+// An empty account setting inherits the current system policy.
+func (s *Service) loginSessionTTL(ctx context.Context, override string) time.Duration {
+	if override != "" {
+		return TTLForLoginSessionDuration(override)
+	}
 	value, err := s.systemSettings.GetSetting(ctx, SystemSettingKeyLoginSessionDuration)
 	if err != nil {
 		logx.WithContext(ctx).Errorf("read login session duration fallback to %s: %v", DefaultLoginSessionDuration, err)
