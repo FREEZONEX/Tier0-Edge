@@ -82,10 +82,11 @@ else
     export GOTOOLCHAIN="${GOTOOLCHAIN:-go$go_version}"
     for entry in 'backend:.' 'stream-executor:./cmd/stream-executor' 'source-runtime:./cmd/source-runtime' 'fleet-agent:./fleet-agent/cmd/fleet-agent' 'native-launcher:./cmd/native-launcher'; do
       name=${entry%%:*}; source=${entry#*:}
-      CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -tags ts_omit_useproxy -ldflags "-s -w -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$version -X backend/internal/runtimeenv.BuildRevision=$revision -X backend/internal/runtimeenv.BuildNativeSiteProfile=${TIER0_NATIVE_SITE_PROFILE:-aws-prod} -X backend/internal/nativeupgrade.ReleasePolicyPublicKey=$policy_key" -o "$bins/$name" "$source"
+      CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -tags ts_omit_useproxy -ldflags "-s -w -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$version -X backend/internal/runtimeenv.BuildRevision=$revision -X backend/internal/nativedesktop.SitePins=${TIER0_NATIVE_SITE_PINS:-} -X backend/internal/nativeupgrade.ReleasePolicyPublicKey=$policy_key" -o "$bins/$name" "$source"
     done)
 fi
 for name in backend stream-executor source-runtime fleet-agent; do cp "$bins/$name" "$payload/backend/"; done
+bash "$repo/backend/camera-ffmpeg/build.sh" "darwin/$arch" "$payload" "$cache"
 "${clang[@]}" -O2 -Wall -Werror -target "$cpu-apple-macosx13.0" "$repo/runtime/usb-hid-native/reader.c" \
   -framework IOKit -framework CoreFoundation -o "$payload/backend/tier0-hid-reader"
 cp "$bins/native-launcher" "$payload/"

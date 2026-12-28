@@ -22,9 +22,7 @@ func (s *Service) prepareCandidate(ctx context.Context, release string, b Bundle
 			return err
 		}
 	}
-	writer := newRedactingWriter(log, configurationSecrets(b.Configuration, nil))
-	defer writer.Flush()
-	return Prepare(ctx, s.options.Tools, release, b, appID, writer)
+	return Prepare(ctx, s.options.Tools, release, b, appID, log)
 }
 
 func (s *Service) startCandidate(ctx context.Context, release string, b Bundle, appID string, environment map[string]string, log io.Writer) (*appruntime.Process, int, error) {

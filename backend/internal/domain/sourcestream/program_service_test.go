@@ -3,7 +3,6 @@ package sourcestream_test
 // 真实 PG/UNS sink + 测试专用 Goja 宿主：覆盖零 Source 同步、多个 Source
 // 只读调用、定向输出、UNS 触发、无副作用预览、依赖失效和幂等恢复。
 import (
-	"backend/internal/testkit/scripttest"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,16 +12,24 @@ import (
 
 	"backend/internal/config"
 	"backend/internal/contextx"
+	"backend/internal/domain/auth"
 	"backend/internal/domain/dataingest"
 	domain "backend/internal/domain/sourcestream"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 	"backend/internal/testkit"
+	"backend/internal/testkit/scripttest"
 	"github.com/stretchr/testify/require"
 )
 
 func programContext() context.Context {
-	return contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.write": {}, "uns.source": {}, "uns.stream.manage": {}, "uns.stream.execute": {}}})
+	return contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.read": {}, "uns.write": {}, "uns.source": {}, "uns.stream.manage": {}, "uns.stream.execute": {}}})
+}
+
+func startAuthorizedPrograms(t *testing.T, ctx context.Context, s *domain.Service) {
+	t.Helper()
+	s.SetProgramAuthorityResolver(auth.New(ctx, "source-stream-test").ResolveProgramAuthority)
+	require.NoError(t, s.StartProgramExecutions(ctx))
 }
 
 func TestProgramService_SourcePreviewPreservesExplicitResourceContext(t *testing.T) {
@@ -51,7 +58,7 @@ func TestProgramService_ZeroSourceSynchronous(t *testing.T) {
 	ctx := programContext()
 	s := domain.New(nil, scripttest.New(t), "")
 	defer s.Close()
-	require.NoError(t, s.StartProgramExecutions(ctx))
+	startAuthorizedPrograms(t, ctx, s)
 	def := domain.StreamDefinition{Name: "zero source", Model: domain.ProgramAccess, Script: domain.ScriptDefinition{Code: `module.exports=api=>{api.stream.onRequest({id:"double"},ctx=>({value:ctx.input.value*2}));};`, TimeoutMs: 1000}}
 	view, err := s.SaveStream(ctx, 0, 0, def)
 	require.NoError(t, err)
@@ -207,7 +214,9 @@ func TestProgramService_MultipleSourceReadsAndUNSEvents(t *testing.T) {
 	require.NoError(t, err)
 	blocked, err := s.Stream(ctx, ref.StreamID)
 	require.NoError(t, err)
-	require.Equal(t, "needs-redeploy", blocked["executionState"])
+	require.Equal(t, "disabled", blocked["status"])
+	require.Equal(t, "disabled", blocked["executionState"])
+	require.Equal(t, ref.VersionID, blocked["activeVersion"], "dependency deletion stops the stream without discarding its release")
 	raw.MessageID = "inactive"
 	require.NoError(t, s.ProcessRaw(context.Background(), raw, sink))
 	require.Equal(t, 2, runtime.calls)

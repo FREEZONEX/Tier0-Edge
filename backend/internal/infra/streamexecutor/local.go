@@ -33,6 +33,7 @@ type Local struct {
 	binary    string
 	slots     chan struct{}
 	admission chan struct{}
+	sessions  *localProgramSessionPool
 }
 
 var _ Executor = (*Local)(nil)
@@ -51,6 +52,7 @@ func NewLocal(binary string, slots int) *Local {
 		binary:    strings.TrimSpace(binary),
 		slots:     make(chan struct{}, slots),
 		admission: make(chan struct{}, slots*3),
+		sessions:  newLocalProgramSessionPool(slots),
 	}
 }
 
@@ -450,17 +452,49 @@ func (e *Local) ExecuteProgram(parent context.Context, request streamexec.Progra
 	operationCtx, cancelOperation, runCtx, cancelRun := executionContexts(parent, request.TimeoutMs)
 	defer cancelOperation()
 	defer cancelRun()
-	process, err := e.startSession(runCtx, "-controlled-session")
-	if err != nil {
-		return streamexec.ProgramResult{}, err
+	scope := streamexec.ProgramProcessScope(request)
+	var session *localProgramSession
+	var process *localProcess
+	if scope != "" {
+		session, err = e.sessions.acquire(operationCtx, e, scope)
+		if err != nil {
+			if interruption := interruptionError(parent, operationCtx); interruption != nil {
+				return streamexec.ProgramResult{}, interruption
+			}
+			return streamexec.ProgramResult{}, err
+		}
+		process = session.process
+	} else {
+		process, err = e.startSession(runCtx, "-controlled-session")
+		if err != nil {
+			return streamexec.ProgramResult{}, err
+		}
 	}
-	defer process.abort()
+	pooled := false
+	defer func() {
+		if !pooled {
+			process.abort()
+		}
+	}()
 	stopClosing := context.AfterFunc(runCtx, process.closePipes)
 	defer stopClosing()
-	if err := streamexec.WriteExchange(process.stdin, streamexec.Exchange{Kind: "program-execute", Sequence: 1, ProgramRequest: &request}); err != nil {
+	sequence := 1
+	if session != nil {
+		sequence = session.requests + 1
+		if sequence > streamexec.MaxProgramSessionRequests {
+			return streamexec.ProgramResult{}, sourcestream.ErrUnknownResult
+		}
+	}
+	var exchange *streamexec.ExchangeReader
+	if session != nil {
+		exchange = session.reader
+	} else {
+		exchange = streamexec.NewExchangeReader(process.stdout)
+	}
+	exchange.ResetBudget()
+	if err := streamexec.WriteExchange(process.stdin, streamexec.Exchange{Kind: "program-execute", Sequence: sequence, ProgramRequest: &request}); err != nil {
 		return streamexec.ProgramResult{}, sourcestream.ErrUnknownResult
 	}
-	exchange := streamexec.NewExchangeReader(process.stdout)
 	seen := map[int]bool{}
 	var logs streamexec.ProgramLogBuffer
 	defer func() {
@@ -483,26 +517,67 @@ func (e *Local) ExecuteProgram(parent context.Context, request streamexec.Progra
 			return streamexec.ProgramResult{}, sourcestream.ErrUnknownResult
 		}
 		if message.Kind == "program-log" {
-			if !request.CaptureLogs || request.CheckOnly || message.Sequence != 1 || !logs.Append(*message.ProgramLog) {
+			if !request.CaptureLogs || request.CheckOnly || message.Sequence != sequence || !logs.Append(*message.ProgramLog) {
 				return streamexec.ProgramResult{}, streamexec.ErrOutput
 			}
 			continue
 		}
 		if message.Kind == "program-result" {
 			result := *message.ProgramResult
-			if message.Sequence != 1 {
+			if message.Sequence != sequence {
 				return streamexec.ProgramResult{}, sourcestream.ErrUnknownResult
 			}
 			ready, err := exchange.Read()
-			if err != nil || ready.Kind != "program-ready" || ready.Sequence != 1 || !emptyProgramResult(*ready.ProgramResult) {
+			if err != nil || ready.Kind != "program-ready" || ready.Sequence != sequence || !emptyProgramResult(*ready.ProgramResult) {
 				return streamexec.ProgramResult{}, programTransportError(runCtx)
 			}
-			process.closeInputNow()
-			if _, err := exchange.Read(); !errors.Is(err, io.EOF) || runCtx.Err() != nil {
-				return streamexec.ProgramResult{}, programTransportError(runCtx)
+			finishProcess := func() error {
+				process.closeInputNow()
+				if _, err := exchange.Read(); !errors.Is(err, io.EOF) || runCtx.Err() != nil {
+					return programTransportError(runCtx)
+				}
+				if err := process.finish(runCtx); err != nil {
+					return programTransportError(runCtx)
+				}
+				return nil
 			}
-			if err := process.finish(runCtx); err != nil {
-				return streamexec.ProgramResult{}, programTransportError(runCtx)
+			if session != nil && result.Error == "" {
+				if err := validateProgramResult(request, result); err != nil {
+					if finishErr := finishProcess(); finishErr != nil {
+						return streamexec.ProgramResult{}, finishErr
+					}
+					return streamexec.ProgramResult{}, err
+				}
+				if len(httpReply) > 0 && !bytes.Equal(result.Data, httpReply) {
+					if finishErr := finishProcess(); finishErr != nil {
+						return streamexec.ProgramResult{}, finishErr
+					}
+					return streamexec.ProgramResult{}, streamexec.ErrOutput
+				}
+				if err := interruptionError(parent, operationCtx); err != nil {
+					return streamexec.ProgramResult{}, err
+				}
+				if runCtx.Err() != nil || !stopClosing() {
+					return streamexec.ProgramResult{}, programTransportError(runCtx)
+				}
+				session.requests = sequence
+				if e.sessions.maxRequestsReached(session) {
+					if err := interruptionError(parent, operationCtx); err != nil {
+						return streamexec.ProgramResult{}, err
+					}
+					return result, nil
+				}
+				if !e.sessions.release(operationCtx, session) {
+					if err := interruptionError(parent, operationCtx); err != nil {
+						return streamexec.ProgramResult{}, err
+					}
+					return streamexec.ProgramResult{}, programTransportError(runCtx)
+				}
+				pooled = true
+				return result, nil
+			}
+			if err := finishProcess(); err != nil {
+				return streamexec.ProgramResult{}, err
 			}
 			if result.Error != "" {
 				return result, streamexec.WithScriptFailure(programResultError(result.Error), result.ScriptFailure)
@@ -515,7 +590,7 @@ func (e *Local) ExecuteProgram(parent context.Context, request streamexec.Progra
 			}
 			return result, nil
 		}
-		if request.CheckOnly || message.Kind != "program-call" || message.Sequence != 1 || request.ExpectedManifest == nil ||
+		if request.CheckOnly || message.Kind != "program-call" || message.Sequence != sequence || request.ExpectedManifest == nil ||
 			seen[message.ProgramCall.ID] || !streamexec.AllowsProgramCall(*request.ExpectedManifest, *message.ProgramCall) {
 			return streamexec.ProgramResult{}, streamexec.ErrSourceDenied
 		}
@@ -543,7 +618,7 @@ func (e *Local) ExecuteProgram(parent context.Context, request streamexec.Progra
 				}
 			}
 		}
-		if err := streamexec.WriteExchange(process.stdin, streamexec.Exchange{Sequence: 1, Kind: "program-reply", ProgramReply: &reply}); err != nil {
+		if err := streamexec.WriteExchange(process.stdin, streamexec.Exchange{Sequence: sequence, Kind: "program-reply", ProgramReply: &reply}); err != nil {
 			return streamexec.ProgramResult{}, sourcestream.ErrUnknownResult
 		}
 	}

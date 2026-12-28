@@ -64,6 +64,27 @@ func recordGetResponseTooLarge() error {
 		RolledBack: true, Repair: "Request fewer ids or project fewer fields; do not retry the unchanged request."}
 }
 
+// Push down top-level projection while keeping the original document for
+// nested paths. SQL must retain explicit JSON null and the Record metadata.
+func recordGetDocumentSQL(projection *docquery.Projection) (string, []any, *docquery.Projection) {
+	if projection == nil || len(projection.Paths) == 0 {
+		return DataDocumentSQL("records", "b"), nil, projection
+	}
+	keys := make([]string, 0, len(projection.Paths))
+	for _, path := range projection.Paths {
+		if len(path.Segs) != 1 {
+			return DataDocumentSQL("records", "b"), nil, projection
+		}
+		keys = append(keys, path.Segs[0])
+	}
+	op := "IN"
+	if !projection.Include {
+		op = "NOT IN"
+	}
+	data := "(SELECT COALESCE(jsonb_object_agg(f.key,f.value),'{}'::jsonb) FROM jsonb_each(COALESCE(b.data,'{}'::jsonb)) f WHERE f.key " + op + " ?)"
+	return dataDocumentSQL("records", "b", data), []any{keys}, nil
+}
+
 func recordGetIn(ctx context.Context, tx *gorm.DB, collectionID string, ids []string, projection *docquery.Projection) (map[string]any, error) {
 	compiler := &pipelineCompiler{ctx: ctx}
 	plan, err := compiler.source("records", collectionID, "")
@@ -76,8 +97,10 @@ func recordGetIn(ctx context.Context, tx *gorm.DB, collectionID string, ids []st
 	}
 	// Bind the full identity set as one parameter to avoid PostgreSQL bind-count
 	// limits and keep the indexed comparison on the physical identity column.
-	args := append(plan.args, string(rawIDs))
-	rows, err := tx.Raw("SELECT "+DataDocumentSQL("records", "b")+" AS doc FROM public.uns_record b WHERE "+plan.baseWhere+" AND b.id = ANY(ARRAY(SELECT jsonb_array_elements_text(?::jsonb)))", args...).Rows()
+	docSQL, projectionArgs, postProjection := recordGetDocumentSQL(projection)
+	args := append(projectionArgs, plan.args...)
+	args = append(args, string(rawIDs))
+	rows, err := tx.Raw("SELECT "+docSQL+" AS doc FROM public.uns_record b WHERE "+plan.baseWhere+" AND b.id = ANY(ARRAY(SELECT jsonb_array_elements_text(?::jsonb)))", args...).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -93,8 +116,8 @@ func recordGetIn(ctx context.Context, tx *gorm.DB, collectionID string, ids []st
 		if err := decodeNumberJSON(raw, &item); err != nil {
 			return nil, err
 		}
-		if projection != nil {
-			projected := projection.Apply(item)
+		if postProjection != nil {
+			projected := postProjection.Apply(item)
 			projected["_id"], projected["_meta"] = item["_id"], item["_meta"]
 			item = projected
 		}

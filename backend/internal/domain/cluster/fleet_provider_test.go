@@ -3,7 +3,13 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +19,45 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFleetMissingSocketRoutes(t *testing.T) {
+	var status atomic.Int32
+	status.Store(http.StatusNotFound)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != fleetlink.Path && r.URL.Path != fleetlink.DataPath {
+			http.Error(w, "unexpected route", http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "private upstream response", int(status.Load()))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
+	s := &Service{cfg: config.ClusterConf{IdentityDir: dir, TLSCAFile: ca}}
+	c := storageConnection{CenterURL: server.URL, NodeID: "edge", RegisteredAt: 1, ManagementTransport: fleetlink.WSS}
+	dial := func() error {
+		_, err := s.dialManagementWSS(t.Context(), fleetlink.ManagementChannel, sessionTarget{origin: server.URL, session: "00000000-0000-4000-8000-000000000000"})
+		s.recordManagementDial(c, err)
+		return err
+	}
+	require.ErrorIs(t, s.managementCheck(c), errWaitingForManagement)
+	require.ErrorIs(t, dial(), fleetlink.ErrEndpointNotFound)
+	require.ErrorIs(t, s.managementCheck(c), fleetlink.ErrEndpointNotFound)
+	other := c
+	other.RegisteredAt++
+	require.ErrorIs(t, s.managementCheck(other), errWaitingForManagement)
+	_, _, err := s.dialStorageWSS(t.Context(), c, "fixture")
+	require.ErrorIs(t, err, fleetlink.ErrEndpointNotFound)
+	require.NotContains(t, err.Error(), "private upstream response")
+	s.recordManagementDial(c, nil)
+	require.ErrorIs(t, s.managementCheck(c), errWaitingForManagement)
+	status.Store(http.StatusForbidden)
+	require.Error(t, dial())
+	require.ErrorIs(t, s.managementCheck(c), errWaitingForManagement)
+	_, _, err = s.dialStorageWSS(t.Context(), c, "fixture")
+	require.ErrorIs(t, err, ErrUnauthorized)
+}
 
 func TestFleetProviderExtension(t *testing.T) {
 	// Install an independent protocol in a private registry. The normal
@@ -36,7 +81,7 @@ func TestFleetProviderExtension(t *testing.T) {
 		data: storageTransport{
 			stop:      func(*Service) { lifecycle = append(lifecycle, "stop") },
 			closeIdle: func(*Service) { lifecycle = append(lifecycle, "release") },
-			receipt:   receiptInline, send: func(_ *Service, _ context.Context, _ storageConnection, scope, token string, payload []byte, _ int) (json.RawMessage, error) {
+			send: func(_ *Service, _ context.Context, _ storageConnection, scope, token string, payload []byte, _ int) (json.RawMessage, error) {
 				sends++
 				require.Equal(t, "storage.target", scope)
 				require.Equal(t, "grant", token)
@@ -44,9 +89,7 @@ func TestFleetProviderExtension(t *testing.T) {
 				return json.RawMessage("true"), nil
 			}},
 	}
-	missingReceipt := fake
-	missingReceipt.data.receipt = 0
-	for _, bad := range []fleetProvider{wssProvider(), missingReceipt, {name: name, dial: fake.dial}, {name: name, data: fake.data}} {
+	for _, bad := range []fleetProvider{wssProvider(), {name: name, dial: fake.dial}, {name: name, data: fake.data}} {
 		_, err := bindFleetProviders(reg, wssProvider(), mqttProvider(), httpsProvider(), bad)
 		require.ErrorIs(t, err, ErrInvalid)
 	}
@@ -66,7 +109,6 @@ func TestFleetProviderExtension(t *testing.T) {
 	require.Zero(t, sends)
 	data := r.storageRequest(c, "auto", "storage.target")
 	require.Equal(t, name, data.name)
-	require.Equal(t, receiptInline, data.receipt)
 	require.NotNil(t, data.send)
 	raw, err := data.send(s, t.Context(), c, "storage.target", "grant", []byte("{}"), 128)
 	require.NoError(t, err)
@@ -87,9 +129,7 @@ func TestFleetProviderBindingAndReceiptPolicy(t *testing.T) {
 	c := storageConnection{CenterType: "enterprise", ManagementTransport: fleetlink.WSS, Channels: plan}
 	data := s.storageTransport(c)
 	require.Equal(t, fleetlink.WSS, data.name)
-	require.Equal(t, receiptInline, data.receipt)
 	require.True(t, data.probe)
-	require.Nil(t, data.page)
 	require.Nil(t, data.window)
 	require.Nil(t, enterpriseFleet.storageRequest(c, "", "storage.unknown").send)
 	require.Nil(t, enterpriseFleet.storageRequest(c, "", FleetHeartbeatScope).send)
@@ -97,9 +137,7 @@ func TestFleetProviderBindingAndReceiptPolicy(t *testing.T) {
 	require.Equal(t, fleetlink.HTTPS, enterpriseFleet.storageRequest(storageConnection{}, "", FleetHeartbeatScope).name)
 	s.cfg.DataTransport = fleetlink.HTTPS
 	data = s.storageTransport(c)
-	require.Equal(t, receiptByPolling, data.receipt)
 	require.False(t, data.probe)
-	require.NotNil(t, data.page)
 	require.NotNil(t, data.window)
 	s.cfg.DataTransport = "unknown"
 	_, err = s.callStorageConnection(t.Context(), c, "storage.definition", "node", nil)

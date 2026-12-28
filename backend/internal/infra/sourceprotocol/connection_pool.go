@@ -141,8 +141,11 @@ func (pool *sourceConnectionPool) entry(ctx context.Context, id int64, def sourc
 	if pool.closed {
 		return nil, sourcestream.ErrUnavailable
 	}
-	// Keep the real Source ID for ReleaseSource, even for a one-shot scan.
-	temporary := id <= 0 || (def.Protocol == sourcestream.MQTT && def.MQTT != nil && def.MQTT.Ephemeral)
+	// 未配置寄存器时，Modbus 只能通过新的 TCP 握手验证连接。临时连接仍受
+	// 池容量和 ReleaseSource 约束，不复用或替换正在采集的连接。
+	temporary := id <= 0 ||
+		(def.Protocol == sourcestream.MQTT && def.MQTT != nil && def.MQTT.Ephemeral) ||
+		(def.Protocol == sourcestream.ModbusTCP && def.Modbus != nil && len(def.Modbus.Ranges) == 0)
 	if temporary {
 		pool.probeID++
 		owner = fmt.Sprintf("%s:probe-%d", owner, pool.probeID)

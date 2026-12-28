@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 
+	"backend/internal/industrialread"
+	"backend/internal/industrialread/wire"
 	"backend/internal/sourceresource"
 	"backend/internal/streamexec"
 )
@@ -50,6 +52,9 @@ func (source Source) DecodeProgramResources(target any) error {
 	raw := []byte(source.Resources)
 	if source.Protocol == "opcda" {
 		return source.decodeOPCDAProgramResources(target)
+	}
+	if source.Protocol != "s7" && source.Protocol != "knxnet-ip" && source.Protocol != "snmp" && industrialread.Supports(source.Protocol) {
+		return source.decodeIndustrialProgramResources(target)
 	}
 	switch source.Protocol {
 	case "modbus-tcp", "oauth2", "s7", "knxnet-ip", "bacnet-ip", "snmp":
@@ -176,6 +181,60 @@ func (source Source) DecodeProgramResources(target any) error {
 		return err
 	}
 	return json.Unmarshal(data, target)
+}
+
+// Source-owned industrial drivers declare their point tables in Source
+// options. Synthesize the same descriptors the runtime driver exposes so
+// publication, request policies, and execution agree without a prior browse.
+func (source Source) decodeIndustrialProgramResources(target any) error {
+	var document struct {
+		Endpoint   string          `json:"endpoint"`
+		Industrial json.RawMessage `json:"industrial"`
+	}
+	if err := json.Unmarshal([]byte(source.Document), &document); err != nil {
+		return err
+	}
+	var options wire.Options
+	if source.Protocol == "ads" {
+		reader, err := industrialread.New(source.Protocol, document.Endpoint, document.Industrial)
+		if err != nil {
+			return err
+		}
+		options.Points = reader.Points()
+	} else if len(document.Industrial) > 0 {
+		if err := json.Unmarshal(document.Industrial, &options); err != nil {
+			return err
+		}
+	}
+	if len(options.Points) == 0 && source.Protocol != "ads" {
+		return json.Unmarshal([]byte(source.Resources), target)
+	}
+	catalog := make([]sourceresource.NativeResource, 0, len(options.Points))
+	for _, point := range options.Points {
+		models := []sourceresource.AccessModel{sourceresource.Publish}
+		if point.Writable {
+			models = append(models, sourceresource.Subscribe)
+		}
+		count := point.Count
+		if count == 0 {
+			count = 1
+		}
+		metadata := map[string]any{
+			"address": point.Address, "count": count, "writable": point.Writable,
+			"readOnly": !point.Writable, "origin": "configured",
+		}
+		if point.WriteType != "" {
+			metadata["writeType"] = point.WriteType
+		}
+		catalog = append(catalog, sourceresource.NativeResource{
+			ID: string(source.Protocol) + ":" + point.ID, Name: point.ID, Models: models, Metadata: metadata,
+		})
+	}
+	encoded, err := json.Marshal(catalog)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(encoded, target)
 }
 
 // OPC DA declares its point set in the Source configuration. Synthesize the

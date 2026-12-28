@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Breadcrumb, Dropdown, Space, Spin, Tabs } from 'antd';
-import { ancestorIds, namespaceTree, nodeKey, visibleTreeAnchors } from './namespace-tree';
+import { ancestorIds, namespaceMatcher, namespaceTree, nodeKey, visibleTreeAnchors } from './namespace-tree';
 import type { ProTreeRef } from '@/components/pro-tree/types';
 import type { MenuProps } from 'antd';
 import CopyDialog from './copy-dialog';
@@ -192,11 +192,9 @@ export default function MetadataWorkspace() {
         route.go({ view: 'namespace', tab: namespaceView });
       },
     });
-  const list = items.filter(
-    (item) =>
-      (item.data.parentId || '') === (selected?.kind === 'folder' ? selected.id : '') &&
-      (!search || item.data.name.toLowerCase().includes(search.toLowerCase()))
-  );
+  const matches = namespaceMatcher(search);
+  const parentId = selected?.kind === 'folder' ? selected.id : '';
+  const list = items.filter((item) => (item.data.parentId || '') === parentId && matches(item));
   const topology = selected && (
     <Topology meta={selected} items={items} connections={connections} onSelect={select} onRefresh={reload} />
   );

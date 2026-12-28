@@ -63,3 +63,9 @@ pre.endpoint {
     justify-self: start;
   }
 }
+
+.access-links {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+}

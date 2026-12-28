@@ -2,6 +2,7 @@ package sourcestream
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -104,40 +105,49 @@ type programAnalysis struct {
 }
 
 func isExportAssignment(statement ast.Statement) bool {
+	if isNilASTNode(statement) {
+		return false
+	}
 	expression, ok := statement.(*ast.ExpressionStatement)
-	if !ok {
+	if !ok || expression == nil {
 		return false
 	}
 	assignment, ok := expression.Expression.(*ast.AssignExpression)
-	if !ok || assignment.Operator != token.ASSIGN {
+	if !ok || assignment == nil || assignment.Operator != token.ASSIGN {
 		return false
 	}
 	exports, ok := assignment.Left.(*ast.DotExpression)
-	if !ok || exports.Identifier.Name.String() != "exports" {
+	if !ok || exports == nil || exports.Identifier.Name.String() != "exports" {
 		return false
 	}
 	module, ok := exports.Left.(*ast.Identifier)
-	return ok && module.Name.String() == "module"
+	return ok && module != nil && module.Name.String() == "module"
 }
 
 // exportFunction verifies module.exports = function (api) {...} and records the
 // API parameter name. Anything else is not a complete program.
 func (a *programAnalysis) exportFunction(program *ast.Program) (*ast.BlockStatement, bool) {
+	if program == nil {
+		return nil, false
+	}
 	for _, statement := range program.Body {
+		if isNilASTNode(statement) {
+			continue
+		}
 		expression, ok := statement.(*ast.ExpressionStatement)
-		if !ok {
+		if !ok || expression == nil {
 			continue
 		}
 		assignment, ok := expression.Expression.(*ast.AssignExpression)
-		if !ok || assignment.Operator != token.ASSIGN {
+		if !ok || assignment == nil || assignment.Operator != token.ASSIGN {
 			continue
 		}
 		exports, ok := assignment.Left.(*ast.DotExpression)
-		if !ok || exports.Identifier.Name.String() != "exports" {
+		if !ok || exports == nil || exports.Identifier.Name.String() != "exports" {
 			continue
 		}
 		module, ok := exports.Left.(*ast.Identifier)
-		if !ok || module.Name.String() != "module" {
+		if !ok || module == nil || module.Name.String() != "module" {
 			continue
 		}
 		params, body, ok := blockFunction(assignment.Right)
@@ -165,12 +175,15 @@ func (a *programAnalysis) collectHandles(program *ast.Program) {
 
 func (a *programAnalysis) bind(list []*ast.Binding) {
 	for _, binding := range list {
+		if binding == nil || isNilASTNode(binding.Target) || binding.Initializer == nil {
+			continue
+		}
 		name, ok := binding.Target.(*ast.Identifier)
-		if !ok || binding.Initializer == nil {
+		if !ok || name == nil {
 			continue
 		}
 		call, ok := binding.Initializer.(*ast.CallExpression)
-		if !ok {
+		if !ok || call == nil {
 			continue
 		}
 		switch {
@@ -183,14 +196,18 @@ func (a *programAnalysis) bind(list []*ast.Binding) {
 }
 
 func (a *programAnalysis) apiCall(call *ast.CallExpression, namespace, method string) bool {
+	if call == nil {
+		return false
+	}
 	root, path, ok := calleePath(call.Callee)
 	return ok && root == a.api && len(path) == 2 && path[0] == namespace && path[1] == method
 }
 
 func (a *programAnalysis) statement(statement ast.Statement) bool {
-	switch item := statement.(type) {
-	case nil:
+	if isNilASTNode(statement) {
 		return true
+	}
+	switch item := statement.(type) {
 	case *ast.EmptyStatement, *ast.BranchStatement, *ast.DebuggerStatement:
 		return true
 	case *ast.ExpressionStatement:
@@ -230,6 +247,9 @@ func (a *programAnalysis) statement(statement ast.Statement) bool {
 			return false
 		}
 		for _, clause := range item.Body {
+			if clause == nil {
+				return false
+			}
 			if clause.Test != nil && !a.expression(clause.Test) {
 				return false
 			}
@@ -259,6 +279,9 @@ func (a *programAnalysis) statement(statement ast.Statement) bool {
 
 func (a *programAnalysis) declarations(list []*ast.Binding) bool {
 	for _, binding := range list {
+		if binding == nil {
+			return false
+		}
 		if !a.bindingTarget(binding.Target) {
 			return false
 		}
@@ -270,39 +293,51 @@ func (a *programAnalysis) declarations(list []*ast.Binding) bool {
 }
 
 func (a *programAnalysis) bindingTarget(target ast.BindingTarget) bool {
-	if name, ok := target.(*ast.Identifier); ok {
-		return name.Name.String() != a.api && !hostDeniedIdentifier(name.Name.String())
+	if isNilASTNode(target) {
+		return false
 	}
-	return target != nil
+	if name, ok := target.(*ast.Identifier); ok {
+		return name != nil && name.Name.String() != a.api && !hostDeniedIdentifier(name.Name.String())
+	}
+	return true
 }
 
 func (a *programAnalysis) forInitializer(initializer ast.ForLoopInitializer) bool {
+	if isNilASTNode(initializer) {
+		return false
+	}
 	switch item := initializer.(type) {
 	case *ast.ForLoopInitializerExpression:
-		return a.expression(item.Expression)
+		return item != nil && a.expression(item.Expression)
 	case *ast.ForLoopInitializerLexicalDecl:
-		return a.declarations(item.LexicalDeclaration.List)
+		return item != nil && a.declarations(item.LexicalDeclaration.List)
 	case *ast.ForLoopInitializerVarDeclList:
-		return a.declarations(item.List)
+		return item != nil && a.declarations(item.List)
 	default:
 		return false
 	}
 }
 
 func (a *programAnalysis) forInto(into ast.ForInto) bool {
+	if isNilASTNode(into) {
+		return false
+	}
 	switch item := into.(type) {
 	case *ast.ForIntoExpression:
-		return a.expression(item.Expression)
+		return item != nil && a.expression(item.Expression)
 	case *ast.ForIntoVar:
-		return item.Binding != nil && a.bindingTarget(item.Binding.Target) && (item.Binding.Initializer == nil || a.expression(item.Binding.Initializer))
+		return item != nil && item.Binding != nil && a.bindingTarget(item.Binding.Target) && (item.Binding.Initializer == nil || a.expression(item.Binding.Initializer))
 	case *ast.ForDeclaration:
-		return a.bindingTarget(item.Target)
+		return item != nil && a.bindingTarget(item.Target)
 	default:
 		return false
 	}
 }
 
 func (a *programAnalysis) expression(expression ast.Expression) bool {
+	if isNilASTNode(expression) {
+		return false
+	}
 	switch item := expression.(type) {
 	case *ast.Identifier:
 		name := item.Name.String()
@@ -320,6 +355,9 @@ func (a *programAnalysis) expression(expression ast.Expression) bool {
 		for _, property := range item.Value {
 			switch entry := property.(type) {
 			case *ast.PropertyShort:
+				if entry == nil {
+					return false
+				}
 				if entry.Name.Name.String() == a.api || hostDeniedIdentifier(entry.Name.Name.String()) {
 					return false
 				}
@@ -327,6 +365,9 @@ func (a *programAnalysis) expression(expression ast.Expression) bool {
 					return false
 				}
 			case *ast.PropertyKeyed:
+				if entry == nil {
+					return false
+				}
 				if entry.Computed && !a.expression(entry.Key) {
 					return false
 				}
@@ -380,8 +421,11 @@ var allowedConstructors = map[string]bool{
 }
 
 func (a *programAnalysis) constructor(callee ast.Expression) bool {
+	if isNilASTNode(callee) {
+		return false
+	}
 	name, ok := callee.(*ast.Identifier)
-	return ok && allowedConstructors[name.Name.String()]
+	return ok && name != nil && allowedConstructors[name.Name.String()]
 }
 
 func (a *programAnalysis) arguments(list []ast.Expression) bool {
@@ -398,7 +442,7 @@ func (a *programAnalysis) function(fn *ast.FunctionLiteral) bool {
 		return false
 	}
 	for _, binding := range fn.ParameterList.List {
-		if !a.bindingTarget(binding.Target) || (binding.Initializer != nil && !a.expression(binding.Initializer)) {
+		if binding == nil || !a.bindingTarget(binding.Target) || (binding.Initializer != nil && !a.expression(binding.Initializer)) {
 			return false
 		}
 	}
@@ -415,12 +459,15 @@ func (a *programAnalysis) arrow(fn *ast.ArrowFunctionLiteral) bool {
 		return false
 	}
 	for _, binding := range fn.ParameterList.List {
-		if !a.bindingTarget(binding.Target) || (binding.Initializer != nil && !a.expression(binding.Initializer)) {
+		if binding == nil || !a.bindingTarget(binding.Target) || (binding.Initializer != nil && !a.expression(binding.Initializer)) {
 			return false
 		}
 	}
 	switch body := fn.Body.(type) {
 	case *ast.BlockStatement:
+		if body == nil {
+			return false
+		}
 		for _, statement := range body.List {
 			if !a.statement(statement) {
 				return false
@@ -428,22 +475,31 @@ func (a *programAnalysis) arrow(fn *ast.ArrowFunctionLiteral) bool {
 		}
 		return true
 	case *ast.ExpressionBody:
-		return a.expression(body.Expression)
+		return body != nil && a.expression(body.Expression)
 	default:
 		return false
 	}
 }
 
 func (a *programAnalysis) call(call *ast.CallExpression) bool {
-	return a.callee(call.Callee) && a.arguments(call.ArgumentList)
+	return call != nil && a.callee(call.Callee) && a.arguments(call.ArgumentList)
 }
 
 func (a *programAnalysis) callee(callee ast.Expression) bool {
+	if isNilASTNode(callee) {
+		return false
+	}
 	switch item := callee.(type) {
 	case *ast.Identifier:
+		if item == nil {
+			return false
+		}
 		name := item.Name.String()
 		return name != a.api && !hostDeniedIdentifier(name)
 	case *ast.DotExpression:
+		if item == nil {
+			return false
+		}
 		root, path, ok := calleePath(item)
 		if !ok {
 			return false
@@ -460,6 +516,9 @@ func (a *programAnalysis) callee(callee ast.Expression) bool {
 			return !hostDeniedIdentifier(root)
 		}
 	case *ast.BracketExpression:
+		if item == nil {
+			return false
+		}
 		root, _, ok := calleePath(item.Left)
 		return ok && root != a.api && !a.sources[root] && !a.outputs[root] && !hostDeniedIdentifier(root)
 	case *ast.FunctionLiteral:
@@ -472,6 +531,9 @@ func (a *programAnalysis) callee(callee ast.Expression) bool {
 }
 
 func calleePath(expression ast.Expression) (string, []string, bool) {
+	if isNilASTNode(expression) {
+		return "", nil, false
+	}
 	path := []string{}
 	current := expression
 	for {
@@ -479,11 +541,14 @@ func calleePath(expression ast.Expression) (string, []string, bool) {
 		if !ok {
 			break
 		}
+		if dot == nil {
+			return "", nil, false
+		}
 		path = append([]string{dot.Identifier.Name.String()}, path...)
 		current = dot.Left
 	}
 	root, ok := current.(*ast.Identifier)
-	if !ok {
+	if !ok || root == nil {
 		return "", nil, false
 	}
 	return root.Name.String(), path, true
@@ -509,12 +574,21 @@ func sameStrings(left, right []string) bool {
 }
 
 func blockFunction(expression ast.Expression) ([]string, *ast.BlockStatement, bool) {
+	if isNilASTNode(expression) {
+		return nil, nil, false
+	}
 	var params *ast.ParameterList
 	var body *ast.BlockStatement
 	switch item := expression.(type) {
 	case *ast.FunctionLiteral:
+		if item == nil {
+			return nil, nil, false
+		}
 		params, body = item.ParameterList, item.Body
 	case *ast.ArrowFunctionLiteral:
+		if item == nil {
+			return nil, nil, false
+		}
 		params = item.ParameterList
 		if block, ok := item.Body.(*ast.BlockStatement); ok {
 			body = block
@@ -525,8 +599,11 @@ func blockFunction(expression ast.Expression) ([]string, *ast.BlockStatement, bo
 	}
 	names := make([]string, 0, len(params.List))
 	for _, binding := range params.List {
+		if binding == nil {
+			return nil, nil, false
+		}
 		name, ok := binding.Target.(*ast.Identifier)
-		if !ok || binding.Initializer != nil {
+		if !ok || name == nil || binding.Initializer != nil {
 			return nil, nil, false
 		}
 		names = append(names, name.Name.String())
@@ -534,10 +611,18 @@ func blockFunction(expression ast.Expression) ([]string, *ast.BlockStatement, bo
 	return names, body, true
 }
 
+func isNilASTNode(node any) bool {
+	if node == nil {
+		return true
+	}
+	value := reflect.ValueOf(node)
+	return value.Kind() == reflect.Ptr && value.IsNil()
+}
+
 // walkProgram visits the declaration nodes that can bind a handle. Only the
 // statement forms that carry declarations or nested bodies are traversed.
 func walkProgram(node ast.Node, visit func(ast.Node)) {
-	if node == nil {
+	if isNilASTNode(node) {
 		return
 	}
 	switch item := node.(type) {
@@ -557,12 +642,16 @@ func walkProgram(node ast.Node, visit func(ast.Node)) {
 	case *ast.LexicalDeclaration:
 		visit(item)
 		for _, binding := range item.List {
-			walkProgram(binding.Initializer, visit)
+			if binding != nil {
+				walkProgram(binding.Initializer, visit)
+			}
 		}
 	case *ast.VariableStatement:
 		visit(item)
 		for _, binding := range item.List {
-			walkProgram(binding.Initializer, visit)
+			if binding != nil {
+				walkProgram(binding.Initializer, visit)
+			}
 		}
 	case *ast.CallExpression:
 		walkProgram(item.Callee, visit)
@@ -609,7 +698,9 @@ func walkProgram(node ast.Node, visit func(ast.Node)) {
 		case *ast.BlockStatement:
 			walkProgram(body, visit)
 		case *ast.ExpressionBody:
-			walkProgram(body.Expression, visit)
+			if body != nil {
+				walkProgram(body.Expression, visit)
+			}
 		}
 	case *ast.ArrayLiteral:
 		for _, value := range item.Value {
@@ -619,9 +710,13 @@ func walkProgram(node ast.Node, visit func(ast.Node)) {
 		for _, property := range item.Value {
 			switch entry := property.(type) {
 			case *ast.PropertyKeyed:
-				walkProgram(entry.Value, visit)
+				if entry != nil {
+					walkProgram(entry.Value, visit)
+				}
 			case *ast.PropertyShort:
-				walkProgram(entry.Initializer, visit)
+				if entry != nil {
+					walkProgram(entry.Initializer, visit)
+				}
 			}
 		}
 	case *ast.NewExpression:
@@ -642,6 +737,9 @@ func walkProgram(node ast.Node, visit func(ast.Node)) {
 	case *ast.SwitchStatement:
 		walkProgram(item.Discriminant, visit)
 		for _, clause := range item.Body {
+			if clause == nil {
+				continue
+			}
 			for _, nested := range clause.Consequent {
 				walkProgram(nested, visit)
 			}

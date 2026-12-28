@@ -25,7 +25,10 @@ function loadTypescript(file, dependencies = {}) {
   );
   return fixture;
 }
+const programDocument = require(path.join(path.dirname(file), 'program-document.ts'));
 const acquisitionModules = {
+  './odbc': require(path.join(path.dirname(file), 'odbc.ts')),
+  './program-document': programDocument,
   '../../../../apis/core-api/runtime-int64': require(path.resolve(__dirname, '../src/apis/core-api/runtime-int64.ts')),
   './workflow-collector': require(path.join(path.dirname(file), 'workflow-collector.ts')),
   './program-limits': require(path.join(path.dirname(file), 'program-limits.ts')),
@@ -33,7 +36,6 @@ const acquisitionModules = {
   './tag-table-acquisition': require(path.join(path.dirname(file), 'tag-table-acquisition.ts')),
 };
 const moduleFixture = loadTypescript(file, acquisitionModules);
-const programDocument = require(path.join(path.dirname(file), 'program-document.ts'));
 const readmeHelpers = loadTypescript(path.join(path.dirname(file), 'stream-readme.ts'), {
   './program-workflow': moduleFixture.exports,
 }).exports;

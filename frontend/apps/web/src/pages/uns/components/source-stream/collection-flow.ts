@@ -1,3 +1,4 @@
+import { isOdbcWriter } from './odbc.ts';
 import type { ProgramDocument, Source } from '@/apis/core-api/source-stream';
 import type { MetaSchema } from '@/apis/core-api/uns-metadata';
 import {
@@ -62,7 +63,7 @@ export function collectionWriteAction(workflow: ProgramWorkflow): WriteAction | 
 /**
  * Matches backend live-fetch guardrails in `backend/internal/domain/sourcestream/program_v2_host.go`:
  * - HTTP Client / OAuth2 `request` with GET or HEAD
- * - Edge SQL `sql:*` on MySQL/PostgreSQL (`previewSQL`)
+ * - Edge SQL `sql:*` on MySQL/PostgreSQL or a read-only ODBC source (`previewSQL`)
  * - Vendor API `vendor:*` read operations
  */
 export function canLiveFetchCollection(source: Source, workflow: ProgramWorkflow): boolean {
@@ -75,7 +76,9 @@ export function canLiveFetchCollection(source: Source, workflow: ProgramWorkflow
     const ref = read.source.resource ?? '';
     if (ref.startsWith('vendor:')) return true;
     if (ref.startsWith('sql:') && source.protocol === 'edge-sql') {
-      return /^(mysql|postgresql|postgres):/i.test(source.document.endpoint ?? '');
+      return (
+        !isOdbcWriter(source.document) && /^(mysql|postgresql|postgres|odbc):/i.test(source.document.endpoint ?? '')
+      );
     }
   }
   return false;

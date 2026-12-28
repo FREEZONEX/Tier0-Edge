@@ -3,10 +3,17 @@ import { coreApi } from './core-adapter';
 import type { NativeAppInstallation } from './native-app';
 
 export type NativeLaunchpadItem = NativeAppInstallation & { lastOpenedAt?: number; isPinned?: boolean };
+export interface NativeLaunchpadFolder {
+  id: string;
+  name: string;
+  appIds: string[];
+}
+
 export interface NativeLaunchpadPreferences {
   revision: number;
   orderedAppIds: string[];
   pinnedAppIds: string[];
+  folders?: NativeLaunchpadFolder[];
 }
 export interface NativeLaunchpadSnapshot {
   items: NativeLaunchpadItem[];

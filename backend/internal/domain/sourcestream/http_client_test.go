@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/contextx"
 	"backend/internal/domain/sourcehealth"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
@@ -271,6 +272,115 @@ func TestHTTPK3SessionRecoveryIsReadOnlyAndBounded(t *testing.T) {
 				require.Contains(t, string(raw), example.businessError, "terminal rejection must remain visible")
 			}
 		})
+	}
+}
+
+// 验证 Cloud Stream 使用固定的 Edge HTTP Client 和本地凭据。越权、旧版本和
+// 非法参数都必须在派发前被拒绝，超时后不自动重放。
+func TestEdgeHTTPRequest(t *testing.T) {
+	testkit.NewTestDB(t)
+	local := programV2ServiceContext("uns.source", "uns.source.credentials", "uns.read", "uns.write")
+	ctx := contextx.WithSubject(local, contextx.Subject{
+		AuthType: "fleetTask", FleetTask: &contextx.FleetTaskSubject{Scope: "runtime.execute", NodeID: "center", GrantID: "1/0/"},
+		ResourceKeys: map[string]struct{}{"uns.source": {}, "uns.read": {}, "uns.write": {}},
+	})
+	var calls atomic.Int32
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/api/slow" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/orders" || r.URL.Query().Get("page") != "2" ||
+			r.Header.Get("Authorization") != "Bearer edge-test-secret" || string(body) != `{"id":7}` {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Set-Cookie", "private=session")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"echo":"edge-test-secret","id":9007199254740993}`)
+	}))
+	defer fixture.Close()
+	s := New(nil, nil, strings.Repeat("1", 64))
+	t.Cleanup(s.Close)
+	httpTestManager(t, s.httpManager, fixture)
+	view, err := s.CreateSource(local, SourceDefinition{Name: "Fleet HTTP", Protocol: HTTP, RuntimeLocation: "local",
+		Endpoint: "http://fixture.internal/api", HTTP: &HTTPConnection{Authentication: "bearer"}}, 0)
+	require.NoError(t, err)
+	id := view["id"].(int64)
+	_, err = s.SaveCredential(local, id, view["revision"].(int64), Credential{Kind: "bearer", Secret: "edge-test-secret"}, "")
+	require.NoError(t, err)
+	row, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
+	require.NoError(t, err)
+	revision := row.ConfigRevision
+	catalog, err := s.EdgeResourceCatalog(ctx, id, revision)
+	require.NoError(t, err)
+	require.Equal(t, true, catalog.(map[string]any)["httpRequest"])
+	require.Empty(t, catalog.(map[string]any)["resources"])
+	options := json.RawMessage(`{"method":"POST","path":"/orders","query":{"page":"2"},"json":{"id":7}}`)
+	response, err := s.EdgeHTTPRequest(ctx, id, revision, options)
+	require.NoError(t, err)
+	var received struct {
+		Status int
+		Data   json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(response, &received))
+	require.Equal(t, http.StatusCreated, received.Status)
+	require.NotContains(t, string(response), "Set-Cookie")
+	require.JSONEq(t, `{"echo":"[REDACTED]","id":9007199254740993}`, string(received.Data))
+	require.Contains(t, string(received.Data), "9007199254740993")
+	_, err = s.EdgeHTTPRequest(local, id, revision, options)
+	require.ErrorIs(t, err, ErrForbidden)
+	_, err = s.EdgeHTTPRequest(ctx, id, revision+1, options)
+	require.ErrorIs(t, err, ErrEdgeReferenceRejected)
+	for _, invalid := range []string{
+		`{"path":"http://fixture.internal/api/orders"}`, `{"path":"//other.invalid"}`, `{"path":"../outside"}`,
+		`{"path":"orders#fragment"}`, `{"path":"a\\b"}`, `{"path":"%2e%2e/outside"}`, `{"path":"%252e%252e/outside"}`,
+		`{"headers":{"Authorization":"blocked"}}`, `{"headers":{"Cookie":"blocked"}}`, `{"headers":{"X-API-Key":"blocked"}}`,
+		`{"query":{"access_token":"blocked"}}`, `{"method":"POST","form":{"password":"blocked"}}`,
+		`{"queryValues":{"X-Api-Key":["blocked"]}}`, `{"method":"POST","form":{"RefreshToken":"blocked"}}`,
+		`{"path":"orders?token=blocked"}`, `{"timeoutMs":0}`, `{"timeoutMs":99}`, `{"timeoutMs":10001}`, `{"url":"blocked"}`,
+	} {
+		_, err = s.EdgeHTTPRequest(ctx, id, revision, json.RawMessage(invalid))
+		require.Error(t, err, invalid)
+	}
+	require.EqualValues(t, 1, calls.Load())
+	_, err = s.EdgeHTTPRequest(ctx, id, revision, json.RawMessage(`{"path":"slow","timeoutMs":100}`))
+	require.ErrorIs(t, err, streamexec.ErrTimeout)
+	_, err = testkit.SetLegacySourceState(local, s, id, row.Revision, "disabled")
+	require.NoError(t, err)
+	_, err = s.EdgeHTTPRequest(ctx, id, revision, options)
+	require.ErrorIs(t, err, ErrEdgeReferenceRejected)
+	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestEdgeHTTPSourceCatalog(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.read", "uns.source")
+	s := New(nil, nil, "")
+	t.Cleanup(s.Close)
+	for _, tc := range []struct {
+		name string
+		def  SourceDefinition
+	}{
+		{"server", SourceDefinition{Protocol: HTTP, Role: ServerRole, HTTP: &HTTPConnection{}}},
+		{"vendor", SourceDefinition{Protocol: HTTP, SourceType: "plex-mes", HTTP: &HTTPConnection{}}},
+	} {
+		raw, err := json.Marshal(tc.def)
+		require.NoError(t, err)
+		row, err := repo.NewSourceStreamRepo(ctx).CreateSource(ctx, repo.Source{Name: tc.name, Protocol: string(HTTP), Document: string(raw)})
+		require.NoError(t, err)
+		value, err := s.EdgeResourceCatalog(ctx, row.ID, row.ConfigRevision)
+		require.NoError(t, err)
+		if tc.name == "server" {
+			require.Equal(t, false, value.(map[string]any)["httpRequest"])
+		} else {
+			require.NotContains(t, value, "httpRequest")
+		}
 	}
 }
 

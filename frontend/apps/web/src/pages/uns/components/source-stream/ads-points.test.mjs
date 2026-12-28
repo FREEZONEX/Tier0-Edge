@@ -148,3 +148,12 @@ test('single row workflow matches the shared tag create template and preserves e
   step.fields = [{ key: 'temperature', value: { kind: 'field', step: 'trigger', path: 'value' } }];
   assert.match(compileWorkflow(flow), /const workflow =/);
 });
+
+test('TwinCAT 2 global variables keep their leading dot in the address and have usable point IDs', () => {
+  const candidate = adsCandidate({ name: '.DB3[1]', metadata: { origin: 'symbol', dataType: 'INT', count: 2 } });
+  assert.equal(candidate.address, 'symbol:.DB3[1]');
+  assert.deepEqual(mergeAdsPoints([], [candidate]), [candidate]);
+  const csv = 'id,address,dataType,count\nx,symbol:.DB3[3],DINT,4';
+  assert.equal(parseAdsCSV(csv)[0].address, 'symbol:.DB3[3]');
+  for (const bad of ['..DB3', '.DB3.', '.DB3..a']) assert.throws(() => parseAdsCSV(csv.replace('.DB3[3]', bad)));
+});

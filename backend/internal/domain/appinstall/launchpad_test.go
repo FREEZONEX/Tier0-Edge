@@ -93,10 +93,10 @@ func TestNativeLaunchpadPersonalStateAndRevocation(t *testing.T) {
 			require.Equal(t, []unsv2.Role{{ID: "planner", Name: "Planner"}}, item["roles"])
 		}
 	}
-	preferences, err := f.management.SaveLaunchpadPreferences(f.operator, 0, []string{restricted, public}, []string{restricted})
+	preferences, err := f.management.SaveLaunchpadPreferences(f.operator, 0, []string{restricted, public}, []string{restricted}, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, preferences.Revision)
-	_, err = f.management.SaveLaunchpadPreferences(f.operator, 0, []string{public}, []string{})
+	_, err = f.management.SaveLaunchpadPreferences(f.operator, 0, []string{public}, []string{}, nil)
 	require.ErrorIs(t, err, repo.ErrConflict)
 	viewed, err := f.management.RecordLaunchpadView(f.operator, restricted)
 	require.NoError(t, err)
@@ -114,7 +114,7 @@ func TestNativeLaunchpadPersonalStateAndRevocation(t *testing.T) {
 	require.Zero(t, adminPage.Preferences.Revision)
 	require.NotContains(t, adminPage.Items[0], "lastOpenedAt")
 	for _, id := range []string{hidden, uuid.NewString()} {
-		_, err = f.management.SaveLaunchpadPreferences(f.operator, 1, []string{id}, []string{})
+		_, err = f.management.SaveLaunchpadPreferences(f.operator, 1, []string{id}, []string{}, nil)
 		require.Error(t, err)
 		_, err = f.management.RecordLaunchpadView(f.operator, id)
 		require.Error(t, err)
@@ -148,7 +148,7 @@ func TestNativeLaunchpadPersonalStateAndRevocation(t *testing.T) {
 	require.NoError(t, f.store.DB().Exec("UPDATE sys_workspace_user SET deleted_time=1 WHERE user_id=11").Error)
 	_, err = f.management.Launchpad(f.operator)
 	require.Error(t, err)
-	_, err = f.management.SaveLaunchpadPreferences(f.operator, 1, []string{}, []string{})
+	_, err = f.management.SaveLaunchpadPreferences(f.operator, 1, []string{}, []string{}, nil)
 	require.Error(t, err)
 	_, err = f.management.RecordLaunchpadView(f.operator, public)
 	require.Error(t, err)
@@ -158,13 +158,13 @@ func TestNativeLaunchpadValidationConcurrencyAndPermission(t *testing.T) {
 	f := newLaunchpadFixture(t)
 	id := f.app(t, "Concurrent")
 	for _, ids := range [][]string{nil, {"42"}, {"named-app"}, {strings.ReplaceAll(id, "-", "")}, {uuid.Nil.String()}, {id, id}, make([]string, MaxLaunchpadAppIDs+1)} {
-		_, err := f.management.SaveLaunchpadPreferences(f.operator, 0, ids, []string{})
+		_, err := f.management.SaveLaunchpadPreferences(f.operator, 0, ids, []string{}, nil)
 		require.Error(t, err)
-		_, err = f.management.SaveLaunchpadPreferences(f.operator, 0, []string{}, ids)
+		_, err = f.management.SaveLaunchpadPreferences(f.operator, 0, []string{}, ids, nil)
 		require.Error(t, err)
 	}
 	for _, revision := range []int64{-1, math.MaxInt64} {
-		_, err := f.management.SaveLaunchpadPreferences(f.operator, revision, []string{}, []string{})
+		_, err := f.management.SaveLaunchpadPreferences(f.operator, revision, []string{}, []string{}, nil)
 		require.Error(t, err)
 	}
 	_, err := f.management.RecordLaunchpadView(f.operator, "named-app")
@@ -173,7 +173,7 @@ func TestNativeLaunchpadValidationConcurrencyAndPermission(t *testing.T) {
 	results := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			_, err := f.management.SaveLaunchpadPreferences(f.operator, 0, []string{id}, []string{id})
+			_, err := f.management.SaveLaunchpadPreferences(f.operator, 0, []string{id}, []string{id}, nil)
 			results <- err
 		}()
 	}
@@ -182,7 +182,7 @@ func TestNativeLaunchpadValidationConcurrencyAndPermission(t *testing.T) {
 	page, err := f.management.Launchpad(f.operator)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, page.Preferences.Revision)
-	_, err = f.management.SaveLaunchpadPreferences(f.operator, 1, []string{}, []string{})
+	_, err = f.management.SaveLaunchpadPreferences(f.operator, 1, []string{}, []string{}, nil)
 	require.NoError(t, err)
 	page, err = f.management.Launchpad(f.operator)
 	require.NoError(t, err)
@@ -211,7 +211,7 @@ func TestNativeLaunchpadValidationConcurrencyAndPermission(t *testing.T) {
 		ctx := contextx.WithSubject(context.Background(), denied)
 		_, err = f.management.Launchpad(ctx)
 		require.Error(t, err)
-		_, err = f.management.SaveLaunchpadPreferences(ctx, 2, []string{}, []string{})
+		_, err = f.management.SaveLaunchpadPreferences(ctx, 2, []string{}, []string{}, nil)
 		require.Error(t, err)
 		_, err = f.management.RecordLaunchpadView(ctx, id)
 		require.Error(t, err)
@@ -220,4 +220,100 @@ func TestNativeLaunchpadValidationConcurrencyAndPermission(t *testing.T) {
 	require.NoError(t, f.store.DB().Exec("UPDATE sys_user_info SET status=0 WHERE user_id=11").Error)
 	_, err = f.management.Launchpad(f.operator)
 	require.Error(t, err)
+}
+
+func TestNativeLaunchpadFoldersPersonalOrderAndLegacySave(t *testing.T) {
+	f := newLaunchpadFixture(t)
+	a, b, c := f.app(t, "One"), f.app(t, "Two"), f.app(t, "Three")
+	folderA, folderB := uuid.NewString(), uuid.NewString()
+	flat := []string{a, b, c}
+	folders := []repo.NativeAppLaunchpadFolder{
+		{ID: folderA, Name: "  生产线  ", AppIDs: []string{c, a}},
+		{ID: folderB, Name: "Office", AppIDs: []string{b}},
+	}
+	expected := []repo.NativeAppLaunchpadFolder{
+		{ID: folderA, Name: "生产线", AppIDs: []string{c, a}},
+		{ID: folderB, Name: "Office", AppIDs: []string{b}},
+	}
+	saved, err := f.management.SaveLaunchpadPreferences(f.operator, 0, flat, []string{a}, folders)
+	require.NoError(t, err)
+	require.Equal(t, expected, saved.Folders)
+	require.Equal(t, flat, saved.OrderedAppIDs)
+	_, err = f.management.SaveLaunchpadPreferences(f.operator, 0, flat, []string{}, []repo.NativeAppLaunchpadFolder{})
+	require.ErrorIs(t, err, repo.ErrConflict)
+	other, err := f.management.Launchpad(f.admin)
+	require.NoError(t, err)
+	require.Equal(t, []repo.NativeAppLaunchpadFolder{}, other.Preferences.Folders)
+	actual, err := f.management.Launchpad(f.operator)
+	require.NoError(t, err)
+	require.Equal(t, saved, actual.Preferences)
+	// 运行状态变化后，旧客户端仍可更新置顶。完全不可见的文件夹不得出现在响应中。
+	f.management.runtime.states[b].route.Store(nil)
+	f.management.runtime.states[c].route.Store(nil)
+	visible := []repo.NativeAppLaunchpadFolder{{ID: folderA, Name: "生产线", AppIDs: []string{a}}}
+	actual, err = f.management.Launchpad(f.operator)
+	require.NoError(t, err)
+	require.Equal(t, visible, actual.Preferences.Folders)
+	legacy, err := f.management.SaveLaunchpadPreferences(f.operator, saved.Revision, []string{a}, []string{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, visible, legacy.Folders)
+	stored, err := repo.NewNativeAppLaunchpadRepo(f.store).Preferences(f.operator, 11)
+	require.NoError(t, err)
+	require.Equal(t, expected, stored.Folders)
+	cleared, err := f.management.SaveLaunchpadPreferences(f.operator, legacy.Revision, []string{a}, []string{a}, []repo.NativeAppLaunchpadFolder{})
+	require.NoError(t, err)
+	require.Equal(t, []repo.NativeAppLaunchpadFolder{}, cleared.Folders)
+	stored, err = repo.NewNativeAppLaunchpadRepo(f.store).Preferences(f.operator, 11)
+	require.NoError(t, err)
+	require.Equal(t, cleared, stored)
+}
+
+func TestNativeLaunchpadFolderValidation(t *testing.T) {
+	f := newLaunchpadFixture(t)
+	require.NoError(t, SaveBusinessRole(f.admin, repo.BusinessRole{Key: "hidden", Name: "Hidden"}))
+	a, b, hidden := f.app(t, "One"), f.app(t, "Two"), f.app(t, "Restricted", "hidden")
+	id := uuid.NewString()
+	type folder = repo.NativeAppLaunchpadFolder
+	valid := folder{ID: id, Name: "Reports", AppIDs: []string{a}}
+	for name, folders := range map[string][]folder{
+		"nil UUID":         {{ID: uuid.Nil.String(), Name: "One", AppIDs: []string{a}}},
+		"invalid UUID":     {{ID: "not-a-uuid", Name: "One", AppIDs: []string{a}}},
+		"duplicate ID":     {valid, {ID: id, Name: "Second", AppIDs: []string{b}}},
+		"duplicate name":   {valid, {ID: uuid.NewString(), Name: "  rEpOrTs ", AppIDs: []string{b}}},
+		"blank":            {{ID: id, Name: " \t ", AppIDs: []string{a}}},
+		"too long":         {{ID: id, Name: strings.Repeat("界", LaunchpadFolderNameMaxLen+1), AppIDs: []string{a}}},
+		"empty folder":     {{ID: id, Name: "One", AppIDs: []string{}}},
+		"malformed member": {{ID: id, Name: "One", AppIDs: []string{"invalid"}}},
+		"repeated member":  {{ID: id, Name: "One", AppIDs: []string{a, a}}},
+		"overlap":          {valid, {ID: uuid.NewString(), Name: "Second", AppIDs: []string{b, a}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.management.SaveLaunchpadPreferences(f.operator, 0, []string{a, b}, []string{}, folders)
+			var failure *requestError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, 400, failure.HTTPStatus())
+		})
+	}
+	for _, unavailable := range []string{hidden, uuid.NewString()} {
+		_, err := f.management.SaveLaunchpadPreferences(f.operator, 0, []string{a}, []string{}, []folder{{ID: id, Name: "One", AppIDs: []string{a, unavailable}}})
+		var failure *requestError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, 403, failure.HTTPStatus())
+	}
+	exact := strings.Repeat("测", LaunchpadFolderNameMaxLen)
+	saved, err := f.management.SaveLaunchpadPreferences(f.operator, 0, []string{a}, []string{}, []folder{{ID: id, Name: " " + exact + " ", AppIDs: []string{a}}})
+	require.NoError(t, err)
+	require.Equal(t, exact, saved.Folders[0].Name)
+}
+
+func TestNativeLaunchpadFolderLimit(t *testing.T) {
+	visible := map[string]bool{}
+	folders := make([]repo.NativeAppLaunchpadFolder, MaxLaunchpadFolders+1)
+	for i := range folders {
+		app := uuid.NewString()
+		visible[app] = true
+		folders[i] = repo.NativeAppLaunchpadFolder{ID: uuid.NewString(), Name: app, AppIDs: []string{app}}
+	}
+	require.NoError(t, normalizeLaunchpadFolders(folders[:MaxLaunchpadFolders], visible))
+	require.Error(t, normalizeLaunchpadFolders(folders, visible))
 }

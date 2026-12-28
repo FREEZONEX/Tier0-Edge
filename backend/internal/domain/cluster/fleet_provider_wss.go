@@ -11,7 +11,7 @@ func wssProvider() fleetProvider {
 		name: fleetlink.WSS,
 		dial: (*Service).dialManagementWSS,
 		data: storageTransport{
-			send: (*Service).sendStorageWSS, receipt: receiptInline, probe: true,
+			send: (*Service).sendStorageWSS, probe: true,
 			stop: func(s *Service) { s.data.close() },
 		},
 	}

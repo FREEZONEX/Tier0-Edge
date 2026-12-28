@@ -69,14 +69,15 @@ func (s *Service) programNativePage(ctx context.Context, row repo.Source, def So
 		return nil, streamexec.ErrSourceDenied
 	}
 	var options struct {
-		Mode                 string `json:"mode"`
-		Limit                int    `json:"limit"`
-		MaxItems             int    `json:"maxItems"`
-		Cursor               string `json:"cursor"`
-		TimeoutMs            int    `json:"timeoutMs"`
-		CreatedDateTimeBegin string `json:"createdDateTimeBegin"`
-		CreatedDateTimeEnd   string `json:"createdDateTimeEnd"`
-		ItemID               string `json:"itemId"`
+		Args                 json.RawMessage `json:"args"`
+		Mode                 string          `json:"mode"`
+		Limit                int             `json:"limit"`
+		MaxItems             int             `json:"maxItems"`
+		Cursor               string          `json:"cursor"`
+		TimeoutMs            int             `json:"timeoutMs"`
+		CreatedDateTimeBegin string          `json:"createdDateTimeBegin"`
+		CreatedDateTimeEnd   string          `json:"createdDateTimeEnd"`
+		ItemID               string          `json:"itemId"`
 	}
 	if len(call.Options) > 0 {
 		decoder := json.NewDecoder(bytes.NewReader(call.Options))
@@ -84,6 +85,12 @@ func (s *Service) programNativePage(ctx context.Context, row repo.Source, def So
 		if decoder.Decode(&options) != nil {
 			return nil, streamexec.ErrSourceDenied
 		}
+	}
+	if len(options.Args) > 0 {
+		if !def.IsODBC() || def.ODBCWritable() {
+			return nil, streamexec.ErrSourceDenied
+		}
+		def.odbcArguments = options.Args
 	}
 	if options.Mode == "" {
 		options.Mode = "read"

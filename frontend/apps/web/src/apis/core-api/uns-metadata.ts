@@ -6,6 +6,7 @@ import {
   recordPage,
   sampleHistory,
   unsV2Api,
+  type DataPage,
   type MetadataOutcome,
 } from './uns-v2';
 
@@ -100,6 +101,7 @@ export interface MetadataPurgeResult {
   results?: { id: string; kind: string; status: string }[];
   summary?: { total: number; succeeded: number; failed: number; notExecuted: number };
 }
+const namespaceKinds = ['directory', 'topic', 'collection'];
 const canonicalKind = (kind: string) => (kind === 'folder' ? 'directory' : kind);
 const legacyMeta = (meta: UnsMetadata): UnsMetadata => ({
   ...meta,
@@ -225,11 +227,7 @@ export const metadataApi = {
     ).then((result) => (result.ancestors ?? []).map(legacyMeta)),
   list: (params: { kind?: string; deleted?: boolean; page?: number; size?: number }, signal?: AbortSignal) =>
     metadataPage<UnsMetadata>(
-      params.kind === 'namespace'
-        ? ['directory', 'topic', 'collection']
-        : params.kind
-          ? [canonicalKind(params.kind)]
-          : ['directory', 'topic', 'collection'],
+      params.kind && params.kind !== 'namespace' ? [canonicalKind(params.kind)] : namespaceKinds,
       {
         state: params.deleted ? 'deleted' : 'active',
         page: params.page,
@@ -317,7 +315,7 @@ export const metadataApi = {
       expectedRevision: record.revision,
     }),
   samples: (id: string, params: { recordId: string } & Parameters<typeof sampleHistory>[2], signal?: AbortSignal) => {
-    if (params.size === 1 && params.startTime === undefined && params.endTime === undefined)
+    if (params.size === 1 && !params.streamId && params.startTime === undefined && params.endTime === undefined)
       return latestSamples(id, [params.recordId], signal).then((res) => {
         const sample = res[0]?.sample;
         return { list: sample ? [sample] : [], total: sample ? 1 : 0, page: 1, size: 1 };
@@ -335,9 +333,14 @@ export async function loadMetadata(deleted = false, signal?: AbortSignal) {
   const result: UnsMetadata[] = [];
   let page = 1;
   while (true) {
-    const current = await metadataApi.list({ deleted, page, size: 200 }, signal);
-    result.push(...current.list);
-    if (result.length >= current.total || !current.list.length) return result;
-    page += 1;
+    const { items, pageInfo } = await unsV2Api.metadataAction<DataPage<UnsMetadata>>(
+      'find',
+      { kinds: namespaceKinds, state: deleted ? 'deleted' : 'active', page: { mode: 'offset', page, size: 200 } },
+      signal
+    );
+    result.push(...items.map(legacyMeta));
+    if (!pageInfo.hasMore) return result;
+    if (pageInfo.nextPage !== page + 1) throw new Error('Invalid metadata page sequence');
+    page = pageInfo.nextPage;
   }
 }

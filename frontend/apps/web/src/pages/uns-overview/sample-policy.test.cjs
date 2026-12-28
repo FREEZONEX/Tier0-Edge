@@ -205,13 +205,41 @@ test('table and history adapters send collection actions and preserve nested bus
     assert.equal(calls[2].body.from, 1);
     assert.equal(calls[2].body.to, 100);
     assert.ok(calls[2].route.endsWith('/collections/c1/samples:find'));
-    await api.recordPage('c1', { page: 2, filter: { active: true }, sort: { field: '_meta.createdAt', direction: -1 } });
+    await api.recordPage('c1', {
+      page: 2,
+      filter: { active: true },
+      sort: { field: '_meta.createdAt', direction: -1 },
+    });
     assert.deepEqual(calls.at(-2).body.pipeline, [
       { $match: { active: true } },
-      { $sort: [['_meta.createdAt', -1], ['_id', 1]] },
+      {
+        $sort: [
+          ['_meta.createdAt', -1],
+          ['_id', 1],
+        ],
+      },
     ]);
     await api.sampleHistory('c1', 'r1', { startTime: 1, endTime: 100, page: 2, size: 20, timeOrder: 1 });
     assert.deepEqual(calls.at(-2).body, { ...calls[2].body, sort: [['_meta.time', 1]] });
+    const streamId = '9223372036854775807';
+    const streamFilter = { '_meta.streamId': { $eq: streamId } };
+    const scoped = await api.sampleHistory(
+      'c1',
+      'r1',
+      { streamId },
+      undefined,
+      async (_id, _resource, action, body) => {
+        if (action === 'find') {
+          assert.deepEqual(body.filter, streamFilter);
+          return { items: [{ ...sample, streamId }] };
+        }
+        assert.deepEqual(body.pipeline, [{ $match: streamFilter }, { $count: 'total' }]);
+        return { items: [{ total: 1 }] };
+      }
+    );
+    assert.equal(scoped.list[0].streamId, streamId);
+    assert.equal(scoped.total, 1);
+    await assert.rejects(api.sampleHistory('c1', 'r1', { streamId }), /Unexpected sample identity/);
     await api.latestSamples(
       'c1',
       Array.from({ length: 21 }, (_, index) => `r${index}`)

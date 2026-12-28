@@ -632,7 +632,12 @@ function uniqueResources(spec: WritebackSpec): string[] {
 export function compileWritebackScript(spec: WritebackSpec): string {
   const supportsReadback = protocolSupportsLiveReadback(spec.protocol);
   const runtimeTargets = spec.targets.map((t) => {
-    const valueType = spec.protocol === 'opcda' ? opcdaWriteValueType(t.dataType) : undefined;
+    const valueType =
+      spec.protocol === 'ads' && t.dataType === 'REAL'
+        ? 'r4'
+        : spec.protocol === 'opcda'
+          ? opcdaWriteValueType(t.dataType)
+          : undefined;
     return {
       id: t.id,
       label: t.label,
@@ -755,12 +760,18 @@ export function compileWritebackScript(spec: WritebackSpec): string {
     '          rawReceipt = await source.publish(target.resourceRef, value);',
     '        } else if (TRANSPORT === "http-request") {',
     '          rawReceipt = await source.request({ method: target.httpMethod || "POST", path: target.httpPath || "/", json: value });',
+    ...(spec.transport === 'sql-target'
+      ? [
+          '        } else if (TRANSPORT === "sql-target") {',
+          '          rawReceipt = await source.write(target.resourceRef, value);',
+        ]
+      : []),
     '        } else if (PROTOCOL === "opcda" && target.valueType) {',
     '          rawReceipt = await source.write(target.resourceRef, { value, valueType: target.valueType });',
     '        } else {',
     '          rawReceipt = await source.write(target.resourceRef, { value });',
     '        }',
-    '        let after;',
+    spec.transport === 'sql-target' ? '        let after = rawReceipt && rawReceipt.readback;' : '        let after;',
     '        let verified;',
     '        if (VERIFY_READBACK) {',
     '          try {',
@@ -782,18 +793,27 @@ export function compileWritebackScript(spec: WritebackSpec): string {
     '          ok: true,',
     '          statusCode: rawReceipt && typeof rawReceipt === "object" ? (rawReceipt.statusCode || rawReceipt.status) : undefined,',
     '          receipt: rawReceipt && typeof rawReceipt === "object" ? rawReceipt.receipt : undefined,',
+    ...(spec.transport === 'sql-target'
+      ? [
+          '          operation: rawReceipt && rawReceipt.operation, rowsAffected: rawReceipt && rawReceipt.rowsAffected,',
+        ]
+      : []),
     '        });',
     '      } catch (err) {',
-    '        failed++;',
-    '        results.push({',
-    '          id: target.id,',
-    '          label: target.label,',
-    '          resourceRef: target.resourceRef,',
-    '          before,',
-    '          target: value,',
-    '          ok: false,',
-    '          error: err && err.message ? err.message : String(err),',
-    '        });',
+    ...(spec.transport === 'sql-target'
+      ? ['        throw err;']
+      : [
+          '        failed++;',
+          '        results.push({',
+          '          id: target.id,',
+          '          label: target.label,',
+          '          resourceRef: target.resourceRef,',
+          '          before,',
+          '          target: value,',
+          '          ok: false,',
+          '          error: err && err.message ? err.message : String(err),',
+          '        });',
+        ]),
     '      }',
     '    }',
     '    return { mode, protocol: PROTOCOL, reason, ok: failed === 0, succeeded, failed, results };',

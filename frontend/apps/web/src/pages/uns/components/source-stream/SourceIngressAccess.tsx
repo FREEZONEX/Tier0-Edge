@@ -4,6 +4,7 @@ import type { Source } from '@/apis/core-api/source-stream';
 import ComButton from '@/components/com-button';
 import { useTranslate } from '@/hooks';
 import styles from './source-detail.module.scss';
+import { modeOfPermissionTopics } from './mqtt-permission';
 
 type Props = {
   source: Source;
@@ -37,11 +38,15 @@ export default function SourceIngressAccess({ source, onRefresh, onCredentials, 
     const mqtt = source.mqttServer;
     const config = source.document.mqtt;
     const groups = [
-      { title: 'ingress.publish', publish: true, topics: [...(config?.topicFilters ?? []), config?.replyTopic] },
+      {
+        title: 'ingress.publish',
+        topics: config?.topicFilters ?? [],
+        extraTopics: [{ label: 'ingress.replyTopic', topic: config?.replyTopic }],
+      },
       {
         title: 'ingress.subscribe',
-        publish: false,
-        topics: [...(config?.serverSubscribeTopics ?? []), config?.requestTopic],
+        topics: config?.serverSubscribeTopics ?? [],
+        extraTopics: [{ label: 'ingress.requestTopic', topic: config?.requestTopic }],
       },
     ];
     return (
@@ -61,20 +66,37 @@ export default function SourceIngressAccess({ source, onRefresh, onCredentials, 
               <dd>{value(mqtt.clientIdPrefix)}</dd>
             </dl>
             <p>{t('ingress.mqttIdentity')}</p>
-            {groups.map(({ title, topics, publish }) => {
-              const filters = [...new Set(topics.filter((item): item is string => Boolean(item)))];
-              if (!filters.length) return null;
+            {groups.map(({ title, topics, extraTopics }) => {
+              const mode = modeOfPermissionTopics(topics);
+              const filters = [...new Set(topics)];
+              const entries = extraTopics.filter((entry): entry is { label: string; topic: string } =>
+                Boolean(entry.topic)
+              );
               return (
                 <div key={title} className={styles.ingressGroup}>
                   <h3>{t(title)}</h3>
-                  {filters.map((topic) => {
-                    const pattern = publish && /[+#{}]/.test(topic);
-                    return (
-                      <div key={topic}>
-                        {value(mqtt.topicPrefix + topic, !pattern)} {pattern && t('ingress.topicPattern')}
-                      </div>
-                    );
-                  })}
+                  {mode === 'all' ? (
+                    <div>{t('SourceStream.mqttPermission.all')}</div>
+                  ) : mode === 'none' ? (
+                    <div>{t('SourceStream.mqttPermission.none')}</div>
+                  ) : (
+                    <>
+                      <div>{t('SourceStream.mqttPermission.specified')}</div>
+                      {filters.map((topic) => {
+                        const pattern = /[+#{}]/.test(topic);
+                        return (
+                          <div key={topic}>
+                            {value(mqtt.topicPrefix + topic, !pattern)} {pattern && t('ingress.topicPattern')}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                  {entries.map(({ label, topic }) => (
+                    <div key={label}>
+                      {t(label)}: {value(mqtt.topicPrefix + topic)}
+                    </div>
+                  ))}
                 </div>
               );
             })}

@@ -37,7 +37,7 @@ func readBundleRoles(raw []byte) ([]BundleRole, error) {
 
 var roleLocale = regexp.MustCompile(`^[a-z]{2}(-[A-Z]{2})?$`)
 
-// Edge stores one label per role. Prefer the export's default locale, then
+// The workspace stores one label per role. Prefer the export's default locale, then
 // legacy text and a deterministic fallback for historical multilingual roles.
 func roleText(raw json.RawMessage, labels map[string]string, locale string) (string, error) {
 	var plain string

@@ -477,7 +477,10 @@ export default function NamespaceConnections({
               {visibleLocations.map((place) => {
                 const rows = place.groups.flatMap((group) => group.rows);
                 const locationExpanded = !!query || !collapsedLocations.has(place.key);
-                const locationActive = rows.some((row) => sourceActive(row.key));
+                const locationActive =
+                  focus === place.key ||
+                  place.groups.some((group) => group.key === focus) ||
+                  rows.some((row) => sourceActive(row.key));
                 return (
                   <div
                     key={place.key}
@@ -488,6 +491,7 @@ export default function NamespaceConnections({
                     <button
                       className={styles.locationGroup}
                       aria-expanded={locationExpanded}
+                      data-related={locationExpanded && focus === place.key}
                       data-dimmed={!!focus && !locationActive}
                       onMouseEnter={() => setHover(place.key)}
                       onMouseLeave={() => setHover(undefined)}
@@ -512,13 +516,13 @@ export default function NamespaceConnections({
                     {locationExpanded &&
                       place.groups.map(({ key, protocol, rows }) => {
                         const open = !!query || openProtocols.has(key);
-                        const active = rows.some((row) => sourceActive(row.key));
+                        const active = focus === key || rows.some((row) => sourceActive(row.key));
                         return (
                           <div key={key} className={styles.protocolGroup}>
                             <button
                               className={styles.protocolHeader}
                               aria-expanded={open}
-                              data-related={!!focus && !open && active}
+                              data-related={!!focus && (!open || focus === key) && active}
                               data-dimmed={!!focus && !active}
                               data-source-anchor={open ? undefined : key}
                               data-source-ids={open ? undefined : rows.map((row) => row.key).join(',')}

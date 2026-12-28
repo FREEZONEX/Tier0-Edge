@@ -288,6 +288,10 @@ func TestRealModbusWatchAndSDKOperationsReuseSourceConnection(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("Watch was not ready")
 	}
+	// 连接检查没有采集配置版本，不能替换已有的采集连接。
+	probe := def.Connection()
+	probe.Modbus.Ranges = nil
+	require.NoError(t, runtime.Probe(WithSourceRevision(ctx, 0), 41, probe, sourcestream.Credential{}))
 	time.Sleep(50 * time.Millisecond)
 	read, err := runtime.Invoke(ctx, 41, def, sourcestream.Credential{}, "modbus:point", map[string]any{"operation": "read"})
 	require.NoError(t, err)

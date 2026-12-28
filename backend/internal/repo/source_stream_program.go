@@ -336,6 +336,57 @@ func (r *SourceStreamRepo) ProgramVersionSources(ctx context.Context, version St
 	return programVersionSources(version, func(id int64) (Source, error) { return r.Source(ctx, id) })
 }
 
+// ValidateProgramVersionSources checks the immutable snapshots against the
+// current Source revisions with one projection query. It is used on the
+// execution hot path where only the snapshot contract is needed, not the full
+// Source connection documents.
+func (r *SourceStreamRepo) ValidateProgramVersionSources(ctx context.Context, version StreamVersion) error {
+	snapshots, err := version.Sources()
+	if err != nil {
+		return err
+	}
+	if len(snapshots) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		keys = append(keys, sourceKey(snapshot.SourceID))
+	}
+	var rows []struct {
+		ID             string `gorm:"column:id"`
+		DesiredState   string `gorm:"column:desired_state"`
+		ConfigRevision int64  `gorm:"column:config_revision"`
+	}
+	if err := r.db.WithContext(ctx).Table("public.uns_meta AS source").
+		Joins("JOIN public.uns_meta AS state ON state.kind='source_state' AND state.id=source.id").
+		Select(`source.id AS id,COALESCE(source.data->>'desiredState','disabled') AS desired_state,
+			COALESCE((source.data->>'configRevision')::bigint,1) AS config_revision`).
+		Where("source.kind='source' AND source.deleted_at=0 AND source.id IN ?", keys).
+		Scan(&rows).Error; err != nil {
+		return err
+	}
+	byID := make(map[string]struct {
+		DesiredState   string
+		ConfigRevision int64
+	}, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = struct {
+			DesiredState   string
+			ConfigRevision int64
+		}{row.DesiredState, row.ConfigRevision}
+	}
+	for _, snapshot := range snapshots {
+		row, ok := byID[sourceKey(snapshot.SourceID)]
+		if !ok {
+			return errors.Join(ErrStreamDependencyDeleted, ErrNotFound)
+		}
+		if row.DesiredState == "disabled" || row.ConfigRevision != snapshot.ConfigRevision {
+			return ErrConflict
+		}
+	}
+	return nil
+}
+
 func programVersionSources(version StreamVersion, sourceByID func(int64) (Source, error)) ([]Source, error) {
 	snapshots, err := version.Sources()
 	if err != nil {

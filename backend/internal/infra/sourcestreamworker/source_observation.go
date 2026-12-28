@@ -11,6 +11,8 @@ import (
 
 var observationFailureLog = loglimit.New("source_stream.source_observation")
 
+const sourceObservationInterval = time.Second
+
 // Observation is diagnostic. A slow PostgreSQL update must not block receipt
 // of the next MQTT packet after JetStream has accepted the current packet.
 func sourceObservation(ctx context.Context, id, revision int64) (func(int64), func()) {
@@ -19,7 +21,7 @@ func sourceObservation(ctx context.Context, id, revision int64) (func(int64), fu
 	var pending atomic.Int64
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(250 * time.Millisecond)
+		ticker := time.NewTicker(sourceObservationInterval)
 		defer ticker.Stop()
 		for {
 			select {

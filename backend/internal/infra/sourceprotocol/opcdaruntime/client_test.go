@@ -14,6 +14,27 @@ import (
 	"github.com/oiweiwei/go-opcda/opc/opcda/iopcbrowseserveraddressspace/v0"
 )
 
+func TestBrowseMergesBranchAndItemRolesByItemID(t *testing.T) {
+	for _, branchFirst := range []bool{true, false} {
+		branch := BrowseNode{Name: "Pressure", ItemID: "Plant.Pressure", HasChildren: true}
+		leaf := BrowseNode{Name: "Sensor", ItemID: branch.ItemID, IsItem: true}
+		first, second := branch, leaf
+		if !branchFirst {
+			first, second = second, first
+		}
+		other := BrowseNode{Name: first.Name, ItemID: "Other.Pressure", IsItem: true}
+		index := make(map[string]int)
+		var nodes []BrowseNode
+		for _, node := range []BrowseNode{first, other, second, first, second} {
+			nodes = mergeBrowseNode(nodes, index, node)
+		}
+		want := BrowseNode{Name: first.Name, ItemID: first.ItemID, HasChildren: true, IsItem: true}
+		if len(nodes) != 2 || nodes[0] != want || nodes[1] != other {
+			t.Fatalf("branchFirst=%v: unexpected merged nodes %+v", branchFirst, nodes)
+		}
+	}
+}
+
 func TestConnectRejectsInvalidConfigurationWithoutExposingCredentials(t *testing.T) {
 	valid := Config{Host: "127.0.0.1", CLSID: "F8582CF2-88FB-11D0-B850-00C0F0104305", Username: "test-user", Password: "secret-password", Timeout: time.Second}
 	for _, tc := range []struct {
@@ -36,6 +57,38 @@ func TestConnectRejectsInvalidConfigurationWithoutExposingCredentials(t *testing
 			}
 			if strings.Contains(err.Error(), valid.Password) {
 				t.Fatal("error exposed password")
+			}
+		})
+	}
+}
+
+func TestTargetCredentialsDoNotReverseLookupIPWithoutDomain(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		host    string
+		user    string
+		domain  string
+		account string
+	}{
+		{"ipv4 local account", "10.42.0.144", "Administrator", ".", "Administrator"},
+		{"ipv6 local account", "2001:db8::10", "Administrator", ".", "Administrator"},
+		{"explicit domain", "10.42.0.144", `TEST\operator`, "TEST", "operator"},
+		{"explicit upn", "10.42.0.144", "operator@example.com", "example.com", "operator"},
+		{"hostname derives domain", "dc.example.com", "operator", "example.com", "operator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creds, target, err := targetCredentials(ctx, Config{
+				Host: tc.host, Username: tc.user, Password: "secret-password", Timeout: time.Second,
+			})
+			if err != nil {
+				t.Fatalf("target credentials: %v", err)
+			}
+			if creds.Domain != tc.domain || creds.Username != tc.account {
+				t.Fatalf("credentials domain=%q user=%q, want domain=%q user=%q", creds.Domain, creds.Username, tc.domain, tc.account)
+			}
+			if target.Address() != tc.host {
+				t.Fatalf("target address=%q, want %q", target.Address(), tc.host)
 			}
 		})
 	}

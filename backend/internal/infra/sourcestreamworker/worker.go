@@ -38,6 +38,16 @@ var (
 	intervalLog        = loglimit.New("source_stream.interval_publication")
 	activationLog      = loglimit.New("source_stream.candidate_activation")
 	taskExpiryLog      = loglimit.New("source_stream.task_expiry")
+	deliveryOutboxLog  = loglimit.New("source_stream.delivery_outbox")
+	watchReconcileLog  = loglimit.New("source_stream.watch_reconcile")
+)
+
+const (
+	intervalHotPoll       = 250 * time.Millisecond
+	deliveryOutboxHotPoll = 500 * time.Millisecond
+	idleDatabasePoll      = time.Second
+	idlePlanPoll          = 2 * time.Second
+	activePlanPoll        = time.Second
 )
 
 const rawCollectorWindows = 3
@@ -1018,26 +1028,41 @@ func refreshRawLeases(ctx context.Context, messages []*nats.Msg, interval time.D
 func (w *Worker) deliveryOutboxLoop(ctx context.Context) {
 	r := repo.NewSourceStreamRepo(ctx)
 	for ctx.Err() == nil {
-		if _, err := r.ExpireStreamTasks(ctx, time.Now().Add(-w.policy.maxAge).UnixMilli()); err != nil {
-			taskExpiryLog.Errorf(ctx, "SourceStream task expiry failed")
-			if !pause(ctx, 500*time.Millisecond) {
-				return
-			}
-			continue
+		hasWork := false
+		var pollErr error
+		expired, err := r.ExpireStreamTasks(ctx, time.Now().Add(-w.policy.maxAge).UnixMilli())
+		if err != nil {
+			taskExpiryLog.Errorf(ctx, "SourceStream task expiry failed: %v", err)
+			pollErr = err
+		} else {
+			hasWork = expired > 0
 		}
 		tasks, err := r.PendingDelivery(ctx)
-		if err == nil {
+		if err != nil {
+			deliveryOutboxLog.Errorf(ctx, "SourceStream pending delivery lookup failed: %v", err)
+			pollErr = err
+		} else {
+			hasWork = hasWork || len(tasks) > 0
 			for _, task := range tasks {
-				data, _ := json.Marshal(map[string]any{"id": task.ID, "receivedAt": task.ReceivedAt})
+				data, marshalErr := json.Marshal(map[string]any{"id": task.ID, "receivedAt": task.ReceivedAt})
+				if marshalErr != nil {
+					deliveryOutboxLog.Errorf(ctx, "SourceStream delivery task encoding failed: task=%s error=%v", task.ID, marshalErr)
+					pollErr = marshalErr
+					break
+				}
 				if err := w.publish(ctx, "tier0.delivery.task."+task.ID, task.ID, data); err != nil {
+					deliveryOutboxLog.Errorf(ctx, "SourceStream delivery task publication failed: task=%s error=%v", task.ID, err)
+					pollErr = err
 					break
 				}
 				if err := r.MarkDeliverySent(ctx, task.ID); err != nil {
+					deliveryOutboxLog.Errorf(ctx, "SourceStream delivery task acknowledgement failed: task=%s error=%v", task.ID, err)
+					pollErr = err
 					break
 				}
 			}
 		}
-		if !pause(ctx, 500*time.Millisecond) {
+		if !pause(ctx, adaptivePollDelay(hasWork, pollErr, deliveryOutboxHotPoll, idleDatabasePoll)) {
 			return
 		}
 	}
@@ -1061,16 +1086,25 @@ func (w *Worker) intervalLoop(ctx context.Context) {
 	catalog := w.service.NewActivePlanCatalog()
 	published := map[int64]string{}
 	for ctx.Err() == nil {
+		hasWork := false
+		var pollErr error
 		plans, err := catalog.Plans(ctx)
-		if err == nil {
+		if err != nil {
+			if ctx.Err() == nil {
+				intervalLog.Errorf(ctx, "SourceStream active plan scan failed: %v", err)
+				pollErr = err
+			}
+		} else {
 			if err := w.publishProgramIntervals(ctx, plans, time.Now().UTC()); err != nil && !errors.Is(err, repo.ErrConflict) {
-				intervalLog.Errorf(ctx, "SourceStream program interval publication failed")
+				intervalLog.Errorf(ctx, "SourceStream program interval publication failed: %v", err)
+				pollErr = err
 			}
 			active := map[int64]bool{}
 			for _, plan := range plans {
 				if plan.Definition.Program == nil || plan.Definition.Program.Trigger.Kind != sourcestream.IntervalTrigger {
 					continue
 				}
+				hasWork = true
 				active[plan.StreamID] = true
 				now := time.Now().UTC()
 				interval := int64(plan.Definition.Program.Trigger.IntervalMs)
@@ -1089,7 +1123,8 @@ func (w *Worker) intervalLoop(ctx context.Context) {
 				if err == nil {
 					published[plan.StreamID] = id
 				} else {
-					intervalLog.Errorf(ctx, "SourceStream interval publication failed: stream=%d", plan.StreamID)
+					intervalLog.Errorf(ctx, "SourceStream interval publication failed: stream=%d error=%v", plan.StreamID, err)
+					pollErr = err
 				}
 			}
 			for id := range published {
@@ -1098,7 +1133,7 @@ func (w *Worker) intervalLoop(ctx context.Context) {
 				}
 			}
 		}
-		if !pause(ctx, 250*time.Millisecond) {
+		if !pause(ctx, adaptivePollDelay(hasWork, pollErr, intervalHotPoll, idleDatabasePoll)) {
 			return
 		}
 	}
@@ -1116,8 +1151,11 @@ func (w *Worker) sourceLoop(ctx context.Context) {
 		}
 	}()
 	for ctx.Err() == nil {
+		hasWork := false
+		var reconcileErr error
 		plans, err := catalog.WatchPlans(ctx)
 		if err == nil {
+			hasWork = len(plans) > 0
 			programPlans := plans[:0]
 			for _, plan := range plans {
 				if (plan.Entry != nil || plan.Definition.Program != nil) && plan.SourceAcquisitionKey() == "" {
@@ -1344,8 +1382,16 @@ func (w *Worker) sourceLoop(ctx context.Context) {
 			if err := w.service.ActivateReadyProgramV2(ctx); err != nil {
 				activationLog.Errorf(ctx, "SourceStream ready candidate activation failed")
 			}
+		} else if ctx.Err() == nil {
+			reconcileErr = err
+			watchReconcileLog.Errorf(ctx, "SourceStream source watch plan reconciliation failed: %v", err)
 		}
-		if !pause(ctx, time.Second) {
+		hasWork = hasWork || len(watchers) > 0
+		delay := idlePlanPoll
+		if hasWork || reconcileErr != nil {
+			delay = activePlanPoll
+		}
+		if !pause(ctx, delay) {
 			return
 		}
 	}
@@ -1366,15 +1412,28 @@ func sourceDeliveryContext(watchCtx, deliveryCtx context.Context) (context.Conte
 	}
 }
 
-func pause(ctx context.Context, duration time.Duration) bool {
+func adaptivePollDelay(hasWork bool, pollErr error, active, idle time.Duration) time.Duration {
+	if hasWork || pollErr != nil {
+		return active
+	}
+	return idle
+}
+
+func waitForPoll(ctx context.Context, duration time.Duration, wake <-chan struct{}) bool {
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
+	case <-wake:
+		return true
 	case <-timer.C:
 		return true
 	}
+}
+
+func pause(ctx context.Context, duration time.Duration) bool {
+	return waitForPoll(ctx, duration, nil)
 }
 
 // Collection scopes are independent from SDK entry subscriptions.
@@ -1406,8 +1465,11 @@ func (w *Worker) acquisitionLoop(ctx context.Context) {
 		}
 	}()
 	for ctx.Err() == nil {
+		hasWork := false
+		var reconcileErr error
 		plans, err := catalog.WatchPlans(ctx)
 		if err == nil {
+			hasWork = len(plans) > 0
 			w.service.UpdateCollectionAlarmStreams(plans)
 			wanted := map[string][]sourcestream.ExecutionPlan{}
 			for _, plan := range plans {
@@ -1520,8 +1582,16 @@ func (w *Worker) acquisitionLoop(ctx context.Context) {
 					}
 				}(id, revision, group)
 			}
+		} else if ctx.Err() == nil {
+			reconcileErr = err
+			watchReconcileLog.Errorf(ctx, "SourceStream acquisition plan reconciliation failed: %v", err)
 		}
-		if !pause(ctx, time.Second) {
+		hasWork = hasWork || len(watchers) > 0
+		delay := idlePlanPoll
+		if hasWork || reconcileErr != nil {
+			delay = activePlanPoll
+		}
+		if !pause(ctx, delay) {
 			return
 		}
 	}

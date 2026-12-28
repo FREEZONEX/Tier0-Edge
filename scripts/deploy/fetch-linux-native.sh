@@ -16,6 +16,7 @@ helper="$repo/scripts/deploy/linux-native-dependencies.mjs"
 plan=$(node "$helper" plan "$arch")
 mkdir -p "$1"
 cache=$(cd "$1" && pwd)
+bash "$repo/backend/camera-ffmpeg/build.sh" fetch "$cache"
 exec 9>"$cache/.dependencies.lock"
 flock -n 9 || { echo 'Dependency cache is already being prepared' >&2; exit 1; }
 if [[ -e $cache/dependencies-ready.json ]]; then

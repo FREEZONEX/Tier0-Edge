@@ -83,4 +83,9 @@ type (
   StreamId string `json:"streamId"`
   InstanceId string `json:"instanceId"`
  }
+ FleetV2Reconnect {
+  CenterId string `json:"centerId"`
+  NodeId string `json:"nodeId"`
+  RegisteredAt int64 `json:"registeredAt"`
+ }
 )

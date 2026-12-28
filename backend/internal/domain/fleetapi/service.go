@@ -91,6 +91,12 @@ func (s *Service) execute(ctx context.Context, op string, raw []byte) (any, erro
 			return nil, ErrInvalid
 		}
 		return s.Cluster.CollaborationCurrent(ctx)
+	case "connectionReconnect":
+		var req cluster.FleetReconnectRequest
+		if unsv2.Decode(raw, &req) != nil {
+			return nil, ErrInvalid
+		}
+		return s.Cluster.ReconnectCurrent(ctx, req)
 	case "connectionCollectionsSave":
 		var req cluster.FleetCollectionScopeRequest
 		if unsv2.Decode(raw, &req) != nil {

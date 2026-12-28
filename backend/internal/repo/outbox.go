@@ -29,6 +29,8 @@ type OutboxEvent struct {
 	// RetentionSampleConfirmed is supplied by the validated Fleet storage ACK.
 	RetentionSampleConfirmed bool  `gorm:"-" json:"-"`
 	HeadLeaseID              int64 `gorm:"-" json:"-"`
+	// A scheduling hint, never a substitute for claiming the other FIFO head.
+	OtherStorageHeads bool `gorm:"-" json:"-"`
 	// Only the actual head carries the immutable original member identities.
 	HeadLeaseMembers []string `gorm:"-" json:"-"`
 	OnlyTime
@@ -67,32 +69,64 @@ func (r *OutboxRepo) EnqueueOutboxBatch(ctx context.Context, events []OutboxEven
 		return nil
 	}
 	if r.table == "uns_collection_storage_outbox" {
-		admission, err := r.collectionStorageAdmission(ctx)
-		if err != nil {
-			return err
-		}
-		type storageRow struct {
-			OutboxEvent
-			ReleaseAtMS          int64
-			UploadPolicyRevision *int64
-		}
-		rows := make([]storageRow, len(events))
-		for i, event := range events {
-			prepareOutboxEvent(&event, admission.NextRetryTime)
-			event.CreatedTime, event.UpdatedTime = admission.At, admission.At
-			rows[i].OutboxEvent = event
-			if event.EventType == CollectionStorageEvent {
-				rows[i].ReleaseAtMS = admission.ReleaseAtMS
-				rows[i].UploadPolicyRevision = admission.UploadPolicyRevision
-			}
-		}
-		return r.query(ctx).Create(&rows).Error
+		return r.enqueueStorageBatch(ctx, events, nil)
 	}
 	now := time.Now().UTC().UnixMilli()
 	for i := range events {
 		prepareOutboxEvent(&events[i], now)
 	}
 	return r.query(ctx).Create(&events).Error
+}
+
+// EnqueueRecordBackfill transfers the original upload deadline with its exact
+// event. An already due snapshot must not wait for another collection period.
+func (r *OutboxRepo) EnqueueRecordBackfill(ctx context.Context, events []OutboxEvent, source []CollectionRecordBackfill) error {
+	if r.table != "uns_collection_storage_outbox" || len(events) == 0 {
+		return ErrInvalidArgument
+	}
+	originals := make(map[string]*CollectionRecordBackfill, len(source))
+	for i := range source {
+		originals[source[i].EventID] = &source[i]
+	}
+	return r.enqueueStorageBatch(ctx, events, originals)
+}
+
+func (r *OutboxRepo) enqueueStorageBatch(ctx context.Context, events []OutboxEvent, originals map[string]*CollectionRecordBackfill) error {
+	var admission collectionStorageAdmission
+	if originals == nil {
+		var err error
+		admission, err = r.collectionStorageAdmission(ctx)
+		if err != nil {
+			return err
+		}
+	} else {
+		if err := r.db.WithContext(ctx).Raw("SELECT statement_timestamp() AS at,floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS next_retry_time").Scan(&admission).Error; err != nil {
+			return err
+		}
+	}
+	type storageRow struct {
+		OutboxEvent
+		ReleaseAtMS          int64
+		UploadPolicyRevision *int64
+	}
+	rows := make([]storageRow, len(events))
+	for i, event := range events {
+		prepareOutboxEvent(&event, admission.NextRetryTime)
+		event.CreatedTime, event.UpdatedTime = admission.At, admission.At
+		rows[i].OutboxEvent = event
+		if originals != nil {
+			snapshot := originals[event.EventID]
+			if snapshot == nil || event.EventType != CollectionStorageEvent {
+				return ErrInvalidArgument
+			}
+			rows[i].ReleaseAtMS = snapshot.ReleaseAtMS
+			rows[i].UploadPolicyRevision = snapshot.UploadPolicyRevision
+		} else if event.EventType == CollectionStorageEvent {
+			rows[i].ReleaseAtMS = admission.ReleaseAtMS
+			rows[i].UploadPolicyRevision = admission.UploadPolicyRevision
+		}
+	}
+	return r.query(ctx).Create(&rows).Error
 }
 
 const collectionStorageAdmissionSQL = `
@@ -393,7 +427,10 @@ func (r *OutboxRepo) markOutboxRetry(row *gorm.DB, attempts int, nextRetryTime i
 
 type OutboxRepo struct {
 	claimMu              sync.Mutex
+	recordHeadsOnly      bool
 	pagePrefetch         int
+	recordPrefetch       int
+	streamPrefetch       int
 	pageCenter           string
 	lastCollection       string
 	claimLimit           int
@@ -412,12 +449,33 @@ func (r *OutboxRepo) PrefetchCollectionPages(centerID string, count int) {
 		centerID = ""
 	}
 	r.pageCenter, r.pagePrefetch = centerID, count
+	r.recordPrefetch, r.streamPrefetch = 0, 0
+}
+
+// PrefetchStoragePages keeps the FIFO lease proportional to the actual head.
+// Record pages are sequential. Lease one page so a slow target cannot reserve
+// several minutes of work ahead of a different Collection or Stream.
+func (r *OutboxRepo) PrefetchStoragePages(center string, samples, records, streams int) {
+	r.claimMu.Lock()
+	defer r.claimMu.Unlock()
+	r.pageCenter = center
+	r.pagePrefetch = max(1, samples)
+	r.recordPrefetch = max(1, records)
+	r.streamPrefetch = max(1, streams)
 }
 
 func (r *OutboxRepo) query(ctx context.Context) *gorm.DB { return r.db.WithContext(ctx).Table(r.table) }
 func (r *OutboxRepo) sql(s string) string                { return strings.ReplaceAll(s, "sys_outbox_event", r.table) }
 func NewStorageOutboxRepo(in any) *OutboxRepo {
 	return &OutboxRepo{db: GetUnsConn(in), table: "uns_collection_storage_outbox"}
+}
+
+// NewStorageRecordOutboxRepo borrows only independent Record heads. The
+// shared sender remains responsible for definitions, Sample and Stream order.
+func NewStorageRecordOutboxRepo(in any) *OutboxRepo {
+	r := NewStorageOutboxRepo(in)
+	r.recordHeadsOnly = true
+	return r
 }
 
 // 已完成事件保留重试窗口后分批清理；幂等性仍由目标表的 event_id 保证。
@@ -491,29 +549,33 @@ func (r *OutboxRepo) claimStorageBatch(ctx context.Context, eventTypes []string,
 		limit = min(limit, r.claimLimit)
 		collectionLimit = min(collectionLimit, r.collectionClaimLimit)
 	}
+	// Only the Fleet sender negotiates per-kind limits. Other claim callers
+	// consume a generic FIFO prefix, including mixed events for one aggregate.
+	splitPages := r.recordPrefetch > 0
+	recordLimit, streamLimit := collectionLimit, limit
+	if r.recordPrefetch > 0 {
+		// The negotiated Sample window can be smaller than one Record
+		// page. Use the worker's own claim budget for both non-Sample lanes.
+		recordLimit = min(limit, r.recordPrefetch)
+	}
+	if r.streamPrefetch > 0 {
+		streamLimit = min(streamLimit, r.streamPrefetch)
+	}
 	claimCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var rows []OutboxEvent
 	const claimSQL = `
 WITH RECURSIVE timing AS (
  SELECT statement_timestamp() AS at, floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint AS ms,
-  ?::text AS collection_event, ?::text AS waiting_for_prior
-), heads AS (
- (
-  SELECT aggregate_id,id FROM uns_collection_storage_outbox
-  WHERE status='pending' ORDER BY aggregate_id,id LIMIT 1
- )
- UNION ALL
- SELECT following.* FROM heads h CROSS JOIN LATERAL (
-  SELECT aggregate_id,id FROM uns_collection_storage_outbox
-  WHERE status='pending' AND aggregate_id>h.aggregate_id
-  ORDER BY aggregate_id,id LIMIT 1
- ) following
-), chosen AS MATERIALIZED (
- SELECT h.aggregate_id, h.id, h.event_type, h.event_type=t.collection_event AND
+  ?::text AS collection_event, ?::text AS waiting_for_prior, ?::boolean AS split_pages, ?::boolean AS records_only
+), ` + storageOutboxHeads + `, chosen AS MATERIALIZED (
+ SELECT h.aggregate_id, h.id, h.event_type, h.aggregate_type,
+   COALESCE(h.payload->>'kind'='sample',false) AS is_sample, h.event_type=t.collection_event AND
    COALESCE(h.payload #>> '{policy,centerId}'=NULLIF(?, ''),false) AS negotiated
  FROM uns_collection_storage_outbox h JOIN heads ON h.id=heads.id CROSS JOIN timing t
  WHERE h.status='pending' AND h.event_type IN ?
+   AND (NOT t.records_only OR (h.event_type=t.collection_event AND h.aggregate_type='collection'
+        AND h.payload->>'kind' IN ('create','upsert','update','delete')))
    AND (h.next_retry_time<=t.ms OR (h.event_type=t.collection_event AND h.last_error=t.waiting_for_prior))
    AND h.locked_until_time<t.ms AND h.release_at_ms<=t.ms
    AND (h.event_type<>? OR h.created_time<=t.at-interval '200 milliseconds')
@@ -521,15 +583,24 @@ WITH RECURSIVE timing AS (
  LIMIT 1 FOR UPDATE OF h SKIP LOCKED
 ), prefix AS MATERIALIZED (
  SELECT p.id,p.event_type IN ?
+  AND (NOT t.split_pages OR (p.event_type=c.event_type
+    AND (p.id=c.id OR p.aggregate_type<>'collection.definition')
+    AND (p.event_type<>t.collection_event OR p.is_sample=c.is_sample)))
   AND (p.next_retry_time<=t.ms OR (p.event_type=t.collection_event AND p.last_error=t.waiting_for_prior))
   AND p.locked_until_time<t.ms AND p.release_at_ms<=t.ms
-  AND sum(p.payload_bytes) OVER (ORDER BY p.id) <= 16777216 AS ready
+  AND sum(p.payload_bytes) OVER (ORDER BY p.id) <=
+    CASE WHEN t.split_pages AND c.event_type=t.collection_event AND NOT c.is_sample THEN 8388608 ELSE 16777216 END AS ready
  FROM chosen c CROSS JOIN timing t CROSS JOIN LATERAL (
-  SELECT o.id,o.event_type,o.next_retry_time,o.last_error,o.locked_until_time,o.release_at_ms,
+  SELECT o.id,o.event_type,o.aggregate_type,o.next_retry_time,o.last_error,o.locked_until_time,o.release_at_ms,
+         COALESCE(o.payload->>'kind'='sample',false) AS is_sample,
          octet_length(o.payload::text) AS payload_bytes
   FROM uns_collection_storage_outbox o
   WHERE o.aggregate_id=c.aggregate_id AND o.status='pending' AND o.id>=c.id
-  ORDER BY o.id LIMIT CASE WHEN c.negotiated THEN ?::bigint ELSE ?::bigint END
+  ORDER BY o.id LIMIT CASE
+   WHEN c.event_type<>t.collection_event THEN ?::bigint
+   WHEN t.split_pages AND c.aggregate_type='collection.definition' THEN 1
+   WHEN NOT c.is_sample THEN CASE WHEN t.split_pages THEN ?::bigint WHEN c.negotiated THEN ?::bigint ELSE ?::bigint END
+   WHEN c.negotiated THEN ?::bigint ELSE ?::bigint END
  ) p
 ), first_unready AS MATERIALIZED (
  SELECT min(id) AS id FROM prefix WHERE NOT ready
@@ -562,6 +633,8 @@ WITH RECURSIVE timing AS (
  SELECT s.ids,t.at,t.ms+?::bigint AS until_ms,
   (c.negotiated AND cardinality(s.ids)>1
    AND NOT EXISTS(SELECT 1 FROM uns_collection_storage_outbox e WHERE e.id=ANY(s.ids) AND e.event_type<>?)) AS head_only,
+  (t.split_pages AND NOT t.records_only AND c.event_type=t.collection_event
+   AND NOT c.is_sample AND EXISTS(SELECT 1 FROM heads OFFSET 1)) AS other_heads,
   ?::text AS token
  FROM safe_ids s CROSS JOIN timing t CROSS JOIN chosen c
 ), settings AS MATERIALIZED (
@@ -574,19 +647,19 @@ WITH RECURSIVE timing AS (
   o.next_retry_time,o.last_error,o.locked_by,o.locked_until_time,o.created_time,o.updated_time
 )
 SELECT * FROM (
- SELECT l.*,s.member_count FROM leased l,settings s WHERE NOT s.head_only
+ SELECT l.*,s.member_count,s.other_heads FROM leased l,settings s WHERE NOT s.head_only
  UNION ALL
  SELECT o.id,o.event_id,o.event_type,o.aggregate_type,o.aggregate_id,o.payload,o.status,o.attempts,
-  o.next_retry_time,o.last_error,s.owner,s.until_ms,o.created_time,s.at,s.member_count
+  o.next_retry_time,o.last_error,s.owner,s.until_ms,o.created_time,s.at,s.member_count,s.other_heads
  FROM uns_collection_storage_outbox o,settings s WHERE s.head_only AND o.id=ANY(s.ids) AND EXISTS(SELECT 1 FROM leased)
 ) claimed ORDER BY id`
 	// PostgreSQL can finish the UPDATE before the client has read every row.
 	// Commit only after Scan succeeds, so a timed-out read cannot strand an
 	// unseen FIFO head for the full delivery lease.
 	err := r.query(claimCtx).Transaction(func(tx *gorm.DB) error {
-		result, err := tx.Raw(claimSQL, CollectionStorageEvent, CollectionStorageWaitingForPriorDelivery,
+		result, err := tx.Raw(claimSQL, CollectionStorageEvent, CollectionStorageWaitingForPriorDelivery, splitPages, r.recordHeadsOnly,
 			r.pageCenter, eventTypes, ProgramCloudOutputEvent, r.lastCollection,
-			eventTypes, collectionLimit, limit, lockMs, CollectionStorageEvent, uuid.NewString()).Rows()
+			eventTypes, streamLimit, recordLimit, collectionLimit, min(collectionLimit, limit), collectionLimit, limit, lockMs, CollectionStorageEvent, uuid.NewString()).Rows()
 		if err != nil {
 			return err
 		}
@@ -598,7 +671,7 @@ SELECT * FROM (
 		for result.Next() {
 			if err := result.Scan(&event.ID, &event.EventID, &event.EventType, &event.AggregateType, &event.AggregateID,
 				&event.Payload, &event.Status, &event.Attempts, &event.NextRetryTime, &event.LastError,
-				&event.LockedBy, &event.LockedUntilTime, &event.CreatedTime, &event.UpdatedTime, &memberCount); err != nil {
+				&event.LockedBy, &event.LockedUntilTime, &event.CreatedTime, &event.UpdatedTime, &memberCount, &event.OtherStorageHeads); err != nil {
 				return err
 			}
 			if rows == nil {

@@ -282,19 +282,20 @@ type CommandResultPayload struct {
 }
 
 type AgentStatus struct {
-	Service            string       `json:"service"`
-	Version            string       `json:"version"`
-	ProtocolVersion    string       `json:"protocolVersion"`
-	StartedAt          int64        `json:"startedAt"`
-	Configured         bool         `json:"configured"`
-	DesiredConnected   *bool        `json:"desiredConnected,omitempty"`
-	ConnectionState    string       `json:"connectionState"`
-	FleetNodeID        string       `json:"fleetNodeID,omitempty"`
-	CenterURL          string       `json:"centerURL,omitempty"`
-	InstallationID     string       `json:"installationID,omitempty"`
-	ComposeProjectName string       `json:"composeProjectName,omitempty"`
-	Host               HostSnapshot `json:"host"`
-	Capabilities       []string     `json:"capabilities"`
+	Upgrade            *LocalUpgrade `json:"upgrade,omitempty"`
+	Service            string        `json:"service"`
+	Version            string        `json:"version"`
+	ProtocolVersion    string        `json:"protocolVersion"`
+	StartedAt          int64         `json:"startedAt"`
+	Configured         bool          `json:"configured"`
+	DesiredConnected   *bool         `json:"desiredConnected,omitempty"`
+	ConnectionState    string        `json:"connectionState"`
+	FleetNodeID        string        `json:"fleetNodeID,omitempty"`
+	CenterURL          string        `json:"centerURL,omitempty"`
+	InstallationID     string        `json:"installationID,omitempty"`
+	ComposeProjectName string        `json:"composeProjectName,omitempty"`
+	Host               HostSnapshot  `json:"host"`
+	Capabilities       []string      `json:"capabilities"`
 }
 
 // SummarizeContainers distinguishes retained deployment backups from current

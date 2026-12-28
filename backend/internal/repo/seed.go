@@ -614,6 +614,9 @@ func seedActions() []ResourceAction {
 		ResourceAction{ResourceID: 3330, ActionType: "gateway", ActionValue: "/apps/**", Methods: "GET,HEAD,POST,PUT,DELETE,PATCH,OPTIONS"},
 		ResourceAction{ResourceID: 212, ActionType: "openapi", ActionValue: "/mcp", Methods: "GET,POST,DELETE"},
 		ResourceAction{ResourceID: 150, ActionType: "api", ActionValue: "/api/core/mcp/info", Methods: "GET"},
+		ResourceAction{ResourceID: 150, ActionType: "ui", ActionValue: "button:OpenData.mcpGrantManage"},
+		ResourceAction{ResourceID: 150, ActionType: "api", ActionValue: "/api/core/mcp/oauth/admin/grants", Methods: "GET"},
+		ResourceAction{ResourceID: 150, ActionType: "api", ActionValue: "/api/core/mcp/oauth/admin/grants/revoke", Methods: "POST"},
 	)
 }
 func legacySeedActions() []ResourceAction {
@@ -656,6 +659,7 @@ func legacySeedActions() []ResourceAction {
 		{ResourceID: 3301, ActionType: "api", ActionValue: "/api/core/uns/sources/probe", Methods: "POST"},
 		{ResourceID: 3301, ActionType: "api", ActionValue: "/api/core/uns/sources/usb-hid/devices", Methods: "POST"},
 		{ResourceID: 3301, ActionType: "api", ActionValue: "/api/core/uns/sources/usb-hid/preview", Methods: "POST"},
+		{ResourceID: 3301, ActionType: "api", ActionValue: "/api/core/uns/sources/:sourceId/camera/frame", Methods: "POST"},
 		{ResourceID: 3302, ActionType: "api", ActionValue: "/api/core/uns/sources/:sourceId/credentials", Methods: "PUT"},
 		{ResourceID: 3302, ActionType: "api", ActionValue: "/api/core/uns/sources/:sourceId/oauth/start", Methods: "POST"},
 		{ResourceID: 3302, ActionType: "api", ActionValue: "/api/core/uns/sources/:sourceId/oauth/complete", Methods: "POST"},

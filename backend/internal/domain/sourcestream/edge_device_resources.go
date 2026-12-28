@@ -27,6 +27,33 @@ func scalarDeviceResource(ref, name string, modes []string, metadata map[string]
 }
 
 func declaredDeviceResources(def SourceDefinition, revision int64) []edgeResource {
+	if def.usesIndustrialDriver() {
+		reader, err := def.industrialReader()
+		if err != nil {
+			return nil
+		}
+		points := reader.Points()
+		modes := []string{"read", "receive"}
+		if def.Protocol == ADS {
+			modes = []string{"read"}
+		}
+		out := make([]edgeResource, 0, len(points))
+		for _, point := range points {
+			count := point.Count
+			if count == 0 {
+				count = 1
+			}
+			metadata := map[string]any{
+				"address": point.Address, "count": count, "writable": point.Writable,
+				"readOnly": !point.Writable, "origin": "configured",
+			}
+			if point.WriteType != "" {
+				metadata["writeType"] = point.WriteType
+			}
+			out = append(out, scalarDeviceResource(string(def.Protocol)+":"+point.ID, point.ID, modes, metadata, revision))
+		}
+		return out
+	}
 	if def.Protocol == SNMP && def.SNMP != nil {
 		out := make([]edgeResource, 0, len(def.SNMP.Points))
 		for _, point := range def.SNMP.Points {

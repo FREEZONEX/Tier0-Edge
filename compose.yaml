@@ -1,7 +1,9 @@
 services:
   edge:
-    image: "${TIER0_EDGE_REPOSITORY:-registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge}:3.0.2"
+    image: "${TIER0_EDGE_REPOSITORY:-registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge}:${TIER0_EDGE_TAG:-3.0.2}"
     environment:
+      TIER0_ODBC_READ_DSNS: "${TIER0_ODBC_READ_DSNS:-}"
+      TIER0_ODBC_WRITE_DSNS: "${TIER0_ODBC_WRITE_DSNS:-}"
       MCP_PUBLIC_URL: "${MCP_PUBLIC_URL:-}"
       MCP_DOCKER_LOOPBACK: "${TIER0_EDGE_BIND:-127.0.0.1}:${TIER0_EDGE_PORT:-18080}"
     ports:

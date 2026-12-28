@@ -1,0 +1,30 @@
+.filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+
+  .search {
+    flex: 1 1 240px;
+    max-width: 360px;
+    margin-right: auto;
+  }
+}
+
+.table {
+  overflow: auto;
+  max-height: 55dvh;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+
+  summary {
+    cursor: pointer;
+    color: var(--ui-theme-color);
+  }
+}
+
+.secondary {
+  display: block;
+  color: var(--ui-description-card-color);
+}

@@ -27,6 +27,9 @@ func TestEngineerRuntimeHonorsEdgeAccess(t *testing.T) {
 	packet.Operation = "streamProgramInvoke"
 	setPolicy(`{"revision":2,"allowMetadataWrite":true,"allowControl":false}`)
 	require.ErrorIs(t, s.CheckFleetRuntimeAccess(packet), ErrFleetControlNotAllowed)
+	http := unsv2.FleetRuntimePacket{Operation: unsv2.FleetSourceHTTPRequest}
+	require.ErrorIs(t, s.CheckFleetRuntimeAccess(http), ErrFleetControlNotAllowed)
 	setPolicy(`{"revision":3,"allowMetadataWrite":true,"allowControl":true}`)
 	require.NoError(t, s.CheckFleetRuntimeAccess(packet))
+	require.NoError(t, s.CheckFleetRuntimeAccess(http))
 }

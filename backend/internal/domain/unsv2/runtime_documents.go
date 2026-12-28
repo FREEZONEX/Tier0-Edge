@@ -52,7 +52,7 @@ func catalogIdentity(protocol, role, preset, endpoint string) string {
 			switch strings.ToLower(scheme) {
 			case "postgres", "postgresql":
 				return "postgresql"
-			case "mysql", "sqlserver", "oracle":
+			case "mysql", "sqlserver", "oracle", "odbc":
 				return strings.ToLower(scheme)
 			}
 		}

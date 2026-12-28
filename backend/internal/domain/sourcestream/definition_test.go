@@ -2,13 +2,24 @@ package sourcestream
 
 // 验证协议配置、映射基数和草稿/部署边界；不连接设备，不伪造运行状态。
 import (
-	"backend/internal/streamexec"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestParseDocumentDefaultsSourceRuntimeLocation(t *testing.T) {
+	def, raw, err := parseDocument[SourceDefinition](map[string]any{
+		"name":     "SQL default runtime",
+		"protocol": "edge-sql",
+		"endpoint": "postgresql://db:5432/plant",
+		"sql":      map[string]any{"tlsMode": "verify-full"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "local", def.RuntimeLocation)
+	require.JSONEq(t, `{"name":"SQL default runtime","description":"","protocol":"edge-sql","endpoint":"postgresql://db:5432/plant","sql":{"tlsMode":"verify-full"},"runtimeLocation":"local"}`, raw)
+}
 
 func TestMultiInputSelectionAndOutputAllowlist(t *testing.T) {
 	doc := StreamDefinition{Collection: &CollectionDefinition{MQTT: &MQTTCollection{QoS: 1}}, Name: "multi", SourceID: 1, Model: Publish, NativeResourceRefs: []string{"mqtt:temperature", "mqtt:pressure"}, TopicIDs: []int64{10, 20}, Script: ScriptDefinition{Code: "return {outputs:[],drop:false};", TimeoutMs: 1000}}
@@ -148,7 +159,7 @@ func TestRuntimeConfigurationValidation(t *testing.T) {
 		{"modbus duplicate range", modbusSource, func(s *RuntimeSource) { s.Modbus.Ranges = append(s.Modbus.Ranges, s.Modbus.Ranges[0]) }, "modbus.ranges[1].id"},
 		{"modbus range overflow", modbusSource, func(s *RuntimeSource) { s.Modbus.Ranges[0].Address = 65535 }, "modbus.ranges[0]"},
 		{"modbus unknown table", modbusSource, func(s *RuntimeSource) { s.Modbus.Ranges[0].Table = "bad" }, "modbus.ranges[0].table"},
-		{"unknown protocol", mqttSource, func(s *RuntimeSource) { s.Protocol = "s7" }, "protocol"},
+		{"unknown protocol", mqttSource, func(s *RuntimeSource) { s.Protocol = "unsupported-protocol" }, "protocol"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -202,6 +213,51 @@ func TestMQTTRequestReplyRequiresExplicitDeviceContract(t *testing.T) {
 	s.MQTT.ReplyTopic = "tier0/reply/{correlationId}"
 	s.MQTT.ReplyTopicField = "__proto__.replyTopic"
 	assertFieldError(t, s.Validate(), "mqtt.replyTopicField")
+}
+
+func TestMQTTServerPermissionScopesValidate(t *testing.T) {
+	excessive := make([]string, 1001)
+	for i := range excessive {
+		excessive[i] = "data/#"
+	}
+	base := func() SourceDefinition {
+		return SourceDefinition{Name: "MQTT Server", Protocol: MQTT, Role: ServerRole, Endpoint: "mqtt://managed", RuntimeLocation: "local",
+			MQTT: &MQTTOptions{ClientID: "bridge", QoS: 1}}
+	}
+	for _, tc := range []struct {
+		name         string
+		publish      []string
+		subscribe    []string
+		valid        bool
+		invalidField string
+	}{
+		{name: "both directions denied", valid: true},
+		{name: "publish all", publish: []string{"#"}, valid: true},
+		{name: "subscribe all", subscribe: []string{"#"}, valid: true},
+		{name: "subscribe concrete topic", subscribe: []string{"commands/a"}, valid: true},
+		{name: "subscribe all mixed with concrete", subscribe: []string{"#", "commands/a"}, invalidField: "mqtt.serverSubscribeTopics"},
+		{name: "subscribe nested wildcard", subscribe: []string{"commands/#"}, invalidField: "mqtt.serverSubscribeTopics"},
+		{name: "subscribe plus wildcard", subscribe: []string{"commands/+"}, invalidField: "mqtt.serverSubscribeTopics"},
+		{name: "publish filters preserve wildcards", publish: []string{"commands/#", "telemetry/+"}, valid: true},
+		{name: "combined topic limit", publish: excessive, invalidField: "mqtt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := base()
+			def.MQTT.TopicFilters = tc.publish
+			def.MQTT.ServerSubscribeTopics = tc.subscribe
+			if tc.valid {
+				require.NoError(t, def.Validate())
+			} else {
+				assertFieldError(t, def.Validate(), tc.invalidField)
+			}
+		})
+	}
+}
+
+func TestMQTTFilterMatchesCatchAll(t *testing.T) {
+	require.True(t, mqttFilterMatches("#", "commands/a"))
+	require.True(t, mqttFilterMatches("#", "arbitrary/deep/topic"))
+	require.False(t, mqttFilterMatches("#", "$SYS/broker/status"), "MQTT wildcard filters do not match reserved dollar topics")
 }
 
 func TestMQTTTopicSyntax(t *testing.T) {
@@ -260,7 +316,7 @@ func TestStreamInvalidDefinitions(t *testing.T) {
 		{"script too large", func(s *StreamDefinition) { s.Script.Code = strings.Repeat("x", MaxScriptBytes+1) }, "script.code"},
 		{"zero timeout", func(s *StreamDefinition) { s.Script.TimeoutMs = 0 }, "script.timeoutMs"},
 		{"negative timeout", func(s *StreamDefinition) { s.Script.TimeoutMs = -1 }, "script.timeoutMs"},
-		{"excessive timeout", func(s *StreamDefinition) { s.Script.TimeoutMs = streamexec.MaxProgramTimeoutMs + 1 }, "timeoutMs"},
+		{"excessive timeout", func(s *StreamDefinition) { s.Script.TimeoutMs = MaxScriptTimeoutMs + 1 }, "timeoutMs"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -271,7 +327,8 @@ func TestStreamInvalidDefinitions(t *testing.T) {
 		})
 	}
 	current := streamDefinition()
-	current.Script.TimeoutMs = streamexec.MaxProgramTimeoutMs
+	current.Script.TimeoutMs = MaxScriptTimeoutMs
+	require.NoError(t, current.ValidateDraft())
 	require.NoError(t, current.ValidateDeployment(0, SourceDefinition{}))
 }
 

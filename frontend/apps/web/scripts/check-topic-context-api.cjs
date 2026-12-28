@@ -11,7 +11,7 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const idempotencyKey = '7b3987b9-5efb-479f-a754-0c6c752fedfe';
 
-function adapter(request) {
+function loadAdapter(request) {
   const fixture = { exports: {} };
   vm.runInNewContext(compiled, {
     module: fixture,
@@ -28,7 +28,11 @@ function adapter(request) {
       };
     },
   });
-  return fixture.exports.metadataApi;
+  return fixture.exports;
+}
+
+function adapter(request) {
+  return loadAdapter(request).metadataApi;
 }
 
 test('nested Topic ancestry uses one namespace request, independent of depth', async () => {
@@ -123,4 +127,38 @@ test('Collection form preserves hidden configuration while explicitly clearing s
   assert.equal(replacement.sampleSchema, undefined);
   assert.equal(replacement.description, undefined);
   assert.ok(current.data.sampleSchema, 'reading the original must not mutate it');
+});
+
+test('full metadata reads follow find pagination without per-page counts', async () => {
+  for (const deleted of [false, true]) {
+    const pages = [];
+    const controller = new AbortController();
+    const api = loadAdapter(async (action, body, signal) => {
+      assert.equal(action, 'find');
+      assert.equal(signal, controller.signal);
+      assert.equal(body.state, deleted ? 'deleted' : 'active');
+      assert.deepEqual([...body.kinds], ['directory', 'topic', 'collection']);
+      assert.equal(body.page.mode, 'offset');
+      const page = body.page.page;
+      pages.push(page);
+      return {
+        items: [{ id: String(page), kind: page === 1 ? 'directory' : 'topic' }],
+        pageInfo: { hasMore: page === 1, nextPage: page === 1 ? 2 : null },
+      };
+    });
+    const items = await api.loadMetadata(deleted, controller.signal);
+    assert.deepEqual(pages, [1, 2]);
+    assert.deepEqual(
+      Array.from(items, (row) => row.kind),
+      ['folder', 'topic']
+    );
+  }
+});
+
+test('full metadata reads reject a repeated offset rather than looping or returning partial data', async () => {
+  const api = loadAdapter(async () => ({
+    items: [{ id: 'first', kind: 'collection' }],
+    pageInfo: { hasMore: true, nextPage: 1 },
+  }));
+  await assert.rejects(api.loadMetadata(), /Invalid metadata page sequence/);
 });

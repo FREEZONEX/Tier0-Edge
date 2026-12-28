@@ -380,8 +380,8 @@ func (api *MCP) Status(ctx context.Context, appID string) (map[string]any, error
 	if row.Status != "running" {
 		return result, nil
 	}
-	// Only probe the live process's registered loopback target. Deployment or
-	// restart during the check invalidates the observation.
+	// Use the serving route's backend-owned loopback port.
+	// A deployment or restart during the check invalidates the observation.
 	runtime := api.management.runtime
 	route, err := runtime.resolveRoute(appID)
 	if err != nil || route.releaseID != row.ReleaseID {

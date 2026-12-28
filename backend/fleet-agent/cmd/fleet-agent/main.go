@@ -138,7 +138,11 @@ func run(logger *slog.Logger, ctx context.Context) error {
 	server := httpserver.New(
 		cfg.HTTPAddr,
 		cfg.LocalTokenHash,
-		statusService.Snapshot,
+		func() status.Snapshot {
+			snapshot := statusService.Snapshot()
+			snapshot.Upgrade = center.CurrentUpgrade(snapshot.FleetNodeID)
+			return snapshot
+		},
 		containerService,
 		connectionService,
 		haController,

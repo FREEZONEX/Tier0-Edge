@@ -9,6 +9,21 @@ import (
 	"testing"
 )
 
+func TestSubscriptionDeclarationTryCatchHandler(t *testing.T) {
+	code := `return sources.get("plc").subscribe("iot/+/telemetry", async (input, context) => {
+  try {
+    return {data: {value: input.value * 2}, drop: false, logs: []};
+  } catch (err) {
+    return {data: {value: 0}, drop: false, logs: []};
+  }
+}, {qos: 1});`
+	sub, err := parseSubscription(code)
+	require.NoError(t, err)
+	require.NotNil(t, sub)
+	require.Equal(t, "plc", sub.Alias)
+	require.Equal(t, 1, sub.QoS)
+}
+
 func TestSubscriptionDeclaration(t *testing.T) {
 	for _, code := range []string{
 		`return sources.get("plc").subscribe("iot/+/telemetry", async (input, context) => { return {data: {value: input.value*2, topic: context.topic, text: "中文"}, drop:false, logs:[]}; }, {qos:1});`,

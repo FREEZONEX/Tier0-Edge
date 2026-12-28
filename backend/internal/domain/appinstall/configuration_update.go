@@ -52,6 +52,15 @@ func (m *Management) UpdateConfiguration(ctx context.Context, appID string, expe
 	if err = validateRuntimeEnvironmentUpdate(previous, requested); err != nil {
 		return nil, err
 	}
+	if sameRuntimeEnvironment(previous, requested) {
+		return map[string]any{
+			"appId":         appID,
+			"configuration": maskedConfiguration(previous),
+			"revision":      row.Revision,
+			"changed":       false,
+			"restarted":     false,
+		}, nil
+	}
 
 	input := *previous
 	input.Environment = mergeRuntimeEnvironment(previous.Environment, requested)
@@ -129,6 +138,38 @@ func validateRuntimeEnvironmentUpdate(previous *DeploymentConfiguration, request
 		}
 	}
 	return nil
+}
+
+// sameRuntimeEnvironment reports whether the requested runtime update leaves
+// every effective runtime value unchanged. Shared build+runtime variables are
+// sent as runtime-only edits by the UI, so comparing structure would split the
+// shared scope and restart the App even when nothing changed.
+func sameRuntimeEnvironment(previous *DeploymentConfiguration, requested []EnvironmentVariable) bool {
+	old := map[string]EnvironmentVariable{}
+	for _, variable := range previous.Environment {
+		if variable.Scope == "runtime" || variable.Scope == "both" {
+			old[variable.Key] = variable
+		}
+	}
+	if len(old) != len(requested) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, variable := range requested {
+		if seen[variable.Key] {
+			return false
+		}
+		seen[variable.Key] = true
+		existing, ok := old[variable.Key]
+		if !ok || existing.Secret != variable.Secret {
+			return false
+		}
+		// A nil Value means retain the existing secret/value.
+		if variable.Value != nil && (existing.Value == nil || *existing.Value != *variable.Value) {
+			return false
+		}
+	}
+	return true
 }
 
 func mergeRuntimeEnvironment(previous, requested []EnvironmentVariable) []EnvironmentVariable {

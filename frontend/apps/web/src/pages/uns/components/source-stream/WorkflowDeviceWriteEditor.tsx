@@ -3,10 +3,12 @@ import { useRequest } from 'ahooks';
 import { Alert, AutoComplete, Select } from 'antd';
 import { ChevronDown, Plug } from '@carbon/icons-react';
 import type { Source } from '@/apis/core-api/source-stream';
+import { sameRuntimeInt64 } from '@/apis/core-api/runtime-int64';
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
 import ComButton from '@/components/com-button';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useTranslate } from '@/hooks';
+import { isOdbc, isOdbcWriter } from './odbc';
 import { resolveProtocolAdapter } from './protocol-adapters';
 import SourcePicker from './SourcePicker';
 import SourceCreateDialog from './SourceCreateDialog';
@@ -41,11 +43,11 @@ const WorkflowDeviceWriteEditor: FC<{
   const t = useTranslate();
   const sourceStreamApi = useSourceStreamApi();
   const [dialog, setDialog] = useState<'pick' | 'create'>();
-  const id = Number(action.source?.id);
+  const id = action.source?.id;
   const { data, refresh } = useRequest(() => (id ? sourceStreamApi.source(id) : Promise.resolve(undefined)), {
     refreshDeps: [id, sourceStreamApi],
   });
-  const source = data?.id === id ? data : undefined;
+  const source = sameRuntimeInt64(data?.id, id) ? data : undefined;
 
   const discover = useRequest(
     async () => {
@@ -57,6 +59,7 @@ const WorkflowDeviceWriteEditor: FC<{
   );
 
   const mqtt = action.operation === 'publish';
+  const odbc = source && isOdbcWriter(source.document);
   const topic = action.topic;
   const fixedTopic = action.source?.resource.replace(/^mqtt:/, '') ?? '';
   const topicTrace = topic && results.find((step) => step.id === topic.step);
@@ -98,7 +101,7 @@ const WorkflowDeviceWriteEditor: FC<{
         </ComButton>
       </div>
 
-      {!mqtt && (
+      {!mqtt && !odbc && (
         <label className={styles.field}>
           <span>{t('Workflow.deviceWriteOperation')}</span>
           <Select
@@ -153,6 +156,16 @@ const WorkflowDeviceWriteEditor: FC<{
             />
             {topic && topicIssue && <Alert type="warning" showIcon message={t(`Workflow.issue.${topicIssue}`)} />}
           </>
+        ) : odbc ? (
+          <Select
+            aria-label={t('Workflow.deviceWriteTarget')}
+            disabled={readOnly}
+            value={action.source?.resource || undefined}
+            options={candidates.map((c) => ({ value: c.resourceRef, label: c.resourceRef + ' · ' + c.detail }))}
+            onChange={(resource) =>
+              action.source && onChange({ source: { ...action.source, resource }, operation: 'write' })
+            }
+          />
         ) : (
           <AutoComplete
             aria-label={t('Workflow.deviceWriteTarget')}
@@ -175,6 +188,9 @@ const WorkflowDeviceWriteEditor: FC<{
 
       <div className={styles.field}>
         <span>{payloadLabel}</span>
+        {odbc && action.source?.resource && (
+          <code>{JSON.stringify(candidates.find((c) => c.resourceRef === action.source?.resource)?.defaultValue)}</code>
+        )}
         <WorkflowValueEditor
           label={payloadLabel}
           value={action.payload}
@@ -194,9 +210,9 @@ const WorkflowDeviceWriteEditor: FC<{
             mqtt
               ? (item) =>
                   item.protocol !== 'mqtt' || item.document.role === 'server' ? t('Workflow.mqttClientOnly') : undefined
-              : undefined
+              : (item) => (isOdbc(item.document) && !isOdbcWriter(item.document) ? t('Fieldbus.readOnly') : undefined)
           }
-          currentId={action.source ? Number(action.source.id) : undefined}
+          currentId={id}
           onClose={() => setDialog(undefined)}
           onSelect={selectSource}
         />

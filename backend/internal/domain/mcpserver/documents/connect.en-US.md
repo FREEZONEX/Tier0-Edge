@@ -41,7 +41,7 @@ $env:TIER0_API_KEY = "<API_KEY>"
 codex mcp add tier0-uns-key --url "<MCP_URL>" --bearer-token-env-var TIER0_API_KEY
 ```
 
-X-API-Key: <API_KEY> also works. Copy a clear key at creation; masked values cannot authenticate. Never put keys in URLs or shared configuration. App data keys connecting to `/mcp` only receive their granted Collections and explicit App operation allowlist (never namespace administration, Fleet, credential management or generic batch operations) and still cannot bypass App grants.
+X-API-Key: <API_KEY> also works. Copy a clear key at creation; masked values cannot authenticate. Never put keys in URLs or shared configuration. Source/Stream management scopes (`uns.source`, `uns.source.manage`, `uns.source.credentials`, `uns.stream`, `uns.stream.manage`, `uns.stream.deploy`, `uns.stream.execute`) are not part of API Key presets; personal and service keys must pass them explicitly in `resourceKeys` at creation, and a normal `full_access` data key does not gain these management permissions automatically. App data keys connecting to `/mcp` only receive their granted Collections and explicit App operation allowlist (never namespace administration, Fleet, credential management or generic batch operations) and still cannot bypass App grants.
 
 | Symptom | Action |
 | --- | --- |

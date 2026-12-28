@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -15,7 +16,8 @@ import (
 )
 
 // DataPath is a separate, Edge-initiated socket. Each binary message is a
-// bounded JSON header, LF, then the exact bytes of one Fleet request or reply.
+// bounded JSON header, LF, then one Fleet request or reply. Only negotiated
+// storage requests may carry a compressed body. Replies always use plain JSON.
 // The connection ID space is for multiplexing only. Storage batch IDs remain
 // authoritative across retries and reconnects.
 const (
@@ -33,11 +35,13 @@ type DataLimits struct {
 }
 
 type dataHeader struct {
-	ID     uint64 `json:"id"`
-	Scope  string `json:"scope,omitempty"`
-	Token  string `json:"token,omitempty"`
-	Status int    `json:"status,omitempty"`
-	Size   int    `json:"size"`
+	ID       uint64 `json:"id"`
+	Scope    string `json:"scope,omitempty"`
+	Token    string `json:"token,omitempty"`
+	Status   int    `json:"status,omitempty"`
+	Size     int    `json:"size"`
+	Encoding string `json:"encoding,omitempty"`
+	RawSize  int    `json:"rawSize,omitempty"`
 }
 
 type dataSocket struct {
@@ -75,12 +79,19 @@ func (d *dataSocket) readHeader(limit int) (dataHeader, *bufio.Reader, error) {
 }
 
 func (h *dataHeader) parse(line []byte, limit int) bool {
-	return len(line) <= dataHeaderLimit && json.Unmarshal(line, h) == nil && h.ID != 0 && h.Size > 0 && h.Size <= limit
+	if len(line) > dataHeaderLimit || json.Unmarshal(line, h) != nil || h.ID == 0 || h.Size <= 0 || h.Size > limit {
+		return false
+	}
+	if h.Scope == "storage.target" && h.Size > storageBodyLimit {
+		return false
+	}
+	if h.Encoding == "" {
+		return h.RawSize == 0
+	}
+	return h.Encoding == "zstd" && h.Scope == "storage.target" && h.Status == 0 &&
+		h.Size < h.RawSize && h.RawSize <= min(limit, storageBodyLimit)
 }
 
-// Native WebSockets can wait for admission before allocating the body.
-// A gRPC frame already owns its entire payload. Keep a slice of it and
-// never retain a second multi-MiB copy or a backlog outside the budget.
 func readDataBody(reader *bufio.Reader, size int) ([]byte, error) {
 	body := make([]byte, size)
 	if _, err := io.ReadFull(reader, body); err != nil {
@@ -122,6 +133,9 @@ func (d *dataSocket) write(ctx context.Context, h dataHeader, body []byte) error
 	}
 	return w.Close()
 }
+
+// ErrDataNotSent distinguishes waiting for local capacity from a response timeout.
+var ErrDataNotSent = errors.New("Fleet request stopped before socket write")
 
 // DataClient has one reader and one ordered writer. Waiting for a receipt
 // does not monopolize the writer. A failed socket wakes all callers without
@@ -201,7 +215,8 @@ func (c *DataClient) receiveReplies() {
 }
 
 func (c *DataClient) Call(ctx context.Context, scope, token string, body []byte) (Result, error) {
-	if scope == "" || len(scope) > 64 || !validDataToken(token) || len(body) == 0 || len(body) > c.limits.Request {
+	if scope == "" || len(scope) > 64 || !validDataToken(token) || len(body) == 0 ||
+		len(body) > c.limits.Request || scope == "storage.target" && len(body) > storageBodyLimit {
 		return Result{}, ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, dataTimeout)
@@ -210,20 +225,25 @@ func (c *DataClient) Call(ctx context.Context, scope, token string, body []byte)
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-ctx.Done():
-		return Result{}, ctx.Err()
+		return Result{}, errors.Join(ErrDataNotSent, ctx.Err())
 	case <-c.done:
 		return Result{}, ErrOffline
+	}
+	h := dataHeader{Scope: scope, Token: token}
+	wire := EncodeStorage(ctx, scope, body)
+	if len(wire) < len(body) {
+		h.Encoding, h.RawSize = "zstd", len(body)
 	}
 	select {
 	case c.writer <- struct{}{}:
 	case <-ctx.Done():
-		return Result{}, ctx.Err()
+		return Result{}, errors.Join(ErrDataNotSent, ctx.Err())
 	case <-c.done:
 		return Result{}, ErrOffline
 	}
 	if err := ctx.Err(); err != nil {
 		<-c.writer
-		return Result{}, err
+		return Result{}, errors.Join(ErrDataNotSent, err)
 	}
 	ch := make(chan Result, 1)
 	c.mu.Lock()
@@ -232,7 +252,8 @@ func (c *DataClient) Call(ctx context.Context, scope, token string, body []byte)
 	c.pending[id] = ch
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
-	err := c.write(ctx, dataHeader{ID: id, Scope: scope, Token: token}, body)
+	h.ID = id
+	err := c.write(ctx, h, wire)
 	<-c.writer
 	if err != nil {
 		c.Close()

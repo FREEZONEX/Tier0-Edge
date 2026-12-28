@@ -301,7 +301,12 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 			return s.fetchOPCUATriggerPoint(operationCtx, frozen, previewDef.programSourceBinding(call.SourceID, call.SourceAlias), call.ResourceRef)
 		}
 		r := repo.NewSourceStreamRepo(operationCtx)
-		source, err := r.Source(operationCtx, frozen.SourceID)
+		var source repo.Source
+		if dryRun {
+			source, err = r.Source(operationCtx, frozen.SourceID)
+		} else {
+			source, err = r.ExecutionSource(operationCtx, frozen.SourceID)
+		}
 		if errors.Is(err, repo.ErrNotFound) {
 			return nil, errors.Join(repo.ErrStreamDependencyDeleted, repo.ErrNotFound)
 		}
@@ -511,10 +516,10 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 			}
 			return json.Marshal(map[string]any{"status": "planned", "dryRun": true, "dispatched": false, "deviceExecuted": false, "sourceId": call.SourceID, "resourceRef": call.ResourceRef, "operation": call.Kind})
 		}
-		if s.runtime == nil && !(def.Protocol == EdgeSQL && call.Kind == "source.write") {
+		if s.runtime == nil && !(def.Protocol == EdgeSQL && !def.IsODBC() && call.Kind == "source.write") {
 			return nil, ErrUnavailable
 		}
-		connection, credential, _, err := s.connection(operationCtx, source.ID, nil)
+		connection, credential, _, err := s.connectionForStoredSource(operationCtx, source)
 		if err != nil {
 			return nil, WithNativeError(errors.Join(ErrCredential, err), NativeErrorInfo(err))
 		}
@@ -526,8 +531,11 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 			def = connection
 			def.LocalBrokerPublishTopic = localPublishTopic
 		}
-		current, err := r.Source(operationCtx, source.ID)
-		if err != nil || current.ConfigRevision != frozen.ConfigRevision {
+		// Credential and TLS resolution can yield to a concurrent Source edit or
+		// deletion. Re-read the live Source before dispatch so the frozen revision
+		// and resource checks cannot compare the initial snapshot with itself.
+		current, err := r.ExecutionSource(operationCtx, source.ID)
+		if err != nil || current.ConfigRevision != frozen.ConfigRevision || current.Revision != source.Revision {
 			return nil, repo.ErrConflict
 		}
 		// Explicit dynamic authority and declared Local Broker targets are independent of topic discovery.
@@ -541,7 +549,7 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 			}
 			var value any
 			var err error
-			if def.Protocol == EdgeSQL && strings.HasPrefix(call.ResourceRef, "sql-insert:") {
+			if def.Protocol == EdgeSQL && !def.IsODBC() && strings.HasPrefix(call.ResourceRef, "sql-insert:") {
 				target, ok := def.SQL.InsertTargets[strings.TrimPrefix(call.ResourceRef, "sql-insert:")]
 				if !ok {
 					return nil, streamexec.ErrSourceDenied
@@ -583,14 +591,7 @@ func (s *Service) programV2Host(ctx context.Context, manifest streamexec.Program
 		hash := sha256.Sum256(request)
 		opHash := sha256.Sum256([]byte(call.SourceKey() + "\x00" + call.ResourceRef + "\x00" + call.Kind))
 		effect := repo.StreamProgramEffect{RunID: runID, EntryID: entryID, CallID: strconv.Itoa(call.ID), OpID: call.Kind + ":" + hex.EncodeToString(opHash[:]), RequestHash: hex.EncodeToString(hash[:])}
-		stored, err := r.ReserveProgramEffect(operationCtx, effect)
-		if err != nil {
-			return nil, programV2EffectError(err)
-		}
-		if stored.Status == "completed" {
-			return programV2Sample(json.RawMessage(stored.Result))
-		}
-		stored, claimed, err := r.ClaimProgramEffect(operationCtx, runID, entryID, effect.CallID, effect.RequestHash)
+		stored, claimed, err := r.ReserveAndClaimProgramEffect(operationCtx, effect)
 		if err != nil {
 			return nil, programV2EffectError(err)
 		}
@@ -867,6 +868,15 @@ func programV2Operation(def SourceDefinition, resource *NativeResource, call str
 			}
 		}
 	case EdgeSQL:
+		if def.IsODBC() {
+			if op, ok := def.odbcTarget(call.ResourceRef); ok && call.Kind == "source.write" {
+				op.Input = call.Input
+				if _, err := op.Arguments(); err == nil {
+					return op, nil
+				}
+			}
+			return nil, streamexec.ErrSourceDenied
+		}
 		if def.SQL != nil && call.Kind == "source.write" && strings.HasPrefix(call.ResourceRef, "sql-insert:") {
 			t, ok := def.SQL.InsertTargets[strings.TrimPrefix(call.ResourceRef, "sql-insert:")]
 			if ok {

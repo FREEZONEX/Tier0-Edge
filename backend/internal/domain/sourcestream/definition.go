@@ -3,6 +3,7 @@
 package sourcestream
 
 import (
+	"backend/internal/camera"
 	"backend/internal/industrialread"
 	"backend/internal/infra/sparkplug"
 	"backend/internal/kafkaread"
@@ -45,6 +46,7 @@ const (
 	ModbusTCP          Protocol    = "modbus-tcp"
 	USBHID             Protocol    = "usb-hid"
 	TCP                Protocol    = "tcp"
+	RTSP               Protocol    = "rtsp"
 	TCPFramesResource              = "tcp:frames"
 	HIDTextResource                = "usb-hid:text"
 	Publish            AccessModel = sourceresource.Publish
@@ -133,6 +135,19 @@ type OPCUAServerNode struct {
 type ModbusRange = sourceresource.ModbusRange
 type ModbusOptions = sourceresource.ModbusOptions
 
+const CameraEventsResource = "camera:events"
+
+type CameraOptions struct {
+	MaxFPS      float64        `json:"maxFps"`
+	MaxWidth    int            `json:"maxWidth"`
+	JPEGQuality int            `json:"jpegQuality"`
+	Sampling    CameraSampling `json:"sampling"`
+}
+
+type CameraSampling struct {
+	Mode string `json:"mode"`
+}
+
 type TCPOptions struct {
 	Framing          string `json:"framing"`
 	DelimiterHex     string `json:"delimiterHex,omitempty"`
@@ -149,6 +164,7 @@ type SourceDefinition struct {
 	LocalBrokerPublishTopic string `json:"-"`
 
 	LocalBroker          bool                        `json:"-"` // Set only after loading the node-owned Source.
+	odbcArguments        json.RawMessage             // Bound parameters for one read only.
 	streamQueries        map[string]string           // Bound to the executing Stream version only.
 	DiscoverResourceRefs []string                    `json:"-"`
 	DiscoverSelection    bool                        `json:"-"`
@@ -177,6 +193,7 @@ type SourceDefinition struct {
 	Modbus               *ModbusConnection          `json:"modbus,omitempty"`
 	Kafka                *kafkaread.Options         `json:"kafka,omitempty"`
 	TCP                  *TCPOptions                `json:"tcp,omitempty"`
+	Camera               *CameraOptions             `json:"camera,omitempty"`
 	Industrial           json.RawMessage            `json:"industrial,omitempty"`
 	S7                   *S7Options                 `json:"s7,omitempty"`
 	KNX                  *KNXOptions                `json:"knx,omitempty"`
@@ -282,6 +299,10 @@ type RuntimeSource = SourceDefinition
 // Connection contains only endpoint and authentication/session settings.
 func (d SourceDefinition) Connection() RuntimeSource {
 	r := d
+	if d.Camera != nil {
+		value := *d.Camera
+		r.Camera = &value
+	}
 	if d.MQTT != nil {
 		value := *d.MQTT
 		r.MQTT = &value
@@ -320,6 +341,9 @@ func (d SourceDefinition) Connection() RuntimeSource {
 }
 
 func (d SourceDefinition) Validate() error {
+	if d.Protocol != RTSP && d.Camera != nil {
+		return invalid("camera", "protocolConfigMismatch")
+	}
 	if d.Protocol == CenterEdgeSource {
 		return invalid("protocol", "unsupportedCapability")
 	}
@@ -419,6 +443,33 @@ func (d SourceDefinition) validate(collection bool) error {
 	// A Server Source selects a platform listener, never an arbitrary bind address.
 	if d.ConnectionRole() == ServerRole && ((d.Protocol == MQTT && d.Endpoint != "mqtt://managed") || (d.Protocol == OPCUA && d.Endpoint != "opc.tcp://managed") || (d.Protocol == HTTP && d.Endpoint != "http://managed")) {
 		return invalid("endpoint", "managedServerRequired")
+	}
+	if d.Protocol == RTSP {
+		if d.Camera == nil {
+			return invalid("camera", "required")
+		}
+		if d.MQTT != nil || d.OPCUA != nil || d.Modbus != nil || d.Kafka != nil || d.S7 != nil || d.KNX != nil || d.BACnet != nil || len(d.Industrial) != 0 {
+			return invalid("camera", "protocolConfigMismatch")
+		}
+		if !strings.HasPrefix(d.Endpoint, "rtsp://") || camera.ValidateEndpoint(d.Endpoint) != nil || IsReservedPlatformHost(u.Hostname()) {
+			return invalid("endpoint", "invalid")
+		}
+		if d.CredentialRef != "" && !unsmeta.ValidID(d.CredentialRef) {
+			return invalid("credentialRef", "invalid")
+		}
+		if math.IsNaN(d.Camera.MaxFPS) || d.Camera.MaxFPS < 0.01 || d.Camera.MaxFPS > 5 {
+			return invalid("camera.maxFps", "outOfRange")
+		}
+		if d.Camera.MaxWidth < 64 || d.Camera.MaxWidth > 4096 {
+			return invalid("camera.maxWidth", "outOfRange")
+		}
+		if d.Camera.JPEGQuality < 1 || d.Camera.JPEGQuality > 100 {
+			return invalid("camera.jpegQuality", "outOfRange")
+		}
+		if d.Camera.Sampling.Mode != "fixed" {
+			return invalid("camera.sampling.mode", "unsupported")
+		}
+		return nil
 	}
 	if d.Protocol == TCP {
 		if d.TCP == nil || d.CredentialRef != "" || d.MQTT != nil || d.OPCUA != nil || d.Modbus != nil || d.Kafka != nil || d.S7 != nil || d.KNX != nil || d.BACnet != nil || d.SNMP != nil || len(d.Industrial) != 0 || d.File != nil || d.OpenProtocol != nil || u.Scheme != "tcp" || u.Port() == "" || (u.Path != "" && u.Path != "/") {
@@ -612,8 +663,9 @@ func (d SourceDefinition) validate(collection bool) error {
 					return invalid("mqtt", "invalidServerTopic")
 				}
 			}
+			allTopics := len(m.ServerSubscribeTopics) == 1 && m.ServerSubscribeTopics[0] == "#"
 			for _, topic := range m.ServerSubscribeTopics {
-				if strings.ContainsAny(topic, "+#") {
+				if strings.ContainsAny(topic, "+#") && !(allTopics && topic == "#") {
 					return invalid("mqtt.serverSubscribeTopics", "concreteTopicRequired")
 				}
 			}
@@ -838,7 +890,7 @@ func (d SourceDefinition) Supports(model AccessModel) bool {
 	if d.Validate() != nil {
 		return false
 	}
-	if d.Protocol == USBHID || d.Protocol == TCP {
+	if d.Protocol == USBHID || d.Protocol == TCP || d.Protocol == RTSP {
 		return model == Publish
 	}
 	if d.Protocol == SNMP {

@@ -138,7 +138,7 @@ func TestStreamRequestPublicationOutlivesPublisherAndRechecksCaller(t *testing.T
 	source, err := s.CreateSource(ctx, SourceDefinition{Name: "Publisher authority", Protocol: HTTP,
 		Endpoint: "http://fixture.internal/api", RuntimeLocation: "local", HTTP: &HTTPConnection{Authentication: "none"}}, 0)
 	require.NoError(t, err)
-	_, err = repo.NewSourceStreamRepo(store).ChangeSource(ctx, source["id"].(int64), source["revision"].(int64), func(_ *gorm.DB, row *repo.Source) error {
+	healthy, err := repo.NewSourceStreamRepo(store).ChangeSource(ctx, source["id"].(int64), source["revision"].(int64), func(_ *gorm.DB, row *repo.Source) error {
 		row.Health = "healthy"
 		return nil
 	})
@@ -238,7 +238,8 @@ func TestStreamRequestPublicationOutlivesPublisherAndRechecksCaller(t *testing.T
 	_, err = s.InvokeStreamRequest(callerCtx, "publisher.write", "after-io", nil)
 	require.ErrorIs(t, err, ErrUnknownResult)
 	require.EqualValues(t, 3, calls.Load(), "恢复权限不得重放已经发送的设备请求")
-	require.NoError(t, store.UnsDB().Model(&repo.Source{}).Where("id=?", source["id"]).Update("desired_state", "disabled").Error)
+	_, err = testkit.SetLegacySourceState(ctx, s, healthy.ID, healthy.Revision, "disabled")
+	require.NoError(t, err)
 	_, err = s.InvokeStreamRequest(callerCtx, "publisher.write", "source-disabled", nil)
 	require.Error(t, err)
 	require.EqualValues(t, 3, calls.Load(), "发布人解耦不能绕过Source停用")

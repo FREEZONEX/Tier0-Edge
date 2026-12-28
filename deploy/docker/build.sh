@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 version=$(sed -n 's/^PRODUCT_VERSION=//p' deploy/.env.default)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid product version' >&2; exit 1; }
 repo=${TIER0_EDGE_LOCAL_REPOSITORY:-tier0-edge-local}
-export TIER0_EDGE_REPOSITORY=$repo
+export TIER0_EDGE_REPOSITORY=$repo TIER0_EDGE_TAG=$version
 image="$repo:$version"
 [[ $(docker compose --env-file /dev/null -f compose.yaml config --images) == "$image" ]] ||
   { echo 'Compose and PRODUCT_VERSION must agree' >&2; exit 1; }

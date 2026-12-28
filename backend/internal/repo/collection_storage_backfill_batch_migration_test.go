@@ -409,13 +409,18 @@ func TestStageCollectionStorageBackfillBatchWindowPartialProgress(t *testing.T) 
 	require.EqualValues(t, 2, windows)
 }
 
+const mappedBackfillPolicy = `{"collectionId":"collection","centerId":"center","targetCollectionId":"target","revision":1}`
+
 func TestNextCollectionSampleBackfillBindingIncludesBatchAndRotates(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)
 	db, ctx := store.UnsDB(), context.Background()
-	first, second := uuid.NewString(), uuid.NewString()
+	waiting, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	// A registration waiting for its mapping is older but cannot be staged.
 	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_binding(id,policy,last_scan_at)
-		VALUES(?::uuid,'{}'::jsonb,'epoch'),(?::uuid,'{}'::jsonb,'epoch'::timestamptz+interval '1 second')`, first, second).Error)
-	for _, binding := range []string{first, second} {
+		VALUES(?::uuid,'{"collectionId":"collection","centerId":"center","revision":1}'::jsonb,'epoch'::timestamptz-interval '1 second')`, waiting).Error)
+	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_binding(id,policy,last_scan_at)
+		VALUES(?::uuid,?::jsonb,'epoch'),(?::uuid,?::jsonb,'epoch'::timestamptz+interval '1 second')`, first, mappedBackfillPolicy, second, mappedBackfillPolicy).Error)
+	for _, binding := range []string{waiting, first, second} {
 		require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_backfill_batch(binding_id,collection_id,generation,identities)
 			VALUES(?::uuid,'collection',pg_current_xact_id(),'[{"recordId":"point","time":1}]'::jsonb)`, binding).Error)
 	}
@@ -751,7 +756,7 @@ func TestBackfillBindingSelectionYieldsWhileSelectorIsBusy(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)
 	db, ctx := store.UnsDB(), context.Background()
 	binding := uuid.NewString()
-	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_binding(id,policy) VALUES(?::uuid,'{}'::jsonb)`, binding).Error)
+	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_binding(id,policy) VALUES(?::uuid,?::jsonb)`, binding, mappedBackfillPolicy).Error)
 	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_backfill_batch(binding_id,collection_id,generation,identities)
 		VALUES(?::uuid,'collection',pg_current_xact_id(),'[{"recordId":"point","time":1}]'::jsonb)`, binding).Error)
 	holder := db.Begin()
@@ -772,7 +777,7 @@ func TestConcurrentBackfillBindingSelectionDoesNotDeadlock(t *testing.T) {
 	store, _ := testkit.NewTestDB(t)
 	db := store.UnsDB()
 	binding := uuid.NewString()
-	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_binding(id,policy) VALUES(?::uuid,'{}'::jsonb)`, binding).Error)
+	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_binding(id,policy) VALUES(?::uuid,?::jsonb)`, binding, mappedBackfillPolicy).Error)
 	require.NoError(t, db.Exec(`INSERT INTO public.uns_collection_storage_sample_backfill_batch(binding_id,collection_id,generation,identities)
 		VALUES(?::uuid,'collection',pg_current_xact_id(),'[{"recordId":"point","time":1}]'::jsonb)`, binding).Error)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

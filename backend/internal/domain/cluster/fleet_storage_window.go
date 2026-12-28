@@ -20,6 +20,7 @@ const (
 	storageWindowNormal storageWindowCongestion = iota
 	storageWindowBusy                           // Authenticated BUSY / HTTP 429, not a business rejection.
 	storageWindowTimeout
+	storageWindowDisconnected
 )
 
 type storageWindowSample struct {
@@ -98,7 +99,7 @@ func (c *storageWindowController) Observe(key string, sample storageWindowSample
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.state(key, sample.At)
-	if sample.Congestion > storageWindowTimeout {
+	if sample.Congestion > storageWindowDisconnected {
 		return s.limit
 	}
 	if !sample.At.Before(s.lastSignalAt) {
@@ -106,6 +107,12 @@ func (c *storageWindowController) Observe(key string, sample storageWindowSample
 		case storageWindowBusy:
 			s.lastSignalAt = sample.At
 			s.reduce(sample.At, max(1, s.limit/2))
+			return s.limit
+		case storageWindowDisconnected:
+			// Cap new sends before the first retry. Do not raise a window
+			// already reduced to one or interrupt existing page leases.
+			s.lastSignalAt = sample.At
+			s.reduce(sample.At, min(2, s.limit))
 			return s.limit
 		case storageWindowTimeout:
 			s.lastSignalAt = sample.At
@@ -116,7 +123,9 @@ func (c *storageWindowController) Observe(key string, sample storageWindowSample
 			}
 			return s.limit
 		default:
-			if sample.TransportOK || sample.AckedItems > 0 {
+			// A durable ACK can arrive after a newer transport failure.
+			// The response itself was observed at the point of receipt.
+			if sample.TransportOK {
 				s.lastSignalAt, s.timeouts = sample.At, 0
 			}
 		}

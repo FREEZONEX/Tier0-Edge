@@ -164,7 +164,7 @@ const SourceCreateDialog: FC<{
     ? t(`SourceStream.vendorName.${profile.id}`)
     : preset
       ? t(`SourceStream.catalogName.${preset}`)
-      : database && document
+      : (database || document?.protocol === 'rtsp') && document
         ? t(sourceTypeLabelKey(document))
         : isHTTPClient
           ? t('SourceStream.catalogName.http-client')
@@ -212,7 +212,7 @@ const SourceCreateDialog: FC<{
   const submittedCredential = vendorCredentialDraft(profile, credential);
   const missingKeys = missingVendorCredentials(profile, submittedCredential);
   const credentialIssue = () => {
-    if (!document) return 'invalidConfiguration';
+    if (!document || (sourceScope.nodeId && document.protocol === 'rtsp')) return 'invalidConfiguration';
     if (
       supportsCredentials &&
       !canManageCredentials &&
@@ -241,7 +241,7 @@ const SourceCreateDialog: FC<{
       protocol={document?.protocol === 'mqtt' || document?.protocol === 'opcua' ? document.protocol : undefined}
       snmp={document?.protocol === 'snmp'}
       influx={document && influxDestination(document)}
-      fixedKind={Boolean(profile) || document?.protocol === 'opcda'}
+      fixedKind={Boolean(profile) || document?.protocol === 'opcda' || database === 'odbc'}
       allowBearer={isHTTPClient || document?.protocol === 'http-api'}
       allowMQTTCertificates={
         document?.protocol === 'mqtt' && document.role !== 'server' && document.endpoint.startsWith('mqtts://')
@@ -324,14 +324,17 @@ const SourceCreateDialog: FC<{
       .protocols()
       .then((result) => {
         if (alive) {
-          setProtocols(result.list);
+          const available = sourceScope.nodeId
+            ? result.list.filter((item) => !['rtsp', 'usb-hid'].includes(item.id))
+            : result.list;
+          setProtocols(available);
           setSourceTypes(result.sourceTypes || []);
           if (mqttClient) {
             const broker = result.list.find((item) => item.id === 'mqtt' && item.roles?.includes('client'));
             if (broker) select(broker, 'client');
             else setFailed(true);
           } else if (proposedProtocol) {
-            const proposed = result.list.find((item) => item.id === proposedProtocol);
+            const proposed = available.find((item) => item.id === proposedProtocol);
             if (proposed) select(proposed, proposed.roles?.includes('client') ? 'client' : undefined);
           }
         }
@@ -348,6 +351,7 @@ const SourceCreateDialog: FC<{
     sourceStreamApi,
     proposedProtocol,
     proposedName,
+    sourceScope.nodeId,
     proposedEndpoint,
     proposedTopicFilter,
   ]);
@@ -395,6 +399,9 @@ const SourceCreateDialog: FC<{
     if (database === 'influxdb') {
       initial.extensions = { ...initial.extensions, influxdb18: { database: '' } };
       initial.endpoint = '';
+    } else if (database === 'odbc') {
+      initial.endpoint = 'odbc://';
+      initial.sql = {};
     } else if (database) {
       initial.endpoint = database + '://:' + sqlDatabases[database].port + '/';
       initial.sql = { tlsMode: 'verify-full' };
@@ -437,12 +444,14 @@ const SourceCreateDialog: FC<{
     const issues = sourceFieldIssues(document);
     const issue = Object.values(issues)[0] || configurationIssue || credentialIssue();
     if (issue || !document) {
+      const shownInline = await focusInvalidSourceField(formRef.current);
       setError(
-        t('SourceStream.' + (issue || 'invalidConfiguration'), {
-          fields: missingKeys.map((key) => t(`SourceStream.vendorField.${key}`, undefined, key)).join(' / '),
-        })
+        shownInline
+          ? undefined
+          : t('SourceStream.' + (issue || 'invalidConfiguration'), {
+              fields: missingKeys.map((key) => t(`SourceStream.vendorField.${key}`, undefined, key)).join(' / '),
+            })
       );
-      focusInvalidSourceField(formRef.current);
       return;
     }
     const credentialInput = credentialPayload(document, submittedCredential);
@@ -529,7 +538,7 @@ const SourceCreateDialog: FC<{
       setCredentials({});
       message.success(
         test && source.connectionCheck?.health === 'healthy'
-          ? t('SourceStream.savedAndChecked', { result: sourceCheckSuccess(source.connectionCheck, t) })
+          ? t('SourceStream.savedAndChecked', { result: sourceCheckSuccess(source.connectionCheck, source, t) })
           : t('SourceStream.created')
       );
       onCreated(source);
@@ -687,7 +696,7 @@ const SourceCreateDialog: FC<{
           !loading && (
             <SourceProtocolCatalog
               position={catalogPosition}
-              protocols={sourceScope.nodeId ? protocols.filter((item) => item.id !== 'usb-hid') : protocols}
+              protocols={protocols}
               sourceTypes={sourceTypes}
               search={search}
               setSearch={setSearch}

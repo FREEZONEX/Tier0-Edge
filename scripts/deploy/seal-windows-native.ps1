@@ -21,7 +21,11 @@ if ($manifest.packageVersion -cne $manifest.productVersion -or $manifest.product
 if (!$manifest.distribution -or $manifest.distribution.edition -ne $manifest.productEdition -or $manifest.distribution.platform -ne 'windows/amd64' -or $manifest.distribution.deployment -ne 'native') { throw 'Shared product manifest is missing or inconsistent.' }
 if ($manifest.schemaVersion -ge 2 -and $manifest.sourceDirty) { throw 'Validation payload was built from uncommitted source. Commit and rebuild before sealing the deliverable.' }
 if (!(Test-Path -LiteralPath (Join-Path $PayloadRoot 'Start.exe'))) { throw 'Start.exe is missing; refuse to publish an incomplete payload.' }
-& (Join-Path $PSScriptRoot 'assert-windows-native-payload.ps1') -PayloadRoot $PayloadRoot
+# SIZE-REPORT.json describes the common program and belongs to its digest
+# inventory. Recheck that inventory below instead of regenerating the report.
+if (!$env:TIER0_NATIVE_ZIP_CACHE -or !(Test-Path -LiteralPath $env:TIER0_NATIVE_ZIP_CACHE)) {
+  & (Join-Path $PSScriptRoot 'assert-windows-native-payload.ps1') -PayloadRoot $PayloadRoot
+}
 & node (Join-Path $PSScriptRoot 'seal-windows-file-digests.mjs') $PayloadRoot
 if ($LASTEXITCODE -ne 0) { throw 'Cannot seal the Windows program file SHA-256 manifest.' }
 $manifest = Get-Content -LiteralPath (Join-Path $PayloadRoot 'package.json') -Raw | ConvertFrom-Json
@@ -49,7 +53,23 @@ $sevenZip = (Get-Command 7z -ErrorAction Stop).Source
 $archivePath = Join-Path $buildDir 'payload.zip'
 Push-Location $PayloadRoot
 try {
-  & $sevenZip a -tzip -mx=9 -mmt=on -y -bso0 -bsp0 $archivePath .
+  # Reuse only immutable ZIP members from this build. The manifest and
+  # length inventory are always regenerated for the selected site.
+  $cache = $env:TIER0_NATIVE_ZIP_CACHE
+  if ($cache) {
+    $identity = $manifest.files | ConvertTo-Json -Compress -Depth 4
+    if (Test-Path -LiteralPath $cache) {
+      if ([IO.File]::ReadAllText("$cache.files") -cne $identity) { throw 'Shared payload changed before resealing' }
+    } else {
+      & $sevenZip a -tzip -mx=5 -mmt=on -y -bso0 -bsp0 $cache . '-x!package.json' '-x!FILES.txt'
+      if ($LASTEXITCODE -ne 0) { throw 'Shared payload compression failed' }
+      [IO.File]::WriteAllText("$cache.files",$identity)
+    }
+    Copy-Item -LiteralPath $cache -Destination $archivePath
+    & $sevenZip a -tzip -mx=5 -y -bso0 -bsp0 $archivePath package.json FILES.txt
+  } else {
+    & $sevenZip a -tzip -mx=9 -mmt=on -y -bso0 -bsp0 $archivePath .
+  }
   if ($LASTEXITCODE -ne 0) { throw 'Payload compression failed' }
 } finally { Pop-Location }
 # Refuse to seal a package if compression and enumeration disagree.
@@ -78,7 +98,7 @@ if (Test-Path -LiteralPath $installer) { throw 'Installer identity already exist
 Push-Location $buildDir
 try {
   Write-Host 'Building the self-contained installer...'
-  & go build -buildvcs=false -trimpath -ldflags "-s -w -H=windowsgui -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$($manifest.productVersion) -X backend/internal/runtimeenv.BuildPackageVersion=$($manifest.packageVersion) -X backend/internal/runtimeenv.BuildRevision=$($manifest.sourceRevision) -X backend/internal/runtimeenv.BuildNativeSiteProfile=$($manifest.siteProfile)" -o $installer .
+  & go build -buildvcs=false -trimpath -ldflags "-s -w -H=windowsgui -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$($manifest.productVersion) -X backend/internal/runtimeenv.BuildPackageVersion=$($manifest.packageVersion) -X backend/internal/runtimeenv.BuildRevision=$($manifest.sourceRevision) -X backend/internal/nativedesktop.SitePins=$env:TIER0_NATIVE_SITE_PINS -X backend/internal/runtimeenv.BuildNativeSiteProfile=$($manifest.siteProfile)" -o $installer .
   if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 } finally { Pop-Location }
 if ($IsWindows) { & $defenderCheck -ScanPath $installer }
@@ -93,3 +113,5 @@ if ($IsWindows) {
 }
 Write-Host "Installer ready: $installer"
 Write-Host "SHA-256: $hash"
+
+Remove-Item -LiteralPath $buildDir -Recurse -Force

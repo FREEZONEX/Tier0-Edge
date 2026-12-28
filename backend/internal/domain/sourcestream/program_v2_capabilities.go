@@ -184,6 +184,9 @@ func programV2NativeActions(def SourceDefinition, resource *NativeResource) []st
 		if strings.HasPrefix(resource.ID, "sql:") && sqlConfiguredResource(def, resource.ID) != nil {
 			return []string{"source.read"}
 		}
+		if _, ok := def.odbcTarget(resource.ID); ok && hasModel(Subscribe) {
+			return []string{"source.write"}
+		}
 		if def.SQL != nil && strings.HasPrefix(resource.ID, "sql-insert:") && hasModel(Subscribe) {
 			if _, ok := def.SQL.InsertTargets[strings.TrimPrefix(resource.ID, "sql-insert:")]; ok {
 				return []string{"source.write"}

@@ -3,7 +3,6 @@ package cluster
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"backend/internal/infra/loglimit"
@@ -94,23 +93,33 @@ func (s *Service) deliverStorageMembers(ctx context.Context, conn storageConnect
 		if !sent {
 			continue
 		}
-		switch m.Status {
-		case "committed":
-			results[id] = nil
-		case "rejected":
-			results[id] = repo.CollectionMemberFailure{Status: "rejected", Code: m.ErrorCode, Scope: m.BlockingScope}
-		case "deferred":
-			if m.ErrorCode == "DEPENDENCY_REJECTED" {
-				results[id] = repo.CollectionMemberFailure{Status: "blocked", Code: m.ErrorCode, Scope: m.BlockingScope}
-			} else if retryScheduled {
-				results[id] = outbox.ErrYieldStorageBatch
-			} else {
-				results[id] = errors.New(storageCommitUnconfirmed)
-				retryScheduled = true
-			}
-		}
+		results[id] = storageMemberResult(m, &retryScheduled)
 	}
 	return nil
+}
+
+func storageMemberResult(m storageMemberReceipt, retryScheduled *bool) error {
+	switch m.Status {
+	case "committed":
+		return nil
+	case "rejected":
+		return repo.CollectionMemberFailure{Status: "rejected", Code: m.ErrorCode, Scope: m.BlockingScope}
+	case "deferred":
+		if m.ErrorCode == "DEPENDENCY_REJECTED" {
+			return repo.CollectionMemberFailure{Status: "blocked", Code: m.ErrorCode, Scope: m.BlockingScope}
+		}
+		if *retryScheduled {
+			return outbox.ErrYieldStorageBatch
+		}
+		*retryScheduled = true
+		switch m.ErrorCode {
+		case "FORBIDDEN":
+			return ErrUnauthorized
+		case "NOT_FOUND":
+			return ErrFleetDefinitionPending
+		}
+	}
+	return errStorageCommitUnconfirmed
 }
 
 func (s *Service) submitStorageMemberReply(ctx context.Context, conn storageConnection, batch []repo.CollectionStorageDelivery) (storageMemberResponse, error) {

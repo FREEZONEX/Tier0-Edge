@@ -108,6 +108,13 @@ service backend {
  post /fleet/connection/users (FleetV2CurrentRequest) returns (FleetV2Envelope)
 
  @doc(
+ summary: "Retry the current Edge registration without changing credentials or access permissions"
+ description: "Retry the current Edge registration without changing credentials or access permissions"
+ )
+ @handler fleetV2ConnectionReconnect
+ post /fleet/connection/reconnect (FleetV2Reconnect) returns (FleetV2Envelope)
+
+ @doc(
  summary: "Register this installation with a trusted HTTPS center"
  description: "Register this installation with a trusted HTTPS center"
  )

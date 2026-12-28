@@ -1,5 +1,5 @@
 # Build from the repository root; this image contains no Backend or scripts.
-ARG GO_BUILD_IMAGE=golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab
+ARG GO_BUILD_IMAGE=golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
 FROM --platform=$BUILDPLATFORM ${GO_BUILD_IMAGE} AS builder
 WORKDIR /src/backend
 ARG TARGETOS=linux
@@ -14,18 +14,25 @@ RUN --mount=type=cache,id=enterprise-go-mod,target=/go/pkg/mod go mod download
 COPY backend/internal ./internal
 COPY backend/share ./share
 COPY backend/cmd/source-runtime ./cmd/source-runtime
+# purego uses the system loader even with CGO disabled. Select the target's
+# glibc interpreter explicitly so a native Alpine build cannot select musl.
 RUN --mount=type=cache,id=enterprise-go-mod,target=/go/pkg/mod \
     --mount=type=cache,id=enterprise-source-runtime-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
+    case "${TARGETARCH}" in \
+      amd64) loader=/lib64/ld-linux-x86-64.so.2 ;; \
+      arm64) loader=/lib/ld-linux-aarch64.so.1 ;; \
+      *) exit 1 ;; \
+    esac && \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 \
-    go build -p=2 -buildvcs=false -trimpath -ldflags='-s -w' -o /out/source-runtime ./cmd/source-runtime
+    go build -p=2 -buildvcs=false -trimpath -ldflags="-s -w -I ${loader}" -o /out/source-runtime ./cmd/source-runtime
 RUN mkdir -p /out/run/source-runtime /out/source-opcua-pki \
     && chmod 0750 /out/run/source-runtime && chmod 0700 /out/source-opcua-pki
 
-# One runtime image for every protocol adapter. No shell, package manager or
-# TLS store; the static binary serves its private socket directly. Directories
-# are owned by uid 1000 so the persistent certificate volume written by the
-# previous Node container (uid 1000) stays readable across the upgrade.
-FROM scratch
+# The driver manager is shared. Sites supply matching vendor drivers and DSNs.
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates libodbc2 odbcinst && rm -rf /var/lib/apt/lists/*
+# Keep UID 1000 so the previous OPC UA container's certificate volume stays readable.
 COPY --from=builder --chown=1000:1000 /out/run /run
 COPY --from=builder --chown=1000:1000 /out/source-opcua-pki /var/lib/source-opcua/pki
 COPY --from=builder --chmod=0755 /out/source-runtime /app/source-runtime

@@ -21,11 +21,30 @@ type Tools struct {
 	PNPMCLI string
 }
 
-func (t Tools) run(ctx context.Context, spec appruntime.Spec) error {
-	if t.Run != nil {
-		return t.Run(ctx, spec)
+func (t Tools) run(ctx context.Context, spec appruntime.Spec, command string, secrets []string) error {
+	run := t.Run
+	if run == nil {
+		run = appruntime.Run
 	}
-	return appruntime.Run(ctx, spec)
+	// Capture only this command, after the same redaction as the release log.
+	// An earlier successful install may have logged optional dependency errors.
+	var tail buildLogTail
+	if spec.Log == nil {
+		spec.Log = io.Discard
+	}
+	output := newRedactingWriter(io.MultiWriter(spec.Log, &tail), secrets)
+	spec.Log = output
+	err := run(ctx, spec)
+	flushErr := output.Flush()
+	if err == nil {
+		return flushErr
+	}
+	if ctx.Err() == nil {
+		if reason := tail.diagnostic(secrets); reason != "" {
+			return fmt.Errorf("%s: %s (%w)", command, reason, err)
+		}
+	}
+	return fmt.Errorf("%s: %w", command, err)
 }
 
 func (t Tools) scriptArguments(manager, script string) ([]string, error) {
@@ -93,6 +112,8 @@ func Prepare(ctx context.Context, tools Tools, release string, b Bundle, appID s
 	}
 	spec.Environment["VITE_BASE_PATH"] = "/apps/" + appID
 	spec.Environment["NEXT_PUBLIC_BASE_PATH"] = "/apps/" + appID
+	secrets := configurationSecrets(b.Configuration, nil)
+	var ciArgs []string
 	if b.Runtime.DependencyMode == "bundled" {
 		// Validate the supplied tree without installing, downloading or deleting it.
 		// Missing dependencies must fail closed; never fall back to online install.
@@ -107,7 +128,7 @@ func Prepare(ctx context.Context, tools Tools, release string, b Bundle, appID s
 				return err
 			}
 			spec.Arguments = []string{args[0], "ls", "--all", "--offline", "--include=dev"}
-			if err = tools.run(ctx, spec); err != nil {
+			if err = tools.run(ctx, spec, "npm ls", secrets); err != nil {
 				return fmt.Errorf("bundled dependency tree is incomplete or incompatible: %w", err)
 			}
 		}
@@ -129,20 +150,41 @@ func Prepare(ctx context.Context, tools Tools, release string, b Bundle, appID s
 			}
 			spec.Arguments = []string{cli, action, "--no-audit", "--no-fund", "--include=dev"}
 		}
-		if err = tools.run(ctx, spec); err != nil {
+		if err = tools.run(ctx, spec, b.Runtime.PackageManager+" "+spec.Arguments[1], secrets); err != nil {
 			return err
+		}
+		if b.Runtime.PackageManager == "npm" && spec.Arguments[1] == "ci" {
+			ciArgs = spec.Arguments
 		}
 	}
 	if b.Runtime.BuildScript != "" {
-		// Dev dependencies were installed explicitly above. Production bundles
-		// must use React's production JSX runtime, matching the serving process.
-		spec.Environment["NODE_ENV"] = "production"
-		spec.Arguments, err = tools.scriptArguments(b.Runtime.PackageManager, b.Runtime.BuildScript)
+		args, err := tools.scriptArguments(b.Runtime.PackageManager, b.Runtime.BuildScript)
 		if err != nil {
 			return err
 		}
-		if err = tools.run(ctx, spec); err != nil {
-			return err
+		build := func() error {
+			// Build with the same production JSX runtime as the serving process.
+			spec.Environment["NODE_ENV"] = "production"
+			spec.Arguments = args
+			return tools.run(ctx, spec, b.Runtime.PackageManager+" run "+b.Runtime.BuildScript, secrets)
+		}
+		if buildErr := build(); buildErr != nil {
+			// npm ci can exit successfully after dropping an optional native
+			// dependency. Retry only when the build actually needs that binding.
+			if ciArgs == nil || ctx.Err() != nil || !missingLockedBinding(directory, buildErr) {
+				return buildErr
+			}
+			if log != nil {
+				_, _ = io.WriteString(log, "Missing locked native dependency. Retrying npm ci and build once.\n")
+			}
+			spec.Environment["NODE_ENV"] = "development"
+			spec.Arguments = ciArgs
+			if err := tools.run(ctx, spec, "npm ci", secrets); err != nil {
+				return err
+			}
+			if err := build(); err != nil {
+				return err
+			}
 		}
 	}
 	if b.Runtime.PruneProduction {
@@ -159,7 +201,7 @@ func Prepare(ctx context.Context, tools Tools, release string, b Bundle, appID s
 			}
 			spec.Arguments = []string{args[0], "prune", "--omit=dev", "--no-audit", "--no-fund"}
 		}
-		if err := tools.run(ctx, spec); err != nil {
+		if err := tools.run(ctx, spec, b.Runtime.PackageManager+" prune", secrets); err != nil {
 			return err
 		}
 	}

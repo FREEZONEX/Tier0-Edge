@@ -24,6 +24,9 @@ func programSourceFingerprint(raw RawInput, ref ExecutionRef) (json.RawMessage, 
 	// Match durable admission's request identity so speculative pure execution
 	// and a host-call fallback cannot accept different inputs under one Run ID.
 	values := []any{ref.StreamID, ref.VersionID, ref.EntryID, ref.SourceID, raw.Input.ResourceRef, raw.TopicID, json.RawMessage(input)}
+	if raw.Input.Message != nil {
+		values = append(values, raw.Input.Message)
+	}
 	if raw.MetadataTopicID != "" || raw.CollectionID != "" {
 		values = append(values, raw.MetadataTopicID, raw.CollectionID)
 	}
@@ -49,9 +52,13 @@ func pureSourceProgramRequest(raw RawInput, ref ExecutionRef, definition StreamD
 	if raw.MetadataTopicID != "" {
 		inputTopicID = raw.MetadataTopicID
 	}
-	metadata := definition.pointContext(strconv.FormatInt(ref.SourceID, 10), input, map[string]any{"sourceId": strconv.FormatInt(ref.SourceID, 10), "streamId": strconv.FormatInt(ref.StreamID, 10),
+	fields := map[string]any{"sourceId": strconv.FormatInt(ref.SourceID, 10), "streamId": strconv.FormatInt(ref.StreamID, 10),
 		"versionId": strconv.FormatInt(ref.VersionID, 10), "runId": runID, "resourceRef": raw.Input.ResourceRef,
-		"topicId": inputTopicID, "collectionId": raw.CollectionID, "receivedAt": raw.Input.ReceivedAt, "dryRun": false})
+		"topicId": inputTopicID, "collectionId": raw.CollectionID, "receivedAt": raw.Input.ReceivedAt, "dryRun": false}
+	if raw.Input.Message != nil {
+		fields["message"] = raw.Input.Message
+	}
+	metadata := definition.pointContext(strconv.FormatInt(ref.SourceID, 10), input, fields)
 	return streamexec.ProgramRequest{SourceAliases: definition.sourceAliases(), Code: definition.Script.Code,
 		TimeoutMs: definition.Script.TimeoutMs, Input: input, Context: metadata, EntryID: ref.EntryID, ExpectedManifest: &manifest,
 		WorkerScope: workerScope}
@@ -73,6 +80,13 @@ func (s *Service) processPureSourceEvent(ctx context.Context, raw RawInput, ref 
 		if err != nil {
 			return true, err
 		}
+	}
+	// A source-event program with no UNS topics or with additional Source
+	// bindings is a host-call workflow (for example MQTT -> Stream -> MQTT).
+	// Probing it on the pure path executes user code once only to reject the
+	// first host call; go straight to the durable execution path instead.
+	if len(manifest.Topics) == 0 || len(manifest.Sources) > 1 {
+		return false, nil
 	}
 	for _, topic := range manifest.Topics {
 		if !topic.Canonical() {

@@ -736,6 +736,12 @@ func (s *supervisor) startService(name string) error {
 		s.progress(name, "starting", supervisorMessage("正在启动 ", "Starting ")+name)
 	}
 	c := s.command(service.exe, service.args...)
+	if name == "source-runtime" {
+		// Keep the host's DSN allowlists local to this child, including on restart.
+		c.Env = append(c.Env[:len(c.Env):len(c.Env)],
+			"TIER0_ODBC_READ_DSNS="+os.Getenv("TIER0_ODBC_READ_DSNS"),
+			"TIER0_ODBC_WRITE_DSNS="+os.Getenv("TIER0_ODBC_WRITE_DSNS"))
+	}
 	if name == "fleet" {
 		// ts_omit_useproxy omits WinHTTP hooks, but some tsnet transports
 		// still clone Go's DefaultTransport (and its environment proxy).

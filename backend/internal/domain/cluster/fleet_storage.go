@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -108,11 +108,10 @@ type storageConnection struct {
 }
 
 func (c storageConnection) endpoint() string {
-	endpoint := c.CenterURL
 	if c.BusinessEndpoint != "" {
-		endpoint = c.BusinessEndpoint
+		return c.BusinessEndpoint
 	}
-	return endpoint
+	return c.CenterURL
 }
 
 func (s *Service) storageConnection() (storageConnection, error) {
@@ -152,8 +151,21 @@ func (s *Service) callStorageConsumer(ctx context.Context, c storageConnection, 
 	}
 	ctx = context.WithValue(ctx, fleetTLSTargetKey{}, fleetTLSTarget{origin: c.endpoint(), pin: c.CenterTLSFingerprint})
 	// A fresh registration at the same URL must not reuse a previous grant.
+	collection := scope == "storage.target" && consumer == ""
+	if collection {
+		s.mu.Lock()
+		until := s.storagePeers[c].retryAt
+		s.mu.Unlock()
+		if wait := time.Until(until); wait > 0 {
+			// This is a local deferral. Do not count the same BUSY twice.
+			return nil, &fleetPeerError{Status: http.StatusTooManyRequests, RetryAfter: wait}
+		}
+	}
 	token, cache, err := s.fleetPeerToken(ctx, c.endpoint(), c.NodeID, scope, resource, consumer, c.RegisteredAt)
 	if err != nil {
+		if collection && storagePeerBusy(err) {
+			s.observeStorageTransport(ctx, c, err)
+		}
 		return nil, err
 	}
 	body, err := json.Marshal(map[string]any{"resourceId": resource, "payload": payload})
@@ -163,12 +175,33 @@ func (s *Service) callStorageConsumer(ctx context.Context, c storageConnection, 
 	responseLimit := fleetResponseBytes
 	if scope == "storage.target" {
 		request, _ := payload.(map[string]any)
+		switch request["action"] {
+		case storageSampleAppendAction, storageRecordProjectionAction, "commitBatch":
+			if consumer == "" {
+				limits := s.storageSampleSendLimits(c)
+				if len(body) > limits.MaxRequestBytes {
+					return nil, ErrInvalid
+				}
+				if limits.Zstd {
+					ctx = fleetlink.WithStorageZstd(ctx)
+				}
+			}
+			// Always charge the original envelope, even when it compresses well.
+			release, e := s.acquireAppendCredit(ctx, int64(len(body)))
+			if e != nil {
+				return nil, e
+			}
+			defer release()
+		}
 		if batch, ok := request["deliveries"].([]repo.CollectionStorageDelivery); ok && len(batch) > 0 &&
 			request["action"] == "commitBatch" && (c.CenterType != "cloud" || request["receiptMode"] != nil) {
 			responseLimit = collectionReceiptResponseBytes
 		}
 	}
 	result, err := transport.send(s, ctx, c, scope, token, body, responseLimit)
+	if collection {
+		s.observeStorageTransport(ctx, c, err)
+	}
 	// Busy responses and transport failures do not invalidate a signed token.
 	// Keep it until expiry or a peer authorization rejection, which also avoids
 	// extra proof exchanges when several storage batches are retried together.
@@ -338,8 +371,17 @@ func (s *Service) ReadCollectionStorage(ctx context.Context, p repo.CollectionSt
 	return raw, nil
 }
 func (s *Service) collectionStorageWorker(ctx context.Context) *outbox.Worker {
+	return s.storageSender(ctx, false)
+}
+
+func (s *Service) storageSender(ctx context.Context, recordsOnly bool) *outbox.Worker {
 	limits := s.storageBatches()
-	store := repo.NewStorageOutboxRepo(ctx)
+	newStore, wait := repo.NewStorageOutboxRepo, s.waitForStorageOutbox
+	if recordsOnly {
+		newStore, wait = repo.NewStorageRecordOutboxRepo, s.waitForRecordPage
+	}
+	store := newStore(ctx)
+	store.PrefetchStoragePages("", limits.unnegotiatedSampleSize(), limits.Record, limits.Stream)
 	// A running Edge can already know this Center's member protocol when
 	// its worker starts. Only its frozen Center ID qualifies a queue head.
 	if conn, err := s.storageConnection(); err == nil {
@@ -348,15 +390,18 @@ func (s *Service) collectionStorageWorker(ctx context.Context) *outbox.Worker {
 		s.mu.Unlock()
 		now := time.Now()
 		if now.Before(peer.expires) {
-			store.PrefetchCollectionPages(conn.CenterID, storageCollectionPrefetch(s.storageSendLimits(conn), s.storagePrefetchWindow(conn)))
+			send := s.storageSendLimits(conn)
+			store.PrefetchStoragePages(conn.CenterID, storageCollectionPrefetch(send, s.storagePrefetchWindow(conn)), send.Record, send.Stream)
 		}
 	}
 	worker := outbox.NewWorker(ctx,
-		outbox.WithStore(store),
+		outbox.WithStore(store), outbox.WithCollectionRetry(storageOutboxRetry),
 		outbox.WithBatchSize(max(limits.unnegotiatedSampleSize(), limits.Record, limits.Stream)),
-		outbox.WithPollInterval(100*time.Millisecond))
+		outbox.WithPollInterval(3*time.Second), outbox.WithIdleWait(wait))
 	worker.RegisterBatch(repo.CollectionStorageEvent, s.DeliverCollectionStorageBatch)
-	worker.RegisterBatch(repo.ProgramCloudOutputEvent, s.DeliverProgramCloudOutputBatch)
+	if !recordsOnly {
+		worker.RegisterBatch(repo.ProgramCloudOutputEvent, s.DeliverProgramCloudOutputBatch)
+	}
 	return worker
 }
 
@@ -372,7 +417,7 @@ func storageCollectionPrefetch(limits storageBatchLimits, window int) int {
 	// A cold Center can finish its first probe before fetching a full window's
 	// worth of additional data. The lease retains the 16 MiB queue bound.
 	pages := min(window+1, storageWindowMax)
-	return pages * max(limits.Sample, limits.Record)
+	return pages * limits.Sample
 }
 
 const (
@@ -412,11 +457,14 @@ func (s *Service) StartCollectionStorage() {
 	// keeps later Samples for the same point behind their predecessors.
 	workers := collectionStorageBackfillWorkerCount()
 	repo.SetCollectionStorageBatchAdmissionSlots(workers)
-	tasks := make([]func(), 0, workers+4)
+	tasks := make([]func(), 0, workers+7)
 	tasks = append(tasks,
 		func() { s.runCollectionStorageWindowExpander(ctx) },
-		func() { s.runFleetSharedWorker(ctx, s.runCollectionStorageRecordBackfill, time.Second) },
-		func() { s.runFleetSharedWorker(ctx, s.reconcileStorageSampleRetention, time.Second) },
+		func() { s.listenStorage(ctx) },
+		func() { s.recoverStorageOnConnect(ctx) },
+		func() { s.runStorageRecords(ctx) },
+		func() { s.runRecordPageSender(ctx) },
+		func() { s.runStorageRetention(ctx) },
 		func() { s.runCollectionStorageWindowRetention(ctx) },
 	)
 	for range workers {
@@ -430,12 +478,6 @@ func (s *Service) StartCollectionStorage() {
 			defer s.storageWg.Done()
 			fn()
 		}(task)
-	}
-}
-
-func (s *Service) reconcileStorageSampleRetention(ctx context.Context) {
-	if _, err := repo.ReconcileCollectionLegacySampleBatchAcks(ctx, 8); err != nil && ctx.Err() == nil {
-		storageBackfillLog.Errorf(ctx, "Fleet Sample legacy retention recovery failed: %v", err)
 	}
 }
 
@@ -454,53 +496,9 @@ func (s *Service) runCollectionStorageWindowRetention(ctx context.Context) {
 		if _, err := repo.PruneCollectionStorageWindows(ctx, before, 1000); err != nil && ctx.Err() == nil {
 			storageBackfillLog.Errorf(ctx, "Collection storage window retention failed: %v", err)
 		}
-	}, time.Minute)
+	}, storageRecoveryInterval)
 }
 
-func (s *Service) runCollectionStorageBackfill(ctx context.Context) {
-	const (
-		backfillIdleWaitMin  = 10 * time.Millisecond
-		backfillIdleWaitMax  = time.Second
-		backfillErrorWaitMin = 100 * time.Millisecond
-		backfillErrorWaitMax = 2 * time.Second
-	)
-	idleWait := backfillIdleWaitMin
-	errorWait := backfillErrorWaitMin
-	for ctx.Err() == nil {
-		count, err := s.stageCollectionStorageBackfillAppend(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		// A completed page releases all locks and rotates its binding before the
-		// next bounded attempt. Keep the idle and failure backoffs independent.
-		wait := time.Millisecond
-		if errors.Is(err, repo.ErrStorageBackfillBusy) {
-			// A metadata mutation is briefly holding the shared gate. Retry at
-			// the minimum interval without logging or backing off as idle.
-			wait = backfillIdleWaitMin
-		} else if err != nil {
-			storageBackfillLog.Errorf(ctx, "collection storage backfill failed: %v", err)
-			wait = errorWait
-			errorWait = min(errorWait*2, backfillErrorWaitMax)
-			idleWait = backfillIdleWaitMin
-		} else {
-			errorWait = backfillErrorWaitMin
-			if count == 0 {
-				wait = idleWait
-				idleWait = min(idleWait*2, backfillIdleWaitMax)
-			} else {
-				idleWait = backfillIdleWaitMin
-			}
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
 func (s *Service) DeliverCollectionStorage(ctx context.Context, event repo.OutboxEvent) error {
 	bounded, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -558,6 +556,7 @@ const (
 type FleetStorageTargetRequest struct {
 	AppendBatch        *storageSampleAppendBatch        `json:"appendBatch,omitempty"`
 	BatchIDs           []string                         `json:"batchIds,omitempty"`
+	RecordProjections  []storageRecordProjection        `json:"recordProjections,omitempty"`
 	RecordProjection   *storageRecordProjection         `json:"recordProjection,omitempty"`
 	ReceiptMode        string                           `json:"receiptMode,omitempty"`
 	Deliveries         []repo.CollectionStorageDelivery `json:"deliveries,omitempty"`
@@ -645,8 +644,11 @@ func (s *Service) deliverStorageGroup(ctx context.Context, group []repo.OutboxEv
 	}
 	conn, connectionErr := s.deliveryConnection(first.Policy.CenterID, first.Policy.TargetCollectionID, first.Policy.CollectionID)
 	if connectionErr != nil {
-		results[group[0].EventID] = connectionErr
+		results[group[0].EventID] = errors.Join(ErrFleetPeerUnavailable, connectionErr)
 		return
+	}
+	if group[0].OtherStorageHeads && first.Kind != "sample" {
+		signalStorage(s.storageSignals().recordPage)
 	}
 	s.deliverSeparatedCollectionStorage(ctx, conn, group, first.Policy, results)
 }
@@ -662,10 +664,10 @@ func recordStorageBatchResults(results map[string]error, events []repo.OutboxEve
 		case failed:
 			// The head's retry fences the suffix, including after a lost reply.
 			results[event.EventID] = outbox.ErrYieldStorageBatch
-		case errors.Is(submitErr, errStorageBatchReceipt):
-			results[event.EventID] = errStorageBatchReceipt
+		case submitErr != nil:
+			results[event.EventID] = submitErr
 		default:
-			results[event.EventID] = errors.New(storageCommitUnconfirmed)
+			results[event.EventID] = errStorageCommitUnconfirmed
 		}
 		failed = true
 	}
@@ -708,6 +710,25 @@ func buildStorageBatch(events []repo.OutboxEvent, centerID string, limits storag
 		batch = append(batch, d)
 	}
 	return batch
+}
+
+var errStorageCommitUnconfirmed = errors.New(storageCommitUnconfirmed)
+
+func storageOutboxRetry(ctx context.Context, event repo.OutboxEvent, err error, attempt int) (string, time.Duration) {
+	code, delay := sampleWindowRetry(ctx, err, attempt)
+	var kind struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(event.Payload, &kind)
+	if kind.Kind == "sample" {
+		return code, delay
+	}
+	if errors.Is(err, errStorageCommitUnconfirmed) || code == "FLEET_SAMPLE_UNCONFIRMED" {
+		// Re-send the original event on its own. A missing acknowledgement
+		// proves neither a permanent failure nor permission to advance the FIFO.
+		return storageCommitUnconfirmed, delay
+	}
+	return "FLEET_RECORD_" + strings.TrimPrefix(code, "FLEET_SAMPLE_"), delay
 }
 
 var errStorageBatchReceipt = errors.New("CENTER_INVALID_BATCH_RECEIPTS")
@@ -834,112 +855,6 @@ func (p *storageWindowClaimPrefetch) observe(now time.Time, elapsed time.Duratio
 	}
 }
 
-func (s *Service) runCollectionStorageWindowExpander(ctx context.Context) {
-	worker := fmt.Sprintf("window-expander-%d", os.Getpid())
-	interval := 50 * time.Millisecond
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	waitInterval := func() bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-			return ctx.Err() == nil
-		}
-	}
-	var loaded storageWindowSample
-	var loadedKey string
-	var loadedPages int
-	var loadedDelay time.Duration
-	var prefetch storageWindowClaimPrefetch
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		claimLimit, appendCenter, windowKey, mergeLimits := s.collectionStorageWindowClaimLimit()
-		started := time.Now()
-		fetchLimit := prefetch.limit(windowKey, started, claimLimit, mergeLimits.Sample)
-		windows, err := repo.ClaimCollectionStorageAppendWindows(ctx, worker, fetchLimit, collectionStorageWindowLock.Milliseconds(), appendCenter)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			logx.WithContext(ctx).Errorf("collection storage window claim failed: %v", err)
-			if !waitInterval() {
-				return
-			}
-			continue
-		}
-		prefetch.observe(time.Now(), time.Since(started), claimLimit, fetchLimit, windows)
-		if len(windows) == 0 {
-			loaded, loadedPages, loadedDelay = storageWindowSample{}, 0, 0
-			if !waitInterval() {
-				return
-			}
-			continue
-		}
-		work := planCollectionStorageWindows(ctx, windows, claimLimit, mergeLimits.Sample, mergeLimits.MaxRequestBytes)
-		// Legacy intents retain Collection order; Sample windows for independent
-		// points can progress concurrently even while another point retries.
-		type outcome struct {
-			measure storageAppendWindowMeasure
-			err     error
-		}
-		outcomes := make(chan outcome, len(work))
-		for _, group := range work {
-			go func(group collectionStorageWindowWork) {
-				result := outcome{measure: storageAppendWindowMeasure{centerID: appendCenter}}
-				workCtx := context.WithValue(ctx, storageAppendWindowMeasureKey{}, &result.measure)
-				result.err = s.deliverCollectionStorageWindowWork(workCtx, group)
-				outcomes <- result
-			}(group)
-		}
-		failed := false
-		var total storageAppendWindowMeasure
-		for range work {
-			result := <-outcomes
-			failed = failed || result.err != nil
-			total.items += result.measure.items
-			total.bytes += result.measure.bytes
-			total.pages += result.measure.pages
-			total.receiptDelay += result.measure.receiptDelay
-			if signal := storageDeliveryCongestion(ctx, result.err); signal != 0 {
-				s.storageWindow.Observe(windowKey, storageWindowSample{At: time.Now(), Congestion: signal})
-			}
-		}
-		if !failed && total.pages != 0 && windowKey != "" && len(work) == claimLimit {
-			now := time.Now()
-			// Small input windows can finish below the control loop's timing
-			// floor. Combine consecutive loaded waves at the same limit.
-			if loaded.Window != claimLimit || loadedKey != windowKey {
-				loaded = storageWindowSample{StartedAt: started, Window: claimLimit, Saturated: true, Backlogged: true}
-				loadedKey, loadedPages, loadedDelay = windowKey, 0, 0
-			}
-			loaded.LoadedFor += now.Sub(started)
-			loaded.AckedItems += total.items
-			loaded.AckedBytes += total.bytes
-			loadedPages += total.pages
-			loadedDelay += total.receiptDelay
-			if loaded.LoadedFor >= storageWindowMinLoaded {
-				loaded.At = now
-				loaded.MeanReceiptDelay = loadedDelay / time.Duration(loadedPages)
-				s.storageWindow.Observe(windowKey, loaded)
-				loaded, loadedPages, loadedDelay = storageWindowSample{}, 0, 0
-			}
-		} else {
-			loaded, loadedPages, loadedDelay = storageWindowSample{}, 0, 0
-		}
-		if failed {
-			if !waitInterval() {
-				return
-			}
-		}
-	}
-}
-
 func (s *Service) collectionStorageWindowClaimLimit() (int, string, string, storageBatchLimits) {
 	conn, err := s.storageConnection()
 	if err != nil {
@@ -957,17 +872,4 @@ func (s *Service) expandCollectionStorageWindow(ctx context.Context, window repo
 		err = s.appendCollectionStorageWindow(ctx, window, intent, false)
 	}
 	return retryCollectionStorageWindow(ctx, window, err)
-}
-
-func retryCollectionStorageWindow(ctx context.Context, window repo.CollectionStorageWindow, err error) error {
-	if err == nil {
-		return nil
-	}
-	attempts := window.Attempts + 1
-	next := outbox.NextRetryTime(attempts, time.Now().UTC())
-	if retryErr := repo.RetryCollectionStorageWindow(ctx, window, attempts, next, err.Error()); retryErr != nil {
-		logx.WithContext(ctx).Errorf("collection storage window retry update failed window=%s err=%v", window.WindowID, retryErr)
-	}
-	logx.WithContext(ctx).Errorf("collection storage window expansion failed window=%s attempts=%d err=%v", window.WindowID, attempts, err)
-	return err
 }

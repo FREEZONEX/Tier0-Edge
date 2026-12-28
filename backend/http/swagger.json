@@ -14168,7 +14168,7 @@
     "/api/core/app-runtime/launchpad/preferences": {
       "put": {
         "summary": "NativeAppLaunchpadPreferences",
-        "description": "Replace personal root ordering and pins; at most 2000 unique visible UUIDs per array; stale revision returns 409",
+        "description": "Save personal order and pins (up to 2000 visible App UUIDs each) and up to 100 folders. Omit folders to keep them or send [] to clear. A stale revision returns 409.",
         "operationId": "NativeAppLaunchpadPreferences",
         "responses": {
           "200": {
@@ -40279,6 +40279,152 @@
           "openapi/v1/connectors"
         ]
       }
+    },
+    "/api/core/mcp/oauth/admin/grants": {
+      "get": {
+        "operationId": "McpOAuthAdminGrants",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Envelope"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32",
+            "default": "1"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32",
+            "default": "10"
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "includeHistory",
+            "in": "query",
+            "required": false,
+            "type": "boolean",
+            "format": "boolean"
+          }
+        ],
+        "tags": [
+          "core/mcpoauth"
+        ],
+        "consumes": [
+          "multipart/form-data"
+        ]
+      }
+    },
+    "/api/core/mcp/oauth/admin/grants/revoke": {
+      "post": {
+        "operationId": "McpOAuthAdminGrantRevoke",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Envelope"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/McpOAuthGrantRevokeReq"
+            }
+          }
+        ],
+        "tags": [
+          "core/mcpoauth"
+        ]
+      }
+    },
+    "/api/core/uns/sources/{sourceId}/camera/frame": {
+      "post": {
+        "summary": "获取本机 RTSP 相机单帧",
+        "description": "仅可读取当前连接配置。指定 mediaRef 时仅读取未过期的对应帧，省略时临时预览。返回 JPEG 及 X-Capture-Ms。",
+        "operationId": "SourceCameraFrame",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "type": "file"
+            },
+            "headers": {
+              "X-Capture-Ms": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sourceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SourceCameraFrameReq"
+            }
+          }
+        ],
+        "tags": [
+          "core/sourcestream"
+        ],
+        "produces": [
+          "image/jpeg"
+        ]
+      }
+    },
+    "/api/core/v2/fleet/connection/reconnect": {
+      "post": {
+        "operationId": "corefleetV2ConnectionReconnect",
+        "summary": "Retry the current Edge registration without changing credentials or access permissions",
+        "tags": [
+          "Fleet"
+        ],
+        "parameters": [
+          {
+            "in": "body",
+            "name": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/FleetV2Contract_FleetV2Reconnect"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "schema": {
+              "$ref": "#/definitions/FleetV2Contract_FleetV2Envelope"
+            }
+          }
+        }
+      }
     }
   },
   "definitions": {
@@ -45465,6 +45611,12 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NativeAppLaunchpadFolder"
           }
         }
       },
@@ -53302,6 +53454,73 @@
               }
             }
           }
+        },
+        "updateTargets": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "table",
+              "columns",
+              "keys"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "table": {
+                "type": "string",
+                "maxLength": 127
+              },
+              "columns": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "maxLength": 63
+                }
+              },
+              "keys": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "maxLength": 63
+                }
+              }
+            }
+          }
+        },
+        "procedures": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "procedure",
+              "parameters"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "procedure": {
+                "type": "string",
+                "maxLength": 127
+              },
+              "parameters": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 64,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "maxLength": 63
+                }
+              }
+            }
+          }
         }
       },
       "type": "object",
@@ -53311,7 +53530,7 @@
           "queries"
         ]
       },
-      "description": "Database connection. A connection-only Source uses Stream acquisition.queries for SQL reads."
+      "description": "Database connection. ODBC uses odbc://DSN with separate read and write Sources. Declare updates and procedures only for ODBC. A connection-only Source uses Stream acquisition.queries for SQL reads."
     },
     "UnsV2Contract_TeamcenterFileSelection": {
       "additionalProperties": false,
@@ -53493,6 +53712,7 @@
             "open-protocol",
             "kafka",
             "tcp",
+            "rtsp",
             "opcda",
             "s7",
             "knxnet-ip",
@@ -53623,6 +53843,45 @@
               "type": "integer",
               "minimum": 1000,
               "maximum": 3600000
+            }
+          }
+        },
+        "camera": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "maxFps",
+            "maxWidth",
+            "jpegQuality",
+            "sampling"
+          ],
+          "properties": {
+            "maxFps": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 5
+            },
+            "maxWidth": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 4096
+            },
+            "jpegQuality": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "sampling": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "fixed"
+                }
+              }
             }
           }
         },
@@ -54281,6 +54540,38 @@
               "role": {
                 "const": "server"
               }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "rtsp"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "camera"
+            ],
+            "properties": {
+              "endpoint": {
+                "pattern": "^rtsp://"
+              },
+              "role": {
+                "const": "client"
+              }
+            }
+          },
+          "else": {
+            "x-not": {
+              "required": [
+                "camera"
+              ]
             }
           }
         },
@@ -55205,6 +55496,59 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 10000
+                  },
+                  "writePoints": {
+                    "type": "array",
+                    "maxItems": 512,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "address",
+                        "dataType",
+                        "count"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+                        },
+                        "address": {
+                          "type": "string",
+                          "maxLength": 256,
+                          "description": "symbol:.speed or 0x4020:byteOffset"
+                        },
+                        "dataType": {
+                          "type": "string",
+                          "enum": [
+                            "BOOL",
+                            "SINT",
+                            "USINT",
+                            "BYTE",
+                            "INT",
+                            "UINT",
+                            "WORD",
+                            "DINT",
+                            "UDINT",
+                            "DWORD",
+                            "LINT",
+                            "ULINT",
+                            "LWORD",
+                            "REAL",
+                            "LREAL",
+                            "STRING",
+                            "STRING_LATIN1",
+                            "WSTRING"
+                          ]
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1024
+                        }
+                      }
+                    }
                   }
                 }
               },
@@ -57861,7 +58205,8 @@
             "heidenhain-lsv2",
             "fanuc-focas",
             "bacnet-ip",
-            "opcda"
+            "opcda",
+            "rtsp"
           ]
         },
         "role": {
@@ -57974,6 +58319,45 @@
               "type": "integer",
               "minimum": 1000,
               "maximum": 3600000
+            }
+          }
+        },
+        "camera": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "maxFps",
+            "maxWidth",
+            "jpegQuality",
+            "sampling"
+          ],
+          "properties": {
+            "maxFps": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 5
+            },
+            "maxWidth": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 4096
+            },
+            "jpegQuality": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "sampling": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "fixed"
+                }
+              }
             }
           }
         },
@@ -59600,6 +59984,14 @@
           "pattern": "^[1-9][0-9]*$",
           "maxLength": 19,
           "description": "对象 ID（字符串），从发现或读取接口取得；不要把名称当成 ID。"
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "full"
+          ],
+          "default": "full"
         }
       },
       "required": [
@@ -71783,10 +72175,6 @@
         "idempotencyKey"
       ]
     },
-    "mapstringinterface": {
-      "type": "object",
-      "additionalProperties": true
-    },
     "ConnectorHeader": {
       "type": "object",
       "properties": {
@@ -71835,6 +72223,73 @@
       "title": "NativeAppConfigurationUpdateReq",
       "required": [
         "expectedRevision"
+      ]
+    },
+    "NativeAppLaunchpadFolder": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "appIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "title": "NativeAppLaunchpadFolder",
+      "required": [
+        "id",
+        "name",
+        "appIds"
+      ]
+    },
+    "SourceCameraFrameReq": {
+      "type": "object",
+      "properties": {
+        "configRevision": {
+          "type": "string"
+        },
+        "mediaRef": {
+          "type": "string"
+        }
+      },
+      "title": "SourceCameraFrameReq",
+      "required": [
+        "configRevision"
+      ]
+    },
+    "mapstringinterface": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "FleetV2Contract_FleetV2Reconnect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "centerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "registeredAt": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "centerId",
+        "nodeId",
+        "registeredAt"
       ]
     }
   },

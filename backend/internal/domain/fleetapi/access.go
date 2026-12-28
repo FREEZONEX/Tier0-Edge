@@ -8,6 +8,9 @@ import (
 // OperationAllowed is the shared Fleet admission check for MCP discovery and
 // execution. Individual operations still validate the requested target.
 func OperationAllowed(op string, subject contextx.Subject) bool {
+	if op == "connectionReconnect" && (subject.AuthType != "session" || subject.MCPRestricted) {
+		return false
+	}
 	permission, scope := OperationAccess(op)
 	return permission != "" && subject.UserID > 0 && subject.APIKeyAppID == "" &&
 		contextx.HasIdentity(subject) && contextx.HasResource(subject, permission) &&
@@ -22,7 +25,7 @@ func OperationAccess(op string) (permission, scope string) {
 		return "iam.user.view", "fleet.local"
 	case "controlGrantsCatalog", "controlGrantsGet", "controlGrantsSave":
 		return "fleet.connection.manage", "fleet.control.grant"
-	case "connectionConfigure", "connectionCollectionsSave", "connectionAccessGet", "connectionAccessSave":
+	case "connectionConfigure", "connectionReconnect", "connectionCollectionsSave", "connectionAccessGet", "connectionAccessSave":
 		return "fleet.connection.manage", "fleet.local"
 	case "currentGet":
 		return "fleet.container.view", "fleet.local"

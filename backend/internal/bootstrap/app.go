@@ -290,6 +290,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	// Every out-of-process adapter lives in the one source-runtime process.
 	app.SourceModbus = sourceprotocol.NewRemoteModbus(c.SourceStream.RuntimeSocket)
 	sourceRuntime.Register(sourcestream.ModbusTCP, app.SourceModbus)
+	sourceRuntime.Register(sourcestream.EdgeSQL, sourceprotocol.NewODBC(c.SourceStream.RuntimeSocket))
 	opcuaRuntime := sourceprotocol.NewOPCUA(c.SourceStream.RuntimeSocket)
 	sourceRuntime.Register(sourcestream.OPCUA, opcuaRuntime)
 	sourceRuntime.RegisterServer(sourcestream.OPCUA, opcuaRuntime)
@@ -298,6 +299,7 @@ func New(ctx context.Context, c config.Config) (*App, error) {
 	sourceRuntime.Register(sourcestream.OPCDA, sourceprotocol.NewRemoteFieldbus(c.SourceStream.RuntimeSocket, sourcestream.OPCDA))
 	sourceRuntime.Register(sourcestream.S7, sourceprotocol.NewRemoteFieldbus(c.SourceStream.RuntimeSocket, sourcestream.S7))
 	sourceRuntime.Register(sourcestream.Kafka, sourceprotocol.KafkaDriver{})
+	sourceRuntime.Register(sourcestream.RTSP, sourceprotocol.NewRTSPDriver())
 	tcpRuntime := &sourceprotocol.TCPDriver{PortStart: c.SourceStream.TCPPortStart, PortEnd: c.SourceStream.TCPPortEnd}
 	sourceRuntime.Register(sourcestream.TCP, tcpRuntime)
 	sourceRuntime.RegisterServer(sourcestream.TCP, tcpRuntime)

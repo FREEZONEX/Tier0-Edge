@@ -148,30 +148,14 @@ type storagePageTransport struct {
 	caFile     string
 	requirePKI bool
 	createdAt  time.Time
-	sharedPool bool
+	binding    storageConnection
 }
 
 const storagePagePoolLifetime = time.Minute
 
-// Reuse TLS only for one lease, the registered SPKI pin and the exact
-// Collection execution URL. Token bootstrap and other actions keep their own
-// transport. Every request still supplies its resource-scoped bearer token.
-func (s *Service) storagePageTransport(ctx context.Context, conn storageConnection) (context.Context, func(), error) {
-	target := fleetTLSTarget{origin: conn.endpoint(), pin: conn.CenterTLSFingerprint}
-	endpoint := strings.TrimRight(target.origin, "/") + "/api/node/v1/fleet/execution/storage/target"
-	ctx = context.WithValue(ctx, fleetTLSTargetKey{}, target)
-	transport, caHash, err := s.newFleetTransport(ctx, endpoint)
-	if err != nil {
-		return nil, nil, err
-	}
-	return context.WithValue(ctx, storageTransportKey{}, storagePageTransport{endpoint: endpoint, target: target, transport: transport, caHash: caHash,
-		caFile: s.cfg.TLSCAFile, requirePKI: s.cfg.ManagedFleetTLS(), createdAt: time.Now()}), transport.CloseIdleConnections, nil
-}
-
-// Fresh windows are often only a few hundred rows. One bounded, service-owned
-// pool reuses the actual HTTP/2 connection across those windows, without sharing
-// token bootstrap or arbitrary endpoints. Trust changes evict the sole slot;
-// idle connections expire and a short absolute lifetime refreshes system roots.
+// Record and Sample pages share one bounded HTTPS pool for the same
+// registration, target, pin and trust policy. Token exchange and unrelated
+// endpoints are never pooled here. Every request still needs its own grant.
 func (s *Service) reuseStoragePageTransport(ctx context.Context, conn storageConnection) (context.Context, error) {
 	target := fleetTLSTarget{origin: conn.endpoint(), pin: conn.CenterTLSFingerprint}
 	origin, err := url.Parse(target.origin)
@@ -198,7 +182,7 @@ func (s *Service) reuseStoragePageTransport(ctx context.Context, conn storageCon
 	default:
 	}
 	pool := s.storagePagePool
-	if pool != nil && (pool.endpoint != endpoint || pool.target != target || pool.caFile != s.cfg.TLSCAFile || pool.caHash != currentCA ||
+	if pool != nil && (pool.binding != conn || pool.endpoint != endpoint || pool.target != target || pool.caFile != s.cfg.TLSCAFile || pool.caHash != currentCA ||
 		pool.requirePKI != s.cfg.ManagedFleetTLS() || time.Since(pool.createdAt) >= storagePagePoolLifetime) {
 		pool.transport.CloseIdleConnections()
 		s.storagePagePool = nil
@@ -216,7 +200,7 @@ func (s *Service) reuseStoragePageTransport(ctx context.Context, conn storageCon
 		transport.MaxConnsPerHost = storageWindowMax
 		transport.IdleConnTimeout = 30 * time.Second
 		pool = &storagePageTransport{endpoint: endpoint, target: target, transport: transport, caHash: caHash, caFile: s.cfg.TLSCAFile,
-			requirePKI: s.cfg.ManagedFleetTLS(), createdAt: time.Now(), sharedPool: true}
+			requirePKI: s.cfg.ManagedFleetTLS(), createdAt: time.Now(), binding: conn}
 		s.storagePagePool = pool
 	}
 	return context.WithValue(ctx, storageTransportKey{}, *pool), nil
@@ -239,14 +223,12 @@ func (s *Service) storagePageTrustCurrent(ctx context.Context) bool {
 	if pool.caFile != s.cfg.TLSCAFile || pool.requirePKI != s.cfg.ManagedFleetTLS() {
 		return false
 	}
-	if pool.sharedPool {
-		s.mu.Lock()
-		current := s.storagePagePool
-		valid := current != nil && current.transport == pool.transport && time.Since(pool.createdAt) < storagePagePoolLifetime
-		s.mu.Unlock()
-		if !valid {
-			return false
-		}
+	s.mu.Lock()
+	current := s.storagePagePool
+	valid := current != nil && current.transport == pool.transport && time.Since(pool.createdAt) < storagePagePoolLifetime
+	s.mu.Unlock()
+	if !valid {
+		return false
 	}
 	if s.cfg.TLSCAFile == "" {
 		return true
@@ -302,6 +284,9 @@ func (s *Service) fleetHTTPHeadersLimit(ctx context.Context, endpoint, token str
 	}
 	response, err := client.Do(req)
 	if err != nil {
+		if strings.HasSuffix(endpoint, "/api/node/v1/fleet/execution/storage/target") {
+			err = errors.Join(errStorageReplyLost, err)
+		}
 		return nil, sourcestream.WithNativeError(errors.Join(ErrFleetPeerUnavailable, err), sourcestream.NativeErrorInfo(err))
 	}
 	defer response.Body.Close()
@@ -312,9 +297,18 @@ func (s *Service) fleetHTTPHeadersLimit(ctx context.Context, endpoint, token str
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
 	if err != nil || len(raw) > responseLimit {
+		if err != nil && success && strings.HasSuffix(endpoint, "/api/node/v1/fleet/execution/storage/target") {
+			err = errors.Join(errStorageReplyLost, err)
+		}
 		return nil, sourcestream.WithNativeError(errors.Join(ErrInvalid, err), sourcestream.NativeErrorInfo(err))
 	}
-	return decodeFleetReply(endpoint, response.StatusCode, raw, success)
+	reply, decodeErr := decodeFleetReply(endpoint, response.StatusCode, raw, success)
+	var peer *fleetPeerError
+	if !success && errors.As(decodeErr, &peer) && (strings.HasSuffix(endpoint, "/api/node/v1/fleet/execution/storage/target") ||
+		strings.HasSuffix(endpoint, "/api/node/v1/fleet/execution/tokens/exchange")) {
+		peer.RetryAfter = fleetlink.ParseRetryAfter(response.Header.Get("Retry-After"))
+	}
+	return reply, decodeErr
 }
 func decodeFleetReply(endpoint string, status int, raw []byte, success bool) (json.RawMessage, error) {
 	if !success {
@@ -335,7 +329,7 @@ func decodeFleetReply(endpoint string, status int, raw []byte, success bool) (js
 		parseErr := json.Unmarshal(raw, &conflict)
 		// Cloud storage uses the numeric code/msg envelope; Enterprise uses
 		// error.code. Only preserve the fixed Stream reasons, never raw messages.
-		if conflict.Error.Code == "" && strings.HasSuffix(endpoint, "/api/node/v1/fleet/execution/storage/target") && knownStreamOutputCode(conflict.Msg) {
+		if conflict.Error.Code == "" && strings.HasSuffix(endpoint, "/api/node/v1/fleet/execution/storage/target") && (knownStreamOutputCode(conflict.Msg) || conflict.Msg == "FLEET_SAMPLE_APPEND_BUSY" || conflict.Msg == "FLEET_STORAGE_BUSY" || conflict.Msg == "FLEET_BUSY") {
 			conflict.Error.Code = conflict.Msg
 		}
 		if (status == http.StatusServiceUnavailable || status == http.StatusBadRequest) &&
@@ -361,7 +355,8 @@ func decodeFleetReply(endpoint string, status int, raw []byte, success bool) (js
 		if (status == 400 || status == 422) && conflict.Error.Code == "INVALID_REQUEST" {
 			return nil, &unsv2.Fault{Code: "INVALID_REQUEST", Message: "Edge rejected the configuration", Path: conflict.Error.Path, Reason: conflict.Error.Reason}
 		}
-		peer := &fleetPeerError{Status: status, Code: conflict.Error.Code}
+		peer := &fleetPeerError{Status: status, Code: conflict.Error.Code,
+			responded: parseErr == nil && (conflict.Error.Code != "" || conflict.Msg != "")}
 		if parseErr != nil {
 			return nil, sourcestream.WithNativeError(errors.Join(peer, parseErr), sourcestream.NativeErrorInfo(parseErr))
 		}
@@ -399,6 +394,7 @@ func (s *Service) StartCollaborationWorker() {
 		s.storageCtx = ctx
 	}
 	s.collabStarted = true
+	s.management.wake = make(chan *managementRetry, 1)
 	type periodicWorker struct {
 		work     func(context.Context)
 		interval time.Duration
@@ -407,15 +403,15 @@ func (s *Service) StartCollaborationWorker() {
 	workers := []periodicWorker{
 		{s.reconcileFleetHeartbeat, fleetprotocol.HeartbeatInterval, 12 * time.Second},
 		{s.reconcileConnectionSwitch, 3 * time.Second, 90 * time.Second},
-		{s.ReconcileStorageDefinitions, 3 * time.Second, 20 * time.Second},
 	}
 	if runtimeenv.IsK3s() {
 		workers = append(workers, periodicWorker{s.restoreFleetOverlay, 15 * time.Second, 30 * time.Second})
 	}
-	s.storageWg.Add(len(workers) + 1)
+	s.storageWg.Add(len(workers) + 2)
 	s.storageMu.Unlock()
 
 	go func() { defer s.storageWg.Done(); s.runManagement(ctx) }()
+	go func() { defer s.storageWg.Done(); s.runStorageDefinitions(ctx) }()
 	for _, w := range workers {
 		go func(w periodicWorker) {
 			defer s.storageWg.Done()
@@ -425,8 +421,10 @@ func (s *Service) StartCollaborationWorker() {
 }
 
 type fleetPeerError struct {
-	Status int
-	Code   string
+	responded  bool
+	RetryAfter time.Duration
+	Status     int
+	Code       string
 }
 
 func (e *fleetPeerError) Error() string {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  opcdaResourceIsItem,
   opcdaResourceItemId,
   opcdaValueKind,
   opcdaWriteValueType,
@@ -644,6 +645,22 @@ test('legacy KNX DPT 16.001 passes through writeback targets without migration',
   assert.equal(target.pointAcquisition.dpt, '16.001');
 });
 
+test('OPC DA item selection is independent of browsing and does not grant write access', () => {
+  const metadata = { browsable: true, isItem: true, itemId: 'Plant', writable: false };
+  assert.equal(opcdaResourceIsItem({ metadata }), true);
+  assert.equal(opcdaResourceIsItem({ metadata: { browsable: true, isItem: false } }), false);
+  assert.equal(opcdaResourceIsItem({ metadata: { browsable: false, isItem: true } }), true);
+  assert.equal(opcdaResourceIsItem({ metadata: { browsable: false, isItem: false } }), false);
+  assert.equal(opcdaResourceIsItem({ metadata: { browsable: true } }), false);
+  assert.equal(opcdaResourceIsItem({ metadata: { browsable: false } }), true);
+  const source = {
+    protocol: 'opcda',
+    document: { opcda: { itemIds: ['Plant'] } },
+    resources: [{ id: 'opcda:Plant', metadata }],
+  };
+  assert.deepEqual(resolveProtocolAdapter(source).listWritableCandidates(source), []);
+});
+
 test('OPC DA writeback keeps Boolean and String types and executes typed JSON overrides', async () => {
   assert.equal(
     opcdaResourceItemId({ id: 'opcda:Bucket Brigade.Boolean', metadata: { itemId: 'Bucket Brigade.Boolean' } }),
@@ -850,4 +867,37 @@ test('OPC DA writeback preserves legitimate opcda-prefixed raw item IDs and comp
     ref: 'opcda:Bucket Brigade.Real4',
     payload: { value: 0.123456789, valueType: 'r4' },
   });
+});
+
+test('ADS writeback uses only connection targets, preserving typed readback and collection isolation', async () => {
+  const source = {
+    id: '25',
+    configRevision: 2,
+    protocol: 'ads',
+    document: { industrial: { writePoints: [{ id: 'speed', address: 'symbol:.speed', dataType: 'REAL', count: 4 }] } },
+    resources: [{ id: 'ads:symbol:.other', metadata: { writable: true } }],
+  };
+  const adapter = resolveProtocolAdapter(source);
+  const candidates = adapter.listWritableCandidates(source);
+  assert.deepEqual(
+    candidates.map((c) => c.resourceRef),
+    ['ads:write:speed']
+  );
+  const spec = initialWritebackSpec(source);
+  spec.targets = candidates.map((c) => targetFromCandidate(c, new Set()));
+  const doc = writebackProgram(baseDoc, spec);
+  assert.equal(doc.sources[0].acquisition, undefined);
+  const writes = [];
+  const { handler } = runCompiledProgram(doc.script, {
+    async read() {
+      return { value: Math.fround(0.123456789) };
+    },
+    async write(ref, payload) {
+      writes.push({ ref, payload });
+      return { receipt: 'operation-accepted' };
+    },
+  });
+  const result = await handler({ input: { mode: 'execute', targetIds: ['speed'], values: { speed: 0.123456789 } } });
+  assert.equal(result.results[0].verified, true);
+  assert.deepEqual(writes, [{ ref: 'ads:write:speed', payload: { value: 0.123456789 } }]);
 });

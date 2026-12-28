@@ -17,7 +17,7 @@ const WritebackValueField: FC<{
   const [jsonError, setJsonError] = useState(false);
 
   useEffect(() => {
-    if (target.valueKind !== 'json') return;
+    if (target.valueKind !== 'json' || (jsonError && value === undefined)) return;
     try {
       const parsed = JSON.parse(jsonText);
       if (JSON.stringify(parsed) === JSON.stringify(value)) return;
@@ -152,6 +152,7 @@ const WritebackValueField: FC<{
                 onChange(parsed);
               } catch {
                 setJsonError(true);
+                if (target.resourceRef.startsWith('sql-')) onChange(undefined);
               }
             }}
           />

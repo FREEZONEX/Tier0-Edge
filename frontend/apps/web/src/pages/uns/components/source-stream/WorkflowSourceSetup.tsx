@@ -4,6 +4,7 @@ import { Alert, App, AutoComplete, Badge, Input, Select, Spin, Tag } from 'antd'
 import { ChevronDown, Plug } from '@carbon/icons-react';
 import { sql as sqlLang } from '@codemirror/lang-sql';
 import { EditorView } from '@codemirror/view';
+import { sameRuntimeInt64 } from '@/apis/core-api/runtime-int64';
 import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
 import { type Source } from '@/apis/core-api/source-stream';
 import { useTranslate } from '@/hooks';
@@ -14,12 +15,14 @@ import SourceProtocolIcon, { protocolIconId } from './SourceProtocolIcon';
 import { getStreamCodemirrorTheme } from './stream-codemirror-theme';
 import { hasPermission } from '@/utils/auth';
 import { credentialKindForDocument } from './source-credentials';
+import { isOdbc, isOdbcWriter } from './odbc';
+import OdbcSchemaBrowser from './OdbcSchemaBrowser';
 import WorkflowEventResources from './WorkflowEventResources';
 import SourcePicker from './SourcePicker';
 import SourceCreateDialog from './SourceCreateDialog';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { isWorkflowHTTP as isHTTP, usesResourceCatalog } from './workflow-initial';
-import { sourceInsertionModes } from './program-document';
+import { CAMERA_EVENTS, sourceInsertionModes } from './program-document';
 import { workflowSource, type WorkflowSource, type WorkflowConnection } from './program-workflow';
 import HelpTooltip from '@/components/help-tooltip';
 import styles from './workflow.module.scss';
@@ -85,9 +88,9 @@ export default function WorkflowSourceSetup({
     setFailed(false);
     if (value?.id) {
       setLoading(true);
-      (boundSource && boundSource.id === Number(value.id) && !retry
+      (boundSource && sameRuntimeInt64(boundSource.id, value.id) && !retry
         ? Promise.resolve(boundSource)
-        : sourceStreamApi.source(Number(value.id))
+        : sourceStreamApi.source(value.id)
       )
         .then(async (item) => {
           if (!alive) return;
@@ -127,6 +130,7 @@ export default function WorkflowSourceSetup({
         resources.set(item.resourceRef, typeof controller === 'string' ? item.name + ' · ' + controller : item.name);
       }
     }
+    if (source?.protocol === 'rtsp' && event) resources.set(CAMERA_EVENTS, t('SourceStream.camera.events'));
     if (source?.protocol === 'usb-hid' && event) resources.set('usb-hid:text', t('Workflow.deviceText'));
     if (source?.protocol === 'tcp' && event) resources.set('tcp:frames', t('TCP.frames'));
     if (source?.protocol === 'opcua' && source.document.role === 'server') {
@@ -170,6 +174,7 @@ export default function WorkflowSourceSetup({
   const streamSQL =
     !event &&
     source?.protocol === 'edge-sql' &&
+    !isOdbcWriter(source.document) &&
     !source.document.sql?.query &&
     !Object.keys(source.document.sql?.queries ?? {}).length;
   const selectedQuery =
@@ -195,20 +200,23 @@ export default function WorkflowSourceSetup({
     (!event && !!item.document.sourceType) ||
     (item.document.role === 'server' && (item.protocol === 'opcua' || (event && item.protocol === 'mqtt')));
   const eligible = (item: Source) =>
-    (!event && (isHTTP(item) || (boundSource?.protocol === 'opcua' && item.document.role !== 'server'))) ||
-    (event && item.protocol === 'usb-hid') ||
-    (usesResourceCatalog(item) &&
-      (event ? ['mqtt', 'modbus-tcp'].includes(item.protocol) : item.protocol !== 'mqtt')) ||
-    canDiscover(item) ||
-    item.resources.some((resource) =>
-      sourceInsertionModes(item, resource.id, resource).includes(event ? 'source-event' : 'read')
-    );
+    !isOdbcWriter(item.document) &&
+    ((!event &&
+      (isHTTP(item) ||
+        (boundSource?.protocol === 'opcua' && item.document.role !== 'server' && item.protocol !== 'rtsp'))) ||
+      (event && (item.protocol === 'usb-hid' || item.protocol === 'rtsp')) ||
+      (usesResourceCatalog(item) &&
+        (event ? ['mqtt', 'modbus-tcp'].includes(item.protocol) : item.protocol !== 'mqtt')) ||
+      canDiscover(item) ||
+      item.resources.some((resource) =>
+        sourceInsertionModes(item, resource.id, resource).includes(event ? 'source-event' : 'read')
+      ));
   const probe = async () => {
     if (!source) return;
     setEnabling(true);
     try {
       const result = await sourceStreamApi.probe(source.id);
-      if (result.health === 'healthy') message.success(sourceCheckSuccess(result, t));
+      if (result.health === 'healthy') message.success(sourceCheckSuccess(result, source, t));
       else message.warning(sourceCheckMessage(result, source.protocol, t));
       setRetry((count) => count + 1);
     } catch {
@@ -315,9 +323,14 @@ export default function WorkflowSourceSetup({
       )}
       {source && (
         <>
+          {!event && canViewConfig && isOdbc(source.document) && !isOdbcWriter(source.document) && (
+            <OdbcSchemaBrowser key={source.id + ':' + source.revision} source={source} />
+          )}
           {streamSQL && value && (
             <div className={styles.field}>
-              <span>SQL</span>
+              <span className={styles['inline-row']}>
+                SQL{isOdbc(source.document) && <HelpTooltip title={t('SourceStream.odbc.queryHint')} />}
+              </span>
               <ProCodemirror
                 value={value.statement ?? ''}
                 placeholder="SELECT ..."

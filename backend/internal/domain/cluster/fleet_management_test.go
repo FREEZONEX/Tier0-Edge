@@ -5,8 +5,11 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/proxy"
 )
 
 // 心跳需在序列化后仍能区分无容器清单、采集不完整和最后一个容器已移除。
@@ -66,6 +70,103 @@ func TestFleetManagementAgentProjection(t *testing.T) {
 		require.Equal(t, original.Username, agent.Username)
 		require.Equal(t, original.ClientID, agent.ClientID)
 	}
+}
+
+// 用本地 TLS 服务接收真实签名请求，测试组网拨号只连接该服务。
+type bootstrapTestAgent struct {
+	fleetRelayAgent
+	network fleetprotocol.NetworkStatus
+	server  string
+}
+
+func (a *bootstrapTestAgent) NetworkStatus(context.Context) (*fleetprotocol.NetworkStatus, error) {
+	return &a.network, nil
+}
+
+func (a *bootstrapTestAgent) OverlaySOCKSDialer(string, proxy.Dialer) (proxy.ContextDialer, error) {
+	return a, nil
+}
+
+func (a *bootstrapTestAgent) DialContext(ctx context.Context, network, _ string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, network, a.server)
+}
+
+func TestFleetBootstrapSignedEndpoint(t *testing.T) {
+	const origin = "https://100.64.0.1"
+	requests := make(chan []byte, 2)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests <- body
+		// 拒绝后不得改用旧回访协议重试。
+		http.Error(w, `{"error":{"code":"FLEET_UNAUTHORIZED"}}`, http.StatusForbidden)
+	}))
+	defer server.Close()
+	leaf := filepath.Join(t.TempDir(), "ingress.pem")
+	require.NoError(t, os.WriteFile(leaf, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
+	pin := digest(server.Certificate().RawSubjectPublicKeyInfo)
+	ctx := context.WithValue(t.Context(), fleetTLSTargetKey{}, fleetTLSTarget{origin: origin, pin: pin})
+	agent := &bootstrapTestAgent{server: server.Listener.Addr().String(), network: fleetprotocol.NetworkStatus{
+		Mode: fleetprotocol.NetworkModeTailscale, State: "online", NodeID: "network-node", Addresses: []string{"100.64.0.2"},
+	}}
+	s := &Service{localAgent: agent, cfg: config.ClusterConf{
+		CollaborationEnabled: true, IdentityDir: filepath.Join(t.TempDir(), "identity"),
+		NodeAPIBaseURL: "https://edge.example:9443", IngressPort: 9443, IngressTLSCertFile: leaf,
+		NetworkSOCKSAuth: true, NetworkSOCKSAddress: "local-test",
+	}}
+	cloud := fleetprotocol.ConnectionToken{CenterType: "cloud", NetworkMode: fleetprotocol.NetworkModeTailscale, NodeID: "edge", HTTPBaseURL: origin, NetworkBootstrapURL: origin}
+	legacy := cloud
+	legacy.NetworkBootstrapURL = ""
+	enterprise := fleetprotocol.ConnectionToken{CenterType: "enterprise", NetworkMode: fleetprotocol.NetworkModeDirect, NodeID: "edge", HTTPBaseURL: origin}
+	plan, err := fleetlink.SelectPlan(fleetlink.WSS, fleetlink.HTTPS, "", false)
+	require.NoError(t, err)
+	wss := &fleetConnectionSwitch{ManagementTransport: fleetlink.WSS, Channels: plan, CenterID: "center", Challenge: "challenge"}
+	for _, tc := range []struct {
+		name                        string
+		token                       fleetprotocol.ConnectionToken
+		job                         *fleetConnectionSwitch
+		networkID, endpoint, tlsPin string
+	}{
+		{"cloud WSS", cloud, wss, agent.network.NodeID, "", pin},
+		{"legacy cloud", legacy, &fleetConnectionSwitch{}, agent.network.NodeID, "https://100.64.0.2:9443", pin},
+		{"enterprise WSS", enterprise, wss, "", "", ""},
+		{"enterprise HTTPS", enterprise, &fleetConnectionSwitch{}, "", s.cfg.NodeAPIBaseURL, pin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, action := range []string{"register", "verify"} {
+				_, err := s.bootstrapConnection(ctx, tc.token, action, tc.networkID, tc.job)
+				var peer *fleetPeerError
+				require.ErrorAs(t, err, &peer)
+				require.Equal(t, http.StatusForbidden, peer.Status)
+				require.Len(t, requests, 1)
+				body := <-requests
+				require.Contains(t, string(body), `"endpoint":"`+tc.endpoint+`"`)
+				var req FleetConnectionBootstrapRequest
+				require.NoError(t, json.Unmarshal(body, &req))
+				require.Equal(t, action, req.Action)
+				require.Equal(t, tc.job.ManagementTransport, req.Proof.ManagementTransport)
+				require.Equal(t, tc.networkID, req.Proof.NetworkNodeID)
+				require.Equal(t, tc.tlsPin, req.Proof.TLSFingerprint)
+				key, err := base64.RawURLEncoding.DecodeString(req.Proof.PublicKey)
+				require.NoError(t, err)
+				signature, err := base64.RawURLEncoding.DecodeString(req.Signature)
+				require.NoError(t, err)
+				require.True(t, ed25519.Verify(key, req.Proof.SigningBytes(action), signature))
+			}
+		})
+	}
+
+	_, err = s.bootstrapConnection(ctx, cloud, "register", "", wss)
+	require.ErrorIs(t, err, ErrInvalid)
+	agent.network.Addresses = []string{"fd7a:115c:a1e0::2"}
+	_, err = s.bootstrapConnection(ctx, cloud, "verify", agent.network.NodeID, wss)
+	var peer *fleetPeerError
+	require.ErrorAs(t, err, &peer)
+	require.Len(t, requests, 1)
+	require.Contains(t, string(<-requests), `"endpoint":""`)
+	s.cfg.IngressTLSCertFile = ""
+	_, err = s.bootstrapConnection(ctx, cloud, "register", agent.network.NodeID, wss)
+	require.ErrorIs(t, err, ErrInvalid)
+	require.Empty(t, requests)
 }
 
 func TestCloudSessionUsesNegotiatedStorage(t *testing.T) {

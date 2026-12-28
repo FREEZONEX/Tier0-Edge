@@ -41,7 +41,7 @@ $env:TIER0_API_KEY = "<API_KEY>"
 codex mcp add tier0-uns-key --url "<MCP_URL>" --bearer-token-env-var TIER0_API_KEY
 ```
 
-也支持 X-API-Key: <API_KEY>。只使用创建成功时显示的明文，不使用掩码，不将 Key 放进 URL，不将真实 Key 提交到共享配置。App 数据密钥连接 `/mcp` 时仅开放其显式获授权集合与 App 操作白名单（不包含命名空间管理、Fleet、凭据管理或通用批次），仍不能绕过用户或 App 授权。
+也支持 X-API-Key: <API_KEY>。只使用创建成功时显示的明文，不使用掩码，不将 Key 放进 URL，不将真实 Key 提交到共享配置。Source/Stream 管理 scope（`uns.source`、`uns.source.manage`、`uns.source.credentials`、`uns.stream`、`uns.stream.manage`、`uns.stream.deploy`、`uns.stream.execute`）不包含在 API Key 预设中，个人/服务 Key 都需在创建时显式传入 `resourceKeys`；普通 `full_access` 数据 Key 不会自动获得这些管理权限。App 数据密钥连接 `/mcp` 时仅开放其显式获授权集合与 App 操作白名单（不包含命名空间管理、Fleet、凭据管理或通用批次），仍不能绕过用户或 App 授权。
 
 | 情况 | 处理 |
 | --- | --- |

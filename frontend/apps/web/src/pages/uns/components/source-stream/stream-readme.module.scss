@@ -100,12 +100,34 @@
 }
 
 .entries,
+.subscriptions,
 .resources {
   display: grid;
   gap: 8px;
   min-width: 0;
   padding: 0;
   margin: 0;
+}
+
+.subscriptions {
+  grid-template-columns: minmax(0, 1fr);
+
+  .line > strong {
+    flex-basis: auto;
+  }
+}
+
+.subscriptions .entry {
+  min-width: 0;
+}
+
+.subscriptions:not([data-searching]) .entry {
+  > code,
+  > span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
 }
 
 .resources {

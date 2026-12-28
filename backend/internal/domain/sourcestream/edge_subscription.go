@@ -20,6 +20,7 @@ const edgeSubscriptionMaxBytes = 1024 * 1024
 
 // 只接受已签名中心的资源需求与短期上报凭据；目标地址由本地 Fleet 身份确定。
 type EdgeSubscriptionRequest struct {
+	Start              bool                    `json:"start,omitempty"`
 	DeliveryMode       string                  `json:"deliveryMode,omitempty"`
 	DeliveryToken      string                  `json:"deliveryToken,omitempty"`
 	DeliveryExpiresAt  int64                   `json:"deliveryExpiresAt,omitempty"`
@@ -87,6 +88,7 @@ type edgeSubscription struct {
 	err         string
 	delivery    edgeSourceDelivery
 	lane        *edgeSourcePushLane
+	camera      *cameraUpload
 }
 
 func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscriptionRequest) (EdgeSubscriptionBatch, error) {
@@ -99,27 +101,41 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 	if _, err := fmt.Sscan(req.ID, &id); err != nil || id <= 0 || fmt.Sprint(id) != req.ID || len(req.SubscriptionID) < 1 || len(req.SubscriptionID) > 128 || req.AckSequence < 0 {
 		return out, repo.ErrInvalidArgument
 	}
+	frames := req.DeliveryMode == edgeCameraMode
+	if frames {
+		if !cameraSubscriber(subject) {
+			return out, ErrForbidden
+		}
+		if uuid.Validate(req.Epoch) != nil || len(req.Epoch) != 36 || req.Epoch == req.SubscriptionID {
+			return out, repo.ErrInvalidArgument
+		}
+	} else if req.Start {
+		return out, repo.ErrInvalidArgument
+	}
 	owner := subject.FleetTask.NodeID + "/" + subject.FleetTask.GrantID + "/" + req.SubscriptionID
-	if req.DeliveryMode == edgeSubscriptionPushMode {
+	if req.DeliveryMode == edgeSubscriptionPushMode || frames {
 		// Cloud allocates an unguessable physical subscription ID. Individual
 		// authorized Stream actors may take over renewal of the same Watch.
 		if _, err := uuid.Parse(req.SubscriptionID); err != nil {
 			return out, repo.ErrInvalidArgument
 		}
 		owner = subject.FleetTask.NodeID + "/source-push/" + req.SubscriptionID
+		if frames {
+			owner = subject.FleetTask.NodeID + "/camera/" + req.SubscriptionID
+		}
 	}
 	sum := sha256.Sum256([]byte(owner))
 	key := hex.EncodeToString(sum[:])
 	// Durable device adapters keep per-consumer ACKs across process restarts.
 	var current repo.Source
-	if req.DeliveryMode != edgeSubscriptionPushMode || req.Action != "cancel" {
+	if req.DeliveryMode == "" || req.Action != "cancel" {
 		var lookupErr error
 		current, lookupErr = repo.NewSourceStreamRepo(ctx).Source(ctx, id)
 		if lookupErr != nil && req.Action != "cancel" {
 			return out, lookupErr
 		}
 	}
-	if req.DeliveryMode != "" && req.DeliveryMode != edgeSubscriptionPushMode {
+	if req.DeliveryMode != "" && req.DeliveryMode != edgeSubscriptionPushMode && !frames {
 		return out, repo.ErrInvalidArgument
 	}
 	if req.DeliveryMode == "" && current.Protocol == string(OpenProtocol) {
@@ -141,7 +157,7 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 	if req.Action == "cancel" {
 		s.subscriptionMu.Lock()
 		sub := s.subscriptions[key]
-		if sub != nil && sub.request.ID != req.ID {
+		if sub != nil && (sub.request.ID != req.ID || sub.request.DeliveryMode != req.DeliveryMode) {
 			s.subscriptionMu.Unlock()
 			return out, ErrForbidden
 		}
@@ -157,14 +173,14 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 		s.subscriptionMu.Unlock()
 		return EdgeSubscriptionBatch{SubscriptionID: req.SubscriptionID, AcquisitionState: "stopped", Events: []EdgeSubscriptionEvent{}}, nil
 	}
-	if req.DeliveryMode == edgeSubscriptionPushMode && req.AckSequence != 0 {
+	if req.DeliveryMode != "" && req.AckSequence != 0 {
 		return out, repo.ErrInvalidArgument
 	}
-	if req.DeliveryMode == edgeSubscriptionPushMode && s.edgeSourcePush == nil {
+	if req.DeliveryMode != "" && s.edgeSourcePush == nil {
 		return out, ErrUnavailable
 	}
 	var delivery edgeSourceDelivery
-	if req.DeliveryMode == edgeSubscriptionPushMode {
+	if req.DeliveryMode != "" {
 		var err error
 		delivery, err = s.edgeSourcePush.delivery(ctx, subject.FleetTask.NodeID, req)
 		if err != nil {
@@ -182,7 +198,21 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 	if err != nil {
 		return out, err
 	}
-	if (def.Protocol != MQTT && def.Protocol != OPCUA && def.Protocol != USBHID && def.Protocol != ModbusTCP) || def.ConnectionRole() == ServerRole {
+	if frames {
+		if def.Protocol != RTSP || !s.cameraUploadAllowed(ctx, def) {
+			return out, ErrForbidden
+		}
+		if _, ok := s.runtime.(cameraFrameCache); !ok {
+			return out, ErrUnavailable
+		}
+		if req.SamplingIntervalMs == 0 {
+			req.SamplingIntervalMs = cameraMinInterval(def.Camera)
+		}
+		if req.SamplingIntervalMs < cameraMinInterval(def.Camera) || req.SamplingIntervalMs > 86400000 || req.QoS != 0 ||
+			len(req.Resources) != 1 || req.Resources[0] != CameraEventsResource {
+			return out, repo.ErrInvalidArgument
+		}
+	} else if (def.Protocol != MQTT && def.Protocol != OPCUA && def.Protocol != USBHID && def.Protocol != ModbusTCP) || def.ConnectionRole() == ServerRole {
 		return out, invalid("protocol", "unsupportedSubscriptionProtocol")
 	}
 	if def.Protocol != ModbusTCP && (req.PollIntervalMs != 0 || len(req.Ranges) != 0) {
@@ -258,13 +288,19 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 		s.subscriptions = make(map[string]*edgeSubscription)
 	}
 	sub := s.subscriptions[key]
-	if sub != nil && sub.fingerprint != fingerprint {
+	if frames && sub == nil && !req.Start {
+		s.subscriptionMu.Unlock()
+		return out, repo.ErrConflict
+	}
+	if sub != nil && (sub.fingerprint != fingerprint || sub.request.DeliveryMode != req.DeliveryMode || frames && sub.epoch != req.Epoch) {
 		s.subscriptionMu.Unlock()
 		return out, repo.ErrConflict
 	}
 	if sub == nil {
 		for _, existing := range s.subscriptions {
-			if req.DeliveryMode != edgeSubscriptionPushMode || existing.request.DeliveryMode != edgeSubscriptionPushMode || existing.fingerprint != fingerprint {
+			sameCamera := frames && existing.camera != nil && existing.request.ID == req.ID
+			samePush := req.DeliveryMode == edgeSubscriptionPushMode && existing.request.DeliveryMode == edgeSubscriptionPushMode && existing.fingerprint == fingerprint
+			if !sameCamera && !samePush {
 				continue
 			}
 			existing.mu.Lock()
@@ -281,7 +317,10 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 		}
 		life, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		sub = &edgeSubscription{request: req, fingerprint: fingerprint, epoch: uuid.NewString(), cancel: cancel, expires: time.Now().Add(edgeSubscriptionLease), state: "starting", delivery: delivery}
-		if req.DeliveryMode == edgeSubscriptionPushMode {
+		if frames {
+			sub.epoch = req.Epoch
+			sub.camera = &cameraUpload{pending: make(chan cameraCandidate, 1)}
+		} else if req.DeliveryMode == edgeSubscriptionPushMode {
 			sub.lane, err = s.edgeSourcePush.register(life, sub)
 			if err != nil {
 				cancel()
@@ -295,7 +334,10 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 	s.subscriptionMu.Unlock()
 	sub.mu.Lock()
 	defer sub.mu.Unlock()
-	if req.DeliveryMode == edgeSubscriptionPushMode {
+	if frames && (!time.Now().Before(sub.expires) || !time.Now().Before(sub.delivery.expires) || delivery.endpoint != sub.delivery.endpoint) {
+		return out, repo.ErrConflict
+	}
+	if req.DeliveryMode != "" {
 		sub.delivery = delivery
 	}
 	if req.DeliveryMode == "" {
@@ -325,6 +367,9 @@ func (s *Service) ExchangeEdgeSubscription(ctx context.Context, req EdgeSubscrip
 		return out, nil
 	}
 	sub.expires = time.Now().Add(edgeSubscriptionLease)
+	if frames && delivery.expires.Before(sub.expires) {
+		sub.expires = delivery.expires
+	}
 	return EdgeSubscriptionBatch{DeliveryMode: req.DeliveryMode, SubscriptionID: req.SubscriptionID, Epoch: sub.epoch,
 		ConfigRevision: req.ConfigRevision, AcquisitionState: sub.state, LastDataAt: sub.lastDataAt, Error: sub.err,
 		Dropped: sub.dropped, LastSequence: sub.sequence, LeaseExpiresAt: sub.expires.UnixMilli(), Events: []EdgeSubscriptionEvent{}}, nil
@@ -344,6 +389,14 @@ func (s *Service) runEdgeSubscription(ctx context.Context, key string, id int64,
 	}()
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if sub.camera != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.sendCameraFrames(life, id, sub)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	guardDone := make(chan struct{})
 	go func() {
 		defer close(guardDone)
@@ -363,8 +416,11 @@ func (s *Service) runEdgeSubscription(ctx context.Context, key string, id int64,
 				}
 				check, stop := context.WithTimeout(life, 3*time.Second)
 				current, err := repo.NewSourceStreamRepo(check).Source(check, id)
+				if err == nil && sub.camera != nil && !s.cameraBindingCurrent(check, current, sub) {
+					err = ErrForbidden
+				}
 				stop()
-				if err != nil || current.ConfigRevision != sub.request.ConfigRevision {
+				if err != nil || current.ConfigRevision != sub.request.ConfigRevision || current.DesiredState != "enabled" {
 					cancel()
 					return
 				}
@@ -384,6 +440,10 @@ func (s *Service) runEdgeSubscription(ctx context.Context, key string, id int64,
 			sub.mu.Unlock()
 		})
 		err := s.watchInputs(observed, id, sub.request.ConfigRevision, sub.request.Resources, sub.request.QoS, collection, func(input SourceInput) error {
+			if sub.camera != nil {
+				sub.offerCameraFrame(life, input)
+				return nil
+			}
 			raw, err := json.Marshal(input.Data)
 			if err != nil {
 				return err
@@ -413,7 +473,7 @@ func (s *Service) runEdgeSubscription(ctx context.Context, key string, id int64,
 			}
 			sub.lastDataAt = input.ReceivedAt
 			return nil
-		}, sub.request.DeliveryMode != edgeSubscriptionPushMode)
+		}, sub.request.DeliveryMode == "")
 		if life.Err() != nil {
 			return
 		}
@@ -432,7 +492,7 @@ func (s *Service) runEdgeSubscription(ctx context.Context, key string, id int64,
 }
 
 func edgeSubscriptionCollection(req EdgeSubscriptionRequest) *CollectionDefinition {
-	if len(req.Resources) == 1 && req.Resources[0] == HIDTextResource {
+	if req.DeliveryMode == edgeCameraMode || len(req.Resources) == 1 && req.Resources[0] == HIDTextResource {
 		return &CollectionDefinition{}
 	}
 	if req.SamplingIntervalMs > 0 {

@@ -224,14 +224,22 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 		id = existing.AppID
 	}
 	if bundle.CloudCollections != nil {
-		err = metadataTransaction(ctx, func(ctx context.Context) error {
-			var previewErr error
-			bundle.MetadataPlan, previewErr = m.previewCloudCollections(ctx, id, bundle.CloudCollections)
-			if previewErr == nil && existing != nil {
-				bundle.CollectionPlanDigest, previewErr = cloudCollectionPlanDigest(ctx, id, digest, bundle.CloudCollections)
-			}
-			return previewErr
-		})
+		plan, planErr := func() ([]MetadataPlanItem, error) {
+			var preview []MetadataPlanItem
+			err := metadataTransaction(ctx, func(ctx context.Context) error {
+				var e error
+				preview, e = m.previewCloudCollections(ctx, id, bundle.CloudCollections)
+				if e != nil {
+					return e
+				}
+				if existing != nil {
+					bundle.CollectionPlanDigest, e = cloudCollectionPlanDigest(ctx, id, digest, bundle.CloudCollections)
+				}
+				return e
+			})
+			return preview, err
+		}()
+		bundle.MetadataPlan, err = plan, planErr
 	} else {
 		bundle.MetadataPlan, err = m.previewMetadata(ctx, id, bundle.Metadata)
 	}
@@ -259,7 +267,7 @@ func (m *Management) Preview(ctx context.Context, fileID string) (Bundle, error)
 		if json.Unmarshal(definition.Data, &header) != nil {
 			return Bundle{}, errors.New("App definition invalid")
 		}
-		configuration.Name, configuration.Description = header.Name, header.Description
+		configuration.Name, configuration.Description = bundle.Name, bundle.Description
 		mergeDeclaredEnvironment(configuration, defaultConfiguration(bundle))
 	}
 	bundle.PreviewConfiguration = maskedConfiguration(configuration)

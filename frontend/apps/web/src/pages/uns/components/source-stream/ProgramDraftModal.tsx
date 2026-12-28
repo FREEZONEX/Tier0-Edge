@@ -75,6 +75,7 @@ import ProgramManifestView from './ProgramManifestView';
 import { initialProgram, readProgramDocument } from './program-document';
 import { documentedWorkflow, readmeManifest } from './stream-readme';
 import { savedPublishErrorMessage, sourceRequestErrorMessage } from './configuration-error';
+import { isOdbcWriter } from './odbc';
 import { sourceTypeLabelKey } from './source-types';
 import { availableStreamName, streamNameBase } from './stream-name';
 import { useIntegrationDirty } from './IntegrationTabs';
@@ -87,7 +88,10 @@ type DraftMode = 'code' | 'json' | 'guided';
 function initialDraftProgram(source?: Source, topic?: string, intent: StreamIntent = 'collect') {
   if (!source) return initialProgram();
   const adapter = resolveProtocolAdapter(source);
-  if (intent === 'writeback' && adapter.capabilities.writeback) {
+  if (
+    (intent === 'writeback' || (intent === 'collect' && isOdbcWriter(source.document))) &&
+    adapter.capabilities.writeback
+  ) {
     const spec = initialWritebackSpec(source);
     if (spec) return writebackProgram(initialProgram(), spec);
   }

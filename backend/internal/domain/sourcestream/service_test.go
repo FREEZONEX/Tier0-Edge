@@ -314,6 +314,52 @@ func TestService_SourceSubscriptionReadinessIsNotProbeHealth(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCreateSourceDefaultsRuntimeLocation(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := programContext()
+	service := domain.New(&protocolFixture{}, nil, "")
+	defer service.Close()
+
+	created, err := service.CreateSource(ctx, map[string]any{
+		"name": "SQL default runtime", "protocol": "edge-sql",
+		"endpoint": "postgresql://db:5432/plant", "sql": map[string]any{"tlsMode": "verify-full"},
+	}, 0)
+	require.NoError(t, err)
+	document := created["document"].(map[string]any)
+	require.Equal(t, "local", document["runtimeLocation"])
+	stored, err := repo.NewSourceStreamRepo(ctx).Source(ctx, created["id"].(int64))
+	require.NoError(t, err)
+	var storedDocument map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stored.Document), &storedDocument))
+	require.Equal(t, "local", storedDocument["runtimeLocation"])
+}
+
+func TestSourceConfigurationViewKeepsRuntimeStateUnknown(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := programContext()
+	service := domain.New(&protocolFixture{}, nil, "")
+	defer service.Close()
+
+	created, err := service.CreateSource(ctx, domain.SourceDefinition{
+		Name: "Runtime state view", Protocol: domain.MQTT, RuntimeLocation: "local",
+		Endpoint: "mqtt://broker:1883", MQTT: &domain.MQTTConnection{ClientID: "runtime-state"},
+	}, 0)
+	require.NoError(t, err)
+	id := created["id"].(int64)
+
+	view, err := service.Source(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "enabled", view["desiredState"])
+	require.Equal(t, "unknown", view["runtimeState"])
+
+	list, err := service.Sources(ctx, repo.SourceFilter{})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), list["total"])
+	summary := list["list"].([]map[string]any)[0]
+	require.Equal(t, "enabled", summary["desiredState"])
+	require.Equal(t, "unknown", summary["runtimeState"])
+}
+
 func TestServicePersistenceDeploymentAndSynchronousIdempotency(t *testing.T) {
 	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	testkit.NewTestDB(t)
@@ -321,7 +367,7 @@ func TestServicePersistenceDeploymentAndSynchronousIdempotency(t *testing.T) {
 	runtime := &protocolFixture{resources: []domain.NativeResource{{ID: "mqtt-request-reply", Models: []domain.AccessModel{domain.RequestReply}}}}
 	s := domain.New(runtime, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	defer s.Close()
-	require.NoError(t, s.StartProgramExecutions(ctx))
+	startAuthorizedPrograms(t, ctx, s)
 	def := domain.SourceDefinition{Name: "自有测试连接", Protocol: domain.MQTT, Endpoint: "mqtt://broker:1883", RuntimeLocation: "local", MQTT: &domain.MQTTConnection{ClientID: "device", RequestTopic: "request", ReplyTopic: "reply", CorrelationField: "requestId"}, Extensions: map[string]json.RawMessage{"vendor": json.RawMessage(`{"future":42}`)}}
 	invalid := map[string]any{"name": def.Name, "protocol": def.Protocol, "endpoint": def.Endpoint, "runtimeLocation": "local", "mqtt": def.MQTT, "extensions": map[string]any{"password": "never-store"}}
 	_, err := s.CreateSource(ctx, invalid, 0)
@@ -368,8 +414,10 @@ func TestServicePersistenceDeploymentAndSynchronousIdempotency(t *testing.T) {
  const source=api.sources.use({id:"%d",resources:["mqtt-request-reply"]});
  api.stream.onRequest({id:"double"},async ctx=>{const result=await source.invoke("mqtt-request-reply",{value:ctx.input.value*2});return result.applied;});
 };`, sourceID), TimeoutMs: 1000}}
+	// mqtt:<topic> can be selected directly on a connection-only Source.
+	// Exercise an undiscovered request resource instead.
 	missingResource := streamDef
-	missingResource.Script.Code = strings.ReplaceAll(streamDef.Script.Code, "mqtt-request-reply", "mqtt:missing")
+	missingResource.Script.Code = strings.ReplaceAll(streamDef.Script.Code, "mqtt-request-reply", "mqtt-request-reply:missing")
 	_, err = s.SaveStream(ctx, 0, 0, missingResource)
 	require.ErrorContains(t, err, "missingOrUnsupported")
 	_, _, err = s.Validate(ctx, missingResource, currentConfigRevision(t, ctx, s, sourceID), true)
@@ -484,7 +532,7 @@ func TestIndependentScriptStreamLifecycle(t *testing.T) {
 	runtime := &protocolFixture{resources: []domain.NativeResource{{ID: "modbus:value", Models: []domain.AccessModel{domain.Publish}, Metadata: map[string]any{"table": "holding-register", "address": 0, "quantity": 1}}}}
 	s := domain.New(runtime, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	defer s.Close()
-	require.NoError(t, s.StartProgramExecutions(ctx))
+	startAuthorizedPrograms(t, ctx, s)
 	def := domain.StreamDefinition{Name: "Independent", Model: domain.ProgramAccess, Script: domain.ScriptDefinition{Code: `module.exports=api=>{api.stream.onRequest({id:"read"},ctx=>ctx.input);};`, TimeoutMs: 1000}}
 	saved, err := s.SaveStream(ctx, 0, 0, def)
 	require.NoError(t, err)

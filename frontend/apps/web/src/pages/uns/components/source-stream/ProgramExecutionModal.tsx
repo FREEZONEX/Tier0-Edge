@@ -451,6 +451,7 @@ const ProgramExecutionModal: FC<{
   };
 
   const supportsReadback = writeback ? protocolSupportsLiveReadback(writeback.protocol) : false;
+  const showReadback = supportsReadback || receipt?.results?.some((row) => row.after !== undefined);
   const singleTagView = usingWritebackForm && !!focusedTarget && !showAllTargets;
   const singleReceiptRow = receipt?.results?.length === 1 ? receipt.results[0] : undefined;
 
@@ -752,7 +753,7 @@ const ProgramExecutionModal: FC<{
                         <code>{formatDisplayValue(singleReceiptRow.before)}</code>
                         <span>→</span>
                         <strong>{formatDisplayValue(singleReceiptRow.target)}</strong>
-                        {supportsReadback && singleReceiptRow.after !== undefined && (
+                        {showReadback && singleReceiptRow.after !== undefined && (
                           <>
                             <span>·</span>
                             <span>
@@ -802,7 +803,7 @@ const ProgramExecutionModal: FC<{
                         <th>{t('Writeback.colTarget')}</th>
                         <th>{t('Writeback.colBefore')}</th>
                         <th>{t('Writeback.colTargetValue')}</th>
-                        {supportsReadback && <th>{t('Writeback.colAfter')}</th>}
+                        {showReadback && <th>{t('Writeback.colAfter')}</th>}
                         <th>{t('Writeback.colStatus')}</th>
                       </tr>
                     </thead>
@@ -817,7 +818,7 @@ const ProgramExecutionModal: FC<{
                           <td>
                             <strong>{formatDisplayValue(row.target)}</strong>
                           </td>
-                          {supportsReadback && (
+                          {showReadback && (
                             <td>
                               {formatDisplayValue(row.after)}
                               {row.verified === true && <Tag color="green">OK</Tag>}

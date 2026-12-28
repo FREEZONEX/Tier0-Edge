@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"backend/internal/contextx"
 	"backend/internal/domain/dataingest"
@@ -27,6 +29,25 @@ var (
 	watchReadinessHealthLog  = loglimit.New("source_stream.watch_readiness_health")
 )
 
+type SourceMessage struct {
+	Topic  string `json:"topic"`
+	QoS    int    `json:"qos"`
+	Retain bool   `json:"retain"`
+}
+
+// Valid reports whether message metadata fits the protocol-neutral RAW contract.
+func (m SourceMessage) Valid() bool {
+	if m.Topic == "" || len(m.Topic) > 1024 || m.QoS < 0 || m.QoS > 2 || !utf8.ValidString(m.Topic) {
+		return false
+	}
+	for _, r := range m.Topic {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
 type SourceInput struct {
 	// Device timestamp for point outputs. ReceivedAt remains the local delivery clock.
 	PointSampleTime int64 `json:"-"`
@@ -37,6 +58,7 @@ type SourceInput struct {
 	ResourceRef     string          `json:"resourceRef"`
 	Data            any             `json:"data"`
 	ReceivedAt      int64           `json:"receivedAt"`
+	Message         *SourceMessage  `json:"message,omitempty"`
 	DeliveryContext context.Context `json:"-"`
 	// DeferMQTTAcceptance schedules durable acceptance in MQTT delivery order.
 	// A Source watch may call it once after preparing a message without effects.
@@ -346,6 +368,10 @@ func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []st
 				return err
 			}
 			def.Kafka = &selected.Options
+		case RTSP:
+			if len(refs) != 1 || refs[0] != CameraEventsResource || qos != 0 {
+				return repo.ErrInvalidArgument
+			}
 		case USBHID:
 			if len(refs) != 1 || refs[0] != HIDTextResource {
 				return repo.ErrInvalidArgument
@@ -485,7 +511,12 @@ func (s *Service) watchInputs(ctx context.Context, id, revision int64, refs []st
 		}
 		return runtime.Watch(observedCtx, id, def, credential, observe)
 	}
-	if observeHealth && len(refs) > 0 {
+	if observeHealth && len(refs) > 0 && def.Protocol == RTSP {
+		// Stream membership can change without restarting this camera.
+		err = s.observeWatch(ctx, id, emit, watch, func(ctx context.Context) ([]ExecutionRef, error) {
+			return s.NewSourceInputMatcher().Match(ctx, id, revision, CameraEventsResource)
+		})
+	} else if observeHealth && len(refs) > 0 {
 		err = s.runObservedWatch(ctx, id, targets, emit, watch)
 	} else {
 		err = watch(emit)
@@ -578,7 +609,8 @@ func (s *Service) processRaw(ctx context.Context, raw RawInput, sink StreamSink,
 }
 
 func validateRaw(raw RawInput, sink StreamSink) error {
-	if sink == nil || raw.MessageID == "" || raw.SourceID < 0 || len(raw.Plans) > 1000 || len(raw.Lineage) >= dataingest.MaxStreamLineage {
+	if sink == nil || raw.MessageID == "" || raw.SourceID < 0 || len(raw.Plans) > 1000 || len(raw.Lineage) >= dataingest.MaxStreamLineage ||
+		raw.Input.Message != nil && !raw.Input.Message.Valid() {
 		return repo.ErrInvalidArgument
 	}
 	return nil

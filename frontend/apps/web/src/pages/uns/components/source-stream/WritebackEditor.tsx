@@ -175,7 +175,7 @@ const WritebackEditor: FC<{
 
   useEffect(() => {
     const isFieldbus = spec.transport === 'modbus-range' || spec.transport === 'fieldbus-point';
-    if (!isFieldbus || !spec.sourceId) return;
+    if (!isFieldbus || !spec.sourceId || !adapter.capabilities.supportsManualTargetInput) return;
     let alive = true;
     const handle = window.setTimeout(() => {
       setLoadingStreamCandidates(true);
@@ -207,10 +207,11 @@ const WritebackEditor: FC<{
       alive = false;
       window.clearTimeout(handle);
     };
-  }, [spec.sourceId, spec.protocol, spec.transport, sourceStreamApi]);
+  }, [spec.sourceId, spec.protocol, spec.transport, sourceStreamApi, adapter]);
 
   const builtInCandidates = useMemo(() => {
     const base = source ? adapter.listWritableCandidates(source) : [];
+    if (!adapter.capabilities.supportsManualTargetInput) return base;
     const byRef = new Map<string, WritebackCandidate>();
     for (const c of base) byRef.set(c.resourceRef, c);
     for (const c of streamCandidates) {
@@ -473,18 +474,32 @@ const WritebackEditor: FC<{
               </div>
             )}
 
-            {(spec.transport === 'modbus-range' || spec.transport === 'fieldbus-point') && (
+            {(spec.transport === 'modbus-range' ||
+              spec.transport === 'fieldbus-point' ||
+              spec.transport === 'sql-target') && (
               <>
                 <div className={styles['section-card']}>
                   <div className={styles['section-header']}>
                     <span className={styles['section-title']}>
-                      {t('Writeback.selectDeclaredTargets')}
-                      <Tag>{spec.protocol}</Tag>
+                      {t(
+                        spec.transport === 'sql-target'
+                          ? 'SourceStream.odbc.targets'
+                          : 'Writeback.selectDeclaredTargets'
+                      )}
+                      <Tag>{spec.transport === 'sql-target' ? 'ODBC' : spec.protocol}</Tag>
                     </span>
                   </div>
                   <Spin spinning={loadingStreamCandidates}>
                     {builtInCandidates.length === 0 ? (
-                      <Alert type="info" showIcon message={t('Writeback.noStreamOrSourceTargets')} />
+                      <Alert
+                        type="info"
+                        showIcon
+                        message={t(
+                          adapter.capabilities.supportsManualTargetInput
+                            ? 'Writeback.noStreamOrSourceTargets'
+                            : 'Writeback.noDeclaredWritableTargets'
+                        )}
+                      />
                     ) : (
                       <div className={styles['candidate-list']}>
                         {builtInCandidates.map((candidate) => {
@@ -519,213 +534,213 @@ const WritebackEditor: FC<{
                   </Spin>
                 </div>
 
-                {spec.protocol !== 'opcda' && (
-                <div className={styles['section-card']}>
-                  <span className={styles['section-title']}>{t('Writeback.addFieldbusPoint')}</span>
-                  <div className={styles['fieldbus-add-grid']}>
-                    <label className={styles.field}>
-                      <span className={styles['field-label']}>{t('Fieldbus.pointId')}</span>
-                      <Input
-                        disabled={disabled}
-                        placeholder="setpoint"
-                        value={fbPointId}
-                        onChange={(e) => setFbPointId(e.target.value)}
-                      />
-                    </label>
-                    <label className={styles.field}>
-                      <span className={styles['field-label']}>{t('Writeback.displayLabel')}</span>
-                      <Input
-                        disabled={disabled}
-                        placeholder={t('Writeback.displayLabelPlaceholder')}
-                        value={fbLabel}
-                        onChange={(e) => setFbLabel(e.target.value)}
-                      />
-                    </label>
+                {adapter.capabilities.supportsManualTargetInput && (
+                  <div className={styles['section-card']}>
+                    <span className={styles['section-title']}>{t('Writeback.addFieldbusPoint')}</span>
+                    <div className={styles['fieldbus-add-grid']}>
+                      <label className={styles.field}>
+                        <span className={styles['field-label']}>{t('Fieldbus.pointId')}</span>
+                        <Input
+                          disabled={disabled}
+                          placeholder="setpoint"
+                          value={fbPointId}
+                          onChange={(e) => setFbPointId(e.target.value)}
+                        />
+                      </label>
+                      <label className={styles.field}>
+                        <span className={styles['field-label']}>{t('Writeback.displayLabel')}</span>
+                        <Input
+                          disabled={disabled}
+                          placeholder={t('Writeback.displayLabelPlaceholder')}
+                          value={fbLabel}
+                          onChange={(e) => setFbLabel(e.target.value)}
+                        />
+                      </label>
 
-                    {spec.protocol === 'modbus-tcp' && (
-                      <>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('TagTable.colType')}</span>
-                          <Select
-                            disabled={disabled}
-                            value={fbModbusTable}
-                            options={MODBUS_WRITABLE_TABLES}
-                            onChange={(v) => setFbModbusTable(v)}
-                          />
-                        </label>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('TagTable.colAddress')}</span>
-                          <InputNumber
-                            disabled={disabled}
-                            min={0}
-                            max={65535}
-                            precision={0}
-                            style={{ width: '100%' }}
-                            value={fbModbusAddr}
-                            onChange={(v) => v !== null && setFbModbusAddr(v)}
-                          />
-                        </label>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.quantity', {}, 'Quantity')}</span>
-                          <InputNumber
-                            disabled={disabled}
-                            min={1}
-                            max={fbModbusTable === 'coil' ? 1968 : 123}
-                            precision={0}
-                            style={{ width: '100%' }}
-                            value={fbModbusQty}
-                            onChange={(v) => v !== null && setFbModbusQty(v)}
-                          />
-                        </label>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.unitId', {}, 'Unit ID')}</span>
-                          <InputNumber
-                            disabled={disabled}
-                            min={1}
-                            max={247}
-                            precision={0}
-                            style={{ width: '100%' }}
-                            placeholder={t('Writeback.optional')}
-                            value={fbModbusUnitId}
-                            onChange={(v) => setFbModbusUnitId(v ?? undefined)}
-                          />
-                        </label>
-                      </>
-                    )}
-
-                    {spec.protocol === 's7' && (
-                      <>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.s7Area')}</span>
-                          <Select
-                            disabled={disabled}
-                            value={fbS7Area}
-                            options={S7_AREAS.map((a) => ({
-                              value: a,
-                              label: t(S7_AREA_LABELS[a].key, {}, S7_AREA_LABELS[a].fallback),
-                            }))}
-                            onChange={setFbS7Area}
-                          />
-                        </label>
-                        {fbS7Area === 'db' && (
+                      {spec.protocol === 'modbus-tcp' && (
+                        <>
                           <label className={styles.field}>
-                            <span className={styles['field-label']}>{t('Fieldbus.s7DbNumber', {}, 'DB #')}</span>
+                            <span className={styles['field-label']}>{t('TagTable.colType')}</span>
+                            <Select
+                              disabled={disabled}
+                              value={fbModbusTable}
+                              options={MODBUS_WRITABLE_TABLES}
+                              onChange={(v) => setFbModbusTable(v)}
+                            />
+                          </label>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('TagTable.colAddress')}</span>
                             <InputNumber
                               disabled={disabled}
-                              min={1}
+                              min={0}
                               max={65535}
                               precision={0}
                               style={{ width: '100%' }}
-                              value={fbS7Db}
-                              onChange={(v) => v !== null && setFbS7Db(v)}
+                              value={fbModbusAddr}
+                              onChange={(v) => v !== null && setFbModbusAddr(v)}
                             />
                           </label>
-                        )}
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.startByte')}</span>
-                          <InputNumber
-                            disabled={disabled}
-                            min={0}
-                            max={65535}
-                            precision={0}
-                            style={{ width: '100%' }}
-                            value={fbS7Start}
-                            onChange={(v) => v !== null && setFbS7Start(v)}
-                          />
-                        </label>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.dataType')}</span>
-                          <Select
-                            disabled={disabled}
-                            value={fbS7Type}
-                            options={S7_WIRE_TYPES.map((dt) => ({ value: dt, label: dt }))}
-                            onChange={setFbS7Type}
-                          />
-                        </label>
-                      </>
-                    )}
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.quantity', {}, 'Quantity')}</span>
+                            <InputNumber
+                              disabled={disabled}
+                              min={1}
+                              max={fbModbusTable === 'coil' ? 1968 : 123}
+                              precision={0}
+                              style={{ width: '100%' }}
+                              value={fbModbusQty}
+                              onChange={(v) => v !== null && setFbModbusQty(v)}
+                            />
+                          </label>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.unitId', {}, 'Unit ID')}</span>
+                            <InputNumber
+                              disabled={disabled}
+                              min={1}
+                              max={247}
+                              precision={0}
+                              style={{ width: '100%' }}
+                              placeholder={t('Writeback.optional')}
+                              value={fbModbusUnitId}
+                              onChange={(v) => setFbModbusUnitId(v ?? undefined)}
+                            />
+                          </label>
+                        </>
+                      )}
 
-                    {spec.protocol === 'knxnet-ip' && (
-                      <>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.knxGroupAddress')}</span>
-                          <Input
-                            disabled={disabled}
-                            placeholder="1/0/1"
-                            value={fbKnxGroup}
-                            onChange={(e) => setFbKnxGroup(e.target.value)}
-                          />
-                        </label>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>DPT</span>
-                          <Select
-                            disabled={disabled}
-                            value={fbKnxDpt}
-                            options={KNX_DPTS.map((d) => ({ value: d, label: `DPT ${d}` }))}
-                            onChange={setFbKnxDpt}
-                          />
-                        </label>
-                      </>
-                    )}
+                      {spec.protocol === 's7' && (
+                        <>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.s7Area')}</span>
+                            <Select
+                              disabled={disabled}
+                              value={fbS7Area}
+                              options={S7_AREAS.map((a) => ({
+                                value: a,
+                                label: t(S7_AREA_LABELS[a].key, {}, S7_AREA_LABELS[a].fallback),
+                              }))}
+                              onChange={setFbS7Area}
+                            />
+                          </label>
+                          {fbS7Area === 'db' && (
+                            <label className={styles.field}>
+                              <span className={styles['field-label']}>{t('Fieldbus.s7DbNumber', {}, 'DB #')}</span>
+                              <InputNumber
+                                disabled={disabled}
+                                min={1}
+                                max={65535}
+                                precision={0}
+                                style={{ width: '100%' }}
+                                value={fbS7Db}
+                                onChange={(v) => v !== null && setFbS7Db(v)}
+                              />
+                            </label>
+                          )}
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.startByte')}</span>
+                            <InputNumber
+                              disabled={disabled}
+                              min={0}
+                              max={65535}
+                              precision={0}
+                              style={{ width: '100%' }}
+                              value={fbS7Start}
+                              onChange={(v) => v !== null && setFbS7Start(v)}
+                            />
+                          </label>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.dataType')}</span>
+                            <Select
+                              disabled={disabled}
+                              value={fbS7Type}
+                              options={S7_WIRE_TYPES.map((dt) => ({ value: dt, label: dt }))}
+                              onChange={setFbS7Type}
+                            />
+                          </label>
+                        </>
+                      )}
 
-                    {spec.protocol === 'bacnet-ip' && (
-                      <>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.bacnetObjectType')}</span>
-                          <Select
-                            disabled={disabled}
-                            value={fbBacnetType}
-                            options={BACNET_WRITABLE_OBJECTS}
-                            onChange={setFbBacnetType}
-                          />
-                        </label>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.bacnetInstance')}</span>
-                          <InputNumber
-                            disabled={disabled}
-                            min={0}
-                            max={4194302}
-                            precision={0}
-                            style={{ width: '100%' }}
-                            value={fbBacnetInst}
-                            onChange={(v) => v !== null && setFbBacnetInst(v)}
-                          />
-                        </label>
-                        <label className={styles.field}>
-                          <span className={styles['field-label']}>{t('Fieldbus.bacnetProperty')}</span>
-                          <InputNumber
-                            disabled={disabled}
-                            min={1}
-                            max={255}
-                            precision={0}
-                            style={{ width: '100%' }}
-                            value={fbBacnetProp}
-                            onChange={(v) => v !== null && setFbBacnetProp(v)}
-                          />
-                        </label>
-                      </>
-                    )}
+                      {spec.protocol === 'knxnet-ip' && (
+                        <>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.knxGroupAddress')}</span>
+                            <Input
+                              disabled={disabled}
+                              placeholder="1/0/1"
+                              value={fbKnxGroup}
+                              onChange={(e) => setFbKnxGroup(e.target.value)}
+                            />
+                          </label>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>DPT</span>
+                            <Select
+                              disabled={disabled}
+                              value={fbKnxDpt}
+                              options={KNX_DPTS.map((d) => ({ value: d, label: `DPT ${d}` }))}
+                              onChange={setFbKnxDpt}
+                            />
+                          </label>
+                        </>
+                      )}
 
-                    <label className={styles.field}>
-                      <span className={styles['field-label']}>{t('Fieldbus.unit')}</span>
-                      <Input
-                        disabled={disabled}
-                        placeholder="°C"
-                        value={fbUnit}
-                        onChange={(e) => setFbUnit(e.target.value)}
-                      />
-                    </label>
+                      {spec.protocol === 'bacnet-ip' && (
+                        <>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.bacnetObjectType')}</span>
+                            <Select
+                              disabled={disabled}
+                              value={fbBacnetType}
+                              options={BACNET_WRITABLE_OBJECTS}
+                              onChange={setFbBacnetType}
+                            />
+                          </label>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.bacnetInstance')}</span>
+                            <InputNumber
+                              disabled={disabled}
+                              min={0}
+                              max={4194302}
+                              precision={0}
+                              style={{ width: '100%' }}
+                              value={fbBacnetInst}
+                              onChange={(v) => v !== null && setFbBacnetInst(v)}
+                            />
+                          </label>
+                          <label className={styles.field}>
+                            <span className={styles['field-label']}>{t('Fieldbus.bacnetProperty')}</span>
+                            <InputNumber
+                              disabled={disabled}
+                              min={1}
+                              max={255}
+                              precision={0}
+                              style={{ width: '100%' }}
+                              value={fbBacnetProp}
+                              onChange={(v) => v !== null && setFbBacnetProp(v)}
+                            />
+                          </label>
+                        </>
+                      )}
 
-                    <ComButton
-                      type="default"
-                      icon={<Add />}
-                      disabled={disabled || !fbPointId.trim()}
-                      onClick={addManualFieldbusTarget}
-                    >
-                      {t('Writeback.addTarget')}
-                    </ComButton>
+                      <label className={styles.field}>
+                        <span className={styles['field-label']}>{t('Fieldbus.unit')}</span>
+                        <Input
+                          disabled={disabled}
+                          placeholder="°C"
+                          value={fbUnit}
+                          onChange={(e) => setFbUnit(e.target.value)}
+                        />
+                      </label>
+
+                      <ComButton
+                        type="default"
+                        icon={<Add />}
+                        disabled={disabled || !fbPointId.trim()}
+                        onClick={addManualFieldbusTarget}
+                      >
+                        {t('Writeback.addTarget')}
+                      </ComButton>
+                    </div>
                   </div>
-                </div>
                 )}
               </>
             )}

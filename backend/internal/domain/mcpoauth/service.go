@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -376,6 +377,14 @@ func (s *Service) Authenticate(r *http.Request, raw string) (contextx.Subject, e
 	}
 	return s.subject(r.Context(), g, t.Scope)
 }
+func grantInfo(g repo.McpOAuthGrant, clientName string, at int64) map[string]any {
+	scopes, _ := scopeList(g.Scope)
+	return map[string]any{
+		"grantId": g.GrantID, "clientName": clientName, "resource": g.Resource, "scopes": scopes,
+		"createdAt": g.CreatedAt, "expiresAt": g.ExpiresAt, "revokedAt": g.RevokedAt, "expired": g.ExpiresAt <= at,
+	}
+}
+
 func (s *Service) Grants(ctx context.Context) (any, error) {
 	subject, err := sessionSubject(ctx)
 	if err != nil {
@@ -392,11 +401,77 @@ func (s *Service) Grants(ctx context.Context) (any, error) {
 		if err == nil {
 			name = client.Name
 		}
-		scopes, _ := scopeList(g.Scope)
-		list = append(list, map[string]any{"grantId": g.GrantID, "clientName": name, "resource": g.Resource, "scopes": scopes, "createdAt": g.CreatedAt, "expiresAt": g.ExpiresAt, "revokedAt": g.RevokedAt, "expired": g.ExpiresAt <= now()})
+		list = append(list, grantInfo(g, name, now()))
 	}
 	return map[string]any{"list": list}, nil
 }
+
+// API Key 页面也可分配给普通角色。跨用户操作须用当前会话重新核对平台管理员身份。
+func requireGrantAdmin(ctx context.Context) error {
+	subject, err := sessionSubject(ctx)
+	if err != nil {
+		return err
+	}
+	admin, err := repo.NewIAMRepo(ctx).IsAdmin(ctx, subject.UserID)
+	if err != nil {
+		return err
+	}
+	if !admin {
+		return &Failure{Code: "access_denied", Status: http.StatusForbidden}
+	}
+	return nil
+}
+
+func (s *Service) AdminGrants(ctx context.Context, input types.McpOAuthAdminGrantsReq) (any, error) {
+	if err := requireGrantAdmin(ctx); err != nil {
+		return nil, err
+	}
+	if input.Page < 1 || input.Size < 1 || input.Size > 100 || input.Page-1 > math.MaxInt/input.Size {
+		return nil, invalid("invalid_request")
+	}
+	at := now()
+	rows, total, err := s.repo.AdminGrants(ctx, strings.TrimSpace(input.Keyword), input.IncludeHistory, at, (input.Page-1)*input.Size, input.Size)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		item := grantInfo(row.McpOAuthGrant, row.ClientName, at)
+		item["userId"], item["userName"] = row.UserID, row.UserName
+		list = append(list, item)
+	}
+	return map[string]any{"list": list, "total": total}, nil
+}
+
+func (s *Service) AdminRevokeGrant(ctx context.Context, id string) (any, error) {
+	if err := requireGrantAdmin(ctx); err != nil {
+		return nil, err
+	}
+	var grant repo.McpOAuthGrant
+	err := s.repo.Transaction(ctx, func(tx *repo.McpOAuthRepo) error {
+		var err error
+		grant, err = tx.Grant(ctx, id, true)
+		if errors.Is(err, repo.ErrNotFound) {
+			return &Failure{Code: "not_found", Status: http.StatusNotFound}
+		}
+		if err != nil {
+			return err
+		}
+		return tx.RevokeGrant(ctx, id, now())
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.audit != nil {
+		s.audit.Record(ctx, audit.RecordInput{
+			ScopeType: audit.ScopeTypePlatform, ResType: audit.ResTypeOAuthClient, ResID: grant.ClientID,
+			BusinessType: audit.BizRevoke, IsShowInRecent: audit.ShowInRecentNo,
+			Detail: map[string]any{"clientId": grant.ClientID, "grantId": grant.GrantID, "userId": grant.UserID},
+		})
+	}
+	return map[string]any{"revoked": true}, nil
+}
+
 func (s *Service) RevokeGrant(ctx context.Context, id string) (any, error) {
 	subject, err := sessionSubject(ctx)
 	if err != nil {

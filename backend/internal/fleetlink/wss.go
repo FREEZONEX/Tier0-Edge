@@ -3,9 +3,12 @@ package fleetlink
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +16,27 @@ import (
 )
 
 const sessionHeader = "X-Fleet-Session"
+
+// Only expose the missing route, never a handshake response body or credentials.
+var ErrEndpointNotFound = errors.New("Fleet socket endpoint not found")
+
+// DataRateLimit preserves the delay from an HTTP 429 before the data socket
+// opens. Do not forward the handshake headers or response body to callers.
+type DataRateLimit struct{ RetryAfter time.Duration }
+
+func (*DataRateLimit) Error() string { return "Fleet data handshake rate limited" }
+
+// ParseRetryAfter handles both forms of the HTTP header for HTTPS and WSS.
+func ParseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(at))
+	}
+	return 0
+}
 
 type wsConn struct {
 	conn    *websocket.Conn
@@ -97,6 +121,13 @@ func dialSocket(ctx context.Context, origin, path string, headers http.Header, c
 	if resp != nil {
 		status = resp.StatusCode
 		resp.Body.Close()
+		if path == DataPath && status == http.StatusTooManyRequests {
+			delay := ParseRetryAfter(resp.Header.Get("Retry-After"))
+			return nil, status, errors.Join(err, &DataRateLimit{RetryAfter: delay})
+		}
+		if status == http.StatusNotFound {
+			return nil, status, ErrEndpointNotFound
+		}
 	}
 	return conn, status, err
 }

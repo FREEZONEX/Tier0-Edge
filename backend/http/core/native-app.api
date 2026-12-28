@@ -99,10 +99,16 @@ type (
   ExpectedRoleKeys []string `json:"expectedRoleKeys"`
  }
  NativeAppJobReq { JobId string `path:"jobId"` }
+ NativeAppLaunchpadFolder {
+  Id string `json:"id"`
+  Name string `json:"name"`
+  AppIds []string `json:"appIds"`
+ }
  NativeAppLaunchpadPreferencesReq {
   Revision int64 `json:"revision"`
   OrderedAppIds []string `json:"orderedAppIds"`
   PinnedAppIds []string `json:"pinnedAppIds"`
+  Folders []NativeAppLaunchpadFolder `json:"folders,optional"`
  }
 )
 
@@ -150,7 +156,7 @@ service backend {
  get /app-runtime/launchpad returns (Envelope)
  @doc(
   summary: "NativeAppLaunchpadPreferences"
-  description: "Replace personal root ordering and pins; at most 2000 unique visible UUIDs per array; stale revision returns 409"
+  description: "Save personal order and pins (up to 2000 visible App UUIDs each) and up to 100 folders. Omit folders to keep them or send [] to clear. A stale revision returns 409."
   authType: "all"
   resource: "launchpad.view"
   action: "operate"

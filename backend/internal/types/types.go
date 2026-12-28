@@ -4612,7 +4612,8 @@ type UnsV2StreamListReq struct {
 }
 
 type UnsV2StreamObservationGetReq struct {
-	Id interface{} `json:"id,optional,omitempty"`
+	Id   interface{} `json:"id,optional,omitempty"`
+	View interface{} `json:"view,optional,omitempty"`
 }
 
 type UnsV2StreamProgramDeployReq struct {
@@ -4909,4 +4910,16 @@ type UnsV2SourceOpcdaServersReq struct {
 	Username  interface{} `json:"username,optional,omitempty"`
 	Secret    interface{} `json:"secret,optional,omitempty"`
 	TimeoutMs interface{} `json:"timeoutMs,optional,omitempty"`
+}
+
+type SourceCameraFrameReq struct {
+	SourceId       int64  `path:"sourceId"`
+	ConfigRevision string `json:"configRevision"`
+	MediaRef       string `json:"mediaRef,optional"`
+}
+
+type FleetV2Reconnect struct {
+	CenterId     string `json:"centerId"`
+	NodeId       string `json:"nodeId"`
+	RegisteredAt int64  `json:"registeredAt"`
 }

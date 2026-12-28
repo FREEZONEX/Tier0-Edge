@@ -170,6 +170,24 @@ WHERE id=? AND status='pending' AND locked_by=? AND locked_until_time=?`,
 	return nil
 }
 
+// RetryStorageWindowAfter uses the database clock and the exact claimed
+// generation. A sender whose lease was reclaimed cannot postpone a new owner.
+func RetryStorageWindowAfter(ctx context.Context, window CollectionStorageWindow, attempts int, delay time.Duration, code string) error {
+	result := GetUnsConn(ctx).WithContext(ctx).Exec(`UPDATE public.uns_collection_storage_window
+ SET attempts=?, next_retry_time=floor(extract(epoch FROM statement_timestamp())*1000)::bigint+?,
+ last_error=?,locked_by='',locked_until_time=0,updated_time=statement_timestamp()
+ WHERE id=? AND status='pending' AND locked_by=? AND locked_until_time=? AND xmin::text=?
+ AND locked_until_time>floor(extract(epoch FROM statement_timestamp())*1000)::bigint`,
+		attempts, delay.Milliseconds(), code, window.ID, window.LockedBy, window.LockedUntilTime, window.LeaseVersion)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 func RetryCollectionStorageWindow(ctx context.Context, window CollectionStorageWindow, attempts int, nextRetryTime int64, lastError string) error {
 	return GetUnsConn(ctx).WithContext(ctx).Exec(`
 UPDATE public.uns_collection_storage_window

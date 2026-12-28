@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,10 +15,28 @@ func ResumeCollectionStorageDelivery(db *gorm.DB, centerID string) error {
 	if centerID == "" {
 		return errors.New("collection storage center identity is required")
 	}
-	now := time.Now().UnixMilli()
-	return db.Table("uns_collection_storage_outbox").
-		Where("status='pending' AND (payload->'policy'->>'centerId'=? OR (event_type=? AND payload->'target'->>'centerId'=?)) AND next_retry_time>? AND (locked_until_time=0 OR locked_until_time<?)", centerID, ProgramCloudOutputEvent, centerID, now, now).
-		Update("next_retry_time", now).Error
+	return resumeStorageOutbox(db, centerID, true)
+}
+
+func ResumeDisconnectedRecords(ctx context.Context, centerID string) error {
+	if centerID == "" {
+		return nil
+	}
+	return resumeStorageOutbox(GetUnsConn(ctx).WithContext(ctx), centerID, false)
+}
+
+func resumeStorageOutbox(db *gorm.DB, centerID string, includeStreams bool) error {
+	// Only the dedicated network marker may be shortened. Definition/revision
+	// issues, ambiguous receipts and Retry-After keep their original deadlines.
+	q := db.Table("uns_collection_storage_outbox").Where("status='pending' AND next_retry_time>floor(extract(epoch FROM statement_timestamp())*1000)::bigint")
+	const record = "event_type=? AND payload #>> '{policy,centerId}'=? AND last_error='FLEET_RECORD_DISCONNECTED' AND locked_by='' AND locked_until_time=0 AND attempts>0"
+	if includeStreams {
+		const stream = "event_type=? AND payload #>> '{target,centerId}'=? AND (locked_until_time=0 OR locked_until_time<floor(extract(epoch FROM statement_timestamp())*1000)::bigint)"
+		q = q.Where("(("+record+") OR ("+stream+"))", CollectionStorageEvent, centerID, ProgramCloudOutputEvent, centerID)
+	} else {
+		q = q.Where(record, CollectionStorageEvent, centerID)
+	}
+	return q.Update("next_retry_time", gorm.Expr("floor(extract(epoch FROM statement_timestamp())*1000)::bigint")).Error
 }
 
 // CollectionStorageDefinitionAggregate identifies a definition queued before

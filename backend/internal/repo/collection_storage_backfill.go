@@ -206,11 +206,12 @@ func InsertCollectorSamplesWithBackfill(tx *gorm.DB, policy CollectionStoragePol
 		 AND s.time>=? AND s.time<=? AND s.edge_retention_generation=pg_current_xact_id()
 	), written AS (
 		INSERT INTO public.uns_collection_storage_sample_backfill
-		 (binding_id,collection_id,record_id,sample_time,generation)
-		SELECT edge_storage_binding_id,collection_id,record_id,time,edge_retention_generation FROM matched
+         (binding_id,collection_id,record_id,sample_time,generation,release_at_ms,upload_policy_revision)
+        SELECT edge_storage_binding_id,collection_id,record_id,time,edge_retention_generation,release_at_ms,upload_policy_revision
+        FROM matched CROSS JOIN (`+collectionStorageAdmissionSQL+`) admission
 		ON CONFLICT DO NOTHING RETURNING 1
 	) SELECT (SELECT count(*) FROM keys) AS expected,(SELECT count(*) FROM matched) AS matched,
-	 (SELECT count(*) FROM written) AS written`, string(input), policy.CollectionID, id, time.UnixMilli(firstMillis), time.UnixMilli(lastMillis)).Scan(&result).Error
+	 (SELECT count(*) FROM written) AS written`, string(input), policy.CollectionID, id, time.UnixMilli(firstMillis), time.UnixMilli(lastMillis), defaultStorageUploadIntervalMS).Scan(&result).Error
 	streamexec.ObservePhase(tx.Statement.Context, "collector-fleet-backfill-insert", started, len(identities))
 	if err != nil {
 		return nil, err
@@ -256,11 +257,12 @@ func markCollectionSampleBackfill(tx *gorm.DB, collectionID, id string, policy [
 		RETURNING s.edge_storage_binding_id,s.collection_id,s.record_id,s.time,s.edge_retention_generation
 	), written AS (
 		INSERT INTO public.uns_collection_storage_sample_backfill
-		 (binding_id,collection_id,record_id,sample_time,generation)
-		SELECT edge_storage_binding_id,collection_id,record_id,time,edge_retention_generation FROM marked
+         (binding_id,collection_id,record_id,sample_time,generation,release_at_ms,upload_policy_revision)
+        SELECT edge_storage_binding_id,collection_id,record_id,time,edge_retention_generation,release_at_ms,upload_policy_revision
+        FROM marked CROSS JOIN (`+collectionStorageAdmissionSQL+`) admission
 		ON CONFLICT DO NOTHING RETURNING 1
 	) SELECT (SELECT count(*) FROM keys) AS expected,(SELECT count(*) FROM marked) AS marked,
-	 (SELECT count(*) FROM written) AS written`, string(input), id, collectionID, id).Scan(&result).Error
+	 (SELECT count(*) FROM written) AS written`, string(input), id, collectionID, id, defaultStorageUploadIntervalMS).Scan(&result).Error
 	streamexec.ObservePhase(tx.Statement.Context, "collector-fleet-mark-samples", started, int(result.Expected))
 	if err != nil {
 		return err
@@ -407,16 +409,21 @@ func CollectionSampleBackfillRows(tx *gorm.DB, bindingID string, limit int) (Col
 		 WHERE binding_id=?::uuid AND status='pending') AS marker_at,
 		 (SELECT min(registered_at) FROM public.uns_collection_storage_sample_backfill_batch
 		 WHERE binding_id=?::uuid AND status='pending') AS batch_at
-	), page AS MATERIALIZED (
+	), candidates AS MATERIALIZED (
 		SELECT k.* FROM public.uns_collection_storage_sample_backfill k CROSS JOIN cutoff c
 		WHERE k.binding_id=?::uuid AND k.status='pending'
 		AND (c.batch_at IS NULL OR c.marker_at>c.batch_at OR k.registered_at<=c.batch_at)
 		AND NOT EXISTS (SELECT 1 FROM public.uns_collection_storage_sample_backfill_batch b
 		 WHERE b.collection_id=k.collection_id AND b.status='pending' AND b.registered_at<k.registered_at
+		 AND (b.record_hashes IS NULL OR b.record_hashes @> ARRAY[k.record_hash])
 		 AND b.identities @> jsonb_build_array(jsonb_build_object('recordId',k.record_id)))
 		ORDER BY k.last_scan_at,k.sample_time,k.collection_id,k.record_id LIMIT ? FOR UPDATE OF k SKIP LOCKED
-	), observed AS MATERIALIZED (
-		SELECT k.*,s.data,s.quality,s.record_id IS NOT NULL AS present,octet_length(s.data::text)+2048 AS bytes
+	), page AS MATERIALIZED (
+        -- Never delay a due marker by merging it into a later policy window.
+        SELECT * FROM candidates WHERE release_at_ms=(SELECT release_at_ms FROM candidates
+            ORDER BY last_scan_at,sample_time,collection_id,record_id LIMIT 1)
+    ), observed AS MATERIALIZED (
+        SELECT k.*,s.data,s.quality,s.record_id IS NOT NULL AS present,octet_length(s.data::text)+2048 AS bytes
 		FROM page k LEFT JOIN public.uns_sample s
 		 ON s.collection_id=k.collection_id AND s.record_id=k.record_id AND s.time=k.sample_time
 		 AND s.edge_retention_generation=k.generation AND s.edge_storage_binding_id=k.binding_id

@@ -151,6 +151,41 @@ func startDisconnectProxy(t *testing.T, upstream, mode string) (string, *atomic.
 	return "tcp://" + listener.Addr().String(), connections
 }
 
+func TestModbusConnectionProbeDetectsClosedEndpoint(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	def := reconnectDefinition("tcp://" + listener.Addr().String())
+	def.Modbus.Ranges = nil
+	driver := ModbusDriver{pool: newSourceConnectionPool()}
+	defer driver.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	// 无效的空范围订阅不能占住唯一的临时探测槽位。
+	driver.pool.limit = 1
+	require.ErrorIs(t, driver.Watch(ctx, 71, def, sourcestream.Credential{}, func(Input) error { return nil }), ErrProtocol)
+	require.NoError(t, driver.Probe(ctx, 71, def, sourcestream.Credential{}))
+	require.NoError(t, listener.Close())
+	require.ErrorIs(t, driver.Probe(ctx, 71, def, sourcestream.Credential{}), syscall.ECONNREFUSED)
+}
+
+func TestModbusConnectionProbeChecksRegistrationWithoutReading(t *testing.T) {
+	upstream, fixture := startReconnectModbus(t, time.Second)
+	endpoint, connections := startDisconnectProxy(t, upstream, "registration")
+	driver := ModbusDriver{pool: newSourceConnectionPool()}
+	defer driver.Close()
+	def := reconnectDefinition(endpoint)
+	def.Modbus.Ranges = nil
+	def.Modbus.RegistrationPacket = "TASTEK"
+	for range 2 {
+		require.NoError(t, driver.Probe(t.Context(), 71, def, sourcestream.Credential{}))
+	}
+	require.EqualValues(t, 2, connections.Load())
+	def.Modbus.RegistrationPacket = "WRONG!"
+	require.ErrorContains(t, driver.Probe(t.Context(), 71, def, sourcestream.Credential{}), "registration packet mismatch")
+	require.Zero(t, fixture.reads.Load())
+}
+
 func TestModbusRegistrationOnEveryConnection(t *testing.T) {
 	upstream, fixture := startReconnectModbus(t, time.Second)
 	endpoint, connections := startDisconnectProxy(t, upstream, "registration")

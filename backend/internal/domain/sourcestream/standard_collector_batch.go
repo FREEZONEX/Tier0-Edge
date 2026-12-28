@@ -870,12 +870,16 @@ func executeCollectorPureBatch(ctx context.Context, executor pureBatchExecutor, 
 
 func collectorMemberContext(def StreamDefinition, ref ExecutionRef, raw RawInput, input json.RawMessage) (json.RawMessage, error) {
 	sourceID := strconv.FormatInt(ref.SourceID, 10)
-	return def.pointContext(sourceID, input, map[string]any{
+	fields := map[string]any{
 		"sourceId": sourceID, "streamId": strconv.FormatInt(ref.StreamID, 10), "versionId": strconv.FormatInt(ref.VersionID, 10),
 		"runId":       repo.ProgramRunIdentity(raw.MessageID, ref.StreamID, ref.VersionID, ref.EntryID),
 		"resourceRef": raw.Input.ResourceRef, "topicId": strconv.FormatInt(raw.TopicID, 10), "collectionId": raw.CollectionID,
 		"receivedAt": raw.Input.ReceivedAt, "dryRun": false,
-	}), nil
+	}
+	if raw.Input.Message != nil {
+		fields["message"] = raw.Input.Message
+	}
+	return def.pointContext(sourceID, input, fields), nil
 }
 
 func collectorMemberOutputs(ctx context.Context, executor programV2Executor, req streamexec.ProgramRequest, folder *opcuaRecordProgram,

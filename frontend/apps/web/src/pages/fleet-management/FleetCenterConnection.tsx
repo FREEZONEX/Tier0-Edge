@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Alert, App, Button, ConfigProvider, Drawer, Form, Input, Modal, Space, Steps, Tag, Typography } from 'antd';
 import { Download, FileClock, FileSearch, Inspect, Plug, Settings, Upload, Users } from 'lucide-react';
 import { toolbarIconProps } from '@/components/lucide-icon/icon-props';
@@ -6,6 +6,7 @@ import { Renew } from '@/components/lucide-icon/carbon';
 import { configureCurrentFleetConnection } from '@/apis/core-api/fleet';
 import {
   getFleetConnection,
+  reconnectFleetConnection,
   saveFleetRemoteAccess,
   getFleetSyncedUsers,
   type FleetConnectionState,
@@ -76,6 +77,12 @@ const connectionReasons: Record<string, string> = {
   FLEET_CONNECTION_PREPARE_FAILED: 'fleet.edge.diag.prepare',
 };
 
+const reauthorizationCodes = new Set([
+  'FLEET_AUTH_REVOKED',
+  'FLEET_INVALID_TOKEN',
+  'FLEET_NETWORK_REAUTH_REQUIRED',
+  'FLEET_NETWORK_KEY_EXPIRED',
+]);
 const externalClientCodes = new Set(['FLEET_NETWORK_CLIENT_UNAVAILABLE', 'FLEET_NETWORK_PREFERENCES_UNAVAILABLE']);
 
 export default function FleetCenterConnection() {
@@ -106,9 +113,20 @@ export default function FleetCenterConnection() {
   const [drawerError, setDrawerError] = useState(false);
   const [syncDetails, setSyncDetails] = useState(false);
   const [form] = Form.useForm<ConnectionFormValues>();
+  const [reconnecting, setReconnecting] = useState(false);
+  const [expiredRetry, setExpiredRetry] = useState<number>();
+  const nextAttempt = current?.managementRetry?.nextAttemptAt;
+  useEffect(() => {
+    if (!nextAttempt) return;
+    const timer = window.setTimeout(() => setExpiredRetry(nextAttempt), Math.max(0, nextAttempt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextAttempt]);
+  const loadVersion = useRef(0);
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
     try {
       const result = await getFleetConnection();
+      if (version !== loadVersion.current) return;
       setCurrent((previous) => ({
         ...result,
         access: previous && previous.access.revision > result.access.revision ? previous.access : result.access,
@@ -119,7 +137,7 @@ export default function FleetCenterConnection() {
       }));
       setError(false);
     } catch {
-      setError(true);
+      if (version === loadVersion.current) setError(true);
     }
   }, []);
   const loadStorage = useCallback(async () => {
@@ -151,7 +169,8 @@ export default function FleetCenterConnection() {
     onFailed: () => message.error(t('fleet.collections.saveFailed')),
   });
   useEffect(() => {
-    void loadStorage();
+    const timer = window.setTimeout(loadStorage, 0);
+    return () => window.clearTimeout(timer);
   }, [loadStorage, current?.checkedAt]);
   useEffect(() => {
     let active = true;
@@ -173,14 +192,25 @@ export default function FleetCenterConnection() {
       active = false;
     };
   }, [current?.checkedAt]);
+  const pollQuickly =
+    !!current?.switch &&
+    (!['ready', 'cancelled'].includes(current.switch.state) ||
+      (current.switch.state === 'ready' &&
+        !!current.managementRetry &&
+        (current.managementStatus === 'offline' || current.businessStatus === 'unavailable')));
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(
-      () => void load(),
-      current?.switch && !['ready', 'cancelled'].includes(current.switch.state) ? 3000 : 30000
-    );
-    return () => window.clearInterval(timer);
-  }, [load, current?.switch?.state]);
+    let stopped = false;
+    let timer: number;
+    const refresh = async () => {
+      await load();
+      if (!stopped) timer = window.setTimeout(refresh, pollQuickly ? 3000 : 30000);
+    };
+    if (!reconnecting) timer = window.setTimeout(refresh, 0);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [load, pollQuickly, reconnecting]);
   const nodeId = current?.connection?.nodeId;
   const lastAccountSync = accountSync?.nodeId === nodeId ? accountSync : undefined;
   const latest = lastAccountSync?.log;
@@ -258,18 +288,36 @@ export default function FleetCenterConnection() {
       setOpen(false);
       message.success(t(values.accessToken?.trim() ? 'fleet.edge.tokenSaved' : 'appGui.saveSuccess'));
     } catch (failure) {
-      const code = (failure as { code?: number })?.code;
-      // Never render raw transport errors: they may contain request credentials.
-      setConnectionError(code === 404 ? 'fleet.edge.diag.endpoint' : 'fleet.edge.diag.submit');
+      const result = failure as { code?: number; msg?: unknown } | undefined;
+      const reason = result?.msg;
+      // Only translate known Fleet codes. Raw transport errors can contain credentials.
+      const known = typeof reason === 'string' && Object.prototype.hasOwnProperty.call(connectionReasons, reason);
+      setConnectionError(
+        known ? connectionReasons[reason] : result?.code === 404 ? 'fleet.edge.diag.endpoint' : 'fleet.edge.diag.submit'
+      );
     } finally {
       await load();
       setSaving(false);
     }
   };
   const openConnectionForm = () => {
-    setReplacingToken(false);
+    setReplacingToken(reauthorize);
     setConnectionError('');
     setOpen(true);
+  };
+  const reconnect = async () => {
+    if (!canReconnect || !connection || reconnecting || settingsDisabled) return;
+    const { centerId, nodeId, registeredAt } = connection;
+    ++loadVersion.current;
+    setReconnecting(true);
+    try {
+      await reconnectFleetConnection({ centerId, nodeId, registeredAt });
+    } catch {
+      message.error(t('fleet.edge.retryFailed'));
+    } finally {
+      // Only a fresh status check can confirm recovery.
+      setReconnecting(false);
+    }
   };
   const openSyncSettings = () => {
     if (!current?.collectionScope || settingsDisabled) return;
@@ -322,6 +370,31 @@ export default function FleetCenterConnection() {
       : !current.enabled
         ? 'fleet.edge.diag.localDisabled'
         : undefined;
+  const sameTarget =
+    !!connection &&
+    current?.switch?.nodeId === connection.nodeId &&
+    current.switch.centerUrl.replace(/\/+$/, '') === connection.centerUrl.replace(/\/+$/, '');
+  const reauthorize =
+    !connectBlocked &&
+    !!current?.tokenConfigured &&
+    current.switch?.state !== 'cancelled' &&
+    [activeSwitch?.causeCode, networkCode, businessCode].some((code) => !!code && reauthorizationCodes.has(code));
+  const retry = current?.managementRetry;
+  const offline = current?.managementStatus === 'offline';
+  const canReconnect =
+    !connectBlocked &&
+    !reauthorize &&
+    !!current?.tokenConfigured &&
+    !!retry &&
+    sameTarget &&
+    !!connection?.centerId &&
+    connection.registeredAt > 0 &&
+    ((activeSwitch?.state === 'verification' && !!activeSwitch.errorCode) ||
+      (current.switch?.state === 'ready' &&
+        current.registrationStatus === 'registered' &&
+        (offline || current.businessStatus === 'unavailable')));
+  const retrying = canReconnect && (reconnecting || (offline && !retry?.nextAttemptAt));
+  const showSettings = !reauthorize && (connected || canReconnect);
   const stage = connected
     ? 3
     : activeSwitch
@@ -377,23 +450,40 @@ export default function FleetCenterConnection() {
           <h2 className={styles.branchConnectionTitle}>{t('fleet.sync.connection')}</h2>
           <div className={styles.branchBlockActions}>
             <AuthButton
-              type={connected ? 'default' : 'primary'}
-              className={connected ? styles.branchMutedAction : styles.branchPrimaryAction}
-              icon={connected ? <Settings {...toolbarIconProps} /> : <Plug {...toolbarIconProps} />}
+              type={showSettings ? 'default' : 'primary'}
+              className={showSettings ? styles.branchMutedAction : styles.branchPrimaryAction}
+              icon={showSettings ? <Settings {...toolbarIconProps} /> : <Plug {...toolbarIconProps} />}
               auth={ButtonPermission['FleetConnection.configure']}
-              disabled={saving || !!connectBlocked}
+              disabled={saving || reconnecting || !!connectBlocked}
               onClick={openConnectionForm}
             >
-              {t(connected ? 'nativeApp.connectionSettings' : 'fleet.runtime.connect')}
+              {t(
+                reauthorize
+                  ? 'fleet.edge.reauthorize'
+                  : showSettings
+                    ? 'nativeApp.connectionSettings'
+                    : 'fleet.runtime.connect'
+              )}
             </AuthButton>
+            {canReconnect && (
+              <AuthButton
+                type="primary"
+                className={styles.branchPrimaryAction}
+                icon={<Renew {...toolbarIconProps} />}
+                auth={ButtonPermission['FleetConnection.configure']}
+                loading={retrying}
+                disabled={saving || retrying}
+                onClick={reconnect}
+              >
+                {t(retrying ? 'fleet.edge.retrying' : 'fleet.edge.reconnect')}
+              </AuthButton>
+            )}
           </div>
         </div>
         <div className={current?.managementTransport ? styles.branchLinkGrid : styles.branchMetaGrid}>
           {field(t('fleet.sync.centerAddress'), displayedConnection?.centerUrl || '—')}
           {field(
-            current?.dataTransport
-              ? t('fleet.link.data', { protocol: current.dataTransport.toUpperCase() })
-              : t('mqttAuth.connectionStatus'),
+            current?.dataTransport ? t('fleet.link.data') : t('mqttAuth.connectionStatus'),
             <Tag
               className={styles.connectionStatus}
               color={!current || error ? 'default' : connected ? 'success' : 'warning'}
@@ -403,17 +493,21 @@ export default function FleetCenterConnection() {
                   ? 'fleet.collaboration.unchecked'
                   : connected
                     ? 'fleet.ui.connected'
-                    : registrationPending
-                      ? 'fleet.edge.registrationPending'
-                      : 'fleet.sync.notConnected'
+                    : activeSwitch?.state === 'verification'
+                      ? 'fleet.edge.verificationPending'
+                      : registrationPending
+                        ? 'fleet.edge.registrationPending'
+                        : 'fleet.sync.notConnected'
               )}
             </Tag>
           )}
           {current?.managementTransport &&
-            field(t('fleet.link.transport'), <FleetManagementStatus link={error ? undefined : current} />)}
+            field(t('fleet.link.transport'), <FleetManagementStatus statusOnly link={error ? undefined : current} />)}
           {current?.reportTransport &&
-            field(t('fleet.link.reportTitle'), <FleetReportStatus link={error ? undefined : current} />)}
-          {field(t('fleet.edge.lastChecked'), time(current?.checkedAt))}
+            field(t('fleet.link.reportTitle'), <FleetReportStatus statusOnly link={error ? undefined : current} />)}
+          {canReconnect && offline
+            ? field(t('fleet.edge.lastAttempt'), time(retry?.lastAttemptAt))
+            : field(t('fleet.edge.lastChecked'), time(current?.checkedAt))}
         </div>
         {connectBlocked && <Alert type={error ? 'error' : 'info'} showIcon message={t(connectBlocked)} />}
         {activeSwitch ? (
@@ -421,13 +515,36 @@ export default function FleetCenterConnection() {
             className={styles['connection-steps']}
             size="small"
             current={stage}
-            status={error || activeSwitch.errorCode ? 'error' : connected ? 'finish' : 'process'}
+            status={error || (activeSwitch.errorCode && !canReconnect) ? 'error' : connected ? 'finish' : 'process'}
             items={['network', 'registration', 'verification'].map((step) => ({
               title: t(`fleet.edge.stage.${step}`),
+              icon:
+                canReconnect && step === 'verification' ? <span className={styles.retryWarning}>!</span> : undefined,
             }))}
           />
         ) : null}
-        {!error && activeSwitch ? (
+        {canReconnect && offline ? (
+          <Alert
+            type="warning"
+            showIcon
+            message={t('fleet.edge.managementOffline')}
+            description={
+              <Space direction="vertical" size={4}>
+                {diagnosticKey && diagnosticCode !== 'FLEET_MANAGEMENT_OFFLINE' && <span>{t(diagnosticKey)}</span>}
+                <span>
+                  {!retrying && nextAttempt && nextAttempt !== expiredRetry && !settingsDisabled
+                    ? t('fleet.edge.nextRetry', { time: formatTimestamp(nextAttempt, 'HH:mm:ss', true) })
+                    : t('fleet.edge.diag.autoRetry')}
+                </span>
+                {diagnosticCode && (
+                  <Typography.Text type="secondary">
+                    {t('fleet.edge.diag.code', { code: diagnosticCode })}
+                  </Typography.Text>
+                )}
+              </Space>
+            }
+          />
+        ) : !error && activeSwitch ? (
           <Alert
             type={activeSwitch.errorCode ? 'error' : 'info'}
             showIcon
@@ -455,7 +572,7 @@ export default function FleetCenterConnection() {
       </section>
       <section className={styles.branchDataSync} aria-label={t('fleet.sync.dataSync')}>
         <h2 className={styles.branchDataSyncTitle}>{t('fleet.sync.dataSync')}</h2>
-        {current?.connectionReason === 'BUSINESS_REGISTRATION_PENDING' && current.connection && (
+        {current?.connectionReason === 'BUSINESS_REGISTRATION_PENDING' && current.connection && !sameTarget && (
           <Alert
             type="info"
             showIcon

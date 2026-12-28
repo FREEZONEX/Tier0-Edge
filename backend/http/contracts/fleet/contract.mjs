@@ -141,6 +141,16 @@ export const fleetOperations = [
     "resourceId": 110
   },
   {
+    "name": "connectionReconnect",
+    "suffix": "/fleet/connection/reconnect",
+    "request": "FleetV2Reconnect",
+    "summary": "Retry the current Edge registration without changing credentials or access permissions",
+    "visibility": "internal",
+    "handler": "fleetV2ConnectionReconnect",
+    "sessionOnly": true,
+    "resourceId": 177
+  },
+  {
     "name": "connectionConfigure",
     "suffix": "/fleet/connection/configure",
     "request": "FleetV2Configure",
@@ -982,6 +992,21 @@ export const fleetSchemas = {
       },
       "collectionScope": {
         "$ref": "#/components/schemas/FleetV2CollectionScopeResult"
+      },
+      "managementRetry": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "lastAttemptAt": {
+            "type": "integer"
+          },
+          "nextAttemptAt": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lastAttemptAt"
+        ]
       }
     },
     "required": [
@@ -1564,12 +1589,54 @@ export const fleetSchemas = {
       "severity",
       "binding"
     ]
+  },
+  "FleetV2Reconnect": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "centerId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "nodeId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "registeredAt": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "required": [
+      "centerId",
+      "nodeId",
+      "registeredAt"
+    ]
+  },
+  "FleetV2ReconnectResult": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "state": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "inProgress"
+        ]
+      }
+    },
+    "required": [
+      "state"
+    ]
   }
 };
 
 export function fleetInternalContract() {
  const paths={};
  const results={
+  "connectionReconnect": "FleetV2ReconnectResult",
   "connectionCollectionsSave": "FleetV2CollectionScopeResult",
   "connectionAccessGet": "FleetV2AccessResult",
   "connectionAccessSave": "FleetV2AccessResult",

@@ -22,6 +22,9 @@ func prepareOfficialRelease(programRoot string, installed installedRelease, inst
 			ProgramOnly: true, DataCompatibility: Compatibility(installed.Distribution.DataCompatibility),
 		},
 	}
+	if profile, ok := nativedesktop.LookupSiteProfile(site); ok {
+		prepared.SiteConfig = &profile
+	}
 	if site != installed.SiteProfile {
 		prepared.PreviousSiteProfile = installed.SiteProfile
 	}
@@ -51,7 +54,7 @@ func prepareOfficialRelease(programRoot string, installed installedRelease, inst
 func verifyOfficialApproval(prepared *PreparedUpgrade) error {
 	release, pair := prepared.Release, prepared.Pair
 	platform := runtimeenv.Identity().Platform
-	profile, ok := nativedesktop.LookupSiteProfile(prepared.SiteProfile)
+	profile, ok := nativedesktop.ResolveSite(prepared.SiteProfile, prepared.SiteConfig)
 	if !ok || release.Source != profile.UpdatePath || release.Asset != policyAsset(platform) || release.Asset == "" ||
 		release.URL != fmt.Sprintf("%s%s/v%s-revision-%d-%s", ossPrefix, profile.UpdatePath, release.Version, release.Revision, release.Asset) ||
 		release.Size <= 0 || release.Size > maxPackageSize || !validSHA(release.Digest) ||
@@ -60,7 +63,7 @@ func verifyOfficialApproval(prepared *PreparedUpgrade) error {
 	}
 	siteSwitch := prepared.PreviousSiteProfile != ""
 	if siteSwitch {
-		_, previousKnown := nativedesktop.LookupSiteProfile(prepared.PreviousSiteProfile)
+		previousKnown := nativedesktop.KnownSite(prepared.PreviousSiteProfile)
 		if !previousKnown || prepared.PreviousSiteProfile == prepared.SiteProfile {
 			return upgradeError("UPGRADE_SITE_INVALID")
 		}

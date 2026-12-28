@@ -71,7 +71,7 @@ func sourceProtocolCatalog(runtime *sourcestream.Service) map[string]any {
 			item["operations"] = []string{"health", "read", "scan", "receive"}
 		case sourcestream.ADS, sourcestream.EtherCAT, sourcestream.IOLink, sourcestream.KeyenceIV2, sourcestream.PROFINET, sourcestream.PROFIBUS:
 			item["operations"] = []string{"health", "receive"}
-		case sourcestream.USBHID, sourcestream.TCP:
+		case sourcestream.USBHID, sourcestream.TCP, sourcestream.RTSP:
 			item["operations"] = []string{"health", "receive"}
 		default:
 			item["operations"] = []string{"health", "read", "receive"}
@@ -95,8 +95,8 @@ func sourceProtocolCatalog(runtime *sourcestream.Service) map[string]any {
 		if protocol == "edge-sql" {
 			item["queryKinds"] = []string{"fixed", "named"}
 			item["namedQuerySupported"] = true
-			item["namedQueryDialects"] = []string{"postgresql", "mysql", "sqlserver", "oracle"}
-			item["namedQueryPreviewDialects"] = []string{"postgresql", "mysql", "oracle"}
+			item["namedQueryDialects"] = []string{"postgresql", "mysql", "sqlserver", "oracle", "odbc"}
+			item["namedQueryPreviewDialects"] = []string{"postgresql", "mysql", "oracle", "odbc"}
 			item["fixedQueryDialects"] = []string{"postgresql", "sqlserver"}
 		}
 		item["tlsReferencesSupported"] = protocol == "http-api" || protocol == "oauth2" || protocol == "mqtt" || protocol == "opcua" || protocol == "edge-sql" || protocol == "file-read"

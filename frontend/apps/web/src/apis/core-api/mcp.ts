@@ -58,3 +58,16 @@ export const getMcpOAuthGrants = (signal?: AbortSignal): Promise<{ list: McpOAut
   oauthApi.get('/grants', { ...quiet, signal });
 export const revokeMcpOAuthGrant = (grantId: string): Promise<{ revoked: boolean }> =>
   oauthApi.post('/grants/revoke', { grantId }, quiet);
+
+export interface McpAdminGrant extends McpOAuthGrant {
+  userId: number;
+  userName: string;
+}
+
+export const getMcpAdminGrants = (
+  params: { page: number; size: number; keyword: string; includeHistory: boolean },
+  signal?: AbortSignal
+): Promise<{ list: McpAdminGrant[]; total: number }> => oauthApi.get('/admin/grants', { ...quiet, params, signal });
+
+export const revokeMcpAdminGrant = (grantId: string): Promise<{ revoked: boolean }> =>
+  oauthApi.post('/admin/grants/revoke', { grantId }, quiet);

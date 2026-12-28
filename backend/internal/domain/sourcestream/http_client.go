@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"backend/internal/contextx"
 	"backend/internal/repo"
 	"backend/internal/streamexec"
 )
@@ -404,6 +405,40 @@ type HTTPResponse struct {
 	Data    any                 `json:"data"`
 }
 
+// Fleet callers supply request data, never an origin or authentication.
+// httpRequestURL still validates the resolved path against the Source prefix.
+func validEdgeHTTPRequest(raw json.RawMessage) bool {
+	options, err := parseHTTPRequest(raw)
+	if err != nil || options.Binary != nil || options.TimeoutMs > 10000 || ValidateSourceHTTPHeaders(options.Headers) != nil {
+		return false
+	}
+	path, err := url.Parse(strings.TrimPrefix(options.Path, "/"))
+	if err != nil || path.IsAbs() || path.Host != "" || strings.Contains(options.Path, "?") {
+		return false
+	}
+	var input map[string]any
+	if json.Unmarshal(raw, &input) != nil || containsSecret(input) {
+		return false
+	}
+	for group, fields := range input {
+		switch strings.ToLower(group) {
+		case "timeoutms":
+			if options.TimeoutMs < 100 {
+				return false
+			}
+		case "query", "queryvalues", "form", "headers":
+			params, _ := fields.(map[string]any)
+			for name := range params {
+				switch strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(name)) {
+				case "cookie", "setcookie", "apikey", "xapikey", "accesstoken", "refreshtoken", "xauthtoken", "xaccesstoken", "proxyauthorization":
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 func parseHTTPRequest(raw json.RawMessage) (HTTPRequestOptions, error) {
 	options, _, err := parseDocument[HTTPRequestOptions](raw)
 	if err != nil {
@@ -757,6 +792,15 @@ func (s *Service) httpProgramCall(ctx context.Context, source repo.Source, def S
 	client, err := s.httpManager.client(source, def)
 	if err != nil {
 		return nil, err
+	}
+	// Fleet treats even GET as an effect. A fresh transport keeps the Source's
+	// vetted dialer and TLS settings without retrying on a stale pooled socket.
+	if actor, ok := contextx.SubjectFrom(ctx); ok && actor.FleetTask != nil && def.edgeHTTPClient() {
+		transport := client.Transport.(*http.Transport).Clone()
+		transport.DisableKeepAlives = true
+		once := *client
+		once.Transport = transport
+		client = &once
 	}
 	var response *http.Response
 	for attempt := 0; ; attempt++ {

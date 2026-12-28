@@ -24,16 +24,16 @@ import (
 // Optional diagnostic runs retain transport boundaries without logging code,
 // inputs, host replies, credentials, or buffered output payloads.
 type capacityTraceExecutor struct {
-	*streamexecutor.Client
+	streamexecutor.Executor
 	file *os.File
 	slow bool
 	mu   sync.Mutex
 	next atomic.Int64
 }
 
-func capacityObservedExecutor(t *testing.T, client *streamexecutor.Client, output string) *capacityTraceExecutor {
+func capacityObservedExecutor(t *testing.T, client streamexecutor.Executor, output string) *capacityTraceExecutor {
 	t.Helper()
-	executor := &capacityTraceExecutor{Client: client}
+	executor := &capacityTraceExecutor{Executor: client}
 	if os.Getenv("CAPACITY_STACK_FILE") == "1" {
 		done := make(chan struct{})
 		finished := make(chan struct{})
@@ -75,7 +75,7 @@ func capacityObservedExecutor(t *testing.T, client *streamexecutor.Client, outpu
 
 func (c *capacityTraceExecutor) ExecuteProgram(ctx context.Context, request streamexec.ProgramRequest, host streamexec.ProgramHost) (streamexec.ProgramResult, error) {
 	if c.file == nil {
-		return c.Client.ExecuteProgram(ctx, request, host)
+		return c.Executor.ExecuteProgram(ctx, request, host)
 	}
 	var metadata struct {
 		RunID string `json:"runId"`
@@ -135,7 +135,7 @@ func (c *capacityTraceExecutor) ExecuteProgram(ctx context.Context, request stre
 			return data, err
 		}
 	}
-	result, err := c.Client.ExecuteProgram(ctx, request, observedHost)
+	result, err := c.Executor.ExecuteProgram(ctx, request, observedHost)
 	record("return", map[string]any{"error": errorText(err), "contextError": errorText(ctx.Err())})
 	if c.slow && (err != nil || time.Since(started) > 100*time.Millisecond) {
 		bufferMu.Lock()

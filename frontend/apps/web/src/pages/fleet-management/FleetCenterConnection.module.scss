@@ -107,10 +107,12 @@
 .branchLinkGrid {
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   column-gap: 20px;
+
   .branchInfoValue {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+
   :global(.ant-tag) {
     max-width: 100%;
     white-space: normal;
@@ -262,6 +264,19 @@
     border-color: transparent !important;
     opacity: 1 !important;
   }
+}
+
+.retryWarning {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ui-warning-color);
+  color: var(--ui-anti-text-color);
+  font-size: 16px;
+  font-weight: 600;
+  vertical-align: top;
 }
 
 .connection-steps:global(.ant-steps) {

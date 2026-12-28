@@ -2,11 +2,11 @@
 package fleetexecution
 
 import (
+	"backend/internal/fleetlink"
 	"backend/internal/httpx"
 	shared "backend/internal/logic/fleetv2"
 	"backend/internal/svc"
 	zerohttp "github.com/zeromicro/go-zero/rest/httpx"
-	"io"
 	"mime"
 	"net/http"
 )
@@ -28,7 +28,7 @@ func FleetNodeStorageTargetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc 
 			shared.WriteError(w, r, shared.ErrInvalid)
 			return
 		}
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8388608))
+		raw, err := fleetlink.ReadStorageBody(w, r, 8388608)
 		if err != nil {
 			shared.WriteError(w, r, shared.ErrInvalid)
 			return
@@ -36,10 +36,6 @@ func FleetNodeStorageTargetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc 
 		resp, err := shared.Dispatch(shared.TransportContext(r.Context(), r.Header.Get("Authorization")), svcCtx, "FleetNodeStorageTarget", raw)
 		if err != nil {
 			shared.WriteError(w, r, err)
-			return
-		}
-		if accepted, ok := resp.(interface{ HTTPStatus() int }); ok && accepted.HTTPStatus() == http.StatusAccepted {
-			zerohttp.WriteJson(w, http.StatusAccepted, map[string]any{"code": 202, "msg": "accepted", "requestId": httpx.UnsV2RequestID(r.Context()), "data": resp})
 			return
 		}
 		zerohttp.OkJson(w, map[string]any{"code": 200, "msg": "success", "requestId": httpx.UnsV2RequestID(r.Context()), "data": resp})

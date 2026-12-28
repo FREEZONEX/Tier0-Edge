@@ -1,22 +1,38 @@
+import { validOdbcEndpoint } from './odbc.ts';
 import { monitorFieldIssues } from './monitor-fields.ts';
 import { ethercatFieldIssues } from './ethercat-fields.ts';
 import type { SourceDocument } from '@/apis/core-api/source-stream';
-import { MAX_LENGTHS } from '@/utils/limits';
+import { MAX_LENGTHS } from '../../../../utils/limits.ts';
 
-export function focusInvalidSourceField(container: HTMLElement | null) {
-  if (!container) return;
+export async function focusInvalidSourceField(container: HTMLElement | null) {
+  if (!container) return false;
   // 提交后等待字段挂载错误提示，避免输入时反复抢焦点。
-  window.requestAnimationFrame?.(() => {
-    const field = container.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled, [hidden] *)');
-    if (!field?.isConnected) return;
-    const details = field.closest('details');
-    if (details) details.open = true;
-    field.focus({ preventScroll: true });
-    field.scrollIntoView({ block: 'center', inline: 'nearest' });
-  });
+  await new Promise<number>((resolve) => window.requestAnimationFrame(resolve));
+  const field = container.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled, [hidden] *)');
+  if (!field?.isConnected) return false;
+  const details = field.closest('details');
+  if (details) details.open = true;
+  // Ant Select 同时给容器和内部输入框标错，容器本身不能接收焦点。
+  const input = field.querySelector<HTMLInputElement>('input[aria-invalid="true"]:not(:disabled, [type="hidden"])');
+  const control = input ?? field;
+  control.focus({ preventScroll: true });
+  field.scrollIntoView({ block: 'center', inline: 'nearest' });
+  // 代码模式或控件无法获得焦点时，仍需在表单上显示错误。
+  const descriptions = control.getAttribute('aria-describedby')?.split(' ') ?? [];
+  return (
+    document.activeElement === control &&
+    descriptions.some((id) => document.getElementById(id)?.getClientRects().length)
+  );
 }
 
+export const cameraFields = [
+  { key: 'maxFps', min: 0.01, max: 5, step: 0.01 },
+  { key: 'maxWidth', min: 64, max: 4096, step: 1 },
+  { key: 'jpegQuality', min: 1, max: 100, step: 1 },
+] as const;
+
 function endpointSchemes(doc: SourceDocument): string[] {
+  if (doc.protocol === 'rtsp') return ['rtsp:'];
   if (doc.protocol === 'io-link') return ['http:', 'https:'];
   return doc.http
     ? doc.protocol === 'http-api'
@@ -58,6 +74,8 @@ function urlIssue(endpoint: string, schemes: string[]) {
   if (!url.hostname) return 'validation.endpointFormat';
   if (!schemes.includes(url.protocol)) return 'validation.endpointScheme';
   if (url.username || url.password || url.search || url.hash) return 'validation.endpointParts';
+  if (url.protocol === 'rtsp:' && (/[?#]/.test(endpoint) || /^rtsp:\/\/@/i.test(endpoint.trim())))
+    return 'validation.endpointParts';
   if (url.port && (+url.port < 1 || +url.port > 65535)) return 'validation.endpointFormat';
   return undefined;
 }
@@ -109,6 +127,10 @@ export function sourceFieldIssues(doc: SourceDocument | undefined): Record<strin
   if (doc.protocol === 'profibus-dp' || doc.protocol === 'profinet-io')
     return { ...issues, ...monitorFieldIssues(doc) };
   if (doc.protocol === 'ethercat') return { ...issues, ...ethercatFieldIssues(doc) };
+  if (doc.protocol === 'edge-sql' && doc.endpoint.startsWith('odbc://')) {
+    if (!validOdbcEndpoint(doc.endpoint)) issues.endpoint = 'validation.odbcDsn';
+    return issues;
+  }
   if (doc.protocol === 'usb-hid') {
     if (!doc.endpoint.startsWith('usb-hid://')) issues.device = 'hid.confirmRequired';
     return issues;
@@ -118,6 +140,43 @@ export function sourceFieldIssues(doc: SourceDocument | undefined): Record<strin
     if (issue) issues[issue === 'tcp.invalid' ? 'tcp' : 'endpoint'] = issue;
     return issues;
   }
+  if (doc.protocol === 'rtsp') {
+    if (doc.role !== 'client' || doc.runtimeLocation !== 'local' || doc.camera?.sampling?.mode !== 'fixed')
+      issues.camera = 'invalidConfiguration';
+    for (const { key, min, max } of cameraFields) {
+      const value = doc.camera?.[key];
+      if (
+        value === undefined ||
+        !Number.isFinite(value) ||
+        value < min ||
+        value > max ||
+        (key !== 'maxFps' && !Number.isInteger(value))
+      ) {
+        issues['camera.' + key] = 'validation.camera.' + key + '.outOfRange';
+      }
+    }
+  }
+  if (doc.opcda) {
+    const { clsid, itemIds = [], writableItemIds = [], pollIntervalMs = 0 } = doc.opcda;
+    if (
+      pollIntervalMs !== 0 &&
+      (!Number.isInteger(pollIntervalMs) || pollIntervalMs < 1000 || pollIntervalMs > 3600000)
+    )
+      issues.opcdaPollInterval = 'validation.opcda.pollIntervalMs';
+    const declared = new Set(itemIds);
+    const encoder = new TextEncoder();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clsid))
+      issues.opcdaClsid = 'validation.opcda.clsid';
+    if (
+      itemIds.length > 1024 ||
+      declared.size !== itemIds.length ||
+      itemIds.some((item) => !item.trim() || encoder.encode(item).length > 1024)
+    )
+      issues.opcdaItemIds = 'validation.opcda.itemIds';
+    if (new Set(writableItemIds).size !== writableItemIds.length || writableItemIds.some((item) => !declared.has(item)))
+      issues.opcdaWritableItemIds = 'validation.opcda.writableItemIds';
+  }
+
   if (doc.role === 'server') return issues;
 
   const endpointField = doc.http ? 'apiBaseUrl' : 'endpoint';
@@ -133,7 +192,7 @@ export function sourceFieldIssues(doc: SourceDocument | undefined): Record<strin
         issues[endpointField] = 'validation.serialPath';
       }
     } else if (
-      !['opcua', 'edge-sql', 'file-read'].includes(doc.protocol) &&
+      !['rtsp', 'opcua', 'edge-sql', 'file-read'].includes(doc.protocol) &&
       !doc.http &&
       url.pathname &&
       url.pathname !== '/'

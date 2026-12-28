@@ -396,6 +396,10 @@ type gopcuaSubscription struct {
 	sub *opcua.Subscription
 }
 
+func (s *gopcuaSubscription) RevisedPublishingInterval() time.Duration {
+	return s.sub.RevisedPublishingInterval
+}
+
 func (s *gopcuaSubscription) modify(ctx context.Context, params opcua.SubscriptionParameters) error {
 	_, err := s.sub.ModifySubscription(ctx, params)
 	return err

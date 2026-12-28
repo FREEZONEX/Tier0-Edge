@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/config"
+	"backend/internal/domain/cluster"
 	"backend/internal/handler"
+	"backend/internal/infra/fleetagent"
 	"backend/internal/repo"
 	"backend/internal/svc/svctest"
 
@@ -19,6 +22,7 @@ import (
 
 func TestFleetTokenSubmissionRoute(t *testing.T) {
 	service := svctest.NewTestServiceContext(t)
+	service.App.Cluster = cluster.New(t.Context(), config.ClusterConf{CollaborationEnabled: true}, service.Config.DataIngest, fleetagent.New(config.FleetAgentConf{}))
 	server, err := rest.NewServer(service.Config.RestConf)
 	require.NoError(t, err)
 	defer server.Stop()
@@ -52,6 +56,19 @@ func TestFleetTokenSubmissionRoute(t *testing.T) {
 		require.Equal(t, expected, w.Code, w.Body.String())
 		require.NotContains(t, w.Body.String(), invalidToken)
 		return w
+	}
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{{"", http.StatusUnauthorized}, {session(operator["userId"]), http.StatusForbidden}, {session(1), http.StatusBadRequest}} {
+		r := httptest.NewRequest(http.MethodPost, "/api/core/v2/fleet/connection/reconnect", strings.NewReader(`{}`))
+		r.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			r.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		w := httptest.NewRecorder()
+		engine.Serve(w, r)
+		require.Equal(t, tc.want, w.Code, w.Body.String())
 	}
 	call("", http.StatusUnauthorized)
 	call(session(operator["userId"]), http.StatusForbidden)

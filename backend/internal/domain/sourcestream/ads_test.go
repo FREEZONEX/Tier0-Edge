@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"backend/internal/repo"
 	"backend/internal/testkit"
@@ -136,4 +137,69 @@ func TestADSPreviewReadOnly(t *testing.T) {
 	_, err = svc.previewTags(ctx, def, m, entry, poll, true)
 	require.Error(t, err)
 	require.Equal(t, []string{"poll", "subscribe"}, rt.calls)
+}
+
+func TestADSDeclaredWritebackPublishesWithoutDiscovery(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.stream.manage", "uns.stream.execute", "uns.source", "uns.read", "uns.write")
+	r := repo.NewSourceStreamRepo(store)
+	definition := SourceDefinition{Name: "ADS targets", Protocol: ADS, Endpoint: "tcp://127.0.0.1:48898", RuntimeLocation: "local", Industrial: json.RawMessage(`{"sourceNetId":"1.2.3.4.1.1","targetNetId":"5.6.7.8.1.1","sourcePort":32905,"targetPort":801,"writePoints":[{"id":"set","address":"symbol:.DB3[1]","dataType":"DINT","count":4}]}`)}
+	require.True(t, definition.Supports(Subscribe))
+	for _, ref := range []string{"ads:set", "ads:write:other", "ads:symbol:.DB3[1]"} {
+		_, err := programAcquiredSource(definition, []string{ref}, nil)
+		require.Error(t, err)
+	}
+	require.NoError(t, definition.Validate())
+	raw, err := json.Marshal(definition)
+	require.NoError(t, err)
+	source, err := r.CreateSource(ctx, repo.Source{ID: 9401, Name: definition.Name, Protocol: string(ADS), Document: string(raw)})
+	require.NoError(t, err)
+	require.Equal(t, "[]", source.Resources, "the Source has never refreshed Data inputs")
+	require.NoError(t, r.ObserveSource(ctx, source.ID, source.Revision, "healthy", "", nil))
+
+	stub := &writebackStubRuntime{}
+	svc := New(stub, programV2RealExecutor{}, "")
+	t.Cleanup(svc.Close)
+	streamDef := programV2Definition(`module.exports = api => {
+  const source = api.sources.use({ id: "9401", resources: ["ads:write:set"] });
+  api.stream.onRequest({ id: "writeback" }, async ctx => source.write("ads:write:set", { value: ctx.input.value }));
+};`)
+	streamDef.Name = "ADS Writeback"
+	rawDoc := programV2Raw(t, streamDef)
+	saved, err := svc.saveProgramV2(ctx, 0, 0, streamDef, rawDoc)
+	require.NoError(t, err)
+	streamRow, err := r.Stream(ctx, saved["id"].(int64))
+	require.NoError(t, err)
+	deployed, err := svc.deployProgramV2(ctx, streamRow, streamRow.Revision, 0, streamDef, rawDoc)
+	require.NoError(t, err, "declared writable points must publish before Data inputs Browse")
+	versionID := deployed["activeVersion"].(int64)
+	version, err := r.Version(ctx, streamRow.ID, versionID)
+	require.NoError(t, err)
+	manifest, err := version.ProgramV2Manifest()
+	require.NoError(t, err)
+	snapshots, err := version.Sources()
+	require.NoError(t, err)
+	require.Equal(t, []string{"ads:write:set"}, snapshots[0].Resources)
+	require.Empty(t, snapshots[0].DeclaredResources)
+
+	runID := "ads-wb-run-1"
+	require.NoError(t, store.UnsDB().Create(&repo.StreamRun{
+		ID: runID, StreamID: streamRow.ID, VersionID: versionID, EntryID: "writeback",
+		Model: "program", Status: "processing", Summary: "{}", CreatedAt: time.Now().UnixMilli(),
+	}).Error)
+	host, err := svc.ProgramV2Host(ctx, manifest, snapshots, runID, "writeback", nil, false, nil, nil)
+	require.NoError(t, err)
+	_, err = host(ctx, streamexec.ProgramCall{ID: 2, Kind: "source.write", SourceID: "9401", ResourceRef: "ads:write:set", Input: json.RawMessage(`{"value":12,"address":"symbol:.other"}`)})
+	require.Error(t, err)
+	require.Empty(t, stub.invokes)
+	resp, err := host(ctx, streamexec.ProgramCall{
+		ID: 1, Kind: "source.write", SourceID: "9401",
+		ResourceRef: "ads:write:set", Input: json.RawMessage(`{"value":4321}`),
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(resp), `"operation-accepted"`)
+	require.Len(t, stub.invokes, 1)
+	payload := stub.invokes[0].input.(map[string]any)
+	require.Equal(t, "write", payload["operation"])
+	require.Equal(t, json.RawMessage("4321"), payload["value"])
 }

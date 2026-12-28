@@ -28,6 +28,8 @@
 
 App 身份由认证后的 Key 绑定关系决定，不能在请求中填写另一个 `appId` 来切换身份。API Key 只保存在受信服务端，不能打包进浏览器代码、URL 或日志。`full_access` 也不等于自动获得所有 Source、Stream、App 专用管理权限。
 
+Source/Stream 管理 API Key 的基础资源范围（`resourceKeys`）按用途显式配置，个人 Key 与服务 Key 规则相同；`read_only`、`data_writer`、`full_access` 预设均不会默认授予这些 scope，创建 Key 时须显式传入 `resourceKeys`。读取 Source/Stream 需要 `uns.source`、`uns.stream`；创建、修改 Source 需要 `uns.source.manage`，写入凭据另需 `uns.source.credentials`；保存/校验 Stream 草稿需要 `uns.stream.manage`，发布、部署、停用需要 `uns.stream.deploy`，执行或测试程序另需 `uns.stream.execute` 及相应 `uns.read`/`uns.write`。普通数据 Key 仅授予数据读写 scope，不会自动包含上述管理 scope。
+
 本册只覆盖公开 OpenAPI。管理后台使用的内部接口不在此列，也不能把内部路径改成 OpenAPI 前缀后调用。能力目录说明可用契约，不代表当前调用者拥有目录中所有操作的执行权限；每次请求仍独立鉴权。
 
 请求示例（替换域名、Key 和业务 ID）：

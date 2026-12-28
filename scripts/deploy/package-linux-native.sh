@@ -35,6 +35,7 @@ else
   bash "$repo/scripts/deploy/build-linux-native-binaries.sh" "$arch" "$bins"
 fi
 for name in backend stream-executor source-runtime fleet-agent; do cp "$bins/$name" "$payload/backend/"; done
+bash "$repo/backend/camera-ffmpeg/build.sh" "linux/$arch" "$payload" "$cache"
 cp "$bins/native-launcher" "$payload/"
 chmod 755 "$payload/native-launcher" "$payload/backend/"{backend,stream-executor,source-runtime,fleet-agent}
 cp -R "$repo/backend/etc" "$payload/backend/etc"

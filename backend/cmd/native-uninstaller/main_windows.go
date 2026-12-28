@@ -1,6 +1,7 @@
 package main
 
 import (
+	"backend/internal/nativedesktop"
 	"backend/internal/nativeinstall"
 	"backend/internal/nativeui"
 	"backend/internal/runtimeenv"
@@ -53,6 +54,13 @@ func main() {
 	}
 	if err = nativeinstall.UninstallPreflight(root); err != nil {
 		fail(err, *yes)
+	}
+	// The detached worker runs from a temporary directory. Read the locale
+	// before uninstalling the program that owns the package manifest.
+	if *worker && runtimeenv.IsEdge() {
+		if site, e := nativedesktop.PackageSiteProfile(nativeinstall.ProgramDir(root)); e == nil {
+			runtimeenv.BuildNativeSiteProfile = site
+		}
 	}
 	if *yes && *purge {
 		fail(fmt.Errorf("--purge-data requires interactive confirmation"), false)

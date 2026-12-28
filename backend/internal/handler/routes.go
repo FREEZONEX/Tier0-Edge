@@ -1641,6 +1641,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Handler: coresourcestream.SourceDeleteHandler(serverCtx),
 				},
 				{
+					// 获取本机 RTSP 相机单帧
+					Method:  http.MethodPost,
+					Path:    "/sources/:sourceId/camera/frame",
+					Handler: coresourcestream.SourceCameraFrameHandler(serverCtx),
+				},
+				{
 					// 设置 Source 凭据
 					Method:  http.MethodPut,
 					Path:    "/sources/:sourceId/credentials",
@@ -2068,6 +2074,27 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 			}...,
 		),
 		rest.WithPrefix("/api/core"),
+	)
+
+	server.AddRoutes(
+		rest.WithMiddlewares(
+			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
+			[]rest.Route{
+				{
+					Method:  http.MethodGet,
+					Path:    "/grants",
+					Handler: coremcpoauth.McpOAuthAdminGrantsHandler(serverCtx),
+				},
+				{
+					Method:  http.MethodPost,
+					Path:    "/grants/revoke",
+					Handler: coremcpoauth.McpOAuthAdminGrantRevokeHandler(serverCtx),
+				},
+			}...,
+		),
+		rest.WithPrefix("/api/core/mcp/oauth/admin"),
+		rest.WithTimeout(15000*time.Millisecond),
+		rest.WithMaxBytes(16384),
 	)
 
 	server.AddRoutes(
@@ -2827,6 +2854,12 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 					Method:  http.MethodPost,
 					Path:    "/fleet/connection/configure",
 					Handler: corefleetv2.FleetV2ConnectionConfigureHandler(serverCtx),
+				},
+				{
+					// Retry the current Edge registration without changing credentials or access permissions
+					Method:  http.MethodPost,
+					Path:    "/fleet/connection/reconnect",
+					Handler: corefleetv2.FleetV2ConnectionReconnectHandler(serverCtx),
 				},
 				{
 					// Read local Collection synchronization status
@@ -4653,10 +4686,6 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 		rest.WithSSE(),
 	)
 
-	server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission}, []rest.Route{{Method: http.MethodGet, Path: "/uns/samples:subscribe", Handler: coreunsv2.UnsV2SampleSubscribeHandler(serverCtx)}}...), rest.WithPrefix("/api/core/v2"), rest.WithTimeout(16*time.Minute), rest.WithMaxBytes(16777216))
-
-	server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{serverCtx.ApiKeyAuth}, []rest.Route{{Method: http.MethodGet, Path: "/uns/samples:subscribe", Handler: openapiv2unsv2.UnsV2SampleSubscribeHandler(serverCtx)}}...), rest.WithPrefix("/openapi/v2"), rest.WithTimeout(16*time.Minute), rest.WithMaxBytes(16777216))
-
 	server.AddRoutes(
 		rest.WithMiddlewares(
 			[]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission},
@@ -4730,5 +4759,8 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 		rest.WithMaxBytes(131072),
 	)
 
+	server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{serverCtx.SessionAuth, serverCtx.Permission}, []rest.Route{{Method: http.MethodGet, Path: "/uns/samples:subscribe", Handler: coreunsv2.UnsV2SampleSubscribeHandler(serverCtx)}}...), rest.WithPrefix("/api/core/v2"), rest.WithTimeout(16*time.Minute), rest.WithMaxBytes(16777216))
+
+	server.AddRoutes(rest.WithMiddlewares([]rest.Middleware{serverCtx.ApiKeyAuth}, []rest.Route{{Method: http.MethodGet, Path: "/uns/samples:subscribe", Handler: openapiv2unsv2.UnsV2SampleSubscribeHandler(serverCtx)}}...), rest.WithPrefix("/openapi/v2"), rest.WithTimeout(16*time.Minute), rest.WithMaxBytes(16777216))
 	serverCtx.RegisterPublicRoutes(server.Routes())
 }

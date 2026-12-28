@@ -25,7 +25,8 @@ export function credentialKindForDocument(
   document: SourceDocument,
   fallback: SourceCredentialsDraft['kind'] = 'none'
 ): SourceCredentialsDraft['kind'] {
-  if (document.protocol === 'opcda') return 'basic';
+  if (document.protocol === 'opcda' || (document.protocol === 'edge-sql' && document.endpoint?.startsWith('odbc://')))
+    return 'basic';
   if (document.protocol === 'snmp') return 'custom';
   if (document.http?.oauth) return 'oauth2';
   if (document.http?.authentication)
@@ -86,7 +87,7 @@ export function supportsTLSCredentials(document: SourceDocument) {
   if (document.protocol === 'mqtt') return document.endpoint.startsWith('mqtts://');
   if (document.http || document.protocol === 'file-read') return document.endpoint.startsWith('https://');
   if (document.protocol === 'edge-sql') {
-    return !!document.sql && document.sql.tlsMode !== 'disable';
+    return !document.endpoint?.startsWith('odbc://') && !!document.sql && document.sql.tlsMode !== 'disable';
   }
   return false;
 }

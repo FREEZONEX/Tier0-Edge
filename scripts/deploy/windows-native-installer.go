@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -61,6 +62,23 @@ func main() {
 	recover := flag.Bool("recover", false, "restore an interrupted update")
 	extractOnly := flag.String("extract-program", "", "extract verified program files into a new private upgrade slot")
 	flag.Parse()
+	if runtimeenv.IsEdge() {
+		archive, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		raw, err := fs.ReadFile(archive, "package.json")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		site, err := nativedesktop.SiteFromManifest(raw)
+		if err != nil || site != runtimeenv.BuildNativeSiteProfile {
+			fmt.Fprintln(os.Stderr, "Invalid installer site")
+			os.Exit(1)
+		}
+	}
 	if err := nativeinstall.RequireUnprivilegedUser(); err != nil {
 		if len(os.Args) != 1 {
 			fmt.Fprintln(os.Stderr, err)

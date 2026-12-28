@@ -42,6 +42,8 @@ type Worker struct {
 	batchSize          int
 	lockTimeout        time.Duration
 	interval           time.Duration
+	idleWait           func(context.Context, bool)
+	collectionRetry    func(context.Context, repo.OutboxEvent, error, int) (string, time.Duration)
 	completedRetention time.Duration
 
 	mu     sync.Mutex
@@ -60,6 +62,16 @@ func WithBatchSize(size int) Option {
 			w.batchSize = size
 		}
 	}
+}
+
+// WithIdleWait is opt-in. Other outboxes retain their polling interval.
+func WithIdleWait(wait func(context.Context, bool)) Option {
+	return func(w *Worker) { w.idleWait = wait }
+}
+
+// WithCollectionRetry is opt-in for the Fleet Collection handler only.
+func WithCollectionRetry(retry func(context.Context, repo.OutboxEvent, error, int) (string, time.Duration)) Option {
+	return func(w *Worker) { w.collectionRetry = retry }
 }
 
 func WithPollInterval(interval time.Duration) Option {
@@ -161,6 +173,7 @@ func (w *Worker) Stop() {
 func (w *Worker) loop(ctx context.Context) {
 	defer w.wg.Done()
 	nextCleanup := time.Time{}
+	drained := false
 	for {
 		if ctx.Err() != nil {
 			return
@@ -180,6 +193,12 @@ func (w *Worker) loop(ctx context.Context) {
 			drainErrorLog.Errorf(ctx, "outbox worker drain failed: %v", err)
 		}
 		if claimed > 0 {
+			drained = true
+			continue
+		}
+		if w.idleWait != nil && err == nil {
+			w.idleWait(ctx, drained)
+			drained = false
 			continue
 		}
 		select {
@@ -295,6 +314,9 @@ func (w *Worker) markRetry(ctx context.Context, event repo.OutboxEvent, err erro
 	switch {
 	case deferred:
 		attempts, next, message = event.Attempts, now.UnixMilli(), repo.CollectionStorageWaitingForPriorDelivery
+	case err != nil && event.EventType == repo.CollectionStorageEvent && w.collectionRetry != nil:
+		code, delay := w.collectionRetry(ctx, event, err, attempts)
+		message, next = code, now.Add(delay).UnixMilli()
 	case err != nil:
 		message = err.Error()
 	}

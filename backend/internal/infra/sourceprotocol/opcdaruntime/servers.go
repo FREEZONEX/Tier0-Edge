@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/RedTeamPentesting/adauth"
 	"github.com/RedTeamPentesting/adauth/dcerpcauth"
 	"github.com/oiweiwei/go-msrpc/dcerpc"
 	"github.com/oiweiwei/go-msrpc/midl/uuid"
@@ -54,10 +53,9 @@ func ListServers(ctx context.Context, cfg Config) ([]ServerInfo, error) {
 	defer cancel()
 	ctx = lifetime
 
-	credentials := &adauth.Options{User: cfg.Username, Password: cfg.Password}
-	creds, target, err := credentials.WithTarget(ctx, "host", cfg.Host)
+	creds, target, err := targetCredentials(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("opcda: prepare credentials: %w", err)
+		return nil, err
 	}
 	opts, err := dcerpcauth.AuthenticationOptions(ctx, creds, target, &dcerpcauth.Options{DisableSPNEGO: true})
 	if err != nil {

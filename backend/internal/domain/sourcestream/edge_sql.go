@@ -1,6 +1,7 @@
 package sourcestream
 
 import (
+	"backend/internal/infra/odbc"
 	"backend/internal/infra/oracleread"
 	"context"
 	"crypto/tls"
@@ -25,6 +26,8 @@ const EdgeSQL Protocol = "edge-sql"
 var sqlDatabasePath = regexp.MustCompile(`^/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
 type SQLConnection struct {
+	UpdateTargets  map[string]odbc.UpdateTarget       `json:"updateTargets,omitempty"`
+	Procedures     map[string]odbc.Procedure          `json:"procedures,omitempty"`
 	QueryTimeoutMs int                                `json:"queryTimeoutMs,omitempty"`
 	InsertTargets  map[string]oracleread.InsertTarget `json:"insertTargets,omitempty"`
 	Queries        map[string]string                  `json:"queries,omitempty"`
@@ -35,7 +38,7 @@ type SQLConnection struct {
 }
 
 func (def SourceDefinition) connectionOnlySQL() bool {
-	return def.Protocol == EdgeSQL && def.SQL != nil && def.SQL.Query == "" && len(def.SQL.Queries) == 0
+	return def.Protocol == EdgeSQL && def.SQL != nil && def.SQL.Query == "" && len(def.SQL.Queries) == 0 && !def.ODBCWritable()
 }
 
 func validSQLQueries(queries map[string]string) bool {
@@ -119,6 +122,12 @@ func validateSQLConnection(def SourceDefinition, u *url.URL) error {
 	if def.SQL.QueryTimeoutMs < 0 || def.SQL.QueryTimeoutMs > 45000 {
 		return invalid("sql.queryTimeoutMs", "outOfRange")
 	}
+	if u.Scheme == "odbc" {
+		return validateODBC(def)
+	}
+	if len(def.SQL.UpdateTargets)+len(def.SQL.Procedures) > 0 {
+		return invalid("sql", "protocolConfigMismatch")
+	}
 	if !sqlEndpointTargetAllowed(context.Background(), u.Hostname(), nil) {
 		return invalid("endpoint", "notAllowed")
 	}
@@ -178,6 +187,12 @@ func edgeSQLResources(def SourceDefinition, revision int64) []edgeResource {
 		resources := make([]edgeResource, 0, len(names))
 		for _, name := range names {
 			resources = append(resources, edgeResource{ResourceRef: "sql:" + name, Name: name, Modes: []string{"read"}, Permission: "uns.source", ConfigRevision: revision, InputSchema: resourceObject(map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}), OutputSchema: resourceObject(map[string]any{"items": map[string]any{"type": "array", "items": map[string]string{"type": "object"}}, "columns": map[string]any{"type": "array", "items": map[string]string{"type": "string"}}, "returned": map[string]string{"type": "integer"}, "truncated": map[string]string{"type": "boolean"}}), Metadata: map[string]any{"queryKind": "named", "transactionReadOnly": true, "effect": "readOnly", "previewSupported": true, "pagination": "none"}})
+		}
+		if def.IsODBC() {
+			for i := range resources {
+				resources[i].Metadata["transactionReadOnly"] = false
+				resources[i].Metadata["readOnlyDSN"] = true
+			}
 		}
 		if potentiallyWritingSQL(def) {
 			for i := range resources {

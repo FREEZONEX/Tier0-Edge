@@ -27,11 +27,11 @@ import (
 )
 
 func TestMCPAppDeployment(t *testing.T) {
+	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node.js is required")
 	}
-	t.Setenv("TIER0_RUNTIME_MODE", "native")
 	store, _ := testkit.NewTestDB(t)
 	actor := contextx.Subject{UserID: 1, AuthType: "mcpOAuth", MCPRestricted: true, MCPGrantID: "grant-1",
 		MCPScopes:    []string{"uns.read", "uns.app.manage", mcpaccess.AppDeployScope},
@@ -257,7 +257,7 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 		require.NoError(t, store.DB().Exec("INSERT INTO sys_workspace_user(id,workspace_id,user_id,role_id,role_code) VALUES(101,1,11,1,'admin')").Error)
 		session := contextx.WithSubject(ctx, contextx.Subject{UserID: 11, AuthType: "session", ResourceKeys: writer.ResourceKeys})
 		first, _ := upload("app-page", "1", 11)
-		job, err := m.Install(session, InstallRequest{FileID: first, IdempotencyKey: "app-page-install", Configuration: &DeploymentConfiguration{Name: "App page", AccessMode: "path"}})
+		job, err := m.Install(session, InstallRequest{FileID: first, IdempotencyKey: "app-page-install", Configuration: &DeploymentConfiguration{Name: "App page", Description: "From UI", AccessMode: "path"}})
 		require.NoError(t, err)
 		m.jobs.Wait()
 		state, err := m.Job(session, job["jobId"].(string))
@@ -319,6 +319,12 @@ http.createServer((req,res)=>res.writeHead(req.url === "/healthz" ? 200 : 404).e
 		_, currentKey, err := credentials.validate(session, appID)
 		require.NoError(t, err)
 		require.Equal(t, installedKey.ID, currentKey.ID)
+		require.ElementsMatch(t, installedKey.ResourceKeys, currentKey.ResourceKeys)
+		definition, err := repo.NewUnsMetaRepo(ctx).Get(ctx, appID, false, "app")
+		require.NoError(t, err)
+		var header commonAppHeader
+		require.NoError(t, json.Unmarshal(definition.Data, &header))
+		require.Equal(t, commonAppHeader{Name: "App page", Description: "From UI"}, header)
 		setRole(repo.SystemRoleOperatorID)
 		_, err = api.Status(ctx, appID)
 		require.ErrorIs(t, err, repo.ErrNotFound)

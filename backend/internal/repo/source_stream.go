@@ -278,6 +278,45 @@ func (r *SourceStreamRepo) Source(ctx context.Context, id int64) (Source, error)
 	}
 	return projectSource(row, data, state)
 }
+
+// ExecutionSource projects a Source and its state in one query. Program host
+// calls only need the frozen execution contract, not separate source/state
+// round trips on every message.
+func (r *SourceStreamRepo) ExecutionSource(ctx context.Context, id int64) (Source, error) {
+	if id <= 0 {
+		return Source{}, gorm.ErrRecordNotFound
+	}
+	var row struct {
+		ID         string          `gorm:"column:id"`
+		Revision   int64           `gorm:"column:revision"`
+		CreatedAt  int64           `gorm:"column:created_at"`
+		UpdatedAt  int64           `gorm:"column:updated_at"`
+		DeletedAt  int64           `gorm:"column:deleted_at"`
+		SourceData json.RawMessage `gorm:"column:source_data"`
+		StateData  json.RawMessage `gorm:"column:state_data"`
+	}
+	err := r.db.WithContext(ctx).Table("public.uns_meta AS source").
+		Select(`source.id AS id,source.revision AS revision,source.created_at AS created_at,
+			source.updated_at AS updated_at,source.deleted_at AS deleted_at,source.data AS source_data,
+			(SELECT state.data FROM public.uns_meta AS state WHERE state.kind='source_state' AND state.id=source.id) AS state_data`).
+		Where("source.kind='source' AND source.id=? AND source.deleted_at=0", sourceKey(id)).
+		Take(&row).Error
+	if err != nil {
+		return Source{}, err
+	}
+	if len(row.StateData) == 0 {
+		return Source{}, gorm.ErrRecordNotFound
+	}
+	var data sourceMetaData
+	if err := json.Unmarshal(row.SourceData, &data); err != nil {
+		return Source{}, err
+	}
+	var state sourceStateData
+	if err := json.Unmarshal(row.StateData, &state); err != nil {
+		return Source{}, err
+	}
+	return projectSource(UnsMeta{ID: row.ID, Revision: row.Revision, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt}, data, state)
+}
 func (r *SourceStreamRepo) inventorySources(ctx context.Context) *gorm.DB {
 	q := metaQuery(r.db.WithContext(ctx), "source").Where("deleted_at=0")
 	// This numeric-ID compatibility API projects the legacy connection format.

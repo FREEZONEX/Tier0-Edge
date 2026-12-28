@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { acquisitionProgram, initialAcquisition } from './opcua-collection.ts';
 import { programPreview } from './program-preview.ts';
+import { matchingSubscriptions, readmeTriggers } from './stream-readme.ts';
 import { collectionWorkflow, newWorkflow, newWorkflowAction, withWorkflow } from './program-workflow.ts';
 import {
   activeSubscription,
@@ -20,6 +21,23 @@ const source = { id: '9007199254740993', configRevision: 1, protocol: 'opcua', d
 const ua = { ...initialAcquisition, sourceId: source.id, revision: 1, storage: 'pointTable', target: 'temperatures' };
 const change = { mode: 'change', deadband: 'absolute', threshold: 0.5 };
 const average = { mode: 'window', aggregation: 'avg', windowMs: 5000 };
+
+test('only long source-event lists collapse, with other trigger modes preserved and searchable point refs', () => {
+  const events = Array.from({ length: 1000 }, (_, i) => ({
+    kind: 'source-event',
+    id: 'entry-' + i,
+    resourceRefs: ['opcua:ns=2;s=T' + i],
+  }));
+  const other = ['interval', 'uns-event', 'request', 'http-request'].map((kind) => ({ kind, id: kind }));
+  const small = [...events.slice(0, 5), ...other];
+  assert.deepEqual(readmeTriggers(small), { triggers: small, subscriptions: [] });
+  const { triggers, subscriptions } = readmeTriggers([events[0], ...other, ...events.slice(1)]);
+  assert.deepEqual(triggers, other);
+  assert.deepEqual(subscriptions, events);
+  assert.deepEqual(matchingSubscriptions(subscriptions, '  eNtry-998 '), [events[998]]);
+  assert.deepEqual(matchingSubscriptions(subscriptions, 's=t999'), [events[999]]);
+  assert.deepEqual(matchingSubscriptions(subscriptions, 'missing'), []);
+});
 
 test('an unpublished 10,000-point selection is searchable by alias, address, folder and unit without samples', () => {
   const points = Array.from({ length: 10_000 }, (_, i) => ({

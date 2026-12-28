@@ -1,0 +1,109 @@
+.dialog:global(.ant-modal) {
+  max-width: calc(100vw - 32px);
+
+  :global(.ant-modal-content) {
+    padding: 24px;
+    border-radius: 8px;
+  }
+
+  :global(.ant-modal-header) {
+    margin-bottom: 12px;
+    padding-right: 28px;
+  }
+
+  :global(.ant-modal-title) {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 32px;
+  }
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  line-height: 18px;
+
+  input {
+    height: 44px;
+    padding-inline: 12px;
+    border-radius: 4px;
+  }
+
+  button {
+    height: 36px;
+    border-radius: 4px;
+    font-weight: 500;
+  }
+}
+
+.error {
+  color: var(--ui-error-color);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.hint {
+  margin: 0 0 12px;
+  color: var(--ui-description-card-color);
+  line-height: 18px;
+}
+
+.folders {
+  display: grid;
+  gap: 6px;
+  max-height: min(48vh, 360px);
+  margin: 0;
+  padding: 2px;
+  overflow: auto;
+  list-style: none;
+
+  li {
+    min-width: 0;
+  }
+
+  button {
+    min-height: 52px;
+    height: auto;
+    padding: 8px 12px;
+    border-radius: 6px;
+    text-align: left;
+
+    &:hover {
+      background: var(--ui-fill-tertiary);
+    }
+  }
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  background: var(--ui-fill-secondary);
+  border-radius: 4px;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.count {
+  color: var(--ui-description-card-color);
+  font-size: 12px;
+}
+
+.trigger:global(.ant-btn) {
+  width: 32px;
+  height: 26px;
+  border-radius: 5px;
+  color: var(--ui-description-card-color);
+}
+
+.menu {
+  min-width: 176px;
+}

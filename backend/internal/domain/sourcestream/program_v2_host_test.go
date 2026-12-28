@@ -443,8 +443,6 @@ func checkScheduledSQL(t *testing.T, streamOwned bool) {
 	dbURL.Scheme = "postgresql"
 	published := programContext()
 	subject, _ := contextx.SubjectFrom(published)
-	subject.AuthType = "session"
-	published = contextx.WithSubject(published, subject)
 	s := domain.New(nil, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	defer s.Close()
 	s.SetAsyncReady(func() bool { return true })

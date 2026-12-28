@@ -73,6 +73,68 @@ func (r *SourceStreamRepo) ReserveProgramEffect(ctx context.Context, item Stream
 	return item, err
 }
 
+// ReserveAndClaimProgramEffect records the dispatch intent and marks it
+// dispatching in one transaction. The state machine matches Reserve followed
+// by Claim, without paying for two owner fences and two commits.
+func (r *SourceStreamRepo) ReserveAndClaimProgramEffect(ctx context.Context, item StreamProgramEffect) (StreamProgramEffect, bool, error) {
+	if !validProgramEffectIdentity(item.RunID, item.EntryID, item.CallID, item.RequestHash) || item.OpID == "" || len(item.OpID) > 256 {
+		return item, false, ErrInvalidArgument
+	}
+	claimed := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := guardProgramRunOwnerWithMetadata(tx, item.RunID); err != nil {
+			return err
+		}
+		var run StreamRun
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", item.RunID).Take(&run).Error; err != nil {
+			return err
+		}
+		if run.EntryID != item.EntryID || run.Model != "program" {
+			return ErrConflict
+		}
+		var existing StreamProgramEffect
+		err := effectQuery(tx.Clauses(clause.Locking{Strength: "UPDATE"}), item.RunID, item.EntryID, item.CallID).Take(&existing).Error
+		if err == nil {
+			if existing.RequestHash != item.RequestHash || existing.OpID != item.OpID {
+				return ErrConflict
+			}
+			if existing.Status != "pending" {
+				item = existing
+				return nil
+			}
+			if run.Status != "processing" {
+				return ErrConflict
+			}
+			result := effectQuery(tx.Model(&StreamProgramEffect{}), item.RunID, item.EntryID, item.CallID).
+				Where("status='pending' AND request_hash=?", item.RequestHash).
+				Updates(map[string]any{"status": "dispatching", "updated_at": time.Now().UnixMilli()})
+			if result.Error != nil {
+				return result.Error
+			}
+			item = existing
+			claimed = result.RowsAffected == 1
+			if claimed {
+				item.Status = "dispatching"
+			}
+			return nil
+		}
+		if err != gorm.ErrRecordNotFound {
+			return err
+		}
+		if run.Status != "processing" {
+			return ErrConflict
+		}
+		item.Status, item.Result = "dispatching", "null"
+		item.CreatedAt, item.UpdatedAt = time.Now().UnixMilli(), time.Now().UnixMilli()
+		if err := tx.Create(&item).Error; err != nil {
+			return err
+		}
+		claimed = true
+		return nil
+	})
+	return item, claimed, err
+}
+
 func (r *SourceStreamRepo) ClaimProgramEffect(ctx context.Context, runID, entryID, callID, requestHash string) (StreamProgramEffect, bool, error) {
 	var item StreamProgramEffect
 	if !validProgramEffectIdentity(runID, entryID, callID, requestHash) {
@@ -124,31 +186,32 @@ func (r *SourceStreamRepo) FinishProgramEffect(ctx context.Context, runID, entry
 		(status != "completed" && status != "unknown" && status != "rejected") || len(result) > 1024*1024 || !json.Valid([]byte(result)) {
 		return ErrInvalidArgument
 	}
-	return streamRuntimeTransaction(ctx, r.db, false, func(tx *gorm.DB) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		updated := tx.Exec(`WITH metadata_gate AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared(814206108))
+			UPDATE public.uns_stream_effect AS effect
+			SET status=?,result=?::jsonb,updated_at=?
+			FROM metadata_gate
+			WHERE effect.run_id=? AND effect.entry_id=? AND effect.call_id=?
+			  AND effect.request_hash=? AND effect.status='dispatching'`,
+			status, result, time.Now().UnixMilli(), runID, entryID, callID, requestHash)
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected == 1 {
+			return nil
+		}
 		var item StreamProgramEffect
-		if err := effectQuery(tx.Clauses(clause.Locking{Strength: "UPDATE"}), runID, entryID, callID).Take(&item).Error; err != nil {
+		if err := effectQuery(tx, runID, entryID, callID).Take(&item).Error; err != nil {
 			return err
 		}
 		if item.RequestHash != requestHash {
 			return ErrConflict
 		}
-		if item.Status != "dispatching" {
-			// Do not replace a stored result, even with another syntactically
-			// valid JSON value. Idempotent completion reuses the durable result.
-			if item.Status == status {
-				return nil
-			}
-			return ErrConflict
+		// Do not replace a stored result, even with another syntactically
+		// valid JSON value. Idempotent completion reuses the durable result.
+		if item.Status == status {
+			return nil
 		}
-		q := effectQuery(tx.Model(&StreamProgramEffect{}), runID, entryID, callID).
-			Where("status='dispatching' AND request_hash=?", requestHash).
-			Updates(map[string]any{"status": status, "result": result, "updated_at": time.Now().UnixMilli()})
-		if q.Error != nil {
-			return q.Error
-		}
-		if q.RowsAffected != 1 {
-			return ErrConflict
-		}
-		return nil
+		return ErrConflict
 	})
 }

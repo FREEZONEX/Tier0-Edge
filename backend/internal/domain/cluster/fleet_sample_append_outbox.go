@@ -18,19 +18,18 @@ type storageAppendOutboxPage struct {
 }
 
 func (s *Service) deliverSeparatedCollectionStorage(ctx context.Context, conn storageConnection, group []repo.OutboxEvent, policy repo.CollectionStoragePolicy, results map[string]error) {
-	if page := s.storageTransport(conn).page; conn.CenterTLSFingerprint != "" && page != nil {
-		pageCtx, closePool, err := page(s, ctx, conn)
+	if prepare := s.storageTransport(conn).window; conn.CenterTLSFingerprint != "" && prepare != nil {
+		pageCtx, err := prepare(s, ctx, conn)
 		if err != nil {
 			results[group[0].EventID] = err
 			return
 		}
-		defer closePool()
 		ctx = pageCtx
 	}
 	limits := s.storageCollectionLimits(ctx, conn, policy.TargetCollectionID)
 	recordLimits := s.storageSendLimits(conn)
 	key := storageSampleWindowKey(conn)
-	outbox.PrefetchCollectionPages(ctx, conn.CenterID, storageCollectionPrefetch(limits, s.storageWindow.Limit(key, time.Now())))
+	outbox.PrefetchCollectionPages(ctx, conn.CenterID, storageCollectionPrefetch(limits, s.storageWindow.Limit(key, time.Now())), recordLimits.Record, recordLimits.Stream)
 	pages, records := splitStorageAppendOutbox(group, policy, limits, results)
 	var recordDone chan map[string]error
 	if len(records) != 0 {
@@ -39,7 +38,7 @@ func (s *Service) deliverSeparatedCollectionStorage(ctx context.Context, conn st
 			recordResults := make(map[string]error, len(records))
 			defer func() {
 				if recover() != nil {
-					recordResults[records[0].EventID] = errors.New(storageCommitUnconfirmed)
+					recordResults[records[0].EventID] = errStorageCommitUnconfirmed
 				}
 				recordDone <- recordResults
 			}()
@@ -54,11 +53,15 @@ func (s *Service) deliverSeparatedCollectionStorage(ctx context.Context, conn st
 	}
 }
 
-func splitStorageAppendOutbox(events []repo.OutboxEvent, policy repo.CollectionStoragePolicy, limits storageBatchLimits, results map[string]error) ([]storageAppendOutboxPage, []repo.OutboxEvent) {
+func storageAppendRequestBytes(target, source string) int {
 	blank := strings.Repeat("0", 64)
-	overhead := len(storageJSON(map[string]any{"resourceId": policy.TargetCollectionID, "payload": map[string]any{
-		"action": storageSampleAppendAction, "appendBatch": storageSampleAppendBatch{BatchID: blank, SourceCollectionID: policy.CollectionID, Hash: blank, Samples: json.RawMessage("[]")},
-	}})) - 2
+	return len(storageJSON(map[string]any{"resourceId": target, "payload": map[string]any{
+		"action": storageSampleAppendAction, "appendBatch": storageSampleAppendBatch{BatchID: blank, SourceCollectionID: source, Hash: blank, Samples: json.RawMessage("[]")},
+	}}))
+}
+
+func splitStorageAppendOutbox(events []repo.OutboxEvent, policy repo.CollectionStoragePolicy, limits storageBatchLimits, results map[string]error) ([]storageAppendOutboxPage, []repo.OutboxEvent) {
+	overhead := storageAppendRequestBytes(policy.TargetCollectionID, policy.CollectionID) - 2
 	var pages []storageAppendOutboxPage
 	var records []repo.OutboxEvent
 	page := storageAppendOutboxPage{samples: json.RawMessage{'['}}
@@ -114,6 +117,13 @@ func (s *Service) deliverSeparatedStorageRecords(ctx context.Context, conn stora
 	}
 	memberMode := s.storageMemberReceipts(ctx, conn, policy.TargetCollectionID)
 	for len(records) != 0 && ctx.Err() == nil {
+		if until := records[0].LockedUntilTime; until != 0 && time.Until(time.UnixMilli(until)) < 21*time.Second {
+			return
+		}
+		if current, e := s.deliveryConnection(policy.CenterID, policy.TargetCollectionID, policy.CollectionID); e != nil || current != conn || !s.storagePageTrustCurrent(ctx) {
+			results[records[0].EventID] = ErrFleetPeerUnavailable
+			return
+		}
 		batch := buildStorageBatch(records, conn.CenterID, limits, memberMode)
 		if len(batch) == 0 {
 			results[records[0].EventID] = ErrInvalid
@@ -129,17 +139,39 @@ func (s *Service) deliverSeparatedStorageRecords(ctx context.Context, conn stora
 				continue
 			}
 			if i == 0 {
-				blocked, lookupErr := repo.BlockedCollectionStorageEvents(ctx, projection.Record.Policy, records[:1])
-				if lookupErr != nil {
-					err = lookupErr
-				} else {
-					err = s.deliverStoredRecordProjection(ctx, conn, *projection, sample, blocked[projection.Record.EventID])
-				}
-				results[records[0].EventID] = err
-				if err != nil {
+				projections, rows := storageProjectionPrefix(batch, limits, *projection, sample)
+				if len(projections) == 0 {
+					results[records[0].EventID] = repo.CollectionMemberFailure{Status: "rejected", Code: "INVALID_REQUEST", Scope: "record"}
 					return
 				}
-				records = records[1:]
+				page := records[:len(projections)]
+				blocked, e := repo.BlockedCollectionStorageEvents(ctx, policy, page)
+				if e != nil {
+					results[page[0].EventID] = e
+					return
+				}
+				// Stop at a durable barrier. A later attempt can continue on independent parents.
+				for j, event := range page {
+					if scope := blocked[event.EventID]; scope != "" {
+						if j == 0 {
+							results[event.EventID] = repo.CollectionMemberFailure{Status: "blocked", Code: "DEPENDENCY_REJECTED", Scope: scope}
+							return
+						}
+						page, projections, rows = page[:j], projections[:j], rows[:j]
+						break
+					}
+				}
+				if len(page) == 1 {
+					results[page[0].EventID] = s.deliverStoredRecordProjection(ctx, conn, projections[0], rows[0], "")
+				} else {
+					s.deliverProjectionPage(ctx, conn, page, projections, rows, results)
+				}
+				for _, event := range page {
+					if e, ok := results[event.EventID]; !ok || e != nil {
+						return
+					}
+				}
+				records = records[len(page):]
 				batch = nil
 			} else {
 				batch = batch[:i]
@@ -203,7 +235,7 @@ func (s *Service) deliverStorageAppendOutboxPages(ctx context.Context, conn stor
 				result := pageResult{page: page}
 				defer func() {
 					if recover() != nil {
-						result.err = errors.New(storageCommitUnconfirmed)
+						result.err = errStorageCommitUnconfirmed
 					}
 					result.took = time.Since(start)
 					finished <- result
@@ -220,9 +252,6 @@ func (s *Service) deliverStorageAppendOutboxPages(ctx context.Context, conn stor
 		if result.err != nil {
 			results[result.page.events[0].EventID] = result.err
 			stopped = true
-			if signal := storageDeliveryCongestion(ctx, result.err); signal != 0 {
-				s.storageWindow.Observe(key, storageWindowSample{At: time.Now(), Congestion: signal})
-			}
 			continue
 		}
 		if err := recordStorageAppendOutboxOutcome(ctx, policy.Mode, result.page.events, result.ack, results); err != nil {
@@ -249,7 +278,8 @@ func (s *Service) deliverStorageAppendOutboxPages(ctx context.Context, conn stor
 		limit := s.storageWindow.Observe(key, storageWindowSample{At: now, StartedAt: started, Window: initial,
 			LoadedFor: now.Sub(started), AckedItems: int64(persisted), AckedBytes: int64(confirmedBytes),
 			MeanReceiptDelay: elapsed / time.Duration(confirmedPages), Backlogged: true, Saturated: true})
-		outbox.PrefetchCollectionPages(ctx, conn.CenterID, storageCollectionPrefetch(s.storageSendLimits(conn), limit))
+		send := s.storageSendLimits(conn)
+		outbox.PrefetchCollectionPages(ctx, conn.CenterID, storageCollectionPrefetch(send, limit), send.Record, send.Stream)
 	})
 }
 

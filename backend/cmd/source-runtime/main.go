@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"backend/internal/infra/localipc"
+	"backend/internal/infra/odbcruntime"
 	"backend/internal/infra/sourceprotocol"
 	"backend/internal/infra/sourceprotocol/opcuaruntime"
 	"backend/internal/infra/sourceruntime"
@@ -77,6 +78,7 @@ func envInt(name string, fallback int) int {
 func protocols(ocua *opcuaruntime.Adapter) []sourceruntime.Protocol {
 	protocols := []sourceruntime.Protocol{
 		{Name: "modbus", Handler: sourceprotocol.NewModbusRuntime()},
+		{Name: "odbc", Handler: odbcruntime.New()},
 		{Name: "opcda", Handler: sourceprotocol.NewFieldbusRuntime(sourceprotocol.NewOPCDAHandler())},
 		// The fieldbus adapters share one wire contract; each adds only its
 		// protocol implementation.

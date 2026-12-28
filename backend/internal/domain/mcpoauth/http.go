@@ -99,7 +99,7 @@ func (s *Service) sameOrigin(r *http.Request) bool {
 func (s *Service) Handle(operation string, w http.ResponseWriter, r *http.Request) {
 	secureHeaders(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	internal := strings.HasPrefix(operation, "McpOAuthRequest") || operation == "McpOAuthDecision" || operation == "McpOAuthGrants" || operation == "McpOAuthGrantRevoke"
+	internal := strings.HasPrefix(operation, "McpOAuthAdmin") || operation == "McpOAuthRequest" || operation == "McpOAuthDecision" || operation == "McpOAuthGrants" || operation == "McpOAuthGrantRevoke"
 	if r.URL.Query().Has("token") || r.URL.Query().Has("access_token") || r.URL.Query().Has("apiKey") {
 		write(w, nil, invalid("invalid_request"), internal, 200)
 		return
@@ -178,6 +178,16 @@ func (s *Service) Handle(operation string, w http.ResponseWriter, r *http.Reques
 		}
 	case "McpOAuthGrants":
 		value, err = s.Grants(r.Context())
+	case "McpOAuthAdminGrants":
+		var input types.McpOAuthAdminGrantsReq
+		if err = parse(r, &input); err == nil {
+			value, err = s.AdminGrants(r.Context(), input)
+		}
+	case "McpOAuthAdminGrantRevoke":
+		var input types.McpOAuthGrantRevokeReq
+		if err = parse(r, &input); err == nil {
+			value, err = s.AdminRevokeGrant(r.Context(), input.GrantId)
+		}
 	case "McpOAuthGrantRevoke":
 		var input types.McpOAuthGrantRevokeReq
 		err = parse(r, &input)

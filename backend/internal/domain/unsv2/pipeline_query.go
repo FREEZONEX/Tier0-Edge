@@ -209,7 +209,7 @@ func pipelineRuntimeError(err error) error {
 			return pipelineError("lookup result exceeds 200 rows; narrow or aggregate its pipeline")
 		}
 		switch pg.Code {
-		case "22007", "22008", "22023", "22P02", "42846":
+		case "22007", "22008", "22021", "22023", "22P02", "22P05", "42846":
 			return pipelineError("expression value cannot be converted to the requested type or date; check the input value and expression arguments")
 		}
 	}
@@ -324,7 +324,13 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 		}
 		var n int64
 		args := append(append([]any{}, p.args...), cap+1)
-		if err := tx.Raw("SELECT count(*) FROM ("+p.sql+" LIMIT ?) counted", args...).Scan(&n).Error; err != nil {
+		countSource := " FROM (" + p.sql + ") p"
+		if p.direct {
+			// A direct plan contains only filters and sorts. Count matching
+			// rows without sorting or building JSON documents.
+			countSource = p.from
+		}
+		if err := tx.Raw("SELECT count(*) FROM (SELECT 1"+countSource+" LIMIT ?) counted", args...).Scan(&n).Error; err != nil {
 			return nil, pipelineRuntimeError(err)
 		}
 		total = map[string]any{"count": min(n, int64(cap)), "capped": n > int64(cap)}
@@ -341,7 +347,7 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 	}
 	items := make([]any, 0, size)
 	count := 0
-	var lastValues []*string
+	var lastSeek []byte
 	for rows.Next() {
 		var raw []byte
 		var seekRaw []byte
@@ -369,10 +375,7 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 		}
 		if count <= size {
 			if pageMode == "cursor" {
-				if err = json.Unmarshal(seekRaw, &lastValues); err != nil {
-					rows.Close()
-					return nil, err
-				}
+				lastSeek = seekRaw
 			}
 			if kind == "records" && q.rawAggregateResult && len(raw) > 0 && raw[0] == '{' {
 				items = append(items, json.RawMessage(raw))
@@ -422,6 +425,10 @@ func (s *Service) runDataQuery(qctx context.Context, tx *gorm.DB, kind string, i
 				return nil, pipelineQueryFault(i, q.QueryID, invalid("page", "query exceeds maximum pageable offset; narrow the filter"))
 			}
 			if pageMode == "cursor" {
+				var lastValues []*string
+				if err = json.Unmarshal(lastSeek, &lastValues); err != nil {
+					return nil, err
+				}
 				next, err = s.nextPipelineCursor(binding, lastValues)
 				if err != nil {
 					return nil, pipelineQueryFault(i, q.QueryID, err)

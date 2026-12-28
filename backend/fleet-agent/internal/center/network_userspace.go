@@ -47,11 +47,13 @@ type nativeNetworkNode struct {
 	terminal      *nativessh.Server
 	terminalError string
 	management    *http.Server
+	upgrade       upgradeObserver
 	// Only the serialized network reconciliation modifies this timestamp.
 	offlineSince time.Time
 }
 
 func (n *nativeNetworkNode) close() {
+	n.upgrade.close()
 	if n.management != nil {
 		_ = n.management.Close()
 	}

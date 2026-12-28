@@ -48,13 +48,28 @@ func decodeUpgradePayload(raw json.RawMessage, value any) bool {
 	return decoder.Decode(value) == nil && decoder.Decode(new(any)) == io.EOF
 }
 
-func managementUpgrade(cfg config.Config, wrapper fleetprotocol.ManagementRequest, w http.ResponseWriter, r *http.Request) {
+func localUpgradeEndpoint(action string) (string, string, bool) {
+	u, err := url.Parse(os.Getenv("TIER0_RUNTIME_URL"))
+	token := os.Getenv("TIER0_RUNTIME_TOKEN")
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || token == "" {
+		return "", "", false
+	}
+	if _, _, err = net.SplitHostPort(u.Host); err != nil {
+		return "", "", false
+	}
+	u.Path = "/upgrade/" + action
+
+	return u.String(), token, true
+}
+
+func managementUpgrade(cfg config.Config, observer *upgradeObserver, wrapper fleetprotocol.ManagementRequest, w http.ResponseWriter, r *http.Request) {
 	action := strings.TrimPrefix(r.URL.Path, fleetprotocol.ManagementUpgradePrefix)
 	if action != "check" && action != "start" && action != "status" {
 		writeManagementError(w, 404, "FLEET_UPGRADE_NOT_FOUND")
 		return
 	}
-	if wrapper.ResourceID != "node" || !authorizeManagement(cfg, r.Header.Get("Authorization"), "management.upgrade."+action, "node") {
+	binding, authorized := managementIdentity(cfg, r.Header.Get("Authorization"), "management.upgrade."+action, "node")
+	if wrapper.ResourceID != "node" || !authorized {
 		writeManagementError(w, 401, "FLEET_UPGRADE_UNAUTHORIZED")
 		return
 	}
@@ -83,24 +98,18 @@ func managementUpgrade(cfg config.Config, wrapper fleetprotocol.ManagementReques
 		}
 		operationID = request.OperationID
 	}
-	u, err := url.Parse(os.Getenv("TIER0_RUNTIME_URL"))
-	token := os.Getenv("TIER0_RUNTIME_TOKEN")
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || token == "" {
+	endpoint, token, ok := localUpgradeEndpoint(action)
+	if !ok {
 		writeManagementError(w, 503, "FLEET_UPGRADE_UNAVAILABLE")
 		return
 	}
-	if _, _, err = net.SplitHostPort(u.Host); err != nil {
-		writeManagementError(w, 503, "FLEET_UPGRADE_UNAVAILABLE")
-		return
-	}
-	u.Path = "/upgrade/" + action
 	budget := 8 * time.Second
 	if action == "check" {
 		budget = 6 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(wrapper.Payload))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wrapper.Payload))
 	if err != nil {
 		writeManagementError(w, 503, "FLEET_UPGRADE_UNAVAILABLE")
 		return
@@ -108,6 +117,15 @@ func managementUpgrade(cfg config.Config, wrapper fleetprotocol.ManagementReques
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := upgradeLocalClient.Do(request)
+	// A broken response (including a truncated 200) leaves acceptance
+	// unknown. Only follow the original operation, never issue another start.
+	if action == "start" && (err != nil || response.StatusCode < 400 || response.StatusCode >= 500) {
+		defer func() {
+			if operationID != "" {
+				observer.follow(binding, operationID, requestedTarget)
+			}
+		}()
+	}
 	if err != nil {
 		writeManagementError(w, 503, "FLEET_UPGRADE_UNAVAILABLE")
 		return
@@ -149,6 +167,7 @@ func managementUpgrade(cfg config.Config, wrapper fleetprotocol.ManagementReques
 				return
 			}
 			check.ActiveOperation.ErrorCode = safeUpgradeCode(check.ActiveOperation.ErrorCode)
+			observer.observe(binding, *check.ActiveOperation)
 		}
 		result = check
 	} else {
@@ -158,6 +177,8 @@ func managementUpgrade(cfg config.Config, wrapper fleetprotocol.ManagementReques
 			return
 		}
 		operation.ErrorCode = safeUpgradeCode(operation.ErrorCode)
+		observer.observe(binding, operation)
+		operationID = ""
 		result = operation
 	}
 	w.Header().Set("Content-Type", "application/json")

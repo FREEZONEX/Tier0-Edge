@@ -250,15 +250,19 @@ func pipelineDocumentSchema(kind string, d unsmeta.Document) (*unsmeta.Schema, e
 // DataDocumentSQL produces the Nova query document: business fields at the root,
 // with reserved identity and server metadata. Normal Record DTOs retain data.
 func DataDocumentSQL(kind, alias string) string {
+	return dataDocumentSQL(kind, alias, alias+".data")
+}
+
+func dataDocumentSQL(kind, alias, data string) string {
 	pair := []string{"'collectionId'," + alias + ".collection_id", "'sourceId'," + alias + ".source_id"}
 	if kind == "records" {
 		pair = append(pair, "'revision',"+alias+".revision", "'createdAt',"+alias+".created_at", "'updatedAt',"+alias+".updated_at", "'sourceTime',floor(extract(epoch from "+alias+".source_time)*1000)::bigint", "'locked',COALESCE("+alias+".lock_expires_at>now(),FALSE)")
 		pair = append(pair, "'lock',CASE WHEN "+alias+".lock_expires_at>now() THEN jsonb_build_object('label',COALESCE("+alias+".lock_label,''),'expiresAt',floor(extract(epoch from "+alias+".lock_expires_at)*1000)::bigint,'fence',"+alias+".lock_fence,'since',floor(extract(epoch from "+alias+".lock_since)*1000)::bigint) ELSE NULL END")
 	} else {
 		pair = append(pair, "'recordId',"+alias+".record_id", "'quality',"+alias+".quality", "'streamId',"+alias+".stream_id", "'bindingId',"+alias+".binding_id", "'time',floor(extract(epoch from "+alias+".time)*1000)::bigint", "'receivedAt',floor(extract(epoch from "+alias+".received_at)*1000)::bigint")
-		return "(" + alias + ".data || jsonb_build_object('_meta',jsonb_build_object(" + strings.Join(pair, ",") + ")))"
+		return "(" + data + " || jsonb_build_object('_meta',jsonb_build_object(" + strings.Join(pair, ",") + ")))"
 	}
-	return "(" + alias + ".data || jsonb_build_object('_id'," + alias + ".id,'_meta',jsonb_build_object(" + strings.Join(pair, ",") + ")))"
+	return "(" + data + " || jsonb_build_object('_id'," + alias + ".id,'_meta',jsonb_build_object(" + strings.Join(pair, ",") + ")))"
 }
 
 // CompileDataFilter shares $match semantics with CRUD. The caller authorizes

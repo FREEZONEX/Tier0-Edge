@@ -1018,7 +1018,7 @@ const TagTableAcquisitionEditor: FC<{
           {ads && (
             <>
               <Button size="small" onClick={ads.importCsv}>
-                {t('TagTable.importCsv')}
+                {t('Fieldbus.ads.import')}
               </Button>
               <Button size="small" type="link" {...templateLink}>
                 {t('common.template')}
@@ -1063,7 +1063,7 @@ const TagTableAcquisitionEditor: FC<{
                   : []),
                 {
                   key: 'import',
-                  label: t('TagTable.importCsv'),
+                  label: t(ads ? 'Fieldbus.ads.import' : 'TagTable.importCsv'),
                   icon: <Upload />,
                   onClick: importCsv,
                 },

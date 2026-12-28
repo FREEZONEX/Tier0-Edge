@@ -99,14 +99,22 @@ func (s *Service) bootstrapConnection(ctx context.Context, token fleetprotocol.C
 			}
 		}
 	}
-	// SaaS still enrolls the independent Agent on Headscale for SSH, host
-	// access and emergency maintenance. Only business traffic moves to WSS.
-	if (action == "register" || action == "verify") && (proof.ManagementTransport == "" || token.CenterType == "cloud") {
-		endpoint, pin, e := s.connectionEndpointForMode(ctx, token.NetworkMode)
-		if e != nil {
-			return result, e
+	if action == "register" || action == "verify" {
+		switch {
+		case token.CenterType == "cloud" && proof.ManagementTransport == fleetlink.WSS:
+			// advanceConnectionSwitch obtains networkID from the online Agent.
+			// SaaS resolves its address from Headscale and still pins its TLS key.
+			if networkID == "" || s.cfg.IngressTLSCertFile == "" {
+				return result, ErrInvalid
+			}
+			proof.Endpoint = ""
+			proof.TLSFingerprint, err = s.fleetIngressPin()
+		case proof.ManagementTransport == "" || token.CenterType == "cloud":
+			proof.Endpoint, proof.TLSFingerprint, err = s.connectionEndpointForMode(ctx, token.NetworkMode)
 		}
-		proof.Endpoint, proof.TLSFingerprint = endpoint, pin
+		if err != nil {
+			return result, err
+		}
 	}
 	req := FleetConnectionBootstrapRequest{Action: action, ClientID: token.ClientID, Proof: proof, Signature: base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, proof.SigningBytes(action)))}
 	body, _ := json.Marshal(req)
@@ -311,7 +319,11 @@ func (s *Service) reconcileConnectionSwitch(ctx context.Context) {
 	if err != nil || job.State == "ready" || job.Token == "" {
 		return
 	}
-	err = s.advanceConnectionSwitch(ctx, &job)
+	s.reconcileConnectionSwitchLocked(ctx, job)
+}
+
+func (s *Service) reconcileConnectionSwitchLocked(ctx context.Context, job fleetConnectionSwitch) {
+	err := s.advanceConnectionSwitch(ctx, &job)
 	if errors.Is(err, errWaitingForManagement) && time.Since(time.UnixMilli(job.UpdatedAt)) < 10*time.Second {
 		return
 	}
@@ -325,7 +337,7 @@ func (s *Service) reconcileConnectionSwitch(ctx context.Context) {
 			job.CauseCode = "FLEET_MANAGEMENT_OFFLINE"
 		} else if errors.As(err, &agentErr) {
 			job.CauseCode = fleetprotocol.ConnectionDiagnosticCode(agentErr.Code)
-		} else if errors.As(err, &peerErr) && peerErr.Status == http.StatusNotFound {
+		} else if errors.Is(err, fleetlink.ErrEndpointNotFound) || errors.As(err, &peerErr) && peerErr.Status == http.StatusNotFound {
 			job.CauseCode = "FLEET_CENTER_ENDPOINT_NOT_FOUND"
 		} else if errors.As(err, &peerErr) && peerErr.Status == http.StatusUnauthorized && peerErr.Code == "FLEET_UNAUTHORIZED" {
 			job.CauseCode = "FLEET_AUTH_REVOKED"
@@ -442,8 +454,10 @@ func (s *Service) advanceConnectionSwitch(ctx context.Context, job *fleetConnect
 	}
 	// Data exchange is independent. The capability probe uses the selected
 	// session, which starts in verification before ready-only heartbeats.
-	if connection.ManagementTransport != "" && !s.managementReady(connection) {
-		return errWaitingForManagement
+	if connection.ManagementTransport != "" {
+		if err := s.managementCheck(connection); err != nil {
+			return err
+		}
 	}
 	if err = s.syncStorageDefinitions(ctx, true); err != nil {
 		return err
@@ -469,6 +483,7 @@ func (s *Service) advanceConnectionSwitch(ctx context.Context, job *fleetConnect
 	if err = repo.ResumeCollectionStorageDelivery(repo.GetUnsConn(ctx), job.CenterID); err != nil {
 		return err
 	}
+	s.storageSignals().wake("startup")
 	if !token.UsesEnterpriseOverlay() {
 		s.overlay.close()
 	}

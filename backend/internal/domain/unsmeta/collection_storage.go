@@ -14,9 +14,10 @@ import (
 )
 
 type CollectionStorageDefinition struct {
-	CollectionID string   `json:"collectionId"`
-	Revision     int64    `json:"revision"`
-	Document     Document `json:"document"`
+	CheckRevision int64    `json:"checkRevision,omitempty"`
+	CollectionID  string   `json:"collectionId"`
+	Revision      int64    `json:"revision"`
+	Document      Document `json:"document"`
 }
 
 var ErrCollectionStorageReplayUnverifiable = errors.New("COLLECTION_STORAGE_REPLAY_UNVERIFIABLE")

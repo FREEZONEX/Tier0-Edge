@@ -5,13 +5,22 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"time"
 
 	"backend/internal/contextx"
+	"backend/internal/domain/sourcestream"
+	"backend/internal/mcpaccess"
 	"backend/internal/repo"
+	"backend/internal/streamexec"
 )
+
+// Only the signed Stream host may dispatch this effect. It is intentionally
+// absent from PrepareFleetRuntime and the public UNS operation registry.
+const FleetSourceHTTPRequest = "sourceHTTPRequest"
 
 // Fleet transports the existing document/lifecycle operations. It never adds a
 // second configuration schema or execution engine and never impersonates a user.
@@ -161,7 +170,11 @@ func (s *Service) ExecuteFleetRuntime(ctx context.Context, peer, target string, 
 	if peer == "" || target != FleetRuntimeTarget(packet) || len(packet.Actor) == 0 || len(packet.Actor) > 256 {
 		return nil, problem("FORBIDDEN", "runtime request does not match signed capability")
 	}
-	if _, ok := fleetNativeOperation(packet.Operation); !ok {
+	if packet.Operation == FleetSourceHTTPRequest {
+		if peer == "local" || packet.ReadOnly || packet.EngineerScope != nil {
+			return nil, problem("FORBIDDEN", "writable Fleet Stream authority required")
+		}
+	} else if _, ok := fleetNativeOperation(packet.Operation); !ok {
 		return nil, invalid("operation", "native operation required")
 	}
 	subject := contextx.Subject{AuthType: "fleetTask", FleetTask: &contextx.FleetTaskSubject{NodeID: peer, Scope: "runtime.execute", ResourceID: target, GrantID: packet.Actor}, ResourceKeys: map[string]struct{}{}, MCPRestricted: packet.MCPRestricted, MCPScopes: packet.MCPScopes}
@@ -215,6 +228,8 @@ func (s *Service) ExecuteFleetRuntime(ctx context.Context, peer, target string, 
 		bounded = repo.WithHiddenStreams(bounded, packet.HiddenStreamIDs)
 		bounded = contextx.WithSubject(bounded, subject)
 		switch packet.Operation {
+		case FleetSourceHTTPRequest:
+			return execution.fleetSourceHTTPRequest(bounded, packet.Data)
 		case "sourceSubscriptionExchange":
 			return execution.exchangeSourceSubscription(bounded, packet.Data)
 		case StreamReleaseStatusGet:
@@ -224,6 +239,41 @@ func (s *Service) ExecuteFleetRuntime(ctx context.Context, peer, target string, 
 		default:
 			return execution.Execute(bounded, packet.Operation, packet.Data)
 		}
+	}
+}
+
+func (s *Service) fleetSourceHTTPRequest(ctx context.Context, raw []byte) (any, error) {
+	subject, _ := contextx.SubjectFrom(ctx)
+	for _, key := range []string{"uns.source", "uns.read", "uns.write"} {
+		if require(ctx, key) != nil || subject.MCPRestricted && !mcpaccess.Has(subject, key) {
+			return nil, problem("FORBIDDEN", "Source request permission required")
+		}
+	}
+	var request struct {
+		ID             string          `json:"id"`
+		ConfigRevision int64           `json:"configRevision"`
+		Options        json.RawMessage `json:"options"`
+	}
+	if err := Decode(raw, &request); err != nil {
+		return nil, invalid("request", "invalid Source request")
+	}
+	id, err := strconv.ParseInt(request.ID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != request.ID || request.ConfigRevision <= 0 {
+		return nil, invalid("request", "positive Source ID and configuration revision required")
+	}
+	if s.sourceRuntime == nil {
+		return nil, problem("UNAVAILABLE", "Source runtime unavailable")
+	}
+	result, err := s.sourceRuntime.EdgeHTTPRequest(ctx, id, request.ConfigRevision, request.Options)
+	switch {
+	case err == nil:
+		return result, nil
+	case errors.Is(err, sourcestream.ErrEdgeReferenceRejected):
+		return nil, problem("EDGE_SOURCE_REFERENCE_REJECTED", "Edge HTTP Source reference rejected")
+	case errors.Is(err, streamexec.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return nil, problem("SOURCE_READ_TIMEOUT", "Edge HTTP request deadline exceeded")
+	default:
+		return runtimeOperationResult(nil, err)
 	}
 }
 

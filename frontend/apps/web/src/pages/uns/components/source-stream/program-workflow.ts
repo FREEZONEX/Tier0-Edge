@@ -1,6 +1,8 @@
 import { hasRuntimeID, type RuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import type { ProgramDocument, Source } from '@/apis/core-api/source-stream';
 import type { MetaSchema } from '@/apis/core-api/uns-metadata';
+import { isOdbcWriter } from './odbc.ts';
+import { CAMERA_EVENTS } from './program-document.ts';
 import { appendCollectorActions, collectorProgram } from './workflow-collector.ts';
 import { MAX_SOURCE_RESOURCES, MAX_STREAM_SCRIPT_BYTES } from './program-limits.ts';
 
@@ -55,11 +57,13 @@ export const workflowSource = (source: Source, resource = ''): WorkflowSource =>
   id: String(source.id),
   name: source.name,
   configRevision: source.configRevision,
-  resource: resource || (source.protocol === 'usb-hid' ? 'usb-hid:text' : ''),
+  resource:
+    resource || (source.protocol === 'rtsp' ? CAMERA_EVENTS : source.protocol === 'usb-hid' ? 'usb-hid:text' : ''),
   ...(source.builtin && { builtin: source.builtin }),
   ...(source.protocol === 'edge-sql' &&
   resource.startsWith('sql:') &&
-  /^(mysql|postgresql):/.test(source.document.endpoint ?? '')
+  !isOdbcWriter(source.document) &&
+  /^(mysql|postgresql|odbc):/.test(source.document.endpoint ?? '')
     ? { previewSQL: true }
     : {}),
   ...(source.protocol === 'mqtt' ? { qos: source.document.mqtt?.qos ?? 0 } : {}),
@@ -789,6 +793,7 @@ const handlerRuntime = (
   hasBodyOutput: boolean,
   generatedIds: [string, number][],
   hasBoundTopic: boolean,
+  hasSqlWrite: boolean,
   previewFailure: boolean
 ) => `async function(context) {
     const outputs = Object.create(null);
@@ -974,7 +979,7 @@ const handlerRuntime = (
               : ''
           }if (step.operation === 'publish') output = await source.publish(step.source.resource, input);
           else if (step.operation === 'write-values') output = await source.write(step.source.resource, { values: input });
-          else output = await source.write(step.source.resource, { value: input });
+          ${hasSqlWrite ? 'else if (step.source.resource.startsWith("sql-")) output = await source.write(step.source.resource, input);\n          ' : ''}else output = await source.write(step.source.resource, { value: input });
         }
       } catch (error) { ${previewFailure ? 'if (context.dryRun) return {steps: trace, failure: {step: step.id, message: String(error && error.message || error).slice(0, 512)}}; ' : ''}throw new Error('Step ' + step.id + ': ' + error.message); }
       outputs[step.id] = output;
@@ -1286,7 +1291,7 @@ function buildWorkflowScript(
       : trigger.kind === 'interval'
         ? `api.stream.onTimer(${JSON.stringify({ id: 'trigger', intervalMs: trigger.intervalMs })}, `
         : trigger.kind === 'source-event'
-          ? `api.stream.onMessage({id: "trigger", source: sources[${JSON.stringify(trigger.source!.id)}], resourceRefs: ${compact ? 'pointRefs' : JSON.stringify(pointRefs ?? [trigger.source!.resource])}${trigger.opcua || trigger.tags ? '' : ', qos: ' + JSON.stringify(trigger.source!.qos ?? 0)}}, `
+          ? `api.stream.onMessage({id: "trigger", source: sources[${JSON.stringify(trigger.source!.id)}], resourceRefs: ${compact ? 'pointRefs' : JSON.stringify(pointRefs ?? [trigger.source!.resource])}${trigger.opcua || trigger.tags || trigger.source?.resource === CAMERA_EVENTS ? '' : ', qos: ' + JSON.stringify(trigger.source!.qos ?? 0)}}, `
           : trigger.ingress
             ? `api.stream.onRequest({id:"trigger", source:sources[${JSON.stringify(trigger.ingress.source.id)}], method:${JSON.stringify(trigger.ingress.method)}, path:${JSON.stringify(trigger.ingress.path)}}, `
             : 'api.stream.onRequest({id: "trigger"}, ';
@@ -1297,6 +1302,7 @@ function buildWorkflowScript(
       step.kind === 'write' && usesGeneratedRecordId(step) ? [[step.id, index] as [string, number]] : []
     ),
     workflow.actions.some((step) => step.kind === 'device-write' && !!step.topic),
+    workflow.actions.some((step) => step.kind === 'device-write' && step.source?.resource.startsWith('sql-')),
     previewFailure
   );
   if (collector) return appendCollectorActions(collector.base, lines.join('\n'), handler);

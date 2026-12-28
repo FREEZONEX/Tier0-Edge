@@ -16,10 +16,8 @@ import (
 type storageAppendWindowMeasureKey struct{}
 
 type storageAppendWindowMeasure struct {
-	centerID     string
-	items, bytes int64
-	pages        int
-	receiptDelay time.Duration
+	loaded *storageSaturation
+	limit  int
 }
 
 // A durable page is canonicalized by PostgreSQL before its first send. The same
@@ -130,11 +128,12 @@ func (s *Service) appendCollectionStorageWindow(ctx context.Context, window repo
 			return err
 		}
 		streamexec.ObservePhase(ctx, "fleet-edge-window-page-ack", ackStarted, ack.Count-len(ack.Failures))
-		if measure, ok := ctx.Value(storageAppendWindowMeasureKey{}).(*storageAppendWindowMeasure); ok && len(ack.Failures) == 0 {
-			measure.items += int64(ack.Count)
-			measure.bytes += int64(len(samples))
-			measure.pages++
-			measure.receiptDelay += time.Since(sentAt)
+		if measure, ok := ctx.Value(storageAppendWindowMeasureKey{}).(*storageAppendWindowMeasure); ok {
+			if len(ack.Failures) > 0 {
+				measure.loaded.pause(false, true)
+			} else {
+				measure.loaded.confirmed(&s.storageWindow, storageSampleWindowKey(conn), measure.limit, ack.Count, len(samples), sentAt)
+			}
 		}
 		if final {
 			return nil
@@ -187,11 +186,14 @@ func (s *Service) stageCollectionStorageBackfillAppend(ctx context.Context) (int
 	if err != nil || binding.ID == "" {
 		return 0, err
 	}
+	return s.stageBoundStorageBackfill(ctx, binding)
+}
+func (s *Service) stageBoundStorageBackfill(ctx context.Context, binding repo.CollectionSampleBackfillBinding) (int, error) {
 	var policy repo.CollectionStoragePolicy
 	if err := json.Unmarshal(binding.Policy, &policy); err != nil {
 		return 0, err
 	}
-	policy, err = repo.ResolveCollectorStoragePolicy(ctx, policy)
+	policy, err := repo.ResolveCollectorStoragePolicy(ctx, policy)
 	if errors.Is(err, repo.ErrStorageDefinitionPending) {
 		return 0, nil
 	}

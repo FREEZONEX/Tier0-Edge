@@ -58,10 +58,17 @@ type NativeAppJobReq struct {
 	JobId string `path:"jobId"`
 }
 
+type NativeAppLaunchpadFolder struct {
+	Id     string   `json:"id"`
+	Name   string   `json:"name"`
+	AppIds []string `json:"appIds"`
+}
+
 type NativeAppLaunchpadPreferencesReq struct {
-	Revision      int64    `json:"revision"`
-	OrderedAppIds []string `json:"orderedAppIds"`
-	PinnedAppIds  []string `json:"pinnedAppIds"`
+	Revision      int64                      `json:"revision"`
+	OrderedAppIds []string                   `json:"orderedAppIds"`
+	PinnedAppIds  []string                   `json:"pinnedAppIds"`
+	Folders       []NativeAppLaunchpadFolder `json:"folders,optional"`
 }
 
 type NativeAppListReq struct {

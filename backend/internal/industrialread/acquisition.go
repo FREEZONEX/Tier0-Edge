@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"regexp"
 
 	"backend/internal/industrialread/ads"
 	"backend/internal/industrialread/ethercat"
@@ -21,8 +20,6 @@ type Acquisition struct {
 	Points         []wire.ScalarPoint `json:"points"`
 }
 
-var adsPointID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-
 func (a Acquisition) Validate(protocol string) error {
 	if a.Method != "" && (protocol != "ads" || (a.Method != "poll" && a.Method != "subscribe")) {
 		return fmt.Errorf("invalid industrial acquisition method or cycle")
@@ -33,7 +30,7 @@ func (a Acquisition) Validate(protocol string) error {
 		if a.Method == "subscribe" && a.PollIntervalMs > ads.MaxCycleMs {
 			return fmt.Errorf("invalid ADS subscription cycle")
 		}
-		ids, limit = adsPointID, ads.MaxPoints
+		ids, limit = ads.PointID, ads.MaxPoints
 	case "ethercat", "io-link", "keyence-iv2", profi.PN, profi.DP:
 	default:
 		return fmt.Errorf("unsupported acquisition protocol")

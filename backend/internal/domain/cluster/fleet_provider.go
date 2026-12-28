@@ -55,8 +55,7 @@ func bindFleetProviders(registry fleetlink.Registry, adapters ...fleetProvider) 
 		a, ok := r.adapters[p.Name]
 		if !ok || p.Brokered() != (a.broker != nil) ||
 			(p.Channels&(fleetlink.ManagementChannel|fleetlink.ReportChannel) != 0) != (a.dial != nil) ||
-			(p.Channels&fleetlink.DataChannel != 0) != (a.data.send != nil) ||
-			a.data.send != nil && a.data.receipt != receiptInline && a.data.receipt != receiptByPolling {
+			(p.Channels&fleetlink.DataChannel != 0) != (a.data.send != nil) {
 			return fleetProviders{}, ErrInvalid
 		}
 	}

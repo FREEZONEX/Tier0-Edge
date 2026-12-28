@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export TIER0_EDGE_REPOSITORY=${1:?Usage: bash deploy/docker/smoke.sh LOCAL_REPOSITORY}
+TIER0_EDGE_TAG=$(sed -n 's/^PRODUCT_VERSION=//p' deploy/.env.default)
+export TIER0_EDGE_TAG
 export TIER0_EDGE_BIND=127.0.0.1 TIER0_EDGE_PORT=0
 project="edge-smoke-$(date +%s)-$$"
 compose=(docker compose --env-file /dev/null -f compose.yaml -p "$project")
