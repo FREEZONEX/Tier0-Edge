@@ -91,6 +91,7 @@ Native installers and Docker images ship separately. To run the code in your che
 ```bash
 bash deploy/docker/build.sh
 export TIER0_EDGE_REPOSITORY=tier0-edge-local
+export TIER0_EDGE_TAG="$(sed -n 's/^PRODUCT_VERSION=//p' deploy/.env.default)"
 docker compose up -d --no-build --pull never --wait --wait-timeout 200
 ```
 

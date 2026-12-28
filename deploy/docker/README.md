@@ -10,7 +10,7 @@ Edge 在同一容器内使用内置 Node.js 启动各个 App，通过 `/apps/<id
 
 ## 使用正式镜像
 
-`compose.yaml` 默认拉取 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.3`。这个公开命名空间支持匿名拉取。具体标签是否已发布以版本发布说明为准。首次发布前请用下一节的源码构建。发布后，在仓库根目录运行以下命令。
+`compose.yaml` 默认拉取已发布的 `registry.cn-hangzhou.aliyuncs.com/tier0-acr-dev/tier0-edge:3.0.2`，支持匿名拉取。使用 `TIER0_EDGE_TAG` 指定其他已发布标签。要运行当前检出的源码，请按下一节构建本地镜像。
 
 ```bash
 docker compose pull
@@ -27,6 +27,7 @@ docker compose ps
 ```bash
 bash deploy/docker/build.sh
 export TIER0_EDGE_REPOSITORY=tier0-edge-local
+export TIER0_EDGE_TAG="$(sed -n 's/^PRODUCT_VERSION=//p' deploy/.env.default)"
 docker compose up -d --no-build --pull never --wait --wait-timeout 200
 ```
 
@@ -54,6 +55,7 @@ docker compose exec edge ./native-launcher --root /var/lib/postgresql/data/edge 
 (
   export COMPOSE_PROJECT_NAME=tier0-edge-ali-prod TIER0_EDGE_PORT=18081
   export TIER0_EDGE_REPOSITORY=tier0-edge-ali-prod
+  export TIER0_EDGE_TAG="$(sed -n 's/^PRODUCT_VERSION=//p' deploy/.env.default)"
   SITE_PROFILE=ali-prod TIER0_EDGE_LOCAL_REPOSITORY="$TIER0_EDGE_REPOSITORY" bash deploy/docker/build.sh
   docker compose up -d --no-build --pull never --wait --wait-timeout 200
   docker compose exec edge ./native-launcher --root /var/lib/postgresql/data/edge --connection connect

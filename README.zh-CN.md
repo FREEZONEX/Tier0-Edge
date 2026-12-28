@@ -91,6 +91,7 @@ Compose 默认只映射 Web 端口。`edge-data` 卷保存数据、凭据和节�
 ```bash
 bash deploy/docker/build.sh
 export TIER0_EDGE_REPOSITORY=tier0-edge-local
+export TIER0_EDGE_TAG="$(sed -n 's/^PRODUCT_VERSION=//p' deploy/.env.default)"
 docker compose up -d --no-build --pull never --wait --wait-timeout 200
 ```
 
