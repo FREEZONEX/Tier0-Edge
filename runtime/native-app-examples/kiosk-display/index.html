@@ -2,13 +2,13 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>一号线 · 模拟线速度</title>
+<title>一号线 · 模拟线速度与设备报警</title>
 <style>
   * { box-sizing: border-box }
   body {
-    margin: 0; min-height: 100dvh; padding: 5vmin 7vw; color: #f1faf9;
+    margin: 0; min-height: 100dvh; padding: 4vmin 7vw; color: #f1faf9;
     background: radial-gradient(ellipse at 20% 35%, #103439, #09141c 68%);
-    display: grid; grid-template-rows: auto 1fr auto;
+    display: grid; grid-template-rows: auto auto 1fr auto;
     font: 500 clamp(16px, 3.5vmin, 48px)/1.5 system-ui, sans-serif;
     font-variant-numeric: tabular-nums;
   }
@@ -18,10 +18,22 @@
   #state { color: #f5cc81 }
   #state.live { color: #5be6bb }
   #state::before { content: ''; background: currentColor; display: inline-block; width: .48em; height: .48em; border-radius: 50%; margin-right: .48em; vertical-align: .12em }
-  main { align-self: center; padding: 5vmin 0 }
+  #diagnostics, #alarms, li { display: flex; flex-wrap: wrap; align-items: center; gap: .4em 1.2em }
+  #diagnostics {
+    background: #172f39; border-left: .2em solid currentColor; color: #b5c8d0;
+    padding: .65em 1em; margin-top: 3.5vmin; font-size: .93em;
+  }
+  #diagnostics.clear { color: #8fe3ce; background: #123b3a }
+  #diagnostics.fault { color: #ff9c86; background: #41232a }
+  #alarms { padding: 0; margin: 0; min-width: 0; color: #fff4ed }
+  li { gap: .55em; overflow-wrap: anywhere; min-width: 0 }
+  code { color: #ffb4a1; font: 650 1em ui-monospace, monospace }
+  #diagnostics:has(li:nth-child(5)) { font-size: max(15px, .8em) }
+  #diagnostics:has(li:nth-child(5)) + main output { font-size: min(22vw, 19vh) }
+  main { align-self: center; padding: 4vmin 0 }
   h1, footer, .scale, .unit { color: #a6bbc3; font-weight: 500 }
   h1 { margin: 0; font-size: 1em }
-  output { font-size: min(24vw, 34vh); line-height: 1.15; font-weight: 650; letter-spacing: -.055em }
+  output { font-size: min(24vw, 32vh); line-height: 1.15; font-weight: 650; letter-spacing: -.055em }
   .unit { margin-left: .5em; font-size: 1.3em }
   .track { background: #28414a; border-radius: 2px; margin-top: 3vmin; height: 1.8vmin; overflow: hidden }
   #fill { height: 100%; background: #5be6bb; width: 0 }
@@ -33,6 +45,10 @@
   <div><strong>一号线</strong><small>模拟数据</small></div>
   <span id="state">等待采样</span>
 </header>
+<section id="diagnostics" role="status" aria-atomic="true">
+  <strong id="summary">设备状态未知</strong>
+  <ul id="alarms"></ul>
+</section>
 <main>
   <h1>当前线速度</h1>
   <output id="value">—</output><span class="unit">m/min</span>
@@ -48,30 +64,95 @@
   const value = document.getElementById('value');
   const fill = document.getElementById('fill');
   const stamp = document.getElementById('stamp');
+  const diagnostics = document.getElementById('diagnostics');
+  const summary = document.getElementById('summary');
+  const alarms = document.getElementById('alarms');
   const maxAge = 5000;
   let latest = 0;
   let received = performance.now();
+  let expires = received + maxAge;
+  let lastPath;
+  let lastAlarms;
 
   function read() {
     parent.postMessage({ type: 'tier0-read', path: '/sample' }, '*');
   }
+
+  function label(text) {
+    return typeof text === 'string' && text.length <= 48 && text.trim().length > 0;
+  }
+  function validAlarm(item) {
+    if (!item || !(item.code === null || label(item.code))) return false;
+    return item.axis === undefined ? label(item.device) :
+      item.device === undefined && Number.isSafeInteger(item.axis) && item.axis >= 0;
+  }
+  function showAlarms(items) {
+    // Announce changes only, even while the speed updates every second.
+    const key = JSON.stringify(items, ['axis', 'device', 'code']);
+    if (key === lastAlarms) return;
+    lastAlarms = key;
+    diagnostics.className = items.length ? 'fault' : 'clear';
+    summary.textContent = items.length ? '设备报警 · ' + items.length + ' 项' : '当前无报警';
+    alarms.replaceChildren(...items.map(item => {
+      const row = document.createElement('li');
+      const source = document.createElement('bdi');
+      const code = document.createElement('code');
+      source.textContent = item.device ?? '轴 ' + item.axis;
+      code.textContent = item.code ?? '未上报码';
+      row.append(source, code);
+      return row;
+    }));
+  }
+  function unavailable(reason) {
+    value.textContent = '—';
+    fill.style.width = '0%';
+    state.textContent = reason;
+    state.className = '';
+    diagnostics.className = '';
+    summary.textContent = '设备状态未知';
+    alarms.replaceChildren();
+    lastAlarms = lastPath = undefined;
+    expires = 0;
+  }
+
   addEventListener('message', ({ source, data }) => {
     if (source !== parent || !['/events', '/sample'].includes(data?.path)) return;
-    if (data.type === 'tier0-error' && data.path === '/events') return read();
-    if (data.type !== 'tier0-data' || typeof data.data !== 'string') return;
+    if (data.type === 'tier0-error') {
+      // A failed fallback read must not erase a more recent live stream.
+      if (!lastPath || data.path === lastPath) unavailable('数据源中断');
+      if (data.path === '/events') read();
+      return;
+    }
+    if (data.type !== 'tier0-data') return;
     let frame;
-    try { frame = JSON.parse(data.data); } catch { return; }
-    if (!Number.isSafeInteger(frame?.at) || frame.at <= latest ||
-        !Number.isFinite(frame.speed) || frame.speed < 0 || frame.speed > 120) return;
+    if (typeof data.data === 'string') {
+      try { frame = JSON.parse(data.data); } catch { /* No usable timestamp. */ }
+    }
+    if (!Number.isSafeInteger(frame?.at) || frame.at <= 0) {
+      // A read started before the latest SSE update can fail late, without a
+      // timestamp to order it by. Stream start time cannot date individual events.
+      if (data.path === '/sample' && lastPath === '/events' &&
+          data.requestStartedAt < performance.timeOrigin + received) return;
+      return unavailable('采样无效');
+    }
+    if (frame.at <= latest) return;
     const age = Date.now() - frame.at;
     if (age >= maxAge || age < -1000) return;
+    // Both paths carry complete snapshots. Never mix alarms and speed across frames.
     latest = frame.at;
+    if (!Number.isFinite(frame.speed) || frame.speed < 0 || frame.speed > 120 ||
+        !Array.isArray(frame.alarms) || frame.alarms.length > 16 || !frame.alarms.every(validAlarm)) {
+      return unavailable('采样无效');
+    }
+    lastPath = data.path;
     received = performance.now();
+    expires = received + maxAge - Math.max(0, age);
     value.textContent = frame.speed.toFixed(1);
     fill.style.width = (100 * frame.speed / 120) + '%';
     stamp.textContent = new Date(latest + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
-    state.textContent = '数据正常';
+    state.textContent = '实时同步';
     state.className = 'live';
+    showAlarms(frame.alarms);
   });
 
   parent.postMessage({ type: 'tier0-ready' }, '*');
@@ -81,11 +162,8 @@
     if (performance.now() - received >= 2000) read();
   }, 2000);
   setInterval(() => {
-    if ((latest && Date.now() - latest >= maxAge) || performance.now() - received >= maxAge) {
-      value.textContent = '—';
-      fill.style.width = '0%';
-      state.textContent = '数据源中断';
-      state.className = '';
+    if (expires && (performance.now() >= expires || (latest && Date.now() - latest >= maxAge))) {
+      unavailable('数据源中断');
     }
   }, 250);
 </script>

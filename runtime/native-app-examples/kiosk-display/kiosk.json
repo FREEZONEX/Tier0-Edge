@@ -3,8 +3,8 @@
   "views": [
     {
       "key": "line",
-      "name": "一号线 · 线速度",
-      "description": "仅展示模拟的当前线速度与采样时间。",
+      "name": "一号线 · 线速度与报警",
+      "description": "仅展示模拟的当前线速度、设备报警与采样时间。",
       "entryPath": "/display",
       "readPaths": ["/sample", "/events"]
     }

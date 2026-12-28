@@ -1,7 +1,8 @@
 # Kiosk Display
 
-This dependency-free Node.js App shows a simulated line speed in Chinese.
-It doesn't connect to a machine, request data grants or use a platform API key.
+This dependency-free Node.js App shows simulated line speed and equipment
+alarms in Chinese. It has no machine connection, data grants, platform API
+key or controls. Use Node.js 22.20 or later.
 
 1. Put `meta.json`, `package.json`, `kiosk.json`, `server.mjs` and `index.html`
    at the root of a ZIP. Import the ZIP on the App page of a build with
@@ -9,15 +10,57 @@ It doesn't connect to a machine, request data grants or use a platform API key.
 2. Open `/__tier0/kiosk/` in a separate screen browser profile. On an
    administrator's browser, open `/__tier0/kiosk/admin`, select Kiosk Display
    and the `line` view, review its three paths, then pair the screen.
-3. Check that the sample time advances every second. Reload the screen to
-   reconnect. Revoke its grant to stop the display.
+3. Watch for 24 seconds. Every six seconds the simulation changes between
+   no alarms, an axis fault, an axis and a sensor fault together, and the
+   sensor fault alone. The cycle follows the server clock and can start in
+   any phase. Speed and time keep updating every second throughout.
+4. Reload the screen to reconnect. Revoke its grant to stop the display.
+   When replacing an installed release, review and pair the new release
+   as described in [kiosk access](../../../doc/native-app-kiosk.md).
 
-The page runs inside the kiosk sandbox. The parent handles authorization and
-reads. The page requests `/events` (SSE) and `/sample` (latest JSON) through
-the parent. It discards out-of-order samples and clears readings five seconds
-after the last fresh sample. Keep the server and browser clocks synchronized.
-The last timestamp stays visible during a data interruption. The host handles
-authorization failures separately.
+## Sample format
+
+Both `/sample` (latest JSON) and `/events` (SSE) deliver the same complete
+snapshot. This example defines the following payload.
+
+```json
+{
+  "at": 1767225612000,
+  "speed": 84.4,
+  "alarms": [
+    { "axis": 2, "code": "E-017" },
+    { "device": "出料传感器", "code": null }
+  ]
+}
+```
+
+- `at` is the sample time in Unix milliseconds. The screen displays UTC+8.
+  `speed` is a finite value from 0 to 120 m/min.
+- `alarms` lists all active alarms, up to 16 in this example. Each has
+  either a nonnegative integer `axis` or a `device` label. Send `code` as
+  text to preserve leading zeros, or `null` for a fault without a reported
+  code (“未上报码”). Labels and codes must be nonblank and at most 48 UTF-16
+  code units. The page renders them as text.
+- A fresh `alarms: []` clears all markers. A missing or malformed list
+  invalidates the snapshot. The App never acknowledges or resets a fault.
+
+## Freshness and recovery
+
+The sandboxed page requests both paths through the parent. “实时同步” describes
+data freshness. The separate alarm strip shows equipment status. Only a
+newer snapshot can replace the current reading and alarm list. Keep server
+and browser clocks synchronized. The page rejects samples five seconds old
+or more than one second ahead. Time in transit counts toward the five seconds.
+
+On a stream error the page requests the latest snapshot immediately. It also
+polls every two seconds while updates are missing. A failed read on one path
+does not clear a newer sample from the other. When the active path fails,
+the sample expires or a new snapshot fails validation, the page hides speed
+and alarms together, marks equipment state unknown and keeps the last valid
+time. A newer valid snapshot restores the view automatically. The parent
+handles authorization and stream reconnection.
+
+## Read-only boundary
 
 The server binds to loopback only. The platform checks the device grant
 and supplies `X-Tier0-Kiosk-View: line`. That header is a routing signal on
@@ -25,3 +68,12 @@ the trusted loopback hop, never a standalone credential. Do not expose
 the internal port. The only public view paths are the exact GET routes
 listed in `kiosk.json`, relative to `APP_BASE_PATH`. A normal Launchpad visit
 does not open this kiosk-only page. The runtime uses `/healthz` internally.
+
+## Regression tests
+
+From the repository root, run the following command with Node.js. The tests
+use loopback HTTP, simulated time and the actual inline page scripts.
+
+```sh
+node --test scripts/kiosk-display.test.mjs scripts/kiosk-screen.test.mjs
+```

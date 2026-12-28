@@ -180,8 +180,32 @@ start of the request, not the timestamp of an individual sample. For SSE,
 account for time spent on the open response at the App. Set a local deadline
 and hide stale readings even if no more messages arrive. After
 reconnection, request the latest sample and ignore older frames. The gateway
-limits non-streaming responses to 4 MiB. The sample hides readings after five
-seconds and distinguishes missing samples from the shell's authorization state.
+limits non-streaming responses to 4 MiB.
 
 An ordinary Launchpad page that only declares `kiosk.json` still needs this
 protocol and App-side scope enforcement before it can serve as a kiosk.
+
+### Show equipment alarms alongside live readings
+
+The shell manages pairing, authorization and transport. Each App interprets
+its own equipment signals and decides which measurements remain valid during
+a fault. A healthy connection can carry an active equipment alarm.
+
+The [Kiosk Display example](../runtime/native-app-examples/kiosk-display/README.md#sample-format)
+sends speed, time and the complete active alarm list in one snapshot on both
+read paths. Its `alarms` field is local to the example. The gateway passes the
+payload through unchanged and requires no new route or grant.
+
+| Observation | Example display |
+| --- | --- |
+| Fresh snapshot with an empty list | Show live speed, sample time and “当前无报警”. |
+| Fresh snapshot with one or more faults | Keep updating speed and time. Highlight each affected axis or device and its code. Mark a missing code explicitly. |
+| Some or all faults clear | Replace the entire list on the next fresh snapshot. Ignore duplicate or older snapshots from either path. |
+| Active source fails, data expires or the snapshot is invalid | Remove the reading, gauge fill and active alarms together. Show unknown equipment state and keep the last valid sample time until fresh data arrives. |
+| Grant expires or is revoked | The shell removes the view and handles pairing independently. |
+
+For a real App, check source identity, freshness and measurement quality
+before publishing a snapshot. Map device-specific fault flags and codes in
+the App. Never turn missing diagnostics into an empty alarm list. Keep the
+view read-only. Clearing a display marker sends no acknowledgement, reset
+or control request to the equipment.
