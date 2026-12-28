@@ -26,6 +26,7 @@
   #diagnostics.clear { color: #8fe3ce; background: #123b3a }
   #diagnostics.fault { color: #ff9c86; background: #41232a }
   #alarms { padding: 0; margin: 0; min-width: 0; color: #fff4ed }
+  #alarms:empty { display: none }
   li { gap: .55em; overflow-wrap: anywhere; min-width: 0 }
   code { color: #ffb4a1; font: 650 1em ui-monospace, monospace }
   #diagnostics:has(li:nth-child(5)) { font-size: max(15px, .8em) }
@@ -68,13 +69,17 @@
   const summary = document.getElementById('summary');
   const alarms = document.getElementById('alarms');
   const maxAge = 5000;
+  const pollInterval = 2000;
   let latest = 0;
   let received = performance.now();
+  let lastPoll = received;
   let expires = received + maxAge;
   let lastPath;
   let lastAlarms;
+  let streamFailed = false;
 
   function read() {
+    lastPoll = performance.now();
     parent.postMessage({ type: 'tier0-read', path: '/sample' }, '*');
   }
 
@@ -112,15 +117,23 @@
     summary.textContent = '设备状态未知';
     alarms.replaceChildren();
     lastAlarms = lastPath = undefined;
+    streamFailed = false;
     expires = 0;
   }
 
   addEventListener('message', ({ source, data }) => {
     if (source !== parent || !['/events', '/sample'].includes(data?.path)) return;
     if (data.type === 'tier0-error') {
-      // A failed fallback read must not erase a more recent live stream.
-      if (!lastPath || data.path === lastPath) unavailable('数据源中断');
-      if (data.path === '/events') read();
+      if (data.path === '/events') {
+        // Routine lease rotation closes SSE and reconnects through the shell.
+        // Probe /sample immediately; drop readings if /sample also fails or
+        // the current snapshot expires.
+        streamFailed = true;
+        read();
+        return;
+      }
+      // A failed fallback read must not erase a healthy live stream.
+      if (!lastPath || lastPath === '/sample' || streamFailed) unavailable('数据源中断');
       return;
     }
     if (data.type !== 'tier0-data') return;
@@ -135,9 +148,11 @@
           data.requestStartedAt < performance.timeOrigin + received) return;
       return unavailable('采样无效');
     }
-    if (frame.at <= latest) return;
     const age = Date.now() - frame.at;
     if (age >= maxAge || age < -1000) return;
+    // After expiry, recover if both clocks stepped backward past the last frame.
+    if (!expires && latest > Date.now() + 1000) latest = 0;
+    if (frame.at <= latest) return;
     // Both paths carry complete snapshots. Never mix alarms and speed across frames.
     latest = frame.at;
     if (!Number.isFinite(frame.speed) || frame.speed < 0 || frame.speed > 120 ||
@@ -145,6 +160,7 @@
       return unavailable('采样无效');
     }
     lastPath = data.path;
+    if (data.path === '/events') streamFailed = false;
     received = performance.now();
     expires = received + maxAge - Math.max(0, age);
     value.textContent = frame.speed.toFixed(1);
@@ -159,12 +175,11 @@
   parent.postMessage({ type: 'tier0-stream', path: '/events' }, '*');
   read();
   setInterval(() => {
-    if (performance.now() - received >= 2000) read();
-  }, 2000);
-  setInterval(() => {
-    if (expires && (performance.now() >= expires || (latest && Date.now() - latest >= maxAge))) {
+    const now = performance.now();
+    if (expires && (now >= expires || (latest && Date.now() - latest >= maxAge))) {
       unavailable('数据源中断');
     }
+    if (now - Math.max(received, lastPoll) >= pollInterval) read();
   }, 250);
 </script>
 </html>

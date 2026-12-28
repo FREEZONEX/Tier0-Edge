@@ -52,13 +52,17 @@ newer snapshot can replace the current reading and alarm list. Keep server
 and browser clocks synchronized. The page rejects samples five seconds old
 or more than one second ahead. Time in transit counts toward the five seconds.
 
-On a stream error the page requests the latest snapshot immediately. It also
-polls every two seconds while updates are missing. A failed read on one path
-does not clear a newer sample from the other. When the active path fails,
-the sample expires or a new snapshot fails validation, the page hides speed
-and alarms together, marks equipment state unknown and keeps the last valid
-time. A newer valid snapshot restores the view automatically. The parent
-handles authorization and stream reconnection.
+On a stream error (including routine five-minute lease rotation), the page
+requests `/sample` immediately and keeps the still-fresh reading and alarms
+while the fallback check succeeds or until the five-second deadline. It also
+polls `/sample` roughly every two seconds while updates are missing. A failed
+fallback read does not clear a healthy live stream. When `/sample` also fails
+after a stream error, fails as the active path, the sample expires or a newer
+snapshot fails validation, the page hides speed and alarms together, marks
+equipment state unknown and keeps the last valid time. A newer valid snapshot
+restores the view automatically, including after a synchronized backward clock
+step once the previous sample has expired. The parent handles authorization
+and stream reconnection.
 
 ## Read-only boundary
 

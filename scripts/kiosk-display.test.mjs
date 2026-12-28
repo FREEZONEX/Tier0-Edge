@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { setImmediate as settle } from 'node:timers/promises';
 import vm from 'node:vm';
 import { createDisplayServer } from '../runtime/native-app-examples/kiosk-display/server.mjs';
 
 const root = new URL('../runtime/native-app-examples/kiosk-display/', import.meta.url);
 const html = readFileSync(new URL('index.html', root), 'utf8');
+const screenHtml = readFileSync(new URL('../backend/internal/gateway/kiosk/screen.html', import.meta.url), 'utf8');
 const [view] = JSON.parse(readFileSync(new URL('kiosk.json', root))).views;
 const start = Date.UTC(2026, 0, 1);
 
@@ -71,7 +73,7 @@ class Element {
 
 function display() {
   const nodes = Object.fromEntries([...html.matchAll(/id="(\w+)"/g)].map(([, id]) => [id, new Element()]));
-  const sent = [], timers = new Map();
+  const sent = [], timers = [];
   const parent = { postMessage: ({ type, path }) => sent.push([type, path]) };
   let receive, elapsed = 0, wall = start;
   vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
@@ -79,19 +81,34 @@ function display() {
     Date: class extends Date { static now() { return wall; } },
     document: { getElementById: id => nodes[id], createElement: () => new Element() },
     addEventListener(type, fn) { if (type === 'message') receive = fn; },
-    setInterval(fn, ms) { timers.set(ms, fn); }
+    setInterval(fn, ms) { timers.push({ ms, fn, next: ms }); }
   });
   const message = (data, source = parent) => receive({ source, data });
   return {
     ...nodes, sent, message,
+    now: () => elapsed,
+    wall: () => wall,
     rows: () => nodes.alarms.children.map(row => row.children.map(cell => cell.textContent)),
     frame(alarms, speed = 80, path = '/events', at = wall) {
       message({ type: 'tier0-data', path, data: JSON.stringify({ at, speed, alarms }) });
     },
     advance(ms, wallMs = ms) {
-      elapsed += ms;
-      wall += wallMs;
-      for (const [period, fn] of timers) if (Math.floor(elapsed / period) > Math.floor((elapsed - ms) / period)) fn();
+      const target = elapsed + ms;
+      const targetWall = wall + wallMs;
+      if (wallMs !== ms) wall = targetWall;
+      while (elapsed < target) {
+        let next = target;
+        for (const timer of timers) if (timer.next < next) next = timer.next;
+        const step = next - elapsed;
+        elapsed = next;
+        if (wallMs === ms) wall += step;
+        for (const timer of timers) {
+          if (timer.next <= elapsed) {
+            timer.next += timer.ms;
+            timer.fn();
+          }
+        }
+      }
     }
   };
 }
@@ -156,15 +173,28 @@ test('untrusted messages, older reads and duplicates cannot clear or prolong a l
   assert.equal(s.value.textContent, '82.0');
 });
 
-test('stream interruption drops readings, requests a snapshot and never revives the last frame', () => {
+test('stream error probes /sample without flashing alarms away, and dual-path outage drops readings without reviving the last frame', () => {
   const s = display();
   s.frame([motor]);
   s.message({ type: 'tier0-error', path: '/events' });
-  assert.equal(s.state.textContent, '数据源中断');
   assert.deepEqual(s.sent.at(-1), ['tier0-read', '/sample']);
+  assert.equal(s.state.textContent, '实时同步');
+  assert.equal(s.value.textContent, '80.0');
+  assert.deepEqual(s.rows(), [['轴 0', '0x00AF']]);
+  // Same-second snapshot from /sample does not flash outage or extend expiry.
+  s.frame([motor], 80, '/sample');
+  assert.equal(s.state.textContent, '实时同步');
+  // If /sample also fails while /events is down, drop readings immediately.
+  s.message({ type: 'tier0-error', path: '/sample' });
+  assert.equal(s.state.textContent, '数据源中断');
+  assert.equal(s.summary.textContent, '设备状态未知');
+  assert.equal(s.value.textContent, '—');
+  assert.deepEqual(s.rows(), []);
+  // The last frame from before the outage cannot revive the display.
   s.frame([motor], 80, '/sample');
   assert.equal(s.value.textContent, '—');
   assert.deepEqual(s.rows(), []);
+  // Recover over /sample while /events stays unavailable.
   s.advance(1000);
   s.frame([sensor], 66, '/sample');
   assert.deepEqual(s.rows(), [['入口检测', 'S-12']]);
@@ -176,6 +206,170 @@ test('stream interruption drops readings, requests a snapshot and never revives 
   s.advance(1000);
   s.frame([]);
   assert.equal(s.summary.textContent, '当前无报警');
+});
+
+test('a stalled stream with a frozen /sample snapshot still expires at maxAge', () => {
+  const s = display();
+  s.frame([motor]);
+  s.advance(200);
+  s.message({ type: 'tier0-error', path: '/events' });
+  s.frame([motor], 80, '/sample', start);
+  assert.equal(s.state.textContent, '实时同步');
+  s.advance(4800);
+  assert.equal(s.state.textContent, '数据源中断');
+  assert.equal(s.summary.textContent, '设备状态未知');
+  assert.equal(s.value.textContent, '—');
+  assert.deepEqual(s.rows(), []);
+});
+
+test('routine five-minute shell SSE lease rotation keeps live readings and alarms visible without flicker', async () => {
+  const grant = { grantId: 'g1', appId: 'a1', viewKey: view.key, entryPath: view.entryPath, readPaths: view.readPaths, expiresAt: 0, renewAfterSeconds: 30 };
+  const shellNodes = {}, listeners = {}, streams = [], shellTimers = new Map();
+  let clock = start, seq = 0, sampleStatus = 200;
+  let latestSnapshot = JSON.stringify({ at: start, speed: 84.4, alarms: [motor] });
+  let frameEl, childReceive, childTimers = [];
+  const childNodes = Object.fromEntries([...html.matchAll(/id="(\w+)"/g)].map(([, id]) => [id, new Element()]));
+  const childParent = {
+    postMessage(data) { listeners.message({ source: frameEl.contentWindow, origin: 'null', data }); }
+  };
+  const getShellEl = id => shellNodes[id] ??= { hidden: true, textContent: '' };
+  vm.runInNewContext(screenHtml.match(/<script>([\s\S]+?)<\/script>/)[1], {
+    window: { addEventListener: (type, fn) => { listeners[type] = fn; } },
+    navigator: { onLine: true },
+    location: { origin: 'https://edge.example', pathname: '/__tier0/kiosk/' },
+    performance: { timeOrigin: start, now: () => clock - start },
+    Date: class extends Date { static now() { return clock; } },
+    document: {
+      getElementById: getShellEl,
+      createElement: () => (frameEl = {
+        hidden: true,
+        setAttribute() {},
+        remove() { this.removed = true; },
+        contentWindow: { postMessage: data => childReceive({ source: childParent, data }) }
+      }),
+      body: { append() {} }
+    },
+    setTimeout(fn, delay) { shellTimers.set(++seq, { fn, time: clock + delay }); return seq; },
+    clearTimeout: id => shellTimers.delete(id),
+    AbortController,
+    EventSource: class {
+      constructor(url) { this.url = url; this.readyState = 1; streams.push(this); }
+      close() { this.readyState = 2; }
+    },
+    async fetch(url) {
+      if (url.endsWith('device/renew')) return Response.json(grant);
+      if (url.endsWith('/sample')) return new Response(sampleStatus === 200 ? latestSnapshot : '{}', { status: sampleStatus, headers: { 'Content-Type': 'application/json' } });
+      throw new Error('unexpected url: ' + url);
+    }
+  });
+  await settle();
+  vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
+    parent: childParent,
+    performance: { timeOrigin: start, now: () => clock - start },
+    Date: class extends Date { static now() { return clock; } },
+    document: { getElementById: id => childNodes[id], createElement: () => new Element() },
+    addEventListener: (type, fn) => { if (type === 'message') childReceive = fn; },
+    setInterval: (fn, ms) => childTimers.push({ ms, fn, next: clock + ms })
+  });
+  await settle();
+  const rows = () => childNodes.alarms.children.map(row => row.children.map(cell => cell.textContent));
+  async function tick(ms) {
+    const limit = clock + ms;
+    for (;;) {
+      let nextTime = limit, shellKey = null, childTimer = null;
+      for (const [k, t] of shellTimers) if (t.time <= nextTime) { nextTime = t.time; shellKey = k; childTimer = null; }
+      for (const t of childTimers) if (t.next <= nextTime) { nextTime = t.next; childTimer = t; shellKey = null; }
+      if (shellKey === null && childTimer === null) break;
+      clock = nextTime;
+      if (shellKey !== null) {
+        const job = shellTimers.get(shellKey);
+        shellTimers.delete(shellKey);
+        job.fn();
+      } else {
+        childTimer.next += childTimer.ms;
+        childTimer.fn();
+      }
+      await settle();
+    }
+    clock = limit;
+  }
+
+  // Stream runs cleanly for 5 minutes with an active alarm.
+  for (let sec = 1; sec <= 300; sec++) {
+    await tick(1000);
+    latestSnapshot = JSON.stringify({ at: clock, speed: 84.4, alarms: [motor] });
+    streams.at(-1).onmessage({ data: latestSnapshot });
+  }
+  assert.equal(streams.length, 1);
+  assert.equal(childNodes.state.textContent, '实时同步');
+  assert.deepEqual(rows(), [['轴 0', '0x00AF']]);
+
+  // Mid-second lease expiry closes SSE cleanly; shell emits tier0-error and reconnects after 250ms.
+  await tick(200);
+  streams.at(-1).onerror();
+  await settle();
+  assert.equal(childNodes.state.textContent, '实时同步');
+  assert.equal(childNodes.value.textContent, '84.4');
+  assert.deepEqual(rows(), [['轴 0', '0x00AF']]);
+
+  // Reconnected SSE sends the same 1Hz snapshot at +250ms; display stays uninterrupted until the next tick.
+  await tick(250);
+  assert.equal(streams.length, 2);
+  streams.at(-1).onmessage({ data: latestSnapshot });
+  await tick(549);
+  assert.equal(childNodes.state.textContent, '实时同步');
+  assert.equal(childNodes.summary.textContent, '设备报警 · 1 项');
+  assert.deepEqual(rows(), [['轴 0', '0x00AF']]);
+
+  await tick(1);
+  latestSnapshot = JSON.stringify({ at: clock, speed: 85.1, alarms: [motor] });
+  streams.at(-1).onmessage({ data: latestSnapshot });
+  assert.equal(childNodes.value.textContent, '85.1');
+  assert.equal(childNodes.state.textContent, '实时同步');
+
+  // A genuine dual-path failure (SSE drops and /sample returns 502) drops readings immediately.
+  sampleStatus = 502;
+  streams.at(-1).onerror();
+  await settle();
+  assert.equal(childNodes.state.textContent, '数据源中断');
+  assert.equal(childNodes.summary.textContent, '设备状态未知');
+  assert.equal(childNodes.value.textContent, '—');
+  assert.deepEqual(rows(), []);
+});
+
+test('/sample fallback polling stays near two seconds with non-zero RTT and avoids false expiry', () => {
+  const s = display();
+  const rtt = 10, serverOffset = 950, skewMs = 100;
+  let serverAt = start - serverOffset - skewMs;
+  let inFlight = { startedAt: 0, payloadAt: serverAt };
+  const pollTimes = [0];
+  let sentCount = s.sent.length;
+  for (let t = 1; t <= 12500; t++) {
+    s.advance(1);
+    if ((t + serverOffset) % 1000 === 0) serverAt = start + t - skewMs;
+    while (sentCount < s.sent.length) {
+      if (s.sent[sentCount][0] === 'tier0-read') {
+        pollTimes.push(t);
+        if (!inFlight) inFlight = { startedAt: t, payloadAt: serverAt };
+      }
+      sentCount++;
+    }
+    if (inFlight && t === inFlight.startedAt + rtt) {
+      s.message({
+        type: 'tier0-data', path: '/sample', requestStartedAt: start + inFlight.startedAt,
+        data: JSON.stringify({ at: inFlight.payloadAt, speed: 85.0, alarms: [motor] })
+      });
+      inFlight = null;
+    }
+    if (t >= 200) {
+      assert.equal(s.state.textContent, '实时同步', 'unexpected dropout at t=' + t);
+      assert.deepEqual(s.rows(), [['轴 0', '0x00AF']]);
+    }
+  }
+  assert.ok(pollTimes.length >= 6, 'expected ~2s fallback polling, got: ' + pollTimes.join(', '));
+  for (let i = 1; i < pollTimes.length; i++) {
+    assert.ok(pollTimes[i] - pollTimes[i - 1] <= 2500, 'fallback poll gap too wide: ' + pollTimes.join(', '));
+  }
 });
 
 test('a late malformed read cannot erase a newer stream alarm, but a current invalid read hides it', () => {
@@ -208,7 +402,7 @@ test('a sustained alarm keeps updating speed without announcing the same fault a
   assert.deepEqual(s.rows(), [['轴 0', 'E-123']]);
 });
 
-test('transport delay counts against the deadline even if the wall clock steps back', () => {
+test('transport delay counts against the deadline and synchronized backward clock steps recover after expiry', () => {
   const s = display();
   s.frame([motor], 80, '/events', start - 5000);
   assert.notEqual(s.state.className, 'live');
@@ -217,6 +411,15 @@ test('transport delay counts against the deadline even if the wall clock steps b
   s.advance(1000, -10000);
   assert.equal(s.value.textContent, '—');
   assert.deepEqual(s.rows(), []);
+  // An unsynchronized server frame still ahead of the stepped-back browser clock is rejected.
+  s.frame([sensor], 70, '/events', start - 3000);
+  assert.equal(s.value.textContent, '—');
+  assert.deepEqual(s.rows(), []);
+  // Once both server and browser share the stepped-back clock, fresh frames recover immediately.
+  s.frame([sensor], 72.5, '/events', s.wall());
+  assert.equal(s.state.textContent, '实时同步');
+  assert.equal(s.value.textContent, '72.5');
+  assert.deepEqual(s.rows(), [['入口检测', 'S-12']]);
 });
 
 test('a broken snapshot never implies no alarms or mixes new speed with old diagnostics', () => {

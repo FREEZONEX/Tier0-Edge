@@ -201,11 +201,15 @@ payload through unchanged and requires no new route or grant.
 | Fresh snapshot with an empty list | Show live speed, sample time and “当前无报警”. |
 | Fresh snapshot with one or more faults | Keep updating speed and time. Highlight each affected axis or device and its code. Mark a missing code explicitly. |
 | Some or all faults clear | Replace the entire list on the next fresh snapshot. Ignore duplicate or older snapshots from either path. |
-| Active source fails, data expires or the snapshot is invalid | Remove the reading, gauge fill and active alarms together. Show unknown equipment state and keep the last valid sample time until fresh data arrives. |
+| Stream reconnects (e.g. lease rotation) | Probe `/sample` immediately and keep the live reading and active alarms while the current snapshot remains fresh. |
+| Both paths fail, active `/sample` fails, data expires or the snapshot is invalid | Remove the reading, gauge fill and active alarms together. Show unknown equipment state and keep the last valid sample time until fresh data arrives. |
 | Grant expires or is revoked | The shell removes the view and handles pairing independently. |
 
 For a real App, check source identity, freshness and measurement quality
 before publishing a snapshot. Map device-specific fault flags and codes in
-the App. Never turn missing diagnostics into an empty alarm list. Keep the
-view read-only. Clearing a display marker sends no acknowledgement, reset
-or control request to the equipment.
+the App. Never turn missing diagnostics into an empty alarm list. When a
+fault itself invalidates a measurement (such as an out-of-range speed or
+sensor loss) or produces more alarms than fit on screen, clear only the
+invalid measurement or summarize overflow rather than hiding valid active
+alarms behind an unknown state. Keep the view read-only. Clearing a display
+marker sends no acknowledgement, reset or control request to the equipment.
