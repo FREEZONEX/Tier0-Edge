@@ -14,3 +14,8 @@ export const mcpPrefix =
         window.location.pathname,
         document.querySelector<HTMLMetaElement>('meta[name="tier0-mcp-prefix"]')?.content || ''
       );
+
+// Only normalize the two paths that the gateway mounts for browser OAuth.
+export function mcpRoutePath(pathname: string, prefix = mcpPrefix) {
+  return pathname.slice(mcpPagePrefix(pathname, prefix).length);
+}

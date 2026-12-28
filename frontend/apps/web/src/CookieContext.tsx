@@ -1,4 +1,5 @@
 import { useCookies } from 'react-cookie';
+import { mcpRoutePath } from '@/utils/mcp-page';
 import {
   LOGIN_URL,
   OMC_MODEL,
@@ -34,8 +35,9 @@ const CookieContext = () => {
     storageOpt.remove('personInfo');
 
     if (!hasSession()) {
-      const currentPath = window.location.pathname;
-      if (isPublicAccessPath(currentPath)) {
+      const currentPath = mcpRoutePath(window.location.pathname);
+      // The consent page owns its login redirect, including the original requestId.
+      if (isPublicAccessPath(currentPath) || currentPath === '/mcp-authorize') {
         isRedirectingForExpiredCookie = false;
         return;
       }
