@@ -176,16 +176,15 @@ func (s *Service) Token(ctx context.Context, cmd TokenCommand) (map[string]any, 
 	if err != nil {
 		return nil, normalizeNotFound(err)
 	}
-	userID, scope, err := s.oauth.ConsumeOAuthCode(ctx, cmd.Code, cmd.ClientID, cmd.RedirectURI, func(challenge, method string) error {
+	token, ttl, scope, err := s.oauth.ExchangeOAuthCode(ctx, cmd.Code, cmd.ClientID, cmd.RedirectURI, client.AccessTokenTTLSeconds, func(challenge, method string) error {
 		if !verifyPKCE(challenge, method, cmd.CodeVerifier) {
 			return ErrInvalidCode
 		}
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, repo.ErrNotFound) {
 		return nil, ErrInvalidCode
 	}
-	token, ttl, err := s.oauth.CreateOAuthAccessToken(ctx, client.ClientID, userID, scope, client.AccessTokenTTLSeconds)
 	if err != nil {
 		return nil, err
 	}

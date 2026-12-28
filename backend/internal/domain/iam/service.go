@@ -322,7 +322,7 @@ func (s *Service) SetNativeAdminPassword(ctx context.Context, password string) e
 	if user.Status != 1 {
 		return ErrForbidden
 	}
-	return s.changePassword(ctx, user.ID, strings.TrimSpace(password))
+	return s.changePassword(ctx, user, strings.TrimSpace(password))
 }
 
 func (s *Service) ChangeCurrentUserPassword(ctx context.Context, cmd CurrentUserPasswordCommand) error {
@@ -341,10 +341,10 @@ func (s *Service) ChangeCurrentUserPassword(ctx context.Context, cmd CurrentUser
 	if newPassword == oldPassword {
 		return ErrInvalidPassword
 	}
-	return s.changePassword(ctx, cmd.UserID, newPassword)
+	return s.changePassword(ctx, user, newPassword)
 }
 
-func (s *Service) changePassword(ctx context.Context, userID int64, newPassword string) error {
+func (s *Service) changePassword(ctx context.Context, user repo.User, newPassword string) error {
 	if err := validateNewPassword(newPassword); err != nil {
 		return err
 	}
@@ -352,7 +352,7 @@ func (s *Service) changePassword(ctx context.Context, userID int64, newPassword 
 	if err != nil {
 		return err
 	}
-	return s.repo.ChangeUserPassword(ctx, userID, string(hash))
+	return s.repo.ChangeUserPassword(ctx, user, string(hash))
 }
 
 func (s *Service) CountEnabledUsers(ctx context.Context) (int64, error) {

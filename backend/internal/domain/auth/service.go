@@ -165,18 +165,19 @@ func (s *Service) AuthenticateRequest(r *http.Request) (contextx.Subject, error)
 	}
 	claims, ok := s.parseBrowserClaims(token)
 	if !ok {
-		if userID, oauthErr := s.oauth.ValidateOAuthAccessToken(r.Context(), token); oauthErr == nil {
+		if userID, passwordVersion, oauthErr := s.oauth.ValidateOAuthAccessToken(r.Context(), token); oauthErr == nil {
 			user, keys, uiActions, currentErr := s.loadUserAccess(r.Context(), userID)
 			if currentErr != nil {
 				return contextx.Subject{}, errUnauthorized
 			}
 			return contextx.Subject{
-				UserID:       user.ID,
-				UserName:     user.UserName,
-				Email:        user.Email,
-				AuthType:     "oauth",
-				ResourceKeys: toSet(keys),
-				UIActions:    uiActions,
+				UserID:          user.ID,
+				UserName:        user.UserName,
+				Email:           user.Email,
+				AuthType:        "oauth",
+				PasswordVersion: passwordVersion,
+				ResourceKeys:    toSet(keys),
+				UIActions:       uiActions,
 			}, nil
 		}
 		return contextx.Subject{}, errUnauthorized
@@ -191,12 +192,13 @@ func (s *Service) AuthenticateRequest(r *http.Request) (contextx.Subject, error)
 		return contextx.Subject{}, errUnauthorized
 	}
 	return contextx.Subject{
-		UserID:       user.ID,
-		UserName:     user.UserName,
-		Email:        user.Email,
-		AuthType:     "session",
-		ResourceKeys: toSet(keys),
-		UIActions:    uiActions,
+		UserID:          user.ID,
+		UserName:        user.UserName,
+		Email:           user.Email,
+		AuthType:        "session",
+		PasswordVersion: claims.PasswordVersion,
+		ResourceKeys:    toSet(keys),
+		UIActions:       uiActions,
 	}, nil
 }
 

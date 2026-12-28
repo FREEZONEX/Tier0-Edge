@@ -110,7 +110,7 @@ Use the address shown by the installer or launcher. The default web address on t
 <details>
 <summary>Password changes and Fleet accounts</summary>
 
-Use 8–32 characters and at most 72 UTF-8 bytes. Changing the password invalidates old sessions. Reopen Edge from the tray or menu bar, or sign in again with the new password.
+Use 8–32 characters and at most 72 UTF-8 bytes. Changing or resetting a password signs that user out and revokes their MCP and App OAuth access. Reauthorize connected clients before using them again. Reopen Edge from the tray or menu bar, or sign in again with the new password.
 
 New accounts synced from Fleet share a public initial password and must change it on first local sign-in. Restrict access until these users have signed in and changed their passwords. Subsequent syncs preserve their passwords.
 

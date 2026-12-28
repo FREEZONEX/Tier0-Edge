@@ -48,7 +48,9 @@ func TestUserPasswordBoundaries(t *testing.T) {
 	legacy := strings.Repeat("a", 39) + "2"
 	hash, err := bcrypt.GenerateFromPassword([]byte(legacy), bcrypt.MinCost)
 	require.NoError(t, err)
-	require.NoError(t, svc.repo.ChangeUserPassword(ctx, id, string(hash)))
+	current, err := svc.repo.GetUserByID(ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, svc.repo.ChangeUserPassword(ctx, current, string(hash)))
 	require.NoError(t, change(legacy, "newpass8"))
 }
 

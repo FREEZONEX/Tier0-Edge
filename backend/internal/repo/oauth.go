@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
+	"backend/internal/contextx"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -131,6 +133,30 @@ func (r *OAuthRepo) GetOAuthClientByClientID(ctx context.Context, clientID strin
 	return client, err
 }
 
+// Serialize consent with password changes. Read the version in a separate
+// statement after acquiring the lock so a concurrent reset is visible even
+// when this request had already passed authentication before the reset.
+func lockOAuthSubject(ctx context.Context, tx *gorm.DB, userID int64) error {
+	subject, ok := contextx.SubjectFrom(ctx)
+	if !ok || subject.UserID != userID {
+		return ErrInvalidArgument
+	}
+	var user User
+	if err := tx.Select("user_id").Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("user_id = ? AND deleted_time = 0 AND status = 1", userID).Take(&user).Error; err != nil {
+		return err
+	}
+	var version time.Time
+	if err := tx.Raw(`SELECT COALESCE((SELECT revoked_at FROM sys_browser_session_revocation WHERE token_hash = ?), TIMESTAMPTZ 'epoch')`,
+		passwordMarker(userID)).Scan(&version).Error; err != nil {
+		return err
+	}
+	if version.UnixMicro() != subject.PasswordVersion {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *OAuthRepo) CreateOAuthCode(ctx context.Context, clientID string, userID int64, redirectURI, scope, challenge, method string) (string, error) {
 	now := time.Now().UTC().UnixMilli()
 	code := "ocd_" + randomHex(24)
@@ -146,15 +172,28 @@ func (r *OAuthRepo) CreateOAuthCode(ctx context.Context, clientID string, userID
 		ExpiresTime:         now + 5*60*1000,
 	}
 	row.CreatedTime = repoTimeFromMilli(now)
-	err := r.db.WithContext(ctx).Create(&row).Error
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockOAuthSubject(ctx, tx, userID); err != nil {
+			return err
+		}
+		return tx.Create(&row).Error
+	})
 	return code, normalizeDBError(err)
 }
 
-func (r *OAuthRepo) ConsumeOAuthCode(ctx context.Context, code, clientID, redirectURI string, verify func(challenge, method string) error) (int64, string, error) {
-	now := time.Now().UTC().UnixMilli()
-	var userID int64
-	var scope string
+func (r *OAuthRepo) ExchangeOAuthCode(ctx context.Context, code, clientID, redirectURI string, ttlSeconds int, verify func(challenge, method string) error) (string, int, string, error) {
+	var access, scope string
+	var ttl int
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Lock the owner before the code, matching the order in password
+		// updates. Code consumption and access issuance must commit together.
+		owner := tx.Model(&sysOAuthToken{}).Select("user_id").Where("token_hash = ? AND token_type = 'code'", hashSecret(code))
+		var user User
+		if err := tx.Select("user_id").Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("user_id = (?) AND deleted_time = 0 AND status = 1", owner).Take(&user).Error; err != nil {
+			return err
+		}
+		now := time.Now().UTC().UnixMilli()
 		var token sysOAuthToken
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("token_hash = ? AND token_type = 'code' AND client_id = ? AND redirect_uri = ? AND used_time = 0 AND revoked_time = 0 AND expires_time > ?",
@@ -176,14 +215,15 @@ func (r *OAuthRepo) ConsumeOAuthCode(ctx context.Context, code, clientID, redire
 		if res.RowsAffected != 1 {
 			return ErrNotFound
 		}
-		userID = token.UserID
 		scope = token.Scope
-		return nil
+		var err error
+		access, ttl, err = NewOAuthRepo(tx).CreateOAuthAccessToken(ctx, clientID, token.UserID, scope, ttlSeconds)
+		return err
 	})
 	if err != nil {
-		return 0, "", err
+		return "", 0, "", err
 	}
-	return userID, scope, nil
+	return access, ttl, scope, nil
 }
 
 func (r *OAuthRepo) CreateOAuthAccessToken(ctx context.Context, clientID string, userID int64, scope string, ttlSeconds int) (string, int, error) {
@@ -205,11 +245,15 @@ func (r *OAuthRepo) CreateOAuthAccessToken(ctx context.Context, clientID string,
 	return token, ttlSeconds, normalizeDBError(err)
 }
 
-func (r *OAuthRepo) ValidateOAuthAccessToken(ctx context.Context, raw string) (int64, error) {
-	var row sysOAuthToken
-	err := r.db.WithContext(ctx).
-		Select("user_id").
-		Where("token_hash = ? AND token_type = 'access' AND revoked_time = 0 AND expires_time > ?", hashSecret(raw), time.Now().UTC().UnixMilli()).
+func (r *OAuthRepo) ValidateOAuthAccessToken(ctx context.Context, raw string) (int64, int64, error) {
+	var row struct {
+		UserID  int64
+		Version time.Time
+	}
+	err := r.db.WithContext(ctx).Table("sys_oauth_token t").
+		Select("t.user_id, COALESCE(m.revoked_at, TIMESTAMPTZ 'epoch') AS version").
+		Joins("LEFT JOIN sys_browser_session_revocation m ON m.token_hash = 'password:' || t.user_id").
+		Where("t.token_hash = ? AND t.token_type = 'access' AND t.revoked_time = 0 AND t.expires_time > ?", hashSecret(raw), time.Now().UTC().UnixMilli()).
 		Take(&row).Error
-	return row.UserID, err
+	return row.UserID, row.Version.UnixMicro(), err
 }

@@ -106,8 +106,14 @@ func (r *McpOAuthRepo) UseRequest(ctx context.Context, id string, now int64) err
 	}
 	return nil
 }
+
+// CreateGrant participates in the consent transaction.
 func (r *McpOAuthRepo) CreateGrant(ctx context.Context, row McpOAuthGrant) error {
-	return r.db.WithContext(ctx).Create(&row).Error
+	tx := r.db.WithContext(ctx)
+	if err := lockOAuthSubject(ctx, tx, row.UserID); err != nil {
+		return err
+	}
+	return tx.Create(&row).Error
 }
 func (r *McpOAuthRepo) Grant(ctx context.Context, id string, lock bool) (McpOAuthGrant, error) {
 	var row McpOAuthGrant
