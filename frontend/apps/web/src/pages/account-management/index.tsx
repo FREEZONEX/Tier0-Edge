@@ -634,7 +634,7 @@ const AccountManagement: FC<PageProps> = ({ title }) => {
         const items = [
           userAction({
             auth: ButtonPermission['UserManagement.edit'],
-            disabled: record?.source === 'external',
+            disabled: record?.source === 'external' || record.id === protectedSystemUserKey,
             label: formatMessage('common.edit'),
             icon: <Edit size={16} />,
             onClick: () => onAddOpen?.(record),

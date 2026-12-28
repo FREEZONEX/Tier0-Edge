@@ -152,8 +152,9 @@ const normalizeUserPayload = (data?: Record<string, any>) => ({
   firstName: data?.firstName ?? data?.nickName,
   email: data?.email,
   phone: data?.phone,
-  enabled: data?.enabled !== false,
+  enabled: data?.enabled,
   homePage: data?.homePage,
+  loginSessionDuration: data?.loginSessionDuration,
   roleList: normalizeRoleList(data?.roleList),
 });
 
@@ -246,6 +247,7 @@ export const createUser = async (data?: Record<string, any>) =>
   mapUser(
     await iamApi.post('/users', {
       ...normalizeUserPayload(data),
+      enabled: data?.enabled !== false,
       forceChangePassword: data?.forceChangePassword === true,
     })
   );

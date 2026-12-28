@@ -38,14 +38,15 @@ func (l *UserUpdateLogic) UserUpdate(req *types.UserUpdateReq) (resp *types.Enve
 		roles = append(roles, domainiam.UserRoleCommand{RoleID: role.RoleId, RoleName: role.RoleName})
 	}
 	data, err := l.svcCtx.App.IAM.UpdateUser(l.ctx, domainiam.UserUpdateCommand{
-		ID:        req.Id,
-		Username:  req.Username,
-		FirstName: req.FirstName,
-		Email:     req.Email,
-		Phone:     req.Phone,
-		Enabled:   req.Enabled,
-		RoleList:  roles,
-		UserID:    logicx.UserID(l.ctx),
+		ID:                   req.Id,
+		LoginSessionDuration: req.LoginSessionDuration,
+		Username:             req.Username,
+		FirstName:            req.FirstName,
+		Email:                req.Email,
+		Phone:                req.Phone,
+		Enabled:              req.Enabled,
+		RoleList:             roles,
+		UserID:               logicx.UserID(l.ctx),
 	})
 	if err != nil {
 		return nil, logicx.Error(err)

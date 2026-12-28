@@ -150,6 +150,7 @@ type UserSaveReq {
     email string `json:"email,optional"`
     phone string `json:"phone,optional"`
     enabled bool `json:"enabled,optional"`
+    loginSessionDuration *string `json:"loginSessionDuration,optional"`
     roleList []UserRoleReq `json:"roleList,optional"`
 }
 
@@ -159,8 +160,9 @@ type UserUpdateReq {
     firstName string `json:"firstName,optional"`
     email string `json:"email,optional"`
     phone string `json:"phone,optional"`
-    enabled bool `json:"enabled,optional"`
+    enabled *bool `json:"enabled,optional"`
     homePage string `json:"homePage,optional"`
+    loginSessionDuration *string `json:"loginSessionDuration,optional"`
     roleList []UserRoleReq `json:"roleList,optional"`
 }
 

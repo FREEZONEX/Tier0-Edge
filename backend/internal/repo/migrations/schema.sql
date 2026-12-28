@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS sys_user_info (
     last_login BIGINT NOT NULL DEFAULT 0,
     first_login BIGINT NOT NULL DEFAULT 0,
     is_random_pwd BOOLEAN NOT NULL DEFAULT false,
+    login_session_duration VARCHAR(16) NOT NULL DEFAULT '',
     statistic_workspace_joined_count BIGINT NOT NULL DEFAULT 1,
     created_by BIGINT NOT NULL DEFAULT 0,
     updated_by BIGINT NOT NULL DEFAULT 0,

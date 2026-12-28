@@ -39,7 +39,6 @@ func (l *CurrentUserProfileUpdateLogic) CurrentUserProfileUpdate(req *types.Curr
 		FirstName: req.FirstName,
 		Email:     req.Email,
 		Phone:     req.Phone,
-		Enabled:   true,
 		UserID:    userID,
 	})
 	if err != nil {

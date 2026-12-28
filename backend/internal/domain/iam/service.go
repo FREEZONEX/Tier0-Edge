@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	auditdomain "backend/internal/domain/audit"
+	"backend/internal/domain/auth"
 	domainlicense "backend/internal/domain/license"
 	"backend/internal/infra/outbox"
 	"backend/internal/repo"
@@ -35,26 +36,28 @@ type UserRoleCommand struct {
 }
 
 type UserSaveCommand struct {
-	Username    string
-	Password    string
-	FirstName   string
-	Email       string
-	Phone       string
-	Enabled     bool
-	RoleList    []UserRoleCommand
-	UserID      int64
-	IsRandomPwd bool
+	Username             string
+	Password             string
+	FirstName            string
+	Email                string
+	Phone                string
+	Enabled              bool
+	LoginSessionDuration *string
+	RoleList             []UserRoleCommand
+	UserID               int64
+	IsRandomPwd          bool
 }
 
 type UserUpdateCommand struct {
-	ID        int64
-	Username  string
-	FirstName string
-	Email     string
-	Phone     string
-	Enabled   bool
-	RoleList  []UserRoleCommand
-	UserID    int64
+	ID                   int64
+	Username             string
+	FirstName            string
+	Email                string
+	Phone                string
+	Enabled              *bool
+	LoginSessionDuration *string
+	RoleList             []UserRoleCommand
+	UserID               int64
 }
 
 type UserBatchUpdateCommand struct {
@@ -183,8 +186,15 @@ func (s *Service) createUser(ctx context.Context, cmd UserSaveCommand, importDef
 	if username == "" || (password == "" && importDefault == "") || roleID <= 0 {
 		return nil, ErrInvalidUser
 	}
-	if containsAdminRole(cmd.RoleList) && !s.IsAdmin(ctx, cmd.UserID) {
+	if (containsAdminRole(cmd.RoleList) || cmd.LoginSessionDuration != nil) && !s.IsAdmin(ctx, cmd.UserID) {
 		return nil, ErrForbidden
+	}
+	duration := ""
+	if cmd.LoginSessionDuration != nil {
+		duration = *cmd.LoginSessionDuration
+		if duration != "" && !auth.IsLoginSessionDuration(duration) {
+			return nil, ErrInvalidUser
+		}
 	}
 	if password == "" {
 		password = importDefault
@@ -203,15 +213,16 @@ func (s *Service) createUser(ctx context.Context, cmd UserSaveCommand, importDef
 		}
 	}
 	return s.repo.CreateUser(ctx, repo.UserCreate{
-		UserName:    username,
-		NickName:    strings.TrimSpace(cmd.FirstName),
-		Email:       strings.TrimSpace(cmd.Email),
-		Phone:       strings.TrimSpace(cmd.Phone),
-		Password:    string(hash),
-		Status:      status,
-		IsRandomPwd: cmd.IsRandomPwd,
-		RoleID:      roleID,
-		UserID:      cmd.UserID,
+		LoginSessionDuration: duration,
+		UserName:             username,
+		NickName:             strings.TrimSpace(cmd.FirstName),
+		Email:                strings.TrimSpace(cmd.Email),
+		Phone:                strings.TrimSpace(cmd.Phone),
+		Password:             string(hash),
+		Status:               status,
+		IsRandomPwd:          cmd.IsRandomPwd,
+		RoleID:               roleID,
+		UserID:               cmd.UserID,
 	})
 }
 
@@ -223,17 +234,23 @@ func (s *Service) UpdateUser(ctx context.Context, cmd UserUpdateCommand) (map[st
 	}
 	actorIsAdmin := s.IsAdmin(ctx, cmd.UserID)
 	if !actorIsAdmin {
-		if containsAdminRole(cmd.RoleList) || s.IsAdmin(ctx, cmd.ID) {
+		if cmd.LoginSessionDuration != nil || containsAdminRole(cmd.RoleList) || s.IsAdmin(ctx, cmd.ID) {
 			return nil, ErrForbidden
 		}
 	}
-	status := int64(0)
-	if cmd.Enabled {
-		status = 1
+	if d := cmd.LoginSessionDuration; d != nil && *d != "" && !auth.IsLoginSessionDuration(*d) {
+		return nil, ErrInvalidUser
 	}
 	current, err := s.repo.GetUserByID(ctx, cmd.ID)
 	if err != nil {
 		return nil, err
+	}
+	status := current.Status
+	if cmd.Enabled != nil {
+		status = 0
+		if *cmd.Enabled {
+			status = 1
+		}
 	}
 	if status == 1 && current.Status != 1 {
 		if err := s.checkUserQuota(ctx); err != nil {
@@ -241,18 +258,22 @@ func (s *Service) UpdateUser(ctx context.Context, cmd UserUpdateCommand) (map[st
 		}
 	}
 	data, err := s.repo.UpdateUser(ctx, repo.UserUpdate{
-		UserID:   cmd.ID,
-		UserName: strings.TrimSpace(cmd.Username),
-		NickName: strings.TrimSpace(cmd.FirstName),
-		Email:    strings.TrimSpace(cmd.Email),
-		Phone:    strings.TrimSpace(cmd.Phone),
-		Status:   status,
-		RoleID:   roleID,
-		HasRole:  hasRole,
-		ActorID:  cmd.UserID,
+		LoginSessionDuration: cmd.LoginSessionDuration,
+		UserID:               cmd.ID,
+		UserName:             strings.TrimSpace(cmd.Username),
+		NickName:             strings.TrimSpace(cmd.FirstName),
+		Email:                strings.TrimSpace(cmd.Email),
+		Phone:                strings.TrimSpace(cmd.Phone),
+		Status:               status,
+		RoleID:               roleID,
+		HasRole:              hasRole,
+		ActorID:              cmd.UserID,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if cmd.LoginSessionDuration != nil {
+		data["loginSessionDuration"] = *cmd.LoginSessionDuration
 	}
 	if current.Status != status {
 		s.recordUserStatusAudit(ctx, cmd.UserID, cmd.ID, current.Status, status)

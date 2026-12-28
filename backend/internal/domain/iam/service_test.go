@@ -74,7 +74,7 @@ func TestIAMUserLifecycle(t *testing.T) {
 		ID:        userID,
 		Username:  "alice",
 		FirstName: "Alice Updated",
-		Enabled:   false,
+		Enabled:   new(false),
 		UserID:    1,
 	})
 	require.NoError(t, err)
@@ -84,7 +84,7 @@ func TestIAMUserLifecycle(t *testing.T) {
 	require.Equal(t, "Alice Updated", row.NickName)
 
 	// 更新不存在的用户
-	_, err = svc.UpdateUser(ctx, UserUpdateCommand{ID: 999999, Username: "x", Enabled: false, UserID: 1})
+	_, err = svc.UpdateUser(ctx, UserUpdateCommand{ID: 999999, Username: "x", Enabled: new(false), UserID: 1})
 	require.Error(t, err)
 
 	// 重置密码
@@ -364,7 +364,7 @@ func TestIAMNonAdminCannotEscalateOrModifyAdmin(t *testing.T) {
 	_, err = svc.UpdateUser(ctx, UserUpdateCommand{
 		ID:       opID,
 		Username: "sec-op",
-		Enabled:  true,
+		Enabled:  new(true),
 		RoleList: []UserRoleCommand{{RoleID: repo.SystemRoleAdminID}},
 		UserID:   opID,
 	})
@@ -375,7 +375,7 @@ func TestIAMNonAdminCannotEscalateOrModifyAdmin(t *testing.T) {
 		ID:        admin2ID,
 		Username:  "sec-admin2",
 		FirstName: "pwned",
-		Enabled:   false,
+		Enabled:   new(false),
 		UserID:    opID,
 	})
 	require.ErrorIs(t, err, ErrForbidden)

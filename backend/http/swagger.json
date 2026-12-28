@@ -44007,6 +44007,9 @@
           "type": "boolean",
           "format": "boolean"
         },
+        "loginSessionDuration": {
+          "type": "string"
+        },
         "roleList": {
           "type": "array",
           "items": {
@@ -44039,6 +44042,9 @@
           "format": "boolean"
         },
         "homePage": {
+          "type": "string"
+        },
+        "loginSessionDuration": {
           "type": "string"
         },
         "roleList": {

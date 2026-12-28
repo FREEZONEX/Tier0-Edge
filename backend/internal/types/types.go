@@ -1423,25 +1423,27 @@ type UserRoleReq struct {
 }
 
 type UserSaveReq struct {
-	Username            string        `json:"username"`
-	Password            string        `json:"password,optional"`
-	ForceChangePassword bool          `json:"forceChangePassword,optional"`
-	FirstName           string        `json:"firstName,optional"`
-	Email               string        `json:"email,optional"`
-	Phone               string        `json:"phone,optional"`
-	Enabled             bool          `json:"enabled,optional"`
-	RoleList            []UserRoleReq `json:"roleList,optional"`
+	Username             string        `json:"username"`
+	Password             string        `json:"password,optional"`
+	ForceChangePassword  bool          `json:"forceChangePassword,optional"`
+	FirstName            string        `json:"firstName,optional"`
+	Email                string        `json:"email,optional"`
+	Phone                string        `json:"phone,optional"`
+	Enabled              bool          `json:"enabled,optional"`
+	LoginSessionDuration *string       `json:"loginSessionDuration,optional"`
+	RoleList             []UserRoleReq `json:"roleList,optional"`
 }
 
 type UserUpdateReq struct {
-	Id        int64         `path:"id"`
-	Username  string        `json:"username,optional"`
-	FirstName string        `json:"firstName,optional"`
-	Email     string        `json:"email,optional"`
-	Phone     string        `json:"phone,optional"`
-	Enabled   bool          `json:"enabled,optional"`
-	HomePage  string        `json:"homePage,optional"`
-	RoleList  []UserRoleReq `json:"roleList,optional"`
+	Id                   int64         `path:"id"`
+	Username             string        `json:"username,optional"`
+	FirstName            string        `json:"firstName,optional"`
+	Email                string        `json:"email,optional"`
+	Phone                string        `json:"phone,optional"`
+	Enabled              *bool         `json:"enabled,optional"`
+	HomePage             string        `json:"homePage,optional"`
+	LoginSessionDuration *string       `json:"loginSessionDuration,optional"`
+	RoleList             []UserRoleReq `json:"roleList,optional"`
 }
 
 type VersionIdReq struct {
