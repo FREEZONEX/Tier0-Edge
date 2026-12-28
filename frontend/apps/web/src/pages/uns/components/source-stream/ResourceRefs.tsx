@@ -3,26 +3,27 @@ import { ChevronDown, ChevronLeft, ChevronRight } from '@carbon/icons-react';
 import { useTranslate } from '@/hooks';
 import styles from './stream-readme.module.scss';
 
-export default function ResourceRefs({ label, refs }: { label: string; refs: string[] }) {
-  const [open, setOpen] = useState(false);
+export default function ResourceRefs({ label, refs, query = '' }: { label: string; refs: string[]; query?: string }) {
+  const hits = query ? refs.filter((ref) => ref.toLowerCase().includes(query)) : [];
+  const [open, setOpen] = useState(hits.length > 0);
   const [page, setPage] = useState(1);
   const t = useTranslate('common');
   const size = 8;
   const [search, setSearch] = useState('');
   const term = search.trim().toLowerCase();
-  const matches = term ? refs.filter((ref) => ref.toLowerCase().includes(term)) : refs;
+  const matches = hits.length ? hits : term ? refs.filter((ref) => ref.toLowerCase().includes(term)) : refs;
   const pages = Math.ceil(matches.length / size);
   const current = Math.min(page, pages || 1);
   return (
     <>
       <button type="button" className={styles.disclosure} aria-expanded={open} onClick={() => setOpen(!open)}>
         {label}
-        <b>{refs.length}</b>
+        <b>{hits.length || refs.length}</b>
         <ChevronDown aria-hidden />
       </button>
       {open && (
         <div className={styles.refs}>
-          {refs.length > size && (
+          {!hits.length && refs.length > size && (
             <input
               type="search"
               placeholder={t('search')}

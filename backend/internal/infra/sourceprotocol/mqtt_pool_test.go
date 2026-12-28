@@ -44,15 +44,18 @@ func TestRealMQTTClosedConnectionReplacedBeforeFirstDispatch(t *testing.T) {
 					prefix := sourcestream.MQTTServerPrefix(9911, def.CredentialRef)
 					wireCommand, wireRequest, wireReply = prefix+command, prefix+def.MQTT.RequestTopic, prefix+def.MQTT.ReplyTopic
 				}
+				ctx, cancel := context.WithTimeout(WithSourceRevision(context.Background(), 1), 8*time.Second)
+				defer cancel()
+				require.NoError(t, runtime.Probe(ctx, 9911, def, credential))
+				// 探测只使用临时连接。在设备订阅前用非保留消息建立真正的发布连接。
+				_, err := runtime.Invoke(ctx, 9911, def, credential, "mqtt:"+command, map[string]any{"warmup": true})
+				require.NoError(t, err)
 				var dispatched atomic.Int32
 				mqttToken(t, device.Subscribe(wireCommand, 1, func(mqtt.Client, mqtt.Message) { dispatched.Add(1) }))
 				mqttToken(t, device.Subscribe(wireRequest, 1, func(c mqtt.Client, message mqtt.Message) {
 					dispatched.Add(1)
 					c.Publish(wireReply, 1, false, message.Payload())
 				}))
-				ctx, cancel := context.WithTimeout(WithSourceRevision(context.Background(), 1), 8*time.Second)
-				defer cancel()
-				require.NoError(t, runtime.Probe(ctx, 9911, def, credential))
 				pool.mu.Lock()
 				entryCount := len(pool.entries)
 				var entry *sourceConnection
@@ -62,8 +65,9 @@ func TestRealMQTTClosedConnectionReplacedBeforeFirstDispatch(t *testing.T) {
 				pool.mu.Unlock()
 				require.Equal(t, 1, entryCount)
 				entry.mu.Lock()
-				old := entry.value.(mqtt.Client)
+				old, ok := entry.value.(mqtt.Client)
 				entry.mu.Unlock()
+				require.True(t, ok)
 				old.Disconnect(0)
 				require.Eventually(t, func() bool { return !old.IsConnectionOpen() }, time.Second, time.Millisecond)
 				ref := "mqtt:" + command
@@ -127,12 +131,18 @@ func TestRealMQTTSourceOperationReuseAndConcurrentReplies(t *testing.T) {
 	defer runtime.Close()
 	ctx, cancel := context.WithTimeout(WithSourceRevision(context.Background(), 1), 10*time.Second)
 	defer cancel()
-	require.NoError(t, runtime.Probe(ctx, 9911, def, sourcestream.Credential{}))
+	publish := func() {
+		t.Helper()
+		_, err := runtime.Invoke(ctx, 9911, def, sourcestream.Credential{}, "mqtt:"+def.MQTT.ClientID+"/downlink", map[string]any{"value": 3})
+		require.NoError(t, err)
+	}
+	publish()
 	entry, err := runtime.connections.entry(ctx, 9911, def, sourcestream.Credential{})
 	require.NoError(t, err)
 	entry.mu.Lock()
-	client := entry.value.(mqtt.Client)
+	client, ok := entry.value.(mqtt.Client)
 	entry.mu.Unlock()
+	require.True(t, ok)
 	var group sync.WaitGroup
 	results := make(chan any, 2)
 	errors := make(chan error, 2)
@@ -160,17 +170,18 @@ func TestRealMQTTSourceOperationReuseAndConcurrentReplies(t *testing.T) {
 	require.NoError(t, err)
 	require.Same(t, entry, again)
 	again.mu.Lock()
-	require.Same(t, client, again.value)
+	reused := again.value
 	again.mu.Unlock()
-	_, err = runtime.Invoke(ctx, 9911, def, sourcestream.Credential{}, "mqtt:"+def.MQTT.ClientID+"/downlink", map[string]any{"value": 3})
-	require.NoError(t, err)
+	require.Same(t, client, reused)
+	publish()
 	runtime.ReleaseSource(9911)
 	require.Eventually(t, func() bool { return !client.IsConnectionOpen() }, time.Second, 10*time.Millisecond)
-	require.NoError(t, runtime.Probe(ctx, 9911, def, sourcestream.Credential{}))
+	publish()
 	replacement, err := runtime.connections.entry(ctx, 9911, def, sourcestream.Credential{})
 	require.NoError(t, err)
 	require.NotSame(t, entry, replacement)
 	runtime.connections.retire(entry)
+	// 临时探测不能替换或关闭正在复用的发布连接。
 	require.NoError(t, runtime.Probe(ctx, 9911, def, sourcestream.Credential{}))
 	newest, err := runtime.connections.entry(ctx, 9911, def, sourcestream.Credential{})
 	require.NoError(t, err)

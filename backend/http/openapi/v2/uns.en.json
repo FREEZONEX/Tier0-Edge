@@ -26651,6 +26651,73 @@
                 }
               }
             }
+          },
+          "updateTargets": {
+            "type": "object",
+            "maxProperties": 64,
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "table",
+                "columns",
+                "keys"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "maxLength": 127
+                },
+                "columns": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63
+                  }
+                },
+                "keys": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63
+                  }
+                }
+              }
+            }
+          },
+          "procedures": {
+            "type": "object",
+            "maxProperties": 64,
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "procedure",
+                "parameters"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "procedure": {
+                  "type": "string",
+                  "maxLength": 127
+                },
+                "parameters": {
+                  "type": "array",
+                  "minItems": 0,
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63
+                  }
+                }
+              }
+            }
           }
         },
         "type": "object",
@@ -26660,7 +26727,7 @@
             "queries"
           ]
         },
-        "description": "Database connection. A connection-only Source uses Stream acquisition.queries for SQL reads."
+        "description": "Database connection. ODBC uses odbc://DSN with separate read and write Sources. Declare updates and procedures only for ODBC. A connection-only Source uses Stream acquisition.queries for SQL reads."
       },
       "SalesforceQueryDeclaration": {
         "additionalProperties": false,
@@ -27051,6 +27118,7 @@
               "open-protocol",
               "kafka",
               "tcp",
+              "rtsp",
               "opcda",
               "s7",
               "knxnet-ip",
@@ -27181,6 +27249,45 @@
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 3600000
+              }
+            }
+          },
+          "camera": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "maxFps",
+              "maxWidth",
+              "jpegQuality",
+              "sampling"
+            ],
+            "properties": {
+              "maxFps": {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 5
+              },
+              "maxWidth": {
+                "type": "integer",
+                "minimum": 64,
+                "maximum": 4096
+              },
+              "jpegQuality": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "sampling": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "fixed"
+                  }
+                }
               }
             }
           },
@@ -27839,6 +27946,38 @@
                 "role": {
                   "const": "server"
                 }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "protocol"
+              ],
+              "properties": {
+                "protocol": {
+                  "const": "rtsp"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "camera"
+              ],
+              "properties": {
+                "endpoint": {
+                  "pattern": "^rtsp://"
+                },
+                "role": {
+                  "const": "client"
+                }
+              }
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "camera"
+                ]
               }
             }
           },
@@ -28763,6 +28902,59 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 10000
+                    },
+                    "writePoints": {
+                      "type": "array",
+                      "maxItems": 512,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "id",
+                          "address",
+                          "dataType",
+                          "count"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+                          },
+                          "address": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "symbol:.speed or 0x4020:byteOffset"
+                          },
+                          "dataType": {
+                            "type": "string",
+                            "enum": [
+                              "BOOL",
+                              "SINT",
+                              "USINT",
+                              "BYTE",
+                              "INT",
+                              "UINT",
+                              "WORD",
+                              "DINT",
+                              "UDINT",
+                              "DWORD",
+                              "LINT",
+                              "ULINT",
+                              "LWORD",
+                              "REAL",
+                              "LREAL",
+                              "STRING",
+                              "STRING_LATIN1",
+                              "WSTRING"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1024
+                          }
+                        }
+                      }
                     }
                   }
                 },
@@ -33017,6 +33209,14 @@
             "pattern": "^[1-9][0-9]*$",
             "maxLength": 19,
             "description": "Object ID string obtained from discovery or a read operation. Do not use a name as an ID."
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "full"
+            ],
+            "default": "full"
           }
         },
         "required": [
@@ -44257,7 +44457,8 @@
               "heidenhain-lsv2",
               "fanuc-focas",
               "bacnet-ip",
-              "opcda"
+              "opcda",
+              "rtsp"
             ]
           },
           "role": {
@@ -44370,6 +44571,45 @@
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 3600000
+              }
+            }
+          },
+          "camera": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "maxFps",
+              "maxWidth",
+              "jpegQuality",
+              "sampling"
+            ],
+            "properties": {
+              "maxFps": {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 5
+              },
+              "maxWidth": {
+                "type": "integer",
+                "minimum": 64,
+                "maximum": 4096
+              },
+              "jpegQuality": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "sampling": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "fixed"
+                  }
+                }
               }
             }
           },

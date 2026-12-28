@@ -1,7 +1,7 @@
 import { hasRuntimeID, type RuntimeInt64, compareRuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import { useSourceStreamApi, useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { permitsStream } from '@/apis/core-api/engineer-site-access';
-import { useEffect, useLayoutEffect, useRef, useState, type FC } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC } from 'react';
 import { Alert, App, Dropdown, Input, Select, Switch, Tooltip } from 'antd';
 import { Add, Close, Filter, Play, Renew, TrashCan } from '@carbon/icons-react';
 import dayjs from 'dayjs';
@@ -144,9 +144,14 @@ const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false }) =>
   const { changed } = useRegistryRevision();
   const { go, topicId } = useIntegrationRoute();
   const user = useBaseStore((state) => state.currentUserInfo);
+  useBaseStore((state) => state.buttonList);
   const authEnable = useBaseStore((state) => state.systemInfo?.authEnable);
   const sourceAllowed = hasPermission(ButtonPermission['uns.sources']);
   const metadataAllowed = canReadUnsMetadata(user, authEnable);
+  const nameScope = useMemo(
+    () => ({ userId: user?.sub, nodeId, sourceAllowed, metadataAllowed: metadataAllowed && !nodeId, sourceStreamApi }),
+    [user?.sub, nodeId, sourceAllowed, metadataAllowed, sourceStreamApi]
+  );
 
   const [sort, setSort] = useState<RegistrySort>();
   const [failed, setFailed] = useState(false);
@@ -159,8 +164,11 @@ const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false }) =>
     failed24h: 0,
     supported: true,
   });
-  const [sourceNames, setSourceNames] = useState<Record<string, string>>({});
-  const [resourceNames, setResourceNames] = useState<Record<string, string>>({});
+  type Names = { scope: typeof nameScope; names: Record<string, string> };
+  const [sources, setSourceNames] = useState<Names>();
+  const [resources, setResourceNames] = useState<Names>();
+  const sourceNames = nameScope.sourceAllowed && sources?.scope === nameScope ? sources.names : undefined;
+  const resourceNames = nameScope.metadataAllowed && resources?.scope === nameScope ? resources.names : undefined;
   const refreshSeq = useRef(0);
   const executionLookup = useRef<AbortController>();
 
@@ -168,18 +176,18 @@ const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false }) =>
 
   useEffect(() => {
     const controller = new AbortController();
-    if (sourceAllowed) {
-      sourceStreamApi
+    if (nameScope.sourceAllowed) {
+      nameScope.sourceStreamApi
         .sources({ page: 1, size: 200 }, controller.signal)
         .then((page) => {
           if (controller.signal.aborted) return;
           const next: Record<string, string> = {};
           for (const source of page.list) next[String(source.id)] = source.name;
-          setSourceNames(next);
+          setSourceNames({ scope: nameScope, names: next });
         })
         .catch(() => {});
     }
-    if (metadataAllowed && !nodeId) {
+    if (nameScope.metadataAllowed) {
       metadataPage<UnsMetadata>(['collection', 'topic'], { page: 1, size: 200 }, controller.signal)
         .then((page) => {
           if (controller.signal.aborted) return;
@@ -187,12 +195,12 @@ const StreamRegistryContent: FC<StreamRegistryProps> = ({ embedded = false }) =>
           for (const row of page.list) {
             if (row.data?.name) next[row.id] = row.data.name;
           }
-          setResourceNames(next);
+          setResourceNames({ scope: nameScope, names: next });
         })
         .catch(() => {});
     }
     return () => controller.abort();
-  }, [sourceStreamApi, sourceAllowed, metadataAllowed, nodeId]);
+  }, [nameScope]);
 
   const { data, loading, pagination, setSearchParams, refreshRequest } = usePagination<Stream>({
     fetchApi: async (

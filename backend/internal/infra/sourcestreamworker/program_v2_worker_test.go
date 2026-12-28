@@ -51,6 +51,27 @@ func TestProgramV2WatchRetryBoundAndIsolation(t *testing.T) {
 	require.True(t, retries.allowed(10, "100:101", now))
 }
 
+func TestCameraWatchSurvivesConsumerChanges(t *testing.T) {
+	plan := sourcestream.ExecutionPlan{
+		ExecutionRef: sourcestream.ExecutionRef{SourceID: 10, SourceRevision: 2, StreamID: 100, VersionID: 101},
+		Entry:        &streamexec.ProgramEntry{ID: "frame", Kind: "source-event", ResourceRefs: []string{sourcestream.CameraEventsResource}},
+	}
+	first, _ := watchSpecs([]sourcestream.ExecutionPlan{plan})
+	next := plan
+	next.StreamID, next.VersionID, next.Candidate = 200, 201, true
+	both, versions := watchSpecs([]sourcestream.ExecutionPlan{plan, next})
+	require.Equal(t, first, both)
+	require.Equal(t, "200:201", versions[10])
+	next.Candidate = false
+	remaining, _ := watchSpecs([]sourcestream.ExecutionPlan{next})
+	require.Equal(t, first, remaining)
+	next.SourceRevision++
+	updated, _ := watchSpecs([]sourcestream.ExecutionPlan{next})
+	require.NotEqual(t, first, updated)
+	stopped, _ := watchSpecs(nil)
+	require.Empty(t, stopped)
+}
+
 func TestProgramV2WatchScopesKeepEntryModelsSeparate(t *testing.T) {
 	ref := sourcestream.ExecutionRef{SourceID: 10, SourceRevision: 2, StreamID: 100, VersionID: 101}
 	plans := []sourcestream.ExecutionPlan{

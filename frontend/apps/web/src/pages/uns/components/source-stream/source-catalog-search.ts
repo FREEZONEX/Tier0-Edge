@@ -33,6 +33,7 @@ const aliases: Record<string, string> = {
   'http-server': 'Webhook',
   postgresql: 'Postgres pgsql',
   sqlserver: 'MSSQL Microsoft SQL Server',
+  odbc: 'unixODBC DSN Open Database Connectivity',
 };
 
 const normalize = (value: string) =>

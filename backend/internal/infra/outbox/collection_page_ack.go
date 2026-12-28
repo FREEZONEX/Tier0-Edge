@@ -35,9 +35,9 @@ func ObserveCollectionBatchAcknowledged(ctx context.Context, observe func(int)) 
 
 // The first negotiated page enables read-ahead for this destination, including
 // a peer registered or switched after the worker started.
-func PrefetchCollectionPages(ctx context.Context, centerID string, limit int) {
+func PrefetchCollectionPages(ctx context.Context, centerID string, samples, records, streams int) {
 	if pages, _ := ctx.Value(collectionPageKey{}).(*collectionPageAcks); pages != nil {
-		pages.store.PrefetchCollectionPages(centerID, limit)
+		pages.store.PrefetchStoragePages(centerID, samples, records, streams)
 	}
 }
 

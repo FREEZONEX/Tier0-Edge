@@ -15,22 +15,23 @@ const adsRun = 5
 // cleanup) are serialized so concurrent Streams cannot consume each other's frames.
 type Session struct {
 	*Driver
-	addr                    string
-	gate                    chan struct{}
-	conn                    net.Conn
-	closed                  bool
-	invoke                  uint32
-	cache                   map[string]binding
-	retired                 []byte
-	counter                 uint32
-	counterSize             int
-	version                 string
-	notifications           map[uint32]registration
-	adding                  bool
-	singleAdd, singleDelete bool
-	early                   []sample
-	deadline                time.Time
-	done                    <-chan struct{}
+	addr                                    string
+	gate                                    chan struct{}
+	conn                                    net.Conn
+	closed                                  bool
+	invoke                                  uint32
+	cache                                   map[string]binding
+	retired                                 []byte
+	counter                                 uint32
+	counterSize                             int
+	version                                 string
+	notifications                           map[uint32]registration
+	adding                                  bool
+	singleAdd, singleDelete                 bool
+	singleLookup, singleRead, singleRelease bool
+	early                                   []sample
+	deadline                                time.Time
+	done                                    <-chan struct{}
 }
 
 type binding struct {
@@ -121,6 +122,7 @@ func (s *Session) drop() {
 	}
 	clear(s.notifications)
 	s.singleAdd, s.singleDelete = false, false
+	s.singleLookup, s.singleRead, s.singleRelease = false, false, false
 	if s.conn != nil {
 		s.conn.Close()
 		s.conn = nil

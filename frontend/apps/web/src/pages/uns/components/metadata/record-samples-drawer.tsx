@@ -19,12 +19,14 @@ export default function RecordSamplesDrawer({
   record,
   loadSamples = metadataApi.samples,
   nodeId,
+  streamId,
   onClose,
 }: {
   collection: UnsMetadata;
   record: Pick<UnsRecord, 'id' | 'data'>;
   loadSamples?: typeof metadataApi.samples;
   nodeId?: string;
+  streamId?: string;
   onClose: () => void;
 }) {
   const t = useTranslate();
@@ -51,7 +53,7 @@ export default function RecordSamplesDrawer({
       try {
         const result = await loadSamples(
           collection.id,
-          { recordId: record.id, page: pageNo, size: pageSize, startTime, endTime, timeOrder },
+          { recordId: record.id, page: pageNo, size: pageSize, startTime, endTime, timeOrder, streamId },
           signal
         );
         if (!signal.aborted) setFailed(false);

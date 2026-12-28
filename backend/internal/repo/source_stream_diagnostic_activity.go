@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -181,4 +182,52 @@ func (r *SourceStreamRepo) DiagnosticReceipts(ctx context.Context, streamID, ver
 		return q.Select("id,COALESCE(finished_at,updated_at) AS at").Order("at DESC,id DESC").Offset(offset).Limit(limit).Scan(&result.List).Error
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	return result, err
+}
+
+// StreamLastDataAt returns the latest observed input or committed write time
+// per Stream release from the bounded diagnostic counters. Missing coverage
+// stays zero so callers can distinguish "no data yet" from a stale timestamp.
+func (r *SourceStreamRepo) StreamLastDataAt(ctx context.Context, targets []ProgramReleaseTarget) (map[ProgramReleaseTarget]int64, error) {
+	result := make(map[ProgramReleaseTarget]int64, len(targets))
+	if len(targets) == 0 {
+		return result, nil
+	}
+	type target struct {
+		StreamID  int64 `json:"streamId"`
+		VersionID int64 `json:"versionId"`
+	}
+	items := make([]target, 0, len(targets))
+	for _, item := range targets {
+		if item.StreamID <= 0 || item.VersionID <= 0 {
+			return nil, ErrInvalidArgument
+		}
+		items = append(items, target{StreamID: item.StreamID, VersionID: item.VersionID})
+		result[item] = 0
+	}
+	payload, err := json.Marshal(items)
+	if err != nil {
+		return nil, ErrInvalidArgument
+	}
+	var rows []struct {
+		StreamID   int64
+		VersionID  int64
+		LastDataAt int64
+	}
+	err = r.db.WithContext(ctx).Raw(`
+		WITH targets AS MATERIALIZED (
+			SELECT DISTINCT "streamId" AS stream_id,"versionId" AS version_id
+			FROM jsonb_to_recordset(?::jsonb) AS t("streamId" bigint,"versionId" bigint)
+		)
+		SELECT m.stream_id,m.version_id,
+			GREATEST(COALESCE(max(m.last_input_at),0),COALESCE(max(m.last_write_at),0)) AS last_data_at
+		FROM public.uns_stream_diagnostic_minute m
+		JOIN targets t ON t.stream_id=m.stream_id AND t.version_id=m.version_id
+		GROUP BY m.stream_id,m.version_id`, string(payload)).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[ProgramReleaseTarget{StreamID: row.StreamID, VersionID: row.VersionID}] = row.LastDataAt
+	}
+	return result, nil
 }

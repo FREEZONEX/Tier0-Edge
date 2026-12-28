@@ -8,6 +8,14 @@ import { validateProductVersion, parsePackageRevision } from './package-version.
 export const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const catalog = JSON.parse(fs.readFileSync(path.join(repo, 'backend/internal/product/catalog.json'), 'utf8'));
 const siteProfiles = JSON.parse(fs.readFileSync(path.join(repo, 'backend/internal/nativedesktop/site-profiles.json'), 'utf8'));
+// CI can provide one extra profile. Runtimes independently validate its
+// fingerprint against the pins compiled into the shared binaries.
+const extra = process.env.TIER0_NATIVE_SITE_CONFIG;
+if (extra) {
+  const site = process.env.TIER0_NATIVE_SITE_PROFILE;
+  if (!site || Object.hasOwn(siteProfiles, site)) throw Error('Invalid additional site');
+  siteProfiles[site] = JSON.parse(extra);
+}
 const defaults = fs.readFileSync(path.join(repo, 'deploy/.env.default'), 'utf8');
 export const productVersion = defaults.match(/^PRODUCT_VERSION=(.+)\r?$/m)[1].trim();
 export const packageRevision = parsePackageRevision(process.env.TIER0_NATIVE_QA_REVISION ??
@@ -114,6 +122,7 @@ export function attachDistribution(root, manifest, edition, platform, deployment
   const dirty=sourceRevision !== undefined ? sourceRevision === 'local' : Boolean(execFileSync('git',['-C',repo,'status','--porcelain'],{encoding:'utf8'}).trim());
   return {...manifest, packageVersion:productVersion, revision:packageRevision, productEdition:edition, licenseActivationRequired:plan.activationRequired, productVersion,
     ...(releasePolicyPublicKey() ? { upgradePolicyKeyFingerprint: createHash('sha256').update(Buffer.from(releasePolicyPublicKey(), 'base64url')).digest('hex') } : {}),
+    ...(siteProfile && extra ? { siteConfig: siteProfiles[siteProfile] } : {}),
     ...(siteProfile ? { siteProfile, defaultLanguage: siteProfiles[siteProfile].defaultLanguage } : {}),
     sourceRevision:revision, sourceDirty:dirty,
     distribution:{...plan,codeVersion:revision,components:plan.components.map(id=>({id,version:versions[id],artifact:artifacts[id],...catalog.components[id]}))}};

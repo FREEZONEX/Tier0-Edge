@@ -151,7 +151,10 @@ var managerText = map[string][2]string{
 func DefaultLanguage() string {
 	site := runtimeenv.BuildNativeSiteProfile
 	if site == "" && runtimeenv.IsEdge() {
-		site = nativedesktop.DefaultSiteProfile
+		site = nativedesktop.ExecutableSite()
+		if site == "" {
+			site = nativedesktop.DefaultSiteProfile
+		}
 	}
 	profile, _ := nativedesktop.LookupSiteProfile(site)
 	return NormalizeLanguage(profile.DefaultLanguage)

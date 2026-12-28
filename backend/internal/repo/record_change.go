@@ -152,9 +152,13 @@ func RecordChangesOldest(ctx context.Context, tx *gorm.DB) (int64, error) {
 
 // PurgeRecordChanges 删除早于 before 的变更行，每次最多 limit 行，并把已清理下界推进到删掉的最大位置；返回删除行数。
 func PurgeRecordChanges(ctx context.Context, tx *gorm.DB, before int64, limit int) (int64, error) {
+	// 按 created_at 索引取一批，再用有上限的主键数组定位删除行。
+	// IN 子查询在统计信息滞后时可能选用 Hash Semi Join，再次扫描整张表。
 	var deleted int64
 	err := tx.WithContext(ctx).Raw(`WITH d AS (
- DELETE FROM public.uns_record_change WHERE seq IN (SELECT seq FROM public.uns_record_change WHERE created_at < ? ORDER BY seq LIMIT ?) RETURNING xid, seq),
+ DELETE FROM public.uns_record_change WHERE seq = ANY(ARRAY(
+   SELECT seq FROM public.uns_record_change WHERE created_at < ? ORDER BY created_at LIMIT ?
+ )) RETURNING xid, seq),
  m AS (SELECT xid, seq FROM d ORDER BY xid DESC, seq DESC LIMIT 1),
  u AS (INSERT INTO public.uns_record_change_purged (id, xid, seq) SELECT 1, xid, seq FROM m
   ON CONFLICT (id) DO UPDATE SET xid = EXCLUDED.xid, seq = EXCLUDED.seq

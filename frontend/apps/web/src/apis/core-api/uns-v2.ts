@@ -376,7 +376,14 @@ export async function recordPage(
 export async function sampleHistory(
   collectionId: string,
   recordId: string,
-  options: { startTime?: number; endTime?: number; page?: number; size?: number; timeOrder?: 1 | -1 } = {},
+  options: {
+    startTime?: number;
+    endTime?: number;
+    page?: number;
+    size?: number;
+    timeOrder?: 1 | -1;
+    streamId?: string;
+  } = {},
   signal?: AbortSignal,
   dataAction = unsV2Api.dataAction
 ): Promise<Page<UnsSample>> {
@@ -384,6 +391,8 @@ export async function sampleHistory(
   const size = options.size ?? 20;
   if (!recordId.trim()) return { list: [], total: 0, page, size };
   const scope = { recordIds: [recordId], from: options.startTime ?? 0, to: options.endTime ?? Date.now() + 1 };
+  const { streamId } = options;
+  const filter = streamId ? { '_meta.streamId': { $eq: streamId } } : undefined;
   const [result, count] = await Promise.all([
     dataAction<DataPage<UnsSample>>(
       collectionId,
@@ -391,6 +400,7 @@ export async function sampleHistory(
       'find',
       {
         ...scope,
+        ...(filter ? { filter } : {}),
         sort: [['_meta.time', options.timeOrder ?? -1]],
         page: { mode: 'offset', page, size },
       },
@@ -400,10 +410,18 @@ export async function sampleHistory(
       collectionId,
       'samples',
       'aggregate',
-      { ...scope, pipeline: [{ $count: 'total' }] },
+      { ...scope, pipeline: [...(filter ? [{ $match: filter }] : []), { $count: 'total' }] },
       signal
     ),
   ]);
+  if (
+    streamId &&
+    result.items.some(
+      (row) => row.streamId !== streamId || row.recordId !== recordId || row.collectionId !== collectionId
+    )
+  ) {
+    throw new Error('Unexpected sample identity');
+  }
   return {
     list: result.items,
     total: count.items[0]?.total ?? 0,

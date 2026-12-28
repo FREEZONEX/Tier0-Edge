@@ -203,9 +203,9 @@ func (s *Service) compileBoundProgramV2(ctx context.Context, def StreamDefinitio
 		}
 		snapshot := repo.StreamSourceSnapshot{Alias: dependency.Key(), SourceID: id, ConfigRevision: source.ConfigRevision,
 			Resources: append([]string{}, dependency.Resources...)}
-		// Traffic observed on the managed broker is a browsing aid. Stream bindings
-		// freeze their explicit topic or filter independently of that transient catalog.
-		if source.Builtin == repo.LocalBrokerSource {
+		// The managed broker's observed topics and the camera's fixed event
+		// resource are browsing aids. Discovery must not grant direct access.
+		if source.Builtin == repo.LocalBrokerSource || definition.Protocol == RTSP {
 			resources = nil
 		}
 		discovered := len(resources)

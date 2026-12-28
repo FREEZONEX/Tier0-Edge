@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { App } from 'antd';
+import { useMemoizedFn } from 'ahooks';
 import {
   getNativeLaunchpad,
   saveNativeLaunchpadPreferences,
@@ -9,6 +10,7 @@ import {
 import { useActivate, usePageIsShow } from '@/contexts/tabs-lifecycle-context';
 import { useTranslate } from '@/hooks';
 import { useBaseStore } from '@/stores/base';
+import { folderLayout, type LaunchpadEntry } from './launchpad-folders';
 import { arrangeNativeApps, normalizeNativePreferences } from './launchpad-utils';
 
 /** 每个页面实例独立加载；保存期间锁定变更，避免并发写入同一 revision。 */
@@ -27,7 +29,7 @@ export function useNativeLaunchpad() {
   const mutation = useRef(0);
   const saveLock = useRef(false);
 
-  const reload = useCallback(async () => {
+  const reload = useMemoizedFn(async () => {
     if (!mounted.current || saveLock.current || isShow?.current === false) return;
     const sequence = ++request.current;
     const requestedBy = useBaseStore.getState().currentUserInfo?.sub;
@@ -51,14 +53,10 @@ export function useNativeLaunchpad() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [isShow]);
+  });
 
   useEffect(() => {
     mounted.current = true;
-    current.current = undefined;
-    setSnapshot(undefined);
-    setSaving(false);
-    saveLock.current = false;
     void reload();
     const refresh = () => {
       if (!document.hidden && isShow?.current !== false) void reload();
@@ -67,7 +65,7 @@ export function useNativeLaunchpad() {
     window.addEventListener('native-app-roles-updated', refresh);
     document.addEventListener('visibilitychange', refresh);
     const timer = window.setInterval(refresh, 30_000);
-    return () => {
+    const stop = () => {
       mounted.current = false;
       request.current++;
       mutation.current++;
@@ -76,7 +74,8 @@ export function useNativeLaunchpad() {
       window.removeEventListener('native-app-roles-updated', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [userId, reload, isShow]);
+    return stop;
+  }, [reload, isShow]);
   // TabWrapper 在父级 effect 中更新可见性；子级激活回调需等本轮 effects 完成。
   useActivate(
     useCallback(() => {
@@ -85,7 +84,7 @@ export function useNativeLaunchpad() {
   );
 
   const savePreferences = useCallback(
-    async (change: (previous: NativeLaunchpadPreferences) => NativeLaunchpadPreferences) => {
+    async (change: (previous: NativeLaunchpadPreferences) => NativeLaunchpadPreferences, optimistic = true) => {
       const previous = current.current;
       if (!previous || saveLock.current) return false;
       saveLock.current = true;
@@ -97,9 +96,10 @@ export function useNativeLaunchpad() {
       setLoading(false);
       setSaving(true);
       const preferences = normalizeNativePreferences(previous.items, change(previous.preferences));
-      const optimistic = { ...previous, preferences };
-      current.current = optimistic;
-      setSnapshot(optimistic);
+      if (optimistic) {
+        current.current = { ...previous, preferences };
+        setSnapshot(current.current);
+      }
       let success = false;
       try {
         const result = await saveNativeLaunchpadPreferences(preferences);
@@ -121,7 +121,7 @@ export function useNativeLaunchpad() {
           if (isCurrent()) setSaving(false);
         }
       }
-      return success;
+      return success && isCurrent();
     },
     [message, reload, t]
   );
@@ -136,9 +136,18 @@ export function useNativeLaunchpad() {
       })),
     [savePreferences]
   );
-  const reorder = useCallback(
-    (orderedAppIds: string[]) => savePreferences((previous) => ({ ...previous, orderedAppIds })),
-    [savePreferences]
+  const saveLayout = useCallback(
+    async (root: LaunchpadEntry[], expectedRevision: number, optimistic = false) => {
+      if (!mounted.current || userId !== useBaseStore.getState().currentUserInfo?.sub) return false;
+      // 弹窗或撤销操作可能晚于下一次刷新，不能用新版本号覆盖后续修改。
+      if (current.current?.preferences.revision !== expectedRevision) {
+        void message.error(t('saveFailed'));
+        await reload();
+        return false;
+      }
+      return savePreferences((previous) => ({ ...previous, ...folderLayout(root) }), optimistic);
+    },
+    [userId, message, t, reload, savePreferences]
   );
 
   return {
@@ -149,6 +158,6 @@ export function useNativeLaunchpad() {
     saving,
     reload,
     togglePin,
-    reorder,
+    saveLayout,
   };
 }

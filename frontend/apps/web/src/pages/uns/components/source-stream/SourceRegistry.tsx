@@ -357,7 +357,7 @@ export default function SourceRegistry({
                             onClick: () =>
                               void run(source, async () => {
                                 const result = await sourceStreamApi.probe(source.id);
-                                if (result.health === 'healthy') message.success(sourceCheckSuccess(result, t));
+                                if (result.health === 'healthy') message.success(sourceCheckSuccess(result, source, t));
                                 else message.warning(sourceCheckMessage(result, source.protocol, t));
                               }),
                           },

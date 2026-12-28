@@ -1,9 +1,15 @@
 import { useSourceStreamApi, useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { useEffect, useState } from 'react';
+import { Input, Pagination } from 'antd';
 import { ArrowUpRight, DataBase, Document, Plug, Time } from '@carbon/icons-react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { type ProgramDocument, type ProgramManifest, type Stream } from '@/apis/core-api/source-stream';
+import {
+  type ProgramDocument,
+  type ProgramEntry,
+  type ProgramManifest,
+  type Stream,
+} from '@/apis/core-api/source-stream';
 
 import { getModelInfo } from '@/apis/core-api/uns';
 import { ButtonPermission } from '@/common-types/button-permission';
@@ -13,7 +19,14 @@ import { useBaseStore } from '@/stores/base';
 import { canReadUnsMetadata } from '../../metadata-permission';
 import { useIntegrationRoute } from './IntegrationTabs';
 import type { ProgramPreview } from './program-preview';
-import { entryMode, readmeDescription, readmeManifest } from './stream-readme';
+import {
+  entryMode,
+  matchingSubscriptions,
+  readmeDescription,
+  readmeManifest,
+  readmeTriggers,
+  subscriptionPreviewSize,
+} from './stream-readme';
 import { programResourceKey } from './program-document';
 import WritebackPreview from './WritebackPreview';
 import WorkflowPreview from './WorkflowPreview';
@@ -22,6 +35,85 @@ import ProgramScriptView from './ProgramScriptView';
 import styles from './stream-readme.module.scss';
 
 type ProgramResource = ProgramManifest['topics'][number];
+
+function SourceSubscriptions({ entries }: { entries: ProgramEntry[] }) {
+  const t = useTranslate();
+  const [expanded, setExpanded] = useState(false);
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const query = search.trim().toLowerCase();
+  const matches = matchingSubscriptions(entries, search);
+  const pageSize = 20;
+  const current = Math.min(page, Math.ceil(matches.length / pageSize) || 1);
+  const visible = expanded
+    ? matches.slice((current - 1) * pageSize, current * pageSize)
+    : entries.slice(0, subscriptionPreviewSize);
+  const label = t('SourceStream.entry.source-event');
+  return (
+    <section className={styles.subscriptions} aria-label={label} data-searching={!!query || undefined}>
+      <div className={styles.line}>
+        <strong>
+          {label} ({entries.length.toLocaleString()})
+        </strong>
+        <button
+          type="button"
+          className={styles.disclosure}
+          aria-expanded={expanded}
+          onClick={() => {
+            setExpanded(!expanded);
+            setSearch('');
+            setPage(1);
+          }}
+        >
+          {t(expanded ? 'uns.showLess' : 'uns.showMore')}
+        </button>
+      </div>
+      {expanded && (
+        <Input
+          allowClear
+          aria-label={t('StreamReadme.subscriptionSearch')}
+          placeholder={t('StreamReadme.subscriptionSearch')}
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }}
+        />
+      )}
+      {visible.map((entry) => (
+        <div key={entry.id} className={styles.entry}>
+          <code title={entry.id}>{entry.id}</code>
+          {entry.resourceRefs?.length === 1 ? (
+            <span title={entry.resourceRefs[0]}>{entry.resourceRefs[0]}</span>
+          ) : entry.resourceRefs?.length ? (
+            <ResourceRefs
+              key={expanded ? query : undefined}
+              label={t('SourceStream.nativeResources')}
+              refs={entry.resourceRefs}
+              query={query}
+            />
+          ) : null}
+        </div>
+      ))}
+      {!matches.length && (
+        <span role="status" className={styles.muted}>
+          {t('NamespaceView.noMatch')}
+        </span>
+      )}
+      {expanded && matches.length > pageSize && (
+        <Pagination
+          size="small"
+          simple
+          current={current}
+          pageSize={pageSize}
+          total={matches.length}
+          showSizeChanger={false}
+          onChange={setPage}
+        />
+      )}
+    </section>
+  );
+}
 
 function metadataKind(resource: ProgramResource) {
   if (resource.space === 'legacy') return undefined;
@@ -54,6 +146,7 @@ export default function StreamReadme({
   const { go } = useIntegrationRoute();
   const [showCode, setShowCode] = useState(false);
   const manifest = readmeManifest(savedManifest);
+  const { triggers, subscriptions } = readmeTriggers(manifest?.entries ?? []);
   const description = readmeDescription(document);
   const sourceAllowed = !!stream && hasPermission(ButtonPermission['uns.sources']);
   const user = useBaseStore((state) => state.currentUserInfo);
@@ -215,7 +308,7 @@ export default function StreamReadme({
               <div className={styles.line}>
                 <div className={styles.entries}>
                   {manifest?.entries.length ? (
-                    manifest.entries.map((entry) => {
+                    triggers.map((entry) => {
                       const mode = entryMode(entry.kind);
                       return (
                         <div key={entry.id} className={styles.entry}>
@@ -238,6 +331,7 @@ export default function StreamReadme({
                   ) : (
                     <span className={styles.muted}>{t('StreamReadme.noManifest')}</span>
                   )}
+                  {!!subscriptions.length && <SourceSubscriptions entries={subscriptions} />}
                 </div>
                 {!!document.timeoutMs && (
                   <span className={styles.meta}>

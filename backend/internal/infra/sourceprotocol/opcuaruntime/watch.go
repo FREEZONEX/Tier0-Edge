@@ -14,6 +14,7 @@ import (
 	"github.com/gopcua/opcua"
 	"github.com/gopcua/opcua/id"
 	"github.com/gopcua/opcua/ua"
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // Timing and queue limits mirror the Node adapter's watch constants.
@@ -23,6 +24,47 @@ const (
 	maxPendingBytes     = 64 << 20
 	monitoredQueueSize  = 32768
 )
+
+type watchRevisedTiming struct {
+	sampled                  int
+	samplingMin, samplingMax float64
+	queueMin, queueMax       uint32
+}
+
+func (t *watchRevisedTiming) observe(result *ua.MonitoredItemCreateResult) {
+	if result == nil {
+		return
+	}
+	if interval := result.RevisedSamplingInterval; interval > 0 {
+		if t.sampled == 0 || interval < t.samplingMin {
+			t.samplingMin = interval
+		}
+		if t.sampled == 0 || interval > t.samplingMax {
+			t.samplingMax = interval
+		}
+		t.sampled++
+	}
+	if queue := result.RevisedQueueSize; queue > 0 {
+		if t.queueMin == 0 || queue < t.queueMin {
+			t.queueMin = queue
+		}
+		if queue > t.queueMax {
+			t.queueMax = queue
+		}
+	}
+}
+
+func logWatchSubscription(sourceID int64, params *opcua.SubscriptionParameters, sub subscription) {
+	fields := []logx.LogField{
+		logx.Field("sourceId", sourceID),
+		logx.Field("requestedIntervalMs", params.Interval.Milliseconds()),
+		logx.Field("maxNotificationsPerPublish", params.MaxNotificationsPerPublish),
+	}
+	if timed, ok := sub.(interface{ RevisedPublishingInterval() time.Duration }); ok {
+		fields = append(fields, logx.Field("revisedIntervalMs", timed.RevisedPublishingInterval().Milliseconds()))
+	}
+	logx.Infow("OPC UA watch subscription opened", fields...)
+}
 
 // watch streams value changes of the Source's nodes as ndjson. It writes the
 // response head itself once every monitored item is initialized. Until then a
@@ -61,6 +103,7 @@ func watch(ctx context.Context, s session, definition *sourcestream.SourceDefini
 	if err != nil {
 		return failWith(codeProtocolFailed, err)
 	}
+	logWatchSubscription(body.SourceID, params, sub)
 	// The subscription is always terminated, even on a canceled request, and
 	// the notification channel keeps a reader until the termination settled:
 	// gopcua's publish loop blocks on the channel.
@@ -168,6 +211,7 @@ func watch(ctx context.Context, s session, definition *sourcestream.SourceDefini
 	if err != nil {
 		return failWith(codeProtocolFailed, err)
 	}
+	timing := watchRevisedTiming{}
 	for offset := 0; offset < len(prepared); {
 		if offset > 0 && offset%perSubscription == 0 {
 			sub, params, err = subscribeWatch(monitorCtx, s, params, sampling, notify)
@@ -175,6 +219,7 @@ func watch(ctx context.Context, s session, definition *sourcestream.SourceDefini
 				return failWith(codeProtocolFailed, err)
 			}
 			subscriptions = append(subscriptions, sub)
+			logWatchSubscription(body.SourceID, params, sub)
 		}
 		count := min(len(prepared)-offset, perCall, perSubscription-offset%perSubscription)
 		requests := make([]*ua.MonitoredItemCreateRequest, count)
@@ -197,6 +242,7 @@ func watch(ctx context.Context, s session, definition *sourcestream.SourceDefini
 			return fail(codeProtocolFailed)
 		}
 		for _, result := range response.Results {
+			timing.observe(result)
 			if result == nil || result.StatusCode != ua.StatusOK {
 				if result == nil {
 					return fail(codeProtocolFailed)
@@ -209,6 +255,16 @@ func watch(ctx context.Context, s session, definition *sourcestream.SourceDefini
 	if len(state.byHandle) == 0 {
 		return fail(codeProtocolFailed)
 	}
+	logx.Infow("OPC UA watch timing negotiated",
+		logx.Field("sourceId", body.SourceID),
+		logx.Field("preparedPoints", len(prepared)),
+		logx.Field("requestedSamplingMs", sampling.Milliseconds()),
+		logx.Field("revisedSamplingItems", timing.sampled),
+		logx.Field("revisedSamplingMinMs", int64(timing.samplingMin)),
+		logx.Field("revisedSamplingMaxMs", int64(timing.samplingMax)),
+		logx.Field("revisedQueueMin", timing.queueMin),
+		logx.Field("revisedQueueMax", timing.queueMax),
+	)
 	if ctx.Err() != nil {
 		return fail(codeProtocolFailed)
 	}

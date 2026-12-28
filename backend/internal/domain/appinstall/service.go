@@ -36,10 +36,11 @@ type Options struct {
 	Environment func(context.Context, string) (map[string]string, error)
 }
 type appRoute struct {
-	process        *appruntime.Process
-	port           int
-	releaseID      string
-	healthPath     string
+	process    *appruntime.Process
+	port       int
+	releaseID  string
+	healthPath string
+
 	staticPrefixes []string
 	publicFiles    []string
 	artifactMode   string
@@ -368,10 +369,11 @@ func (s *Service) install(ctx context.Context, id, filename string, prepareCrede
 	state.publicFiles = append([]string(nil), publicFiles...)
 	state.log = log
 	state.route.Store(&appRoute{
-		process:        state.process,
-		port:           state.port,
-		releaseID:      release,
-		healthPath:     bundle.Runtime.HealthPath,
+		process:    state.process,
+		port:       state.port,
+		releaseID:  release,
+		healthPath: bundle.Runtime.HealthPath,
+
 		staticPrefixes: state.staticPrefixes,
 		publicFiles:    state.publicFiles,
 		artifactMode:   bundle.Runtime.ArtifactMode,
@@ -597,10 +599,11 @@ func (s *Service) startLocked(ctx context.Context, state *appState, row repo.App
 	state.publicFiles = append([]string(nil), publicFiles...)
 	state.log = log
 	state.route.Store(&appRoute{
-		process:        state.process,
-		port:           state.port,
-		releaseID:      row.ReleaseID,
-		healthPath:     bundle.Runtime.HealthPath,
+		process:    state.process,
+		port:       state.port,
+		releaseID:  row.ReleaseID,
+		healthPath: bundle.Runtime.HealthPath,
+
 		staticPrefixes: state.staticPrefixes,
 		publicFiles:    state.publicFiles,
 		artifactMode:   bundle.Runtime.ArtifactMode,

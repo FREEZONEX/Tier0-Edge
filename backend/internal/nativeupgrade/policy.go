@@ -110,6 +110,7 @@ type PreparedUpgrade struct {
 	Pair                ApprovedPair                 `json:"pair"`
 	SignedPolicy        PreservedJSON                `json:"signedPolicy"`
 	SiteProfile         string                       `json:"siteProfile"`
+	SiteConfig          *nativedesktop.SiteProfile   `json:"siteConfig,omitempty"`
 	PreviousSiteProfile string                       `json:"previousSiteProfile,omitempty"`
 	TargetManifest      PreservedJSON                `json:"targetManifest,omitempty"`
 	packageVerified     bool
@@ -137,6 +138,18 @@ func manifestAt(programRoot string) (installedRelease, []byte, error) {
 	}
 	if installed.SiteProfile == "" {
 		installed.SiteProfile = nativedesktop.LegacySiteProfile
+	}
+	if !nativedesktop.KnownSite(installed.SiteProfile) {
+		return installed, nil, upgradeError("UPGRADE_SITE_INVALID")
+	}
+	// An old installation may predate package-specific configuration.
+	if _, err := nativedesktop.SiteFromManifest(raw); err != nil {
+		var legacy struct {
+			SiteConfig json.RawMessage `json:"siteConfig"`
+		}
+		if json.Unmarshal(raw, &legacy) != nil || len(legacy.SiteConfig) != 0 {
+			return installed, nil, upgradeError("UPGRADE_SITE_INVALID")
+		}
 	}
 	return installed, raw, nil
 }
@@ -291,7 +304,11 @@ func PrepareLinuxInstallerUpgradeAt(ctx context.Context, programRoot, packageFil
 }
 
 func resolveLocalInstaller(ctx context.Context, programRoot, version string, revision uint32, installerSite string) (*PreparedUpgrade, error) {
-	if installerSite != "" && installerSite != runtimeenv.BuildNativeSiteProfile {
+	linkedSite := runtimeenv.BuildNativeSiteProfile
+	if linkedSite == "" && installerSite != "" {
+		linkedSite = nativedesktop.ExecutableSite()
+	}
+	if installerSite != "" && installerSite != linkedSite {
 		return nil, upgradeError("UPGRADE_BOOTSTRAP_SITE_MISMATCH")
 	}
 	_, prepared, err := resolveApprovedMode(ctx, programRoot, true, installerSite)

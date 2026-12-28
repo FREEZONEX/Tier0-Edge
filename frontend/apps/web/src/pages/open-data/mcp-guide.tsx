@@ -4,6 +4,7 @@ import { Copy, Connect, Renew } from '@carbon/icons-react';
 import { AuthButton, ProModal } from '@/components';
 import { ButtonPermission } from '@/common-types/button-permission';
 import { useTranslate } from '@/hooks';
+import { useBaseStore } from '@/stores/base';
 import {
   getMcpInfo,
   getMcpOAuthGrants,
@@ -15,6 +16,7 @@ import {
 import { copyToClipboard } from '@/utils/common';
 import { formatTimestamp } from '@/utils/format';
 import { MCP_APP_DEPLOY_SCOPE, MCP_APP_ROLES_SCOPE, MCP_MQTT_MANAGE_SCOPE, mcpGrantPreset } from '@/utils/mcp-scopes';
+import McpGrantAdmin from './components/McpGrantAdmin';
 import cardStyles from './index.module.scss';
 import styles from './mcp-guide.module.scss';
 
@@ -27,6 +29,10 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
   const [failure, setFailure] = useState<'missing' | 'unknown'>();
   const [refreshCount, setRefreshCount] = useState(0);
   const [open, setOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const isAdmin = useBaseStore(
+    ({ currentUserInfo }) => currentUserInfo?.superAdmin === true && !!currentUserInfo.roleCode?.trim()
+  );
   const [tab, setTab] = useState('codex');
   const [grants, setGrants] = useState<McpOAuthGrant[]>([]);
   const [grantFailure, setGrantFailure] = useState(false);
@@ -126,9 +132,21 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
       {available ? (
         <>
           {code(url, t('copyAddress'), true)}
-          <Button type="link" className={cardStyles.apiListLink} onClick={() => setOpen(true)}>
-            {t('setup')}
-          </Button>
+          <div className={styles['access-links']}>
+            <Button type="link" className={cardStyles.apiListLink} onClick={() => setOpen(true)}>
+              {t('setup')}
+            </Button>
+            {isAdmin && oauthAvailable && (
+              <AuthButton
+                type="link"
+                auth={ButtonPermission['OpenData.mcpGrantManage']}
+                className={cardStyles.apiListLink}
+                onClick={() => setAdminOpen(true)}
+              >
+                {t('manageGrants')}
+              </AuthButton>
+            )}
+          </div>
         </>
       ) : loading ? (
         <span role="status" aria-label={t('checking')}>
@@ -150,6 +168,9 @@ export default function McpGuide({ onCreateKey }: { onCreateKey: (availableScope
             />
           }
         />
+      )}
+      {isAdmin && adminOpen && oauthAvailable && (
+        <McpGrantAdmin onClose={() => setAdminOpen(false)} onRevoked={() => setRefreshCount((count) => count + 1)} />
       )}
       <ProModal
         title={t('setup')}

@@ -39,7 +39,9 @@ func (s *Service) stageCollectionStorageRecordBackfill(ctx context.Context) (int
 		return 0, repo.DeferCollectionRecordBackfill(ctx, destination)
 	}
 	count, err := unsmeta.StageCollectionStorageRecordBackfill(ctx, destination, min(s.storageBatches().Record, repo.MaxProgramSourceSampleBatch))
-	if err != nil && ctx.Err() == nil {
+	// A saturated queue or a busy metadata gate leaves a ready head.
+	// Put it on the same bounded retry schedule as a failed admission.
+	if (err != nil || count == 0) && ctx.Err() == nil {
 		err = errors.Join(err, repo.DeferCollectionRecordBackfill(ctx, destination))
 	}
 	return count, err

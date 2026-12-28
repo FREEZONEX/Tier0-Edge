@@ -387,7 +387,7 @@ func modbusReadLengths(ranges []sourcestream.ModbusRange, fallback int) []int {
 
 func (d ModbusDriver) Watch(ctx context.Context, id int64, def sourcestream.SourceDefinition, credential sourcestream.Credential, emit func(Input) error) error {
 	defer sourcestream.ReportWatchReady(ctx, false)
-	if def.Modbus == nil || emit == nil {
+	if def.Modbus == nil || emit == nil || len(def.Modbus.Ranges) == 0 || def.Modbus.PollIntervalMs < 100 {
 		return ErrProtocol
 	}
 	// Use a private pool for direct zero-value drivers; registered drivers own
@@ -404,9 +404,6 @@ func (d ModbusDriver) Watch(ctx context.Context, id int64, def sourcestream.Sour
 		return err
 	}
 	defer d.pool.unpinWatch(entry)
-	if len(def.Modbus.Ranges) == 0 || def.Modbus.PollIntervalMs < 100 {
-		return ErrProtocol
-	}
 	ticker := time.NewTicker(time.Duration(def.Modbus.PollIntervalMs) * time.Millisecond)
 	defer ticker.Stop()
 	ranges := def.Modbus.Ranges

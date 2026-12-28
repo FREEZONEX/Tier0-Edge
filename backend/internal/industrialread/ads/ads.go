@@ -1,4 +1,4 @@
-// Package ads supports ADS Read by index group and offset, and configured symbol name.
+// Package ads supports ADS access by index group and offset, and configured symbol name.
 package ads
 
 import (
@@ -15,11 +15,12 @@ import (
 )
 
 type Options struct {
-	OperationTimeoutMs int    `json:"operationTimeoutMs,omitempty"`
-	TargetNetID        string `json:"targetNetId"`
-	SourceNetID        string `json:"sourceNetId"`
-	TargetPort         int    `json:"targetPort"`
-	SourcePort         int    `json:"sourcePort"`
+	WritePoints        []Point `json:"writePoints,omitempty"`
+	OperationTimeoutMs int     `json:"operationTimeoutMs,omitempty"`
+	TargetNetID        string  `json:"targetNetId"`
+	SourceNetID        string  `json:"sourceNetId"`
+	TargetPort         int     `json:"targetPort"`
+	SourcePort         int     `json:"sourcePort"`
 }
 type Driver struct {
 	options        Options
@@ -61,6 +62,9 @@ func New(raw json.RawMessage) (*Driver, error) {
 	if o.OperationTimeoutMs < 0 || o.OperationTimeoutMs > 10000 {
 		return nil, fmt.Errorf("invalid operation timeout")
 	}
+	if err := validateWritePoints(o.WritePoints); err != nil {
+		return nil, err
+	}
 	return &Driver{o, [6]byte(t), [6]byte(s)}, nil
 }
 
@@ -78,13 +82,13 @@ func parse(p Point) (uint32, uint32, error) {
 }
 
 var addressNumber = regexp.MustCompile(`^(0|[1-9][0-9]*|0[xX][0-9a-fA-F]+)$`)
-var symbolName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[-?[0-9]+(,-?[0-9]+)*\])*(\.[A-Za-z_][A-Za-z0-9_]*(\[-?[0-9]+(,-?[0-9]+)*\])*)*$`)
+var symbolName = regexp.MustCompile(`^\.?[A-Za-z_][A-Za-z0-9_]*(\[-?[0-9]+(,-?[0-9]+)*\])*(\.[A-Za-z_][A-Za-z0-9_]*(\[-?[0-9]+(,-?[0-9]+)*\])*)*$`)
 
 type Point = wire.ScalarPoint
 
 func ValidatePoint(p Point) error {
 	if !validType(p.DataType, p.Count) {
-		return fmt.Errorf("invalid read-only ADS type or width")
+		return fmt.Errorf("invalid ADS type or width")
 	}
 	if name, ok := strings.CutPrefix(p.Address, "symbol:"); ok {
 		if len(name) > 249 || !symbolName.MatchString(name) {
@@ -113,7 +117,7 @@ func (s *Session) request(command uint16, payload []byte, size int) ([]byte, err
 }
 
 // Sum handle lookup may return fewer bytes if some names failed.
-func (s *Session) exchange(command uint16, payload []byte, size int) ([]byte, error) {
+func (s *Session) exchange(command uint16, payload []byte, size int) (response []byte, err error) {
 	le := binary.LittleEndian
 	if err := s.conn.SetDeadline(s.requestDeadline()); err != nil {
 		return nil, err
@@ -137,7 +141,19 @@ func (s *Session) exchange(command uint16, payload []byte, size int) ([]byte, er
 	le.PutUint32(h[20:24], uint32(len(payload)))
 	le.PutUint32(h[28:32], invoke)
 	copy(packet[38:], payload)
-	if err := wire.Write(s.conn, packet); err != nil {
+	var writer io.Writer = s.conn
+	if command == 3 {
+		attempt := &wire.WriteAttempt{ReadWriter: s.conn}
+		writer = attempt
+		defer func() {
+			switch err.(type) {
+			case resultError, amsError:
+			default:
+				err = attempt.Outcome(err)
+			}
+		}()
+	}
+	if err := wire.Write(writer, packet); err != nil {
 		return nil, err
 	}
 	var resp []byte
@@ -167,7 +183,7 @@ func (s *Session) exchange(command uint16, payload []byte, size int) ([]byte, er
 	if code := le.Uint32(resp[32:]); code != 0 {
 		return nil, resultError(code)
 	}
-	if command == 4 || command == 6 || command == 7 { // Fixed-size responses have no length field.
+	if command == 3 || command == 4 || command == 6 || command == 7 { // Fixed-size responses have no length field.
 		if n != 36+uint32(size) {
 			return nil, fmt.Errorf("invalid ADS fixed response size")
 		}

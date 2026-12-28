@@ -8,24 +8,14 @@ import (
 	"backend/internal/fleetlink"
 )
 
-type storageReceiptMode uint8
-
-const (
-	receiptByPolling storageReceiptMode = iota + 1
-	receiptInline
-)
-
-// Data transports own their receipt semantics and connection pools. A
-// successful transport write alone can never advance the Sample outbox.
+// 数据通道只负责传输。统一在 Sample 发送端验证最终回执。
 type storageTransport struct {
-	name    string
-	send    func(*Service, context.Context, storageConnection, string, string, []byte, int) (json.RawMessage, error)
-	receipt storageReceiptMode
-	probe   bool
+	name  string
+	send  func(*Service, context.Context, storageConnection, string, string, []byte, int) (json.RawMessage, error)
+	probe bool
 	// Cancel sockets before waiting for workers. Release idle pools afterwards.
 	stop      func(*Service)
 	closeIdle func(*Service)
-	page      func(*Service, context.Context, storageConnection) (context.Context, func(), error)
 	window    func(*Service, context.Context, storageConnection) (context.Context, error)
 }
 

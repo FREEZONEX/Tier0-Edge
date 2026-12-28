@@ -46,7 +46,7 @@ export function adsValueType(type: string) {
 export function adsWidth(kind?: string) {
   return kind && Object.hasOwn(widths, kind) ? widths[kind] : undefined;
 }
-const symbol = /^[A-Za-z_][A-Za-z0-9_]*(\[-?\d+(,-?\d+)*\])*(\.[A-Za-z_][A-Za-z0-9_]*(\[-?\d+(,-?\d+)*\])*)*$/;
+const symbol = /^\.?[A-Za-z_][A-Za-z0-9_]*(\[-?\d+(,-?\d+)*\])*(\.[A-Za-z_][A-Za-z0-9_]*(\[-?\d+(,-?\d+)*\])*)*$/;
 export function validAddress(address: string) {
   if (address.length > 256) return false;
   if (address.startsWith('symbol:')) return symbol.test(address.slice(7));
@@ -56,7 +56,7 @@ export function validAddress(address: string) {
 function defaultId(name: string) {
   return name
     .replace(/[^A-Za-z0-9_.-]/g, '_')
-    .replace(/^_/, 'p_')
+    .replace(/^(?=[^A-Za-z0-9])/, 'p')
     .slice(0, 128);
 }
 export function adsCandidate(item: NativeResource): AdsPoint | undefined {
@@ -153,4 +153,51 @@ export function exportAdsCsv(points: AdsPoint[]) {
       ].join(',')
     ),
   ].join('\n');
+}
+
+// 只提取符号。路由、端口和写权限不从工程文件导入。
+export function tpySymbols(xml: string): NativeResource[] {
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('invalid');
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.documentElement.localName !== 'PlcProjectInfo' || doc.querySelector('parsererror'))
+    throw new Error('invalid');
+  const items = new Map<string, NativeResource>();
+  let expanded = 0;
+  for (const row of doc.querySelectorAll('PlcProjectInfo > Symbols > Symbol')) {
+    const field = (key: string) => row.querySelector(':scope > ' + key)?.textContent?.trim() ?? '';
+    const name = field('Name');
+    const plcType = field('Type').toUpperCase();
+    const count = Number(field('BitSize')) / 8;
+    const array = /^ARRAY\s*\[(-?\d+)\s*\.\.\s*(-?\d+)\]\s*OF\s+(.+)$/.exec(plcType);
+    const first = array ? Number(array[1]) : 0;
+    const length = array ? Number(array[2]) - first + 1 : 1;
+    const kind = array?.[3] ?? plcType;
+    const dataType = kind.replace(/^(W?STRING)\(\d+\)$/, '$1');
+    if (
+      !validAddress('symbol:' + name) ||
+      !Number.isSafeInteger(first) ||
+      !Number.isSafeInteger(first + length - 1) ||
+      !Number.isSafeInteger(length) ||
+      length < 1 ||
+      length > 100000 ||
+      !validAdsWidth(dataType, count / length)
+    )
+      continue;
+    expanded += length;
+    if (expanded > 100000) throw new Error('invalid');
+    for (let i = 0; i < length; i++) {
+      const symbol = array ? name + '[' + (first + i) + ']' : name;
+      if (!validAddress('symbol:' + symbol)) continue;
+      const id = 'ads:symbol:' + symbol;
+      if (items.has(id)) throw new Error('invalid');
+      items.set(id, {
+        id,
+        name: symbol,
+        models: [],
+        metadata: { origin: 'symbol', dataType, count: count / length, plcType: kind },
+      });
+    }
+  }
+  if (!items.size) throw new Error('invalid');
+  return Array.from(items.values());
 }

@@ -40,6 +40,7 @@ func TestAgentOpenAPIExplicitScopes(t *testing.T) {
 		check(key, "/sources/create", 403)
 		check(key, "/sources/42/credentials", 403)
 		check(key, "/streams/42/deploy", 403)
+		check(key, "/streams/42/invoke", 403)
 	}
 	n := 0
 	_, readOnlyManagementKey, err := keys.CreateAPIKey(ctx, "read-only-management", 1, 1, "read_only", "external", "personal", []string{"uns.source.manage"})

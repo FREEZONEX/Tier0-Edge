@@ -11,15 +11,17 @@ import (
 const collectionRecordBackfillTable = "public.uns_collection_storage_record_backfill"
 
 type CollectionRecordBackfill struct {
-	ID                  int64
-	CenterID            string
-	CollectionID        string
-	DestinationRevision int64
-	TargetCollectionID  string
-	RecordID            string
-	EventID             string
-	ReceivePolicy       json.RawMessage `gorm:"type:jsonb"`
-	Value               json.RawMessage `gorm:"type:jsonb"`
+	ID                   int64
+	CenterID             string
+	CollectionID         string
+	DestinationRevision  int64
+	TargetCollectionID   string
+	RecordID             string
+	EventID              string
+	ReceivePolicy        json.RawMessage `gorm:"type:jsonb"`
+	Value                json.RawMessage `gorm:"type:jsonb"`
+	ReleaseAtMS          int64
+	UploadPolicyRevision *int64
 }
 
 type CollectionRecordBackfillLatest struct {
@@ -49,6 +51,14 @@ func SaveCollectionRecordBackfill(tx *gorm.DB, rows []CollectionRecordBackfill, 
 	if len(rows) == 0 {
 		return nil
 	}
+	admission, err := NewStorageOutboxRepo(tx).collectionStorageAdmission(tx.Statement.Context)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		rows[i].ReleaseAtMS = admission.ReleaseAtMS
+		rows[i].UploadPolicyRevision = admission.UploadPolicyRevision
+	}
 	if err := tx.Table(collectionRecordBackfillTable).CreateInBatches(rows, MaxProgramSourceSampleBatch).Error; err != nil {
 		return err
 	}
@@ -73,20 +83,8 @@ func NextCollectionRecordBackfillDestination(ctx context.Context) (CollectionRec
 	err := GetUnsConn(ctx).Raw(`
 		SELECT b.id,b.center_id,b.collection_id,b.destination_revision,
 		       COALESCE(NULLIF(b.target_collection_id,''),m.target_collection_id) AS target_collection_id
-		FROM public.uns_collection_storage_record_backfill b
-		LEFT JOIN public.uns_storage_policy p ON p.id='edge' AND p.center_id=b.center_id AND p.destination_revision=b.destination_revision
-		LEFT JOIN public.uns_storage_collection_mapping m ON m.collection_id=b.collection_id
-		    AND m.center_id=b.center_id AND m.target_collection_id<>'' AND m.target_revision>0 AND m.last_error=''
-		LEFT JOIN public.uns_meta c ON c.id=b.collection_id AND c.kind='collection' AND c.deleted_at=0
-		WHERE b.failure='' AND b.next_attempt_at<=now()
-		  AND (b.target_collection_id<>'' OR (p.id IS NOT NULL AND m.source_revision=c.revision))
-		  AND NOT EXISTS (
-		    SELECT 1 FROM public.uns_collection_storage_record_backfill a
-		    WHERE a.failure='' AND a.id<b.id AND a.center_id=b.center_id AND a.collection_id=b.collection_id
-		      AND (a.destination_revision=b.destination_revision OR
-		           a.target_collection_id=COALESCE(NULLIF(b.target_collection_id,''),m.target_collection_id))
-		  )
-		ORDER BY b.id LIMIT 1`).Scan(&next).Error
+		` + recordBackfillCandidates + ` AND b.next_attempt_at<=now()
+        ORDER BY b.id LIMIT 1`).Scan(&next).Error
 	return next, err
 }
 
@@ -109,7 +107,7 @@ func CollectionRecordBackfillPage(tx *gorm.DB, destination CollectionRecordBackf
 		 SELECT *, sum(octet_length(value::text)) OVER (ORDER BY id) AS bytes, row_number() OVER (ORDER BY id) AS position
 		 FROM candidates
 		)
-		SELECT id,center_id,collection_id,destination_revision,target_collection_id,record_id,event_id,receive_policy,value
+		SELECT id,center_id,collection_id,destination_revision,target_collection_id,record_id,event_id,receive_policy,value,release_at_ms,upload_policy_revision
 		FROM measured WHERE position=1 OR bytes<=? ORDER BY id`,
 		destination.CenterID, destination.CollectionID, destination.DestinationRevision, limit, MaxCollectionStorageValueBytes*16).Scan(&rows).Error
 	if len(rows) > 0 && rows[0].ID != destination.ID {

@@ -1,7 +1,14 @@
-param([Parameter(Mandatory)][string]$CacheRoot)
+param(
+  [Parameter(Mandatory)][string]$CacheRoot,
+  [ValidateSet('edge')][string]$Edition = 'edge'
+)
 $ErrorActionPreference = 'Stop'
 $CacheRoot = [IO.Path]::GetFullPath($CacheRoot)
 New-Item -ItemType Directory -Force -Path $CacheRoot | Out-Null
+if ($Edition -eq 'edge') {
+  & bash (Join-Path $PSScriptRoot '../../backend/camera-ffmpeg/build.sh').Replace('\','/') fetch $CacheRoot
+  if ($LASTEXITCODE -ne 0) { throw 'FFmpeg source verification failed.' }
+}
 $dependencies = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-native-dependencies.json') -Raw | ConvertFrom-Json
 foreach ($dependency in $dependencies) {
   $archive = Join-Path $CacheRoot $dependency.name

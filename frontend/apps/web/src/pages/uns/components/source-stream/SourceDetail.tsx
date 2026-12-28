@@ -55,6 +55,7 @@ import ProtocolFieldHelp from './ProtocolFieldHelp';
 import { focusInvalidSourceField, sourceFieldIssues } from './source-field-validation';
 import SourceConfigEditor, { readSourceDocument } from './SourceConfigEditor';
 import SourceLineage from './SourceLineage';
+import CameraPreview from './CameraPreview';
 import { MqttBrokerFields } from '@/pages/mqtt-auth/MqttBroker';
 import SourceIngressAccess from './SourceIngressAccess';
 import detailStyles from './source-detail.module.scss';
@@ -74,6 +75,8 @@ import SourceTLSFields from './SourceTLSFields';
 import { useIntegrationDirty, useIntegrationRoute } from './IntegrationTabs';
 import styles from './index.module.scss';
 import { influxDestination, sourceIntegrationLabelKey, missingVendorCredentials } from './source-types';
+import OdbcSchemaBrowser from './OdbcSchemaBrowser';
+import { isOdbc, isOdbcWriter } from './odbc';
 import { configurationErrorMessage } from './configuration-error';
 
 const SourceStreams: FC<{ source: Source; listOnly?: boolean; onCreate?: () => void }> = ({
@@ -211,8 +214,8 @@ const SourceDetail: FC<{
 }> = ({ source, onChanged, embedded = false, onCreateStream }) => {
   const sourceStreamApi = useSourceStreamApi();
   const capability = useCapabilityReadiness('source');
-  const remoteReadOnly = useSourceStreamScope().readOnly;
   const sourceScope = useSourceStreamScope();
+  const remoteReadOnly = sourceScope.readOnly || (source.protocol === 'rtsp' && !!sourceScope.nodeId);
   const t = useTranslate();
   const { modal, message } = App.useApp();
   const { tab, go } = useIntegrationRoute();
@@ -247,6 +250,7 @@ const SourceDetail: FC<{
   const [certificateStatusError, setCertificateStatusError] = useState<string>();
   const [credentialSaveFailed, setCredentialSaveFailed] = useState(false);
   const [managing, setManaging] = useState(false);
+  const [probing, setProbing] = useState<'connection' | 'data'>();
   const [parentResourceRef, setParentResourceRef] = useState('');
   const [discovering, setDiscovering] = useState(false);
   const [{ valid: parametersValid, hasInvalidDraft, issue: configIssue }, setConfigValidity] = useState<{
@@ -402,8 +406,8 @@ const SourceDetail: FC<{
     setShowValidation(true);
     const fieldIssue = configDirty && Object.values(sourceFieldIssues(document))[0];
     if (fieldIssue) {
-      setSaveError(t('SourceStream.' + fieldIssue));
-      focusInvalidSourceField(configRef.current);
+      const shownInline = await focusInvalidSourceField(configRef.current);
+      setSaveError(shownInline ? undefined : t('SourceStream.' + fieldIssue));
       return;
     }
     setSavingSource(true);
@@ -456,9 +460,11 @@ const SourceDetail: FC<{
     }
   };
   const probe = async (mode: 'connection' | 'data' = 'connection') => {
+    if (probing) return;
+    setProbing(mode);
     try {
       const result = await sourceStreamApi.probe(source.id, undefined, mode);
-      if (result.health === 'healthy') message.success(sourceCheckSuccess(result, t));
+      if (result.health === 'healthy') message.success(sourceCheckSuccess(result, source, t));
       else message.error(sourceCheckMessage(result, source.protocol, t));
     } catch {
       // The request layer presents the protocol/runtime failure. Refresh health
@@ -468,6 +474,8 @@ const SourceDetail: FC<{
         onChanged(await sourceStreamApi.source(source.id));
       } catch {
         // A failed refresh must not replace the primary probe error.
+      } finally {
+        setProbing(undefined);
       }
     }
   };
@@ -560,7 +568,7 @@ const SourceDetail: FC<{
     [
       t('SourceStream.model'),
       t(
-        source.document.role === 'server' || source.protocol === 'usb-hid'
+        source.document.role === 'server' || source.protocol === 'usb-hid' || source.protocol === 'rtsp'
           ? 'Workflow.receiveData'
           : source.protocol === 'mqtt'
             ? 'common.subscribe'
@@ -635,7 +643,10 @@ const SourceDetail: FC<{
           children: (
             <div className={styles.section}>
               {deviceAccessCard}
-              {canEdit && (
+              {canEdit && isOdbc(source.document) && !isOdbcWriter(source.document) && (
+                <OdbcSchemaBrowser key={source.revision} source={source} disabled={dirty || managing || savingSource} />
+              )}
+              {canEdit && !isOdbc(source.document) && (
                 <Space.Compact block>
                   {source.protocol === 'opcua' && source.document.role !== 'server' && (
                     <Input
@@ -734,6 +745,7 @@ const SourceDetail: FC<{
                 Boolean(document?.sourceType) ||
                 document?.protocol === 'oauth2' ||
                 document?.protocol === 'opcda' ||
+                isOdbc(source.document) ||
                 (!canEdit && document?.protocol === 'http-api')
               }
               allowOAuth={document?.protocol === 'oauth2'}
@@ -845,22 +857,32 @@ const SourceDetail: FC<{
       {source.protocol !== 'modbus-tcp' && !streamPointsOnly(source.protocol) && resources}
     </div>
   );
+  const cameraPreview = source.protocol === 'rtsp' && canEdit && (
+    <CameraPreview
+      key={source.id + ':' + source.configRevision}
+      source={source}
+      disabled={dirty || managing || savingSource || !!probing || capability.blocked('test')}
+    />
+  );
   const configFooter = (
     <div className={styles['wizard-footer']}>
       {!remoteReadOnly && (
         <ComButton
           auth={ButtonPermission['uns.sourceManage']}
+          loading={probing === 'connection'}
           onClick={() => probe('connection')}
-          disabled={dirty || savingSource || capability.blocked('test')}
+          disabled={dirty || savingSource || !!probing || capability.blocked('test')}
         >
           {t('SourceStream.testConnection')}
         </ComButton>
       )}
-      {!remoteReadOnly && !streamPointsOnly(source.protocol) && (
+      {cameraPreview}
+      {!remoteReadOnly && source.protocol !== 'rtsp' && !streamPointsOnly(source.protocol) && (
         <ComButton
           auth={ButtonPermission['uns.sourceManage']}
+          loading={probing === 'data'}
           onClick={() => probe('data')}
-          disabled={dirty || savingSource || capability.blocked('test')}
+          disabled={dirty || savingSource || !!probing || capability.blocked('test')}
         >
           {t('SourceStream.validateData')}
         </ComButton>
@@ -937,7 +959,7 @@ const SourceDetail: FC<{
               <Alert
                 type={source.dataCheck.health === 'healthy' ? 'success' : 'warning'}
                 showIcon
-                message={`${t('SourceStream.validateData')}: ${source.dataCheck.health === 'healthy' ? sourceCheckSuccess(source.dataCheck, t) : sourceCheckMessage(source.dataCheck, source.protocol, t)}`}
+                message={`${t('SourceStream.validateData')}: ${source.dataCheck.health === 'healthy' ? sourceCheckSuccess(source.dataCheck, source, t) : sourceCheckMessage(source.dataCheck, source.protocol, t)}`}
                 description={
                   source.protocol === 'opcua' &&
                   source.dataCheck.health !== 'healthy' && (
@@ -1002,13 +1024,15 @@ const SourceDetail: FC<{
         </Dropdown>
         {canEdit && (
           <ComButton
-            disabled={dirty || managing || capability.blocked('test')}
+            disabled={dirty || managing || !!probing || capability.blocked('test')}
+            loading={probing === 'connection'}
             icon={<Chemistry />}
             onClick={() => void manageAction(() => probe('connection'))}
           >
             {t('SourceStream.testConnection')}
           </ComButton>
         )}
+        {cameraPreview}
         {(canEdit || canManageCredentials) && (
           <ComButton
             type="primary"

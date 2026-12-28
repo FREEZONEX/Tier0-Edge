@@ -56,6 +56,9 @@ func RegisterNativeDesktopHandlers(server *rest.Server, ctx *svc.ServiceContext,
 	if site == "" {
 		site = nativedesktop.DefaultSiteProfile
 	}
+	if _, ok := nativedesktop.LookupSiteProfile(site); !ok && nativedesktop.ExecutableSite() != site {
+		return
+	}
 	profile, _ := nativedesktop.LookupSiteProfile(site)
 	host := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	d := &nativeDesktop{ctx: ctx, secret: secret, host: host, origin: "http://" + host, site: profile}

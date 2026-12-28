@@ -1,0 +1,32 @@
+.fields {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 12px 16px;
+
+  :global(.ant-input-number) {
+    width: 100%;
+  }
+}
+
+.frame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: min(40dvh, 320px);
+  place-items: center;
+  background: var(--ui-fill-tertiary);
+
+  img {
+    max-width: 100%;
+    max-height: 64dvh;
+    object-fit: contain;
+  }
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

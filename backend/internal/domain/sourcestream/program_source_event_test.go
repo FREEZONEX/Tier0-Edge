@@ -22,6 +22,61 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestSourceMessageProgramMetadataAndFingerprint(t *testing.T) {
+	input := json.RawMessage(`{"value":7}`)
+	ref := ExecutionRef{SourceID: 8, StreamID: 9, VersionID: 10, EntryID: "telemetry"}
+	raw := RawInput{MessageID: "mqtt-message", SourceID: ref.SourceID, TopicID: 11,
+		Input: SourceInput{ResourceRef: "mqtt:factory/pump/telemetry", ReceivedAt: 1234, Data: map[string]any{"value": 7}}}
+	baseInput, baseFingerprint, err := programSourceFingerprint(raw, ref)
+	require.NoError(t, err)
+	require.JSONEq(t, string(input), string(baseInput))
+
+	withMessage := raw
+	withMessage.Input.Message = &SourceMessage{Topic: "factory/pump/telemetry", QoS: 1, Retain: true}
+	require.True(t, withMessage.Input.Message.Valid())
+	for _, invalid := range []SourceMessage{{Topic: "", QoS: 0}, {Topic: "topic", QoS: -1}, {Topic: "topic", QoS: 3}, {Topic: "topic\nname", QoS: 0}, {Topic: strings.Repeat("a", 1025), QoS: 0}} {
+		require.False(t, invalid.Valid())
+	}
+	encodedInput, err := json.Marshal(withMessage.Input)
+	require.NoError(t, err)
+	var decodedInput SourceInput
+	require.NoError(t, json.Unmarshal(encodedInput, &decodedInput))
+	require.Equal(t, withMessage.Input.Message, decodedInput.Message)
+	_, fingerprint, err := programSourceFingerprint(withMessage, ref)
+	require.NoError(t, err)
+	require.NotEqual(t, baseFingerprint, fingerprint)
+	changedQoS := withMessage
+	changedQoS.Input.Message = &SourceMessage{Topic: "factory/pump/telemetry", QoS: 2, Retain: true}
+	_, qosFingerprint, err := programSourceFingerprint(changedQoS, ref)
+	require.NoError(t, err)
+	require.NotEqual(t, fingerprint, qosFingerprint)
+	changedRetain := withMessage
+	changedRetain.Input.Message = &SourceMessage{Topic: "factory/pump/telemetry", QoS: 1, Retain: false}
+	_, retainFingerprint, err := programSourceFingerprint(changedRetain, ref)
+	require.NoError(t, err)
+	require.NotEqual(t, fingerprint, retainFingerprint)
+
+	definition := StreamDefinition{Script: ScriptDefinition{Code: "module.exports=api=>{};"}}
+	request := pureSourceProgramRequest(withMessage, ref, definition, streamexec.ProgramManifest{}, "run", "worker", input)
+	require.Equal(t, string(input), string(request.Input), "script input remains the original payload")
+	var metadata map[string]any
+	require.NoError(t, json.Unmarshal(request.Context, &metadata))
+	require.Equal(t, map[string]any{"topic": "factory/pump/telemetry", "qos": float64(1), "retain": true}, metadata["message"])
+	batchContext, err := collectorMemberContext(definition, ref, withMessage, input)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(batchContext, &metadata))
+	require.Equal(t, map[string]any{"topic": "factory/pump/telemetry", "qos": float64(1), "retain": true}, metadata["message"])
+
+	legacy := pureSourceProgramRequest(raw, ref, definition, streamexec.ProgramManifest{}, "run", "worker", input)
+	require.Equal(t, string(input), string(legacy.Input))
+	metadata = nil
+	require.NoError(t, json.Unmarshal(legacy.Context, &metadata))
+	require.NotContains(t, metadata, "message", "old inputs omit optional message metadata")
+	_, legacyFingerprint, err := programSourceFingerprint(raw, ref)
+	require.NoError(t, err)
+	require.Equal(t, baseFingerprint, legacyFingerprint)
+}
+
 type sourceEventTestExecutor struct {
 	programV2RealExecutor
 	calls atomic.Int32

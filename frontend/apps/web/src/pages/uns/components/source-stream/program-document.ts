@@ -1,6 +1,8 @@
+import { isOdbc, isOdbcWriter } from './odbc.ts';
 import { streamPointsOnly } from './scalar-fields.ts';
 import type { ProgramDocument, ProgramManifest, Source } from '@/apis/core-api/source-stream';
 
+export const CAMERA_EVENTS = 'camera:events';
 export const MAX_PROGRAM_TIMEOUT_MS = 60_000;
 
 export const emptyProgram = `module.exports = function (api) {
@@ -25,6 +27,26 @@ export function sourceInsertionModes(
   }
   if (source.protocol === 'http-api' || source.protocol === 'oauth2')
     return source.document.role === 'server' ? ['http-server'] : ['request'];
+  if (source.protocol === 'rtsp') return ref === CAMERA_EVENTS ? ['source-event'] : [];
+  if (source.protocol === 'ads' && source.document.industrial?.writePoints?.some((p) => ref === 'ads:write:' + p.id))
+    return ['read', 'write'];
+  if (isOdbc(source.document)) {
+    const sql = source.document.sql;
+    if (!sql) return [];
+    if (!isOdbcWriter(source.document))
+      return ref.startsWith('sql:') && Object.hasOwn(sql.queries ?? {}, ref.slice(4)) ? ['read'] : [];
+    const [kind, name, ...extra] = ref.split(':');
+    if (!name || extra.length) return [];
+    const targets =
+      kind === 'sql-insert'
+        ? sql.insertTargets
+        : kind === 'sql-update'
+          ? sql.updateTargets
+          : kind === 'sql-call'
+            ? sql.procedures
+            : undefined;
+    return targets && Object.hasOwn(targets, name) ? ['write'] : [];
+  }
   if (!resource || streamPointsOnly(source.protocol)) return [];
   const supports = (model: string) => resource.models?.includes(model as 'publish' | 'subscribe' | 'request-reply');
   if (source.document.industrial) {
@@ -158,14 +180,16 @@ ${body}
   const qos = source.protocol === 'mqtt' ? (source.document.mqtt?.qos ?? 0) : 0;
   const declaration =
     mode === 'source-event'
-      ? `onMessage({ id: ${JSON.stringify(entryId)}, source: source, resourceRefs: [${reference}], qos: ${qos} }`
+      ? `onMessage({ id: ${JSON.stringify(entryId)}, source: source, resourceRefs: [${reference}]${source.protocol === 'rtsp' ? '' : ', qos: ' + qos} }`
       : `onRequest({ id: ${JSON.stringify(entryId)} }`;
   const result =
     mode === 'source-event' ? 'input' : `await source.${mode}(${reference}${mode === 'read' ? '' : ', input'})`;
   const inputHint =
     mode === 'write'
       ? source.protocol === 'edge-sql'
-        ? '      // Request input: { row: { COLUMN: value } }. Use the configured columns.\n'
+        ? ref.startsWith('sql-call:')
+          ? '      // Request input: { parameters: { PARAMETER: value } }.\n'
+          : '      // Request input: { row: { COLUMN: value } }. Include all configured columns and key fields.\n'
         : source.protocol === 'opcua' || source.protocol === 'snmp' || source.document.industrial
           ? '      // Request input: { value: ... }\n'
           : '      // Request input: { values: [...] } matching the configured range quantity.\n'
@@ -231,6 +255,10 @@ export function sourceProgram(source: Source): string {
   if (['http-api', 'oauth2'].includes(source.protocol) && !source.document.sourceType)
     return `module.exports = function (api) {
 ${sourceRegistration(source, '', source.document.role === 'server' ? 'http-server' : 'request', source.document.role === 'server' ? 'ingress' : 'request')}
+};`;
+  if (source.protocol === 'rtsp')
+    return `module.exports = function (api) {
+${sourceRegistration(source, CAMERA_EVENTS, 'source-event', 'message')}
 };`;
   // Prefer a bounded read, never an alphabetically first write or unfiltered jobs list.
   const vendorReads: Record<string, string> = {

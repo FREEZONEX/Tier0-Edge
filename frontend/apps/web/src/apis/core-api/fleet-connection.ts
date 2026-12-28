@@ -3,6 +3,7 @@ import type { FleetManagementLink } from './fleet-acquisition';
 
 export interface FleetConnectionState extends FleetManagementLink {
   tokenConfigured?: boolean;
+  managementRetry?: { lastAttemptAt: number; nextAttemptAt?: number };
   switch?: {
     state: 'network' | 'registration' | 'verification' | 'ready' | 'cancelled';
     centerUrl: string;
@@ -49,6 +50,10 @@ export interface FleetSyncedUser {
 }
 export const getFleetConnection = (): Promise<FleetConnectionState> =>
   coreApi.post('/v2/fleet/current/get', {}, { _noMessage: true });
+export const reconnectFleetConnection = (
+  binding: Pick<NonNullable<FleetConnectionState['connection']>, 'centerId' | 'nodeId' | 'registeredAt'>
+): Promise<{ state: 'requested' | 'inProgress' }> =>
+  coreApi.post('/v2/fleet/connection/reconnect', binding, { _noMessage: true });
 export const getFleetSyncedUsers = (): Promise<{ list: FleetSyncedUser[]; total: number }> =>
   coreApi.post('/v2/fleet/connection/users', {}, { _noMessage: true });
 

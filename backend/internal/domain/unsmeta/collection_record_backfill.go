@@ -182,7 +182,7 @@ func StageCollectionStorageRecordBackfill(ctx context.Context, destination repo.
 				emit = append(emit, row.event)
 				done = append(done, row.id)
 			}
-			if err := store.EnqueueOutboxBatch(ctx, emit); err != nil {
+			if err := store.EnqueueRecordBackfill(ctx, emit, rows); err != nil {
 				return err
 			}
 			break

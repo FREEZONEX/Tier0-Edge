@@ -4,16 +4,23 @@ import (
 	"context"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"backend/internal/contextx"
+	"backend/internal/domain/common"
 	domainlicense "backend/internal/domain/license"
 	"backend/internal/domain/unsv2"
 	"backend/internal/repo"
 	"github.com/google/uuid"
 )
 
-const MaxLaunchpadAppIDs = 2000
+const (
+	MaxLaunchpadAppIDs  = 2000
+	MaxLaunchpadFolders = 100
+	// 应用中心个人文件夹沿用 SaaS 的名称限制。
+	LaunchpadFolderNameMaxLen = 40
+)
 
 type Launchpad struct {
 	Items       []map[string]any                   `json:"items"`
@@ -70,6 +77,7 @@ func (m *Management) Launchpad(ctx context.Context) (Launchpad, error) {
 	}
 	result.Preferences.OrderedAppIDs = visibleLaunchpadIDs(result.Preferences.OrderedAppIDs, visible)
 	result.Preferences.PinnedAppIDs = visibleLaunchpadIDs(result.Preferences.PinnedAppIDs, visible)
+	result.Preferences.Folders = visibleLaunchpadFolders(result.Preferences.Folders, visible)
 	views, err := storage.Views(ctx, userID, ids)
 	if err != nil {
 		return result, err
@@ -106,6 +114,54 @@ func visibleLaunchpadIDs(ids []string, visible map[string]bool) []string {
 	return result
 }
 
+func visibleLaunchpadFolders(folders []repo.NativeAppLaunchpadFolder, visible map[string]bool) []repo.NativeAppLaunchpadFolder {
+	result := make([]repo.NativeAppLaunchpadFolder, 0, len(folders))
+	for _, folder := range folders {
+		folder.AppIDs = visibleLaunchpadIDs(folder.AppIDs, visible)
+		if len(folder.AppIDs) > 0 {
+			result = append(result, folder)
+		}
+	}
+	return result
+}
+
+func normalizeLaunchpadFolders(folders []repo.NativeAppLaunchpadFolder, visible map[string]bool) error {
+	if len(folders) > MaxLaunchpadFolders {
+		return invalidRequest("Too many Launchpad folders")
+	}
+	folderIDs := make(map[string]bool, len(folders))
+	assigned := make(map[string]bool)
+	for i := range folders {
+		folder := &folders[i]
+		if !validLaunchpadAppID(folder.ID) || folderIDs[folder.ID] {
+			return invalidRequest("Invalid Launchpad folder identity")
+		}
+		folderIDs[folder.ID] = true
+		folder.Name = strings.TrimSpace(folder.Name)
+		if folder.Name == "" || common.ExceedMaxLength(folder.Name, LaunchpadFolderNameMaxLen) {
+			return invalidRequest("Invalid Launchpad folder name")
+		}
+		for _, previous := range folders[:i] {
+			if strings.EqualFold(folder.Name, previous.Name) {
+				return invalidRequest("Duplicate Launchpad folder name")
+			}
+		}
+		if len(folder.AppIDs) == 0 || len(folder.AppIDs) > MaxLaunchpadAppIDs-len(assigned) {
+			return invalidRequest("Invalid Launchpad folder size")
+		}
+		for _, id := range folder.AppIDs {
+			if !validLaunchpadAppID(id) || assigned[id] {
+				return invalidRequest("Invalid or duplicate Launchpad folder App")
+			}
+			if !visible[id] {
+				return forbiddenRequest("App is not available in Launchpad")
+			}
+			assigned[id] = true
+		}
+	}
+	return nil
+}
+
 func validLaunchpadAppID(id string) bool {
 	parsed, err := uuid.Parse(id)
 	return err == nil && parsed != uuid.Nil && parsed.String() == id
@@ -125,7 +181,7 @@ func validateLaunchpadIDs(ids []string) error {
 	return nil
 }
 
-func (m *Management) SaveLaunchpadPreferences(ctx context.Context, revision int64, ordered, pinned []string) (repo.NativeAppLaunchpadPreferences, error) {
+func (m *Management) SaveLaunchpadPreferences(ctx context.Context, revision int64, ordered, pinned []string, folders []repo.NativeAppLaunchpadFolder) (repo.NativeAppLaunchpadPreferences, error) {
 	var result repo.NativeAppLaunchpadPreferences
 	userID, err := launchpadActor(ctx)
 	if err != nil {
@@ -155,7 +211,17 @@ func (m *Management) SaveLaunchpadPreferences(ctx context.Context, revision int6
 			}
 		}
 	}
-	return repo.NewNativeAppLaunchpadRepo(ctx).SavePreferences(ctx, repo.NativeAppLaunchpadPreferences{UserID: userID, Revision: revision, OrderedAppIDs: ordered, PinnedAppIDs: pinned})
+	if err := normalizeLaunchpadFolders(folders, visible); err != nil {
+		return result, err
+	}
+	result, err = repo.NewNativeAppLaunchpadRepo(ctx).SavePreferences(ctx, repo.NativeAppLaunchpadPreferences{
+		UserID: userID, Revision: revision, OrderedAppIDs: ordered, PinnedAppIDs: pinned, Folders: folders,
+	})
+	if err == nil && folders == nil {
+		// 原有目录可能包含已撤权应用，兼容旧客户端的回包也应按当前权限过滤。
+		result.Folders = visibleLaunchpadFolders(result.Folders, visible)
+	}
+	return result, err
 }
 
 // RecordLaunchpadView records an authorized open intent, not an App grant or

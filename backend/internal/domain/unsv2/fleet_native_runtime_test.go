@@ -13,6 +13,49 @@ import (
 	testrequire "github.com/stretchr/testify/require"
 )
 
+// HTTP 请求只在绑定到远程中心的写授权下执行，不能借只读权限或通用管理 API 调用。
+func TestFleetSourceHTTPRequestPermissions(t *testing.T) {
+	nativeEdgeTestProduct(t)
+	ctx := context.Background()
+	s := &Service{}
+	packet := FleetRuntimePacket{
+		Operation: FleetSourceHTTPRequest, Actor: "1/0/",
+		Data:        json.RawMessage(`{"id":"123","configRevision":1,"options":{"method":"GET"}}`),
+		Permissions: []string{"uns.read", "uns.source", "uns.write"},
+	}
+	_, ok := FindResourceOperation(packet.Operation)
+	testrequire.False(t, ok)
+	_, err := PrepareFleetRuntime(ctx, FleetRuntimeRequest{Operation: packet.Operation, Data: packet.Data})
+	testrequire.Error(t, err)
+	expect := func(peer, code string, p FleetRuntimePacket) {
+		t.Helper()
+		_, err := s.ExecuteFleetRuntime(ctx, peer, FleetRuntimeTarget(p), p)
+		var fault *Fault
+		testrequire.ErrorAs(t, err, &fault)
+		testrequire.Equal(t, code, fault.Code)
+	}
+	// Without a runtime only a valid request can reach the availability check.
+	expect("center", "UNAVAILABLE", packet)
+	expect("local", "FORBIDDEN", packet)
+	for i := range packet.Permissions {
+		p := packet
+		p.Permissions = append(append([]string{}, packet.Permissions[:i]...), packet.Permissions[i+1:]...)
+		expect("center", "FORBIDDEN", p)
+	}
+	p := packet
+	p.ReadOnly = true
+	expect("center", "FORBIDDEN", p)
+	p = packet
+	p.MCPRestricted = true
+	p.MCPScopes = []string{"uns.source", "uns.read"}
+	expect("center", "FORBIDDEN", p)
+	p = packet
+	p.Data = json.RawMessage(`{"id":"123","configRevision":1,"url":"https://example.invalid"}`)
+	expect("center", "INVALID_REQUEST", p)
+	_, err = s.ExecuteFleetRuntime(ctx, "center", FleetRuntimeTarget(packet), p)
+	testrequire.Error(t, err)
+}
+
 func TestRuntimeInt64AcceptsExactDecimalStrings(t *testing.T) {
 	for _, value := range []any{"9007199254740993", json.Number("9007199254740993"), int64(9007199254740993)} {
 		testrequire.Equal(t, int64(9007199254740993), int64Number(value))

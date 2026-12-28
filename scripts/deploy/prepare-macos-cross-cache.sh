@@ -71,6 +71,7 @@ mv "$inputs/dmg/$runtime/postgres" "$output/postgres"
 cp "$inputs/dmg/$runtime/licenses/"* "$output/licenses/"
 cp "$inputs/dmg/$resources/"{Tier0Edge.icns,favicon.ico} "$output/artwork/"
 for name in node-mac.tar.gz nats-mac.tar.gz; do tar -xzf "$inputs/$name" -C "$output"; done
+bash "$repo/backend/camera-ffmpeg/build.sh" fetch "$output"
 printf '%s\n' "$arch" > "$output/architecture"
 (cd "$output"; find . -type f -print0 | sort -z | xargs -0 sha256sum > "$work/SHA256SUMS")
 mv "$work/SHA256SUMS" "$output/"

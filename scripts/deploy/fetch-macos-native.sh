@@ -14,6 +14,7 @@ esac
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$1"
 cache=$(cd "$1" && pwd)
+bash "$repo/backend/camera-ffmpeg/build.sh" fetch "$cache"
 helper="$repo/scripts/deploy/macos-native-dependencies.mjs"
 if [[ -f $cache/dependencies-ready.json ]]; then
   node "$helper" "$arch" "$cache" >/dev/null

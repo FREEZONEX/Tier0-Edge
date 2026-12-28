@@ -57,9 +57,13 @@ func TestStreamObservationHTTPReturnsAuthorizedOPCUABatches(t *testing.T) {
 	service := unsv2.New(unsmeta.New(), nil)
 	service.SetSourceRuntime(rt)
 	handler := handlers.UnsV2StreamObservationGetHandler(&svc.ServiceContext{App: &bootstrap.App{UnsV2: service, SourceStream: rt}})
-	post := func(caller contextx.Subject, status int) *httptest.ResponseRecorder {
+	post := func(caller contextx.Subject, status int, body ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequestWithContext(contextx.WithSubject(ctx, caller), http.MethodPost, "/api/core/v2/uns/streams/observation/get", strings.NewReader(fmt.Sprintf(`{"id":"%d"}`, stream.ID)))
+		payload := fmt.Sprintf(`{"id":"%d"}`, stream.ID)
+		if len(body) > 0 {
+			payload = body[0]
+		}
+		req := httptest.NewRequestWithContext(contextx.WithSubject(ctx, caller), http.MethodPost, "/api/core/v2/uns/streams/observation/get", strings.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
@@ -68,6 +72,9 @@ func TestStreamObservationHTTPReturnsAuthorizedOPCUABatches(t *testing.T) {
 	}
 	viewer := contextx.Subject{UserID: 1, AuthType: "session", ResourceKeys: map[string]struct{}{"uns.stream": {}}}
 	got := post(viewer, http.StatusOK)
+	full := post(viewer, http.StatusOK, fmt.Sprintf(`{"id":"%d","view":"full"}`, stream.ID))
+	require.Contains(t, full.Body.String(), `"opcuaAcquisition"`)
+	require.Contains(t, full.Body.String(), `"state":"noEvidence"`)
 	var response struct {
 		Data struct {
 			OPCUAAcquisition []struct {

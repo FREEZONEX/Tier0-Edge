@@ -456,6 +456,8 @@ CREATE TABLE IF NOT EXISTS public.uns_collection_storage_sample_binding (
     last_scan_at timestamptz NOT NULL DEFAULT 'epoch'
 );
 CREATE TABLE IF NOT EXISTS public.uns_collection_storage_sample_backfill (
+    release_at_ms bigint NOT NULL DEFAULT 0,
+    upload_policy_revision bigint,
     binding_id uuid NOT NULL REFERENCES public.uns_collection_storage_sample_binding(id),
     collection_id varchar(128) NOT NULL,
     record_id varchar(128) NOT NULL,
@@ -471,6 +473,8 @@ CREATE INDEX IF NOT EXISTS uns_collection_sample_backfill_pending
     ON public.uns_collection_storage_sample_backfill(binding_id,last_scan_at,sample_time,collection_id,record_id)
     WHERE status='pending';
 CREATE TABLE IF NOT EXISTS public.uns_collection_storage_sample_backfill_batch (
+    release_at_ms bigint NOT NULL DEFAULT 0,
+    upload_policy_revision bigint,
     id bigserial PRIMARY KEY,
     binding_id uuid NOT NULL REFERENCES public.uns_collection_storage_sample_binding(id),
     collection_id varchar(128) NOT NULL,
@@ -627,6 +631,8 @@ CREATE TABLE IF NOT EXISTS public.uns_collection_storage_record_backfill (
     event_id text NOT NULL UNIQUE,
     receive_policy jsonb NOT NULL,
     value jsonb NOT NULL,
+    release_at_ms bigint NOT NULL DEFAULT 0,
+    upload_policy_revision bigint,
     created_at timestamptz NOT NULL DEFAULT now(),
     next_attempt_at timestamptz NOT NULL DEFAULT 'epoch',
     failure text NOT NULL DEFAULT ''

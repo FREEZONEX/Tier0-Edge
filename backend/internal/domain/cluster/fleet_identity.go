@@ -124,6 +124,10 @@ func (s *Service) CollaborationCurrent(ctx context.Context) (any, error) {
 				result["reportTransport"] = job.Channels.Report
 				result["reportCarrier"] = s.reportCarrier(job.Channels)
 				result["reportStatus"] = "pending"
+				if retry := s.management.retry.Load(); retry != nil && retry.binding == conn &&
+					conn.NodeID == job.NodeID && conn.CenterID == job.CenterID && (job.State == "ready" || job.State == "verification") {
+					result["managementRetry"] = retry
+				}
 				if conn.NodeID == job.NodeID && conn.CenterID == job.CenterID && s.managementReady(conn) {
 					result["managementStatus"] = "online"
 					if edge := s.management.edge.Load(); edge.Ready() {

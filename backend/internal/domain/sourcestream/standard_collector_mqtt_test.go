@@ -1,6 +1,7 @@
 package sourcestream
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -23,6 +24,18 @@ const generatedMQTTPureSample = `module.exports = api => {
     const value = Number(ctx.input.value)
     const sample = { value }
     await sink.write({ sample, recordId: 'mqtt-sample', time: ctx.receivedAt })
+  })
+}`
+
+const tryCatchMQTTPureSample = `module.exports = api => {
+  const source = api.sources.use('mqtt')
+  const output = api.uns.use({ access: 'write', collectionId: 'perf' })
+  api.stream.onMessage({ id: 'collect', resourceRefs: ['mqtt:telemetry/value'], source }, async ctx => {
+    try {
+      await output.write({ sample: { value: ctx.input.value }, recordId: 'mqtt-sample', time: ctx.receivedAt })
+    } catch (err) {
+      await output.write({ sample: { value: String(err) }, recordId: 'mqtt-error', time: ctx.receivedAt })
+    }
   })
 }`
 
@@ -103,11 +116,51 @@ module.exports = api => {
 	}
 }
 
+func TestProgramWritesOnlyTryCatchWithoutFinally(t *testing.T) {
+	code := `module.exports = api => {
+  const source = api.sources.use("mqtt")
+  const output = api.uns.use({collectionId: "perf", access: "write"})
+  api.stream.onMessage({id: "collect", source, resourceRefs: ["mqtt:telemetry/value"]}, async ctx => {
+    try {
+      await output.write({recordId: "sensor", sample: {value: ctx.input.value}, time: ctx.receivedAt})
+    } catch (err) {
+      await output.write({recordId: "sensor-error", sample: {value: String(err)}, time: ctx.receivedAt})
+    }
+  })
+}`
+	require.True(t, programWritesOnly(code))
+}
+
+func TestProgramWritesOnlyTryBranches(t *testing.T) {
+	const template = `module.exports = api => {
+  const source = api.sources.use("mqtt")
+  const output = api.uns.use({collectionId: "perf", access: "write"})
+  api.stream.onMessage({id: "collect", source, resourceRefs: ["mqtt:telemetry/value"]}, async ctx => {
+    %s
+  })
+}`
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"catch without finally", `try { await output.write({recordId:"x",sample:{value:1}}) } catch (err) { await output.write({recordId:"e",sample:{value:String(err)}}) }`, true},
+		{"finally", `try { await output.write({recordId:"x",sample:{value:1}}) } finally { await output.write({recordId:"f",sample:{value:2}}) }`, true},
+		{"host call in catch", `try { await output.write({recordId:"x",sample:{value:1}}) } catch (err) { fetch("https://example.com") }`, false},
+		{"host call in finally", `try { await output.write({recordId:"x",sample:{value:1}}) } finally { fetch("https://example.com") }`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, programWritesOnly(fmt.Sprintf(template, tc.body)))
+		})
+	}
+}
+
 func TestBatchableSourcePlan(t *testing.T) {
 	for name, code := range map[string]string{
 		"canonical": canonicalMQTTPureSample,
 		"generated": generatedMQTTPureSample,
 		"legacy":    legacyEntryMQTTPureSample,
+		"try catch": tryCatchMQTTPureSample,
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := ProgramSourceBinding{Alias: "mqtt", SourceID: "17", ConfigRevision: 3, Resources: []string{"mqtt:telemetry/value"}}

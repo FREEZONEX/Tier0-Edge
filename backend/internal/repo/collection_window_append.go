@@ -101,14 +101,16 @@ func MergeCollectionStorageWindows(ctx context.Context, windows []CollectionStor
 		result := tx.Raw(`WITH expected AS MATERIALIZED (
 	 SELECT * FROM jsonb_to_recordset(?::jsonb) AS e(id bigint,version text,events bigint,bytes bigint)
 	), owned AS MATERIALIZED (
-	 SELECT w.id,w.queued_events,w.queued_bytes FROM public.uns_collection_storage_window w JOIN expected e ON e.id=w.id
+	 SELECT w.id,w.queued_events,w.queued_bytes,w.next_retry_time FROM public.uns_collection_storage_window w JOIN expected e ON e.id=w.id
 	 WHERE w.collection_id=? AND w.status='pending' AND w.attempts=0 AND w.locked_by=? AND w.locked_until_time=?
 	 AND w.locked_until_time>floor(extract(epoch FROM statement_timestamp())*1000)::bigint
+     AND w.next_retry_time<=floor(extract(epoch FROM statement_timestamp())*1000)::bigint
 	 AND w.xmin::text=e.version AND w.queued_events=e.events AND w.queued_bytes=e.bytes
 	 AND NOT EXISTS(SELECT 1 FROM public.uns_collection_storage_window_page p WHERE p.window_id=w.id)
 	), updated AS (
 	 UPDATE public.uns_collection_storage_window w SET payload=?::jsonb,
-	 queued_events=(SELECT sum(queued_events) FROM owned),queued_bytes=(SELECT sum(queued_bytes) FROM owned),
+	 next_retry_time=(SELECT max(next_retry_time) FROM owned),
+     queued_events=(SELECT sum(queued_events) FROM owned),queued_bytes=(SELECT sum(queued_bytes) FROM owned),
 	 updated_time=statement_timestamp()
 	 WHERE w.id=? AND (SELECT count(*) FROM owned)=?
 	 AND NOT EXISTS(SELECT 1 FROM public.uns_collection_storage_window o
@@ -147,7 +149,12 @@ func NextCollectionSampleBackfillBinding(ctx context.Context) (CollectionSampleB
  SELECT pg_try_advisory_xact_lock(814206122,100) AS acquired
 ), candidate AS MATERIALIZED (
  SELECT b.id FROM public.uns_collection_storage_sample_binding b
- WHERE (SELECT acquired FROM gate) AND (
+ WHERE (SELECT acquired FROM gate)
+ AND (COALESCE(b.policy->>'targetCollectionId','')<>'' OR EXISTS (
+  ` + collectorTargetSQL + `
+  AND m.collection_id=b.policy->>'collectionId' AND m.center_id=b.policy->>'centerId'
+  AND p.destination_revision::text=b.policy->>'revision'))
+ AND (
  EXISTS(SELECT 1 FROM public.uns_collection_storage_sample_backfill k WHERE k.binding_id=b.id AND k.status='pending')
  OR EXISTS(SELECT 1 FROM public.uns_collection_storage_sample_backfill_batch k WHERE k.binding_id=b.id AND k.status='pending'))
  ORDER BY b.last_scan_at,b.id LIMIT 1 FOR NO KEY UPDATE OF b SKIP LOCKED
@@ -197,19 +204,25 @@ func StageCollectionStorageBackfillWindow(tx *gorm.DB, bindingID, collection, wi
 		return err
 	}
 	var count int64
-	err = tx.Raw(`WITH staged_window AS (
-	 INSERT INTO public.uns_collection_storage_window(window_id,collection_id,payload,queued_events,queued_bytes)
-	 VALUES(?::uuid,?,?::jsonb,?,?) RETURNING id
+	err = tx.Raw(`WITH members AS MATERIALIZED (
+     SELECT * FROM jsonb_to_recordset(?::jsonb) AS v("collectionId" text,"recordId" text,"time" timestamptz,"generation" text)
+    ), staged_window AS (
+     INSERT INTO public.uns_collection_storage_window(window_id,collection_id,payload,queued_events,queued_bytes,next_retry_time)
+     SELECT ?::uuid,?,?::jsonb,?,?,max(k.release_at_ms)
+     FROM public.uns_collection_storage_sample_backfill k JOIN members v
+      ON k.collection_id=v."collectionId" AND k.record_id=v."recordId" AND k.sample_time=v."time" AND k.generation=v."generation"::xid8
+     WHERE k.binding_id=?::uuid AND k.status='pending'
+     HAVING count(*)=? RETURNING id
 	), page AS (
 	 INSERT INTO public.uns_collection_storage_window_page(window_id,offset_index,batch_id,sample_count,payload)
 	 SELECT id,0,?::uuid,?,?::jsonb FROM staged_window RETURNING window_id
 	), removed AS (
 	 DELETE FROM public.uns_collection_storage_sample_backfill k
-	 USING jsonb_to_recordset(?::jsonb) AS v("collectionId" text,"recordId" text,"time" timestamptz,"generation" text)
+	 USING members v
 	 WHERE EXISTS(SELECT 1 FROM page) AND k.binding_id=?::uuid AND k.status='pending'
 	 AND k.collection_id=v."collectionId" AND k.record_id=v."recordId" AND k.sample_time=v."time" AND k.generation=v."generation"::xid8
 	 RETURNING 1
-	) SELECT count(*) FROM removed`, windowID, collection, string(intent), usage.Events, usage.Bytes, batchID, len(keys), string(payload), string(keyJSON), bindingID).Scan(&count).Error
+	) SELECT count(*) FROM removed`, string(keyJSON), windowID, collection, string(intent), usage.Events, usage.Bytes, bindingID, len(keys), batchID, len(keys), string(payload), bindingID).Scan(&count).Error
 	if err != nil {
 		return err
 	}

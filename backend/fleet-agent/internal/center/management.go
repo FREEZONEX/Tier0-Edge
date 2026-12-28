@@ -53,7 +53,7 @@ func startNativeManagement(node *nativeNetworkNode, cfg config.Config) error {
 		return errors.New("FLEET_MANAGEMENT_LISTEN_FAILED")
 	}
 	server := &http.Server{
-		Handler:           managementHandler(cfg),
+		Handler:           managementHandler(cfg, &node.upgrade),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      20 * time.Second,
@@ -69,7 +69,7 @@ func startNativeManagement(node *nativeNetworkNode, cfg config.Config) error {
 	return nil
 }
 
-func managementHandler(cfg config.Config) http.Handler {
+func managementHandler(cfg config.Config, observer *upgradeObserver) http.Handler {
 	provider := managedruntime.New(nil)
 	printers := printerdiag.NewService()
 	networkGate := make(chan struct{}, 1)
@@ -104,7 +104,7 @@ func managementHandler(cfg config.Config) http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, fleetprotocol.ManagementUpgradePrefix) {
-			managementUpgrade(cfg, req, w, r)
+			managementUpgrade(cfg, observer, req, w, r)
 			return
 		}
 		scope := fleetprotocol.ManagementGetScope
@@ -144,10 +144,17 @@ func managementHandler(cfg config.Config) http.Handler {
 // Read the pinned enrollment on every request, so a cleared or switched binding
 // immediately stops trusting its former center. Never fall back to a local token.
 func authorizeManagement(cfg config.Config, authorization, scope, resource string) bool {
+	_, ok := managementIdentity(cfg, authorization, scope, resource)
+	return ok
+}
+
+func managementIdentity(cfg config.Config, authorization, scope, resource string) (fleetprotocol.LocalUpgrade, bool) {
+	var identityBinding fleetprotocol.LocalUpgrade
 	if !cfg.DesiredConnected || !strings.HasPrefix(authorization, "Bearer ") {
-		return false
+		return identityBinding, false
 	}
 	var connection struct {
+		RegisteredAt    int64  `json:"registeredAt"`
 		CenterID        string `json:"centerId"`
 		CenterPublicKey string `json:"centerPublicKey"`
 		NodeID          string `json:"nodeId"`
@@ -156,10 +163,11 @@ func authorizeManagement(cfg config.Config, authorization, scope, resource strin
 		InstallationID string `json:"installationId"`
 	}
 	if readManagementState(cfg.IdentityDir, "connection.json", &connection) != nil || connection.CenterID == "" || connection.NodeID == "" || connection.NodeID != cfg.FleetNodeID || readManagementState(cfg.IdentityDir, "installation.json", &identity) != nil || identity.InstallationID == "" {
-		return false
+		return identityBinding, false
 	}
 	claims, err := fleetprotocol.VerifyServiceToken(strings.TrimPrefix(authorization, "Bearer "), connection.CenterPublicKey)
-	return err == nil && claims.Issuer == connection.CenterID && claims.Subject == "center:"+connection.CenterID && claims.Audience == identity.InstallationID && claims.Scope == scope && claims.ResourceID == resource
+	identityBinding = fleetprotocol.LocalUpgrade{CenterID: connection.CenterID, NodeID: connection.NodeID, InstallationID: identity.InstallationID, RegisteredAt: connection.RegisteredAt}
+	return identityBinding, err == nil && claims.Issuer == connection.CenterID && claims.Subject == "center:"+connection.CenterID && claims.Audience == identity.InstallationID && claims.Scope == scope && claims.ResourceID == resource
 }
 
 var managementRuntimeError = regexp.MustCompile(`^RUNTIME_[A-Z_]{1,80}$`)

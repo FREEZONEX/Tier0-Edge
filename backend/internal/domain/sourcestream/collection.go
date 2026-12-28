@@ -59,7 +59,7 @@ func (d StreamDefinition) EffectiveSource(source SourceDefinition) (RuntimeSourc
 		// Resolve once into runtime-only collection; new documents keep it in Stream.
 		d.Collection = &CollectionDefinition{}
 		switch source.Protocol {
-		case USBHID, TCP:
+		case USBHID, TCP, RTSP:
 			// These inputs have no Stream-specific acquisition parameters.
 		case MQTT:
 			if source.MQTT == nil || source.MQTT.TopicFilters == nil {
@@ -117,6 +117,11 @@ func (d StreamDefinition) EffectiveSource(source SourceDefinition) (RuntimeSourc
 	result := source.Connection()
 	c := d.Collection
 	switch source.Protocol {
+	case RTSP:
+		refs := d.ResourceRefs()
+		if d.Model != Publish || len(refs) != 1 || refs[0] != CameraEventsResource || *c != (CollectionDefinition{}) {
+			return result, invalid("nativeResourceRef", "missingOrUnsupported")
+		}
 	case USBHID:
 		refs := d.ResourceRefs()
 		if d.Model != Publish || len(refs) != 1 || refs[0] != HIDTextResource || *c != (CollectionDefinition{}) {

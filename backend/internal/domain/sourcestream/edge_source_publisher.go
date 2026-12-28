@@ -50,18 +50,19 @@ type edgeSourcePushLane struct {
 	busy, queued, closed bool
 }
 type edgeSourcePublisher struct {
-	resolve  EdgeSourcePushDestination
-	client   *http.Client
-	clientMu sync.Mutex
-	caFile   string
-	ctx      context.Context
-	cancel   context.CancelFunc
-	workers  sync.WaitGroup
-	mu       sync.Mutex
-	closed   bool
-	lanes    map[*edgeSourcePushLane]struct{}
-	ready    []*edgeSourcePushLane
-	wake     chan struct{}
+	resolve     EdgeSourcePushDestination
+	client      *http.Client
+	frameClient *http.Client
+	clientMu    sync.Mutex
+	caFile      string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	workers     sync.WaitGroup
+	mu          sync.Mutex
+	closed      bool
+	lanes       map[*edgeSourcePushLane]struct{}
+	ready       []*edgeSourcePushLane
+	wake        chan struct{}
 }
 
 // ConfigureEdgeSourcePush 装配所有安装方式共用的 Backend 发送入口。
@@ -81,11 +82,15 @@ func (s *Service) ConfigureEdgeSourcePush(resolve EdgeSourcePushDestination, caF
 }
 
 // 只有已认证的云端订阅需要此 client；缺少中心、CA 或公网根不能阻止普通安装启动。
-func (p *edgeSourcePublisher) httpClient() (*http.Client, error) {
+func (p *edgeSourcePublisher) httpClient(frames bool) (*http.Client, error) {
 	p.clientMu.Lock()
 	defer p.clientMu.Unlock()
-	if p.client != nil {
-		return p.client, nil
+	client, timeout := &p.client, edgePushRequestTimeout
+	if frames {
+		client, timeout = &p.frameClient, edgeCameraUploadTimeout
+	}
+	if *client != nil {
+		return *client, nil
 	}
 	roots, err := x509.SystemCertPool()
 	if err != nil {
@@ -101,13 +106,13 @@ func (p *edgeSourcePublisher) httpClient() (*http.Client, error) {
 	transport.DialContext = (&net.Dialer{Timeout: edgePushConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	transport.TLSHandshakeTimeout = edgePushConnectTimeout
-	transport.ResponseHeaderTimeout = edgePushRequestTimeout
+	transport.ResponseHeaderTimeout = timeout
 	transport.MaxConnsPerHost, transport.MaxIdleConnsPerHost = edgePushWorkers, edgePushWorkers
 	transport.MaxIdleConns = edgePushWorkers
 	transport.IdleConnTimeout = 90 * time.Second
-	p.client = &http.Client{Transport: transport, Timeout: edgePushRequestTimeout,
+	*client = &http.Client{Transport: transport, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return p.client, nil
+	return *client, nil
 }
 
 func (p *edgeSourcePublisher) delivery(ctx context.Context, peer string, req EdgeSubscriptionRequest) (edgeSourceDelivery, error) {
@@ -251,7 +256,7 @@ func (p *edgeSourcePublisher) send(lane *edgeSourcePushLane, message edgeSourceM
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+delivery.token)
-	client, err := p.httpClient()
+	client, err := p.httpClient(false)
 	if err != nil {
 		return "tls_unavailable"
 	}
@@ -300,6 +305,9 @@ func (p *edgeSourcePublisher) close() {
 	p.clientMu.Lock()
 	if p.client != nil {
 		p.client.CloseIdleConnections()
+	}
+	if p.frameClient != nil {
+		p.frameClient.CloseIdleConnections()
 	}
 	p.clientMu.Unlock()
 }

@@ -8,7 +8,6 @@ version=$(node "$repo/scripts/deploy/product-package.mjs" plan edge "linux/$arch
 revision=${3:-$(node "$repo/scripts/deploy/product-package.mjs" source-revision)}
 case "$revision" in *[!a-zA-Z0-9._-]*) echo "Invalid build revision" >&2; exit 1;; esac
 policy_key=$(node "$repo/scripts/deploy/product-package.mjs" release-policy-key)
-site_profile=$(cd "$repo" && node --input-type=module -e 'import {resolveSiteProfile} from "./scripts/deploy/product-package.mjs"; process.stdout.write(resolveSiteProfile(process.env.TIER0_NATIVE_SITE_PROFILE, "edge", "native"));')
 cd "$repo/backend"
 go_version=$(awk '$1 == "go" { print $2; exit }' go.mod)
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go$go_version}"
@@ -16,6 +15,6 @@ for entry in 'backend:.' 'stream-executor:./cmd/stream-executor' 'source-runtime
     name=${entry%%:*}
     source=${entry#*:}
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOARM64=v8.0 go build -trimpath -tags ts_omit_useproxy \
-        -ldflags "-s -w -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$version -X backend/internal/runtimeenv.BuildRevision=$revision -X backend/internal/runtimeenv.BuildNativeSiteProfile=$site_profile -X backend/internal/nativeupgrade.ReleasePolicyPublicKey=$policy_key" \
+        -ldflags "-s -w -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$version -X backend/internal/runtimeenv.BuildRevision=$revision -X backend/internal/nativedesktop.SitePins=${TIER0_NATIVE_SITE_PINS:-} -X backend/internal/nativeupgrade.ReleasePolicyPublicKey=$policy_key" \
         -o "$output/$name" "$source"
 done

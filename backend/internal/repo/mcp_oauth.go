@@ -126,6 +126,34 @@ func (r *McpOAuthRepo) Grants(ctx context.Context, userID int64) ([]McpOAuthGran
 	err := r.db.WithContext(ctx).Where("user_id=?", userID).Order("revoked_at ASC, expires_at DESC, created_at DESC").Limit(100).Find(&rows).Error
 	return rows, err
 }
+
+type McpOAuthAdminGrant struct {
+	McpOAuthGrant
+	UserName   string
+	ClientName string
+}
+
+func (r *McpOAuthRepo) AdminGrants(ctx context.Context, keyword string, includeHistory bool, now int64, offset, size int) ([]McpOAuthAdminGrant, int64, error) {
+	q := r.db.WithContext(ctx).Table("sys_mcp_oauth_grant g").
+		Joins("JOIN sys_mcp_oauth_client c ON c.client_id = g.client_id").
+		Joins("LEFT JOIN sys_user_info u ON u.user_id = g.user_id")
+	if !includeHistory {
+		q = q.Where("g.revoked_at = 0 AND g.expires_at > ?", now)
+	}
+	if keyword != "" {
+		pattern := "%" + escapeSQLLike(keyword) + "%"
+		q = q.Where("u.user_name ILIKE ? OR c.name ILIKE ?", pattern, pattern)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []McpOAuthAdminGrant
+	err := q.Select("g.*, u.user_name, c.name AS client_name").
+		Order("g.created_at DESC, g.grant_id DESC").Offset(offset).Limit(size).Scan(&rows).Error
+	return rows, total, err
+}
+
 func (r *McpOAuthRepo) CreateToken(ctx context.Context, row McpOAuthToken) error {
 	return r.db.WithContext(ctx).Create(&row).Error
 }

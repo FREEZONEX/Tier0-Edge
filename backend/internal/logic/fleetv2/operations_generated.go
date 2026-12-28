@@ -16,5 +16,6 @@ func OperationName(handler string) string {
 		"FleetV2ControlGrantsSave":      "controlGrantsSave",
 		"FleetV2CurrentGet":             "currentGet",
 		"FleetV2ConnectionUsers":        "connectionUsers",
+		"FleetV2ConnectionReconnect":    "connectionReconnect",
 		"FleetV2ConnectionConfigure":    "connectionConfigure"}[handler]
 }

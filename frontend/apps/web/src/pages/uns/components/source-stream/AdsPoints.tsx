@@ -2,7 +2,15 @@ import { useState, type ReactNode } from 'react';
 import { Alert, Button, Input, Modal, Table, message } from 'antd';
 import { useTranslate } from '@/hooks';
 import type { NativeResource } from '@/apis/core-api/source-stream';
-import { type AdsPoint, AdsCsvError, adsCandidate, adsPointLimit, mergeAdsPoints, parseAdsCSV } from './ads-points.ts';
+import {
+  type AdsPoint,
+  AdsCsvError,
+  adsCandidate,
+  adsPointLimit,
+  mergeAdsPoints,
+  parseAdsCSV,
+  tpySymbols,
+} from './ads-points.ts';
 
 type BrowseAds = (query: string) => Promise<NativeResource[]>;
 
@@ -26,6 +34,7 @@ export default function AdsPoints({
   const t = useTranslate();
   const [file, setFile] = useState<HTMLInputElement | null>(null);
   const [items, setItems] = useState<NativeResource[]>();
+  const [offline, setOffline] = useState<NativeResource[]>();
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<NativeResource[]>([]);
   const [query, setQuery] = useState('');
@@ -41,6 +50,11 @@ export default function AdsPoints({
           : t('Fieldbus.ads.invalid')
     );
   const search = async (q: string) => {
+    if (offline) {
+      setSelected([]);
+      setItems(offline.filter((item) => item.name.toLowerCase().includes(q.trim().toLowerCase())));
+      return;
+    }
     if (!browse || loading) return;
     setLoading(true);
     setSelected([]);
@@ -48,6 +62,7 @@ export default function AdsPoints({
       setItems(await browse(q.trim()));
     } catch {
       setItems(undefined);
+      setOffline(undefined);
     } finally {
       setLoading(false);
     }
@@ -62,6 +77,7 @@ export default function AdsPoints({
       mergeAdsPoints(points, rows);
       onChange(rows);
       setItems(undefined);
+      setOffline(undefined);
     } catch (err) {
       invalid(err);
     }
@@ -81,12 +97,25 @@ export default function AdsPoints({
       <input
         type="file"
         ref={setFile}
-        accept=".csv"
+        accept=".csv,.tpy"
         style={{ display: 'none' }}
         onChange={async (e) => {
           const f = e.target.files?.[0];
           e.target.value = '';
           if (!f) return;
+          if (/\.tpy$/i.test(f.name)) {
+            try {
+              if (f.size > 16 * 1024 * 1024) throw new Error('limit');
+              const symbols = tpySymbols(await f.text());
+              setQuery('');
+              setSelected([]);
+              setOffline(symbols);
+              setItems(symbols);
+            } catch {
+              message.error(t('Fieldbus.ads.badTpy'));
+            }
+            return;
+          }
           if (f.size > 512 * 1024) {
             invalid();
             return;
@@ -99,9 +128,12 @@ export default function AdsPoints({
         }}
       />
       <Modal
-        open={!!items && !!browse}
+        open={!!items}
         title={t('Fieldbus.ads.browse')}
-        onCancel={() => setItems(undefined)}
+        onCancel={() => {
+          setItems(undefined);
+          setOffline(undefined);
+        }}
         okText={t('common.add') + ' (' + selected.length + ')'}
         okButtonProps={{ disabled: loading || !selected.length || overLimit }}
         onOk={() => append(selected.map((i) => adsCandidate(i)!))}

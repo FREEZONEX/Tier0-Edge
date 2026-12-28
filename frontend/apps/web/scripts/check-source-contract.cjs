@@ -11,6 +11,7 @@ const declaration = source.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'readSourceDocument'
 );
 const fixture = { exports: {} };
+fixture.cameraFields = require('../src/pages/uns/components/source-stream/source-field-validation.ts').cameraFields;
 fixture.validSourceType = require('../src/pages/uns/components/source-stream/source-types.ts').validSourceType;
 vm.runInNewContext(
   ts.transpileModule(declaration.getText(source), {
@@ -872,6 +873,17 @@ test('named credentials never invent saved values and replace only explicitly su
     }).kind,
     'basic'
   );
+});
+
+test('RTSP editor accepts a local fixed-rate client with one camera configuration', () => {
+  const camera = { maxFps: 0.2, maxWidth: 640, jpegQuality: 80, sampling: { mode: 'fixed' } };
+  const doc = { ...base, mqtt: undefined, protocol: 'rtsp', role: 'client', endpoint: 'rtsp://camera/main', camera };
+  assert.deepEqual(JSON.parse(JSON.stringify(parse(doc).camera)), camera);
+  assert.equal(parse({ ...doc, role: 'server' }), undefined);
+  assert.equal(parse({ ...doc, runtimeLocation: 'remote' }), undefined);
+  assert.equal(parse({ ...doc, mqtt: base.mqtt }), undefined);
+  assert.equal(parse({ ...doc, camera: { ...camera, maxFps: '1' } }), undefined);
+  assert.equal(parse({ ...doc, camera: { ...camera, sampling: {} } }), undefined);
 });
 
 test('HTTP and OAuth connection contracts remain independently editable', () => {

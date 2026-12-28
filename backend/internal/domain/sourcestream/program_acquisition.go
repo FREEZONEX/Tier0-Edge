@@ -27,12 +27,29 @@ func programAcquiredSource(source SourceDefinition, resources []string, acquisit
 	if source.Protocol == CenterEdgeSource {
 		return result, repo.ErrInvalidArgument
 	}
+	// 回写目标由连接固定，不能复用采集点表中的同名 ID。
+	if source.Protocol == ADS && len(acquisition) == 0 && len(resources) > 0 {
+		reader, err := source.industrialReader()
+		if err != nil {
+			return result, err
+		}
+		for _, ref := range resources {
+			if !reader.CanWrite(ref) {
+				return result, invalid("resources", "resourceMismatch")
+			}
+		}
+		return result, nil
+	}
 	allowed := map[string]bool{"resourceRefs": true}
 	switch source.Protocol {
 	case ADS, EtherCAT, IOLink, KeyenceIV2, PROFINET, PROFIBUS:
 		allowed["points"], allowed["pollIntervalMs"] = true, true
 		allowed["method"] = source.Protocol == ADS
 		result.WatchIndustrial = &industrialread.Acquisition{PollIntervalMs: 1000}
+	case RTSP:
+		if len(resources) != 1 || resources[0] != CameraEventsResource {
+			return result, invalid("resources", "resourceMismatch")
+		}
 	case EdgeSQL:
 		allowed["queries"] = source.connectionOnlySQL()
 	case OPCDA:
@@ -169,7 +186,7 @@ func programAcquiredSource(source SourceDefinition, resources []string, acquisit
 			if json.Unmarshal(raw, &result.streamQueries) != nil || len(result.streamQueries) == 0 || len(result.streamQueries) != len(resources) {
 				return result, invalid(path, "resourceMismatch")
 			}
-			if !validSQLQueries(result.streamQueries) {
+			if !validSQLQueries(result.streamQueries) || (source.IsODBC() && !validODBCQueries(result.streamQueries)) {
 				return result, invalid(path, "invalid")
 			}
 			for _, ref := range resources {
@@ -489,6 +506,8 @@ func (s *Service) configuredProgramWatch(ctx context.Context, row repo.Source, d
 		}
 		_, ok := reader.Find(ref)
 		return ok, nil
+	case RTSP:
+		return ref == CameraEventsResource, nil
 	case USBHID:
 		return ref == HIDTextResource, nil
 	case OPCUA:
@@ -749,6 +768,9 @@ func (p ExecutionPlan) programWatchSource(source SourceDefinition) (RuntimeSourc
 		return effective, err
 	}
 	query := p.ProgramWatchQuery()
+	if source.Protocol == RTSP && query.QoS != 0 {
+		return effective, invalid("qos", "unsupported")
+	}
 	if effective.WatchIndustrial != nil {
 		if len(resources) != len(query.ResourceRefs) {
 			return effective, invalid("acquisition.points", "resourceMismatch")

@@ -251,16 +251,16 @@ export default function NativeAppPanel({ launchpad = false }: { launchpad?: bool
         environment: [],
       };
       const existingId = replace?.status !== 'notInstalled' ? replace?.appId || preview.existingApp?.appId : undefined;
-      if (existingId) {
+      // 同源预检已合并已安装应用的部署设置和新包信息，再读旧配置会覆盖新名称。
+      const sameApp = preview.existingApp?.appId === existingId;
+      if (existingId && (!sameApp || !preview.configuration)) {
         const saved = await getNativeAppConfiguration(existingId);
-        const declaredEnvironment =
-          preview.existingApp?.appId === existingId ? preview.configuration?.environment : undefined;
         nextConfiguration = {
           ...saved.configuration,
           accessMode: saved.configuration.accessMode || 'path',
           port: saved.configuration.port || 0,
           domains: saved.configuration.domains || [],
-          ...(declaredEnvironment ? { environment: declaredEnvironment } : {}),
+          ...(sameApp ? { name: preview.name, description: preview.description || '' } : {}),
         };
         preview.capabilities = saved.capabilities;
       }

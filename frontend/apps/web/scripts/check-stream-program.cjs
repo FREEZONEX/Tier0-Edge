@@ -14,7 +14,11 @@ const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const fixture = { exports: {} };
-vm.runInNewContext(compiled, { module: fixture, exports: fixture.exports, require: createRequire(file) }, { filename: file });
+vm.runInNewContext(
+  compiled,
+  { module: fixture, exports: fixture.exports, require: createRequire(file) },
+  { filename: file }
+);
 const {
   initialProgram,
   readProgramDocument,
@@ -204,6 +208,19 @@ test('Source entry uses stable ID and escaped resources, with MQTT subscription 
   const empty = initialProgram({ ...source, resources: [] }).script;
   assert.match(empty, /Discover a supported resource in Source 8101/);
   new vm.Script(empty);
+});
+test('RTSP subscribes before discovery without granting read or publish access', async () => {
+  const source = sourceFixture('rtsp', []);
+  const registered = registerGenerated(initialProgram(source).script);
+  const input = { kind: 'status', state: 'disconnected' };
+  assert.deepEqual(await registered.execute('message', input), input);
+  assert.deepEqual(registered.sources, [{ id: '8101', resources: ['camera:events'] }]);
+  assert.deepEqual(normalize(registered.entries[0].resourceRefs), ['camera:events']);
+  assert.equal(registered.entries[0].qos, undefined);
+  assert.deepEqual(normalize(sourceInsertionModes(source, 'camera:events')), ['source-event']);
+  assert.deepEqual(normalize(sourceInsertionModes(source, 'camera:other')), []);
+  for (const mode of ['read', 'publish', 'write', 'invoke'])
+    assert.equal(sourceInsertionSnippet(source, 'camera:events', mode, 'forbidden'), undefined);
 });
 test('Topic insertion is a stable string handle and buffered write', () => {
   const script = initialProgram(undefined, 9101).script;

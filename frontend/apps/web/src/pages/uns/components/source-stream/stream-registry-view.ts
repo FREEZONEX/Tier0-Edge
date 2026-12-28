@@ -63,8 +63,8 @@ function hasInfluxOutput(doc?: ProgramDocument): boolean {
 
 export function resolveStreamFlow(
   stream: Stream,
-  sourceNames: Record<string, string>,
-  resourceNames: Record<string, string>
+  sourceNames?: Record<string, string>,
+  resourceNames?: Record<string, string>
 ): StreamFlowSummary | undefined {
   const manifest = activeManifest(stream);
   const doc = activeProgramDocument(stream);
@@ -72,7 +72,7 @@ export function resolveStreamFlow(
     { connections?: Array<{ id?: string; name?: string }> } | undefined;
   const workflowConnections = workflow?.connections;
   const workflowSourceNameById = new Map<string, string>();
-  if (Array.isArray(workflowConnections)) {
+  if (sourceNames && Array.isArray(workflowConnections)) {
     for (const item of workflowConnections) {
       if (item?.id && item?.name) workflowSourceNameById.set(String(item.id), item.name);
     }
@@ -84,16 +84,16 @@ export function resolveStreamFlow(
     ...(hasRuntimeID(stream.sourceId) ? [String(stream.sourceId)] : []),
   ]);
   const sourceLabels = uniqueNonEmpty(
-    rawSourceIds.map((id) => sourceNames[id] || workflowSourceNameById.get(id) || `#${id}`)
+    rawSourceIds.map((id) => sourceNames?.[id] || workflowSourceNameById.get(id) || `#${id}`)
   );
 
   const topics = manifest?.topics ?? [];
   const targetLabels = uniqueNonEmpty([
-    ...(stream.collectionFlow?.collectionIds.map((id) => resourceNames[id] || id) ?? []),
+    ...(stream.collectionFlow?.collectionIds.map((id) => resourceNames?.[id] || id) ?? []),
     ...topics.map((topic) => {
       const id = topic.collectionId || topic.topicId;
       if (!id) return undefined;
-      return resourceNames[id] || id;
+      return resourceNames?.[id] || id;
     }),
     ...(hasInfluxOutput(doc) ? ['InfluxDB'] : []),
   ]);

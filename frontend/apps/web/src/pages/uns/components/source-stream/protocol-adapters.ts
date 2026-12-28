@@ -1,9 +1,12 @@
 import type { NativeResource, Protocol, Source } from '@/apis/core-api/source-stream';
+import { isOdbc, isOdbcWriter, odbcTargets, splitNames } from './odbc.ts';
+import { adsValueType } from './ads-points.ts';
 import { influxDestination } from './source-types.ts';
 
 export type StreamIntent = 'collect' | 'writeback' | 'workflow';
 
-export type WritebackTransport = 'opcua-variable' | 'modbus-range' | 'fieldbus-point' | 'mqtt-publish' | 'http-request';
+export type WritebackTransport =
+  'opcua-variable' | 'modbus-range' | 'fieldbus-point' | 'mqtt-publish' | 'http-request' | 'sql-target';
 
 export type WritebackValueKind =
   'number' | 'integer' | 'boolean' | 'string' | 'uint16-array' | 'boolean-array' | 'json';
@@ -38,6 +41,7 @@ export type ProtocolAdapterId =
   | 'bacnet-ip'
   | 'snmp'
   | 'mqtt'
+  | 'odbc'
   | 'http-client'
   | 'readonly';
 
@@ -118,6 +122,11 @@ export function opcdaResourceItemId(resource: Pick<NativeResource, 'id' | 'metad
   const metadata = resource.metadata?.itemId;
   if (typeof metadata === 'string' && metadata) return metadata;
   return resource.id.startsWith('opcda:') ? resource.id.slice('opcda:'.length) : resource.id;
+}
+
+export function opcdaResourceIsItem({ metadata }: Pick<NativeResource, 'metadata'>): boolean {
+  // 兼容只返回 browsable 的节点。新版同一 ItemID 可同时是分支和点位。
+  return metadata?.isItem === true || (metadata?.isItem === undefined && !metadata?.browsable);
 }
 
 /** Maps OPC DA data type metadata names to writeback form kinds. */
@@ -491,6 +500,24 @@ export const PROTOCOL_ADAPTERS: readonly StreamProtocolAdapter[] = [
   opcdaAdapter,
   modbusTcpAdapter,
   {
+    id: 'ads',
+    matches: (source) => source.protocol === 'ads' && !!source.document?.industrial?.writePoints?.length,
+    capabilities: { ...opcdaAdapter.capabilities },
+    availableIntents: () => ['collect', 'writeback', 'workflow'],
+    listWritableCandidates: (source) =>
+      (source.document.industrial?.writePoints ?? []).map(({ id, address, dataType }) => {
+        const valueKind = adsValueType(dataType);
+        return {
+          resourceRef: 'ads:write:' + id,
+          label: id,
+          valueKind,
+          defaultValue: ['LINT', 'ULINT', 'LWORD'].includes(dataType) ? '0' : defaultValueForKind(valueKind),
+          dataType,
+          detail: address,
+        };
+      }),
+  },
+  {
     ...readOnlyTagCollection,
     id: 'ads',
     matches: (source) => source.protocol === 'ads',
@@ -517,6 +544,31 @@ export const PROTOCOL_ADAPTERS: readonly StreamProtocolAdapter[] = [
     matches: (source) => source.builtin === 'local-mqtt-broker',
   },
   mqttAdapter,
+  {
+    id: 'odbc',
+    matches: (source) => isOdbcWriter(source.document),
+    capabilities: { ...readOnlyAdapter.capabilities, writeback: true, writebackTransport: 'sql-target' },
+    availableIntents: () => ['writeback', 'workflow'],
+    listWritableCandidates: (source) =>
+      odbcTargets(source.document.sql).map((target) => {
+        const names = [...splitNames(target.keys), ...splitNames(target.fields)];
+        const values = Object.fromEntries(names.map((name) => [name, null]));
+        return {
+          resourceRef: 'sql-' + target.kind + ':' + target.name,
+          label: target.name,
+          dataType: target.kind.toUpperCase(),
+          valueKind: 'json',
+          defaultValue: target.kind === 'call' ? { parameters: values } : { row: values },
+          detail: target.object + ' (' + names.join(', ') + ')',
+        };
+      }),
+  },
+  {
+    ...readOnlyAdapter,
+    id: 'odbc',
+    matches: (source) => isOdbc(source.document),
+    availableIntents: () => ['collect', 'workflow'],
+  },
   httpClientAdapter,
   readOnlyAdapter,
 ];
@@ -530,6 +582,7 @@ export function protocolSupportsLiveReadback(protocol: Protocol): boolean {
   return (
     protocol === 'opcua' ||
     protocol === 'opcda' ||
+    protocol === 'ads' ||
     protocol === 'modbus-tcp' ||
     protocol === 's7' ||
     protocol === 'knxnet-ip' ||

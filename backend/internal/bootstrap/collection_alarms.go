@@ -62,15 +62,21 @@ func (a *App) startLocalCollectionAlarms(ctx context.Context) {
 }
 
 func (a *App) runLocalPointAlarmDelivery(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-a.AlarmEdge.LocalDeliveryReady():
+		case <-timer.C:
 		}
-		for _, event := range a.AlarmEdge.LocalPending(32) {
+		delay := 5 * time.Minute
+		pending := a.AlarmEdge.LocalPending(32)
+		if len(pending) == 32 {
+			delay = 0
+		}
+		for _, event := range pending {
 			call, cancel := context.WithTimeout(ctx, 4*time.Second)
 			err := a.AlarmCenter.DeliverLocal(call, event)
 			cancel()
@@ -79,25 +85,31 @@ func (a *App) runLocalPointAlarmDelivery(ctx context.Context) {
 			}
 			if err != nil {
 				logx.WithContext(ctx).Errorf("Local point alarm delivery deferred: %v", err)
+				delay = 5 * time.Second
 				break
 			}
 		}
+		timer.Reset(delay)
 	}
 }
 
 func (a *App) runCollectionAlarmDelivery(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-a.AlarmEdge.DeliveryReady():
+		case <-timer.C:
 		}
+		timer.Reset(5 * time.Minute)
 		edge := a.AlarmEdge
 		if !a.Cluster.CollaborationEnabled() || edge == nil || !edge.HasPending() {
 			continue
 		}
+		// 只有待发事件才重试离线连接。确认一批后立即进入下一批。
+		timer.Reset(5 * time.Second)
 		target, err := a.Cluster.CollectionAlarmTarget()
 		if err != nil {
 			continue
@@ -108,6 +120,7 @@ func (a *App) runCollectionAlarmDelivery(ctx context.Context) {
 		}
 		events := edge.PendingFor(target, 64)
 		if len(events) == 0 {
+			timer.Reset(5 * time.Minute)
 			continue
 		}
 		accepted, err := a.sendCollectionAlarms(ctx, target, events)
@@ -121,6 +134,8 @@ func (a *App) runCollectionAlarmDelivery(ctx context.Context) {
 		if err == nil && len(accepted) > 0 {
 			if err := edge.AcknowledgeEvents(accepted); err != nil {
 				logx.WithContext(ctx).Errorf("Fleet acquisition alarm receipts will be retried: %v", err)
+			} else {
+				timer.Reset(0)
 			}
 		}
 	}

@@ -87,6 +87,12 @@ type McpOAuthDecisionReq {
 type McpOAuthGrantRevokeReq {
     GrantId string `json:"grantId"`
 }
+type McpOAuthAdminGrantsReq {
+    Page int `form:"page,optional,default=1"`
+    Size int `form:"size,optional,default=10"`
+    Keyword string `form:"keyword,optional"`
+    IncludeHistory bool `form:"includeHistory,optional"`
+}
 
 @server(
     prefix: "/.well-known"
@@ -138,5 +144,20 @@ service backend {
     @handler McpOAuthGrants
     get /grants returns (Envelope)
     @handler McpOAuthGrantRevoke
+    post /grants/revoke (McpOAuthGrantRevokeReq) returns (Envelope)
+}
+
+// 管理员只能查看和撤销授权，不能代替用户批准授权。
+@server(
+    prefix: /api/core/mcp/oauth/admin
+    group: core/mcpoauth
+    middleware: SessionAuth, Permission
+    maxBytes: 16384
+    timeout: 15s
+)
+service backend {
+    @handler McpOAuthAdminGrants
+    get /grants (McpOAuthAdminGrantsReq) returns (Envelope)
+    @handler McpOAuthAdminGrantRevoke
     post /grants/revoke (McpOAuthGrantRevokeReq) returns (Envelope)
 }

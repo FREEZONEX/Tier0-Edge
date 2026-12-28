@@ -214,6 +214,20 @@ func admitProgramV2Run(tx *gorm.DB, item StreamRun, activeOnly bool, binding *pr
 // Store the evaluated outputs once. Topic commit retries use this task rather
 // than running the script (and device effects) again.
 func (r *SourceStreamRepo) PutProgramV2Task(ctx context.Context, item StreamTask, run StreamRun) (StreamTask, error) {
+	return r.putProgramV2Task(ctx, item, run, nil, 0)
+}
+
+// PutCompletedProgramV2Task persists a result that has no output sink to
+// commit and marks its Task and Run succeeded in the same transaction.
+func (r *SourceStreamRepo) PutCompletedProgramV2Task(ctx context.Context, item StreamTask, run StreamRun, summary string, durationMs int64) (StreamTask, error) {
+	incoming, err := programV2TaskCompletion(item.ID, "succeeded", summary, durationMs)
+	if err != nil {
+		return item, err
+	}
+	return r.putProgramV2Task(ctx, item, run, incoming, durationMs)
+}
+
+func (r *SourceStreamRepo) putProgramV2Task(ctx context.Context, item StreamTask, run StreamRun, completion map[string]json.RawMessage, durationMs int64) (StreamTask, error) {
 	if item.ID != run.ID || item.EntryID != run.EntryID || item.StreamID != run.StreamID || item.VersionID != run.VersionID || item.SourceID != run.SourceID || item.Model != "program" ||
 		!json.Valid([]byte(item.Output)) || len(item.Output) > streamexec.MaxProgramDataBytes {
 		return item, ErrInvalidArgument
@@ -241,9 +255,46 @@ func (r *SourceStreamRepo) PutProgramV2Task(ctx context.Context, item StreamTask
 			return err
 		}
 		item = frozen
+		if completion != nil {
+			if frozen.Status == "pending" && admitted.Status == "processing" {
+				if err := finishLockedProgramV2Task(tx, admitted, completion, durationMs); err != nil {
+					return err
+				}
+			} else if err := finishProgramV2Task(tx, item.ID, "succeeded", completion, durationMs); err != nil {
+				return err
+			}
+			item.Status = "succeeded"
+		}
 		return nil
 	})
 	return item, normalizeDBError(err)
+}
+
+// finishLockedProgramV2Task completes a freshly frozen Task whose Run row is
+// already locked by the same transaction. It preserves finishProgramV2Task's
+// summary merge rules without another row-lock round trip.
+func finishLockedProgramV2Task(tx *gorm.DB, run StreamRun, incoming map[string]json.RawMessage, durationMs int64) error {
+	if run.Model != "program" || run.Status != "processing" {
+		return ErrConflict
+	}
+	var original map[string]json.RawMessage
+	if json.Unmarshal([]byte(run.Summary), &original) != nil || original == nil {
+		return ErrInvalidArgument
+	}
+	if hash, ok := original["requestHash"]; ok {
+		if replacement, present := incoming["requestHash"]; present && !sameProgramDocument(string(hash), string(replacement)) {
+			return ErrConflict
+		}
+		incoming["requestHash"] = hash
+	}
+	if expiry, ok := original["replayExpiresAt"]; ok {
+		incoming["replayExpiresAt"] = expiry
+	}
+	encoded, err := json.Marshal(incoming)
+	if err != nil || len(encoded) > 1024*1024 {
+		return ErrInvalidArgument
+	}
+	return updateProgramTaskCompletion(tx, run.ID, "succeeded", string(encoded), durationMs)
 }
 
 // ResolveProgramV2PreparationFailure is only called by the execution owner

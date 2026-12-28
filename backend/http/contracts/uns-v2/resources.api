@@ -726,6 +726,7 @@ type (
     }
     UnsV2StreamObservationGetReq {
         Id interface{} `json:"id,optional,omitempty"`
+        View interface{} `json:"view,optional,omitempty"`
     }
     UnsV2StreamDiagnosticRecordsReq {
         Id interface{} `json:"id,optional,omitempty"`

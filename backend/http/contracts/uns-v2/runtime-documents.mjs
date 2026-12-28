@@ -91,7 +91,7 @@ export function runtimeDocumentContract(schemas) {
   add('streamProgramList','streams/program/list','stream',false,{...page,sourceId:id,model:text,status:text,includeDocument:{type:'boolean',default:false}},[],'List native Stream summaries; includeDocument requires Stream manage permission.');
   add('streamProgramDelete','streams/program/delete','stream',true,guard,['id','expectedRevision'],'Stop and remove a native Stream using the existing lifecycle.');
   add('streamDocumentDisable','streams/documents/disable','stream',true,{...guard,expectedActiveVersion:id},['id','expectedRevision','expectedActiveVersion'],'Stop a Stream with draft and active version guards. Does not require a healthy execution worker.');
-  add('streamObservationGet','streams/observation/get','stream',false,{id},['id'],'Read native deployment and current-release diagnostics over the last 24 hours from durable run receipts. Historical success and local acceptance do not prove target persistence. No program source is returned and no execution is triggered.');
+  add('streamObservationGet','streams/observation/get','stream',false,{id,view},['id'],'Read native deployment and current-release diagnostics over the last 24 hours from durable run receipts. Historical success and local acceptance do not prove target persistence. No program source is returned and no execution is triggered.');
   // Enterprise monitoring reads the same release and minute buckets as the registry.
   add('streamDiagnosticRecords','streams/diagnostics/records','stream',false,{
     id,versionId:id,bucket:{type:'integer',minimum:1},scope:{type:'string',enum:['minute','failures24h','issues24h']},

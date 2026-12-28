@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -139,6 +140,8 @@ type Service struct {
 	deferredMQTTClosed  bool
 	sourceIndexMu       sync.Mutex
 	sourceIndexes       map[ExecutionRef]*sourceResourceIndex
+	rawProbeMu          sync.Mutex
+	rawProbeUnsupported map[ExecutionRef]struct{}
 	pointSubscribers    map[ExecutionRef]*pointMQTTSubscription
 	executionEvidence   executionEvidence
 	subscriptionMu      sync.Mutex
@@ -208,6 +211,14 @@ func (s *Service) SetProgramUNS(reader func(context.Context, int64) (json.RawMes
 }
 
 func (s *Service) releaseSource(id int64) {
+	s.subscriptionMu.Lock()
+	for key, sub := range s.subscriptions {
+		if sub.camera != nil && sub.request.ID == fmt.Sprint(id) {
+			sub.cancel()
+			delete(s.subscriptions, key)
+		}
+	}
+	s.subscriptionMu.Unlock()
 	s.closeOpenProtocolSource(id)
 	s.closeSalesforceSource(id)
 	if s.httpManager != nil {
@@ -280,8 +291,14 @@ func parseDocument[T any](input any) (T, string, error) {
 		}
 		return result, "", invalid("document", "invalidType")
 	}
-	if def, source := any(result).(SourceDefinition); source && def.Protocol == CenterEdgeSource {
-		return result, "", invalid("protocol", "internalReferenceOnly")
+	if def, source := any(result).(SourceDefinition); source {
+		if def.RuntimeLocation == "" {
+			def.RuntimeLocation = "local"
+			result = any(def).(T)
+		}
+		if def.Protocol == CenterEdgeSource {
+			return result, "", invalid("protocol", "internalReferenceOnly")
+		}
 	}
 	if len(raw) > streamexec.MaxJSONBytes {
 		opcua := false
@@ -336,7 +353,7 @@ func containsSecret(value any) bool {
 	}
 	return false
 }
-func (s *Service) sourceView(item repo.Source) map[string]any {
+func (s *Service) sourceView(ctx context.Context, item repo.Source) map[string]any {
 	var document any
 	_ = json.Unmarshal([]byte(item.Document), &document)
 	resources := []NativeResource{}
@@ -346,10 +363,14 @@ func (s *Service) sourceView(item repo.Source) map[string]any {
 		_ = json.Unmarshal([]byte(item.Resources), &resources)
 	}
 	view := map[string]any{"id": item.ID, "name": item.Name, "protocol": item.Protocol, "document": document, "revision": item.Revision, "configRevision": item.ConfigRevision, "health": item.Health, "healthMessage": item.HealthMessage, "resources": resources, "checkedAt": item.CheckedAt, "lastDataAt": item.LastDataAt, "createdAt": item.CreatedAt, "updatedAt": item.UpdatedAt}
+	if subject, _ := contextx.SubjectFrom(ctx); item.Protocol == string(RTSP) && subject.FleetTask != nil {
+		delete(view, "document")
+	}
 	if item.Builtin != "" {
 		view["builtin"] = item.Builtin
 	}
-	view["desiredState"], view["runtimeState"] = item.DesiredState, item.DesiredState
+	view["desiredState"] = item.DesiredState
+	view["runtimeState"] = "unknown"
 	if item.ConnectionCheck != nil {
 		view["connectionCheck"] = item.ConnectionCheck
 	}
@@ -520,13 +541,13 @@ func (s *Service) Sources(ctx context.Context, f repo.SourceFilter) (map[string]
 	}
 	views := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		views = append(views, s.sourceHTTPView(item))
+		views = append(views, s.sourceHTTPView(ctx, item))
 	}
 	return map[string]any{"list": views, "total": total}, nil
 }
 
-func (s *Service) sourceHTTPView(item repo.Source) map[string]any {
-	view := s.sourceView(item)
+func (s *Service) sourceHTTPView(ctx context.Context, item repo.Source) map[string]any {
+	view := s.sourceView(ctx, item)
 	var def SourceDefinition
 	if json.Unmarshal([]byte(item.Document), &def) == nil && def.Protocol == HTTP && def.ConnectionRole() == ServerRole && def.HTTP != nil {
 		view["httpServer"] = s.httpServers.View(item.ID, def.HTTP.Port)
@@ -544,7 +565,7 @@ func (s *Service) Source(ctx context.Context, id int64) (map[string]any, error) 
 	if item.Builtin == repo.LocalBrokerSource && s.mqttServerDisabled {
 		return nil, mqtt.ErrManagedDisabled
 	}
-	view := s.sourceView(item)
+	view := s.sourceView(ctx, item)
 	if item.Protocol == string(HTTP) {
 		var def SourceDefinition
 		if json.Unmarshal([]byte(item.Document), &def) == nil && def.ConnectionRole() == ServerRole && def.HTTP != nil {
@@ -618,6 +639,9 @@ func (s *Service) CreateSource(ctx context.Context, input any, revision int64) (
 	if err = def.Validate(); err != nil {
 		return nil, err
 	}
+	if err = s.checkCameraUpload(ctx, def); err != nil {
+		return nil, err
+	}
 	if err = s.checkMQTTServer(def); err != nil {
 		return nil, err
 	}
@@ -652,7 +676,7 @@ func (s *Service) CreateSource(ctx context.Context, input any, revision int64) (
 	if err != nil {
 		return nil, err
 	}
-	return s.sourceHTTPView(item), nil
+	return s.sourceHTTPView(ctx, item), nil
 }
 
 func sourceImpact(ctx context.Context, r *repo.SourceStreamRepo, id int64) (map[string]any, error) {
@@ -700,6 +724,9 @@ func (s *Service) UpdateSource(ctx context.Context, id, revision int64, input an
 		return nil, err
 	}
 	if err = def.Validate(); err != nil {
+		return nil, err
+	}
+	if err = s.checkCameraUpload(ctx, def); err != nil {
 		return nil, err
 	}
 	if err = s.checkMQTTServer(def); err != nil {
@@ -752,7 +779,7 @@ func (s *Service) UpdateSource(ctx context.Context, id, revision int64, input an
 	if connectionChanged {
 		s.refreshSource(ctx, id)
 	}
-	return s.sourceView(item), nil
+	return s.sourceView(ctx, item), nil
 }
 func (s *Service) DeleteSource(ctx context.Context, id, revision int64, confirmed string) (map[string]any, error) {
 	_, err := repo.NewSourceStreamRepo(ctx).ChangeSource(ctx, id, revision, func(tx *gorm.DB, item *repo.Source) error {
@@ -780,29 +807,56 @@ func (s *Service) connectionSnapshot(ctx context.Context, id int64, input any) (
 		if err != nil {
 			return def, Credential{}, source, err
 		}
-		if item.Builtin == repo.LocalBrokerSource && s.mqttServerDisabled {
-			return def, Credential{}, source, mqtt.ErrManagedDisabled
-		}
-		if item.DesiredState == "disabled" {
-			return def, Credential{}, source, invalid("desiredState", "sourceDisabled")
-		}
-		if err = json.Unmarshal([]byte(item.Document), &def); err != nil {
-			return def, Credential{}, source, err
-		}
-		if item.Builtin == repo.LocalBrokerSource {
-			if s.localBrokerEndpoint == "" {
-				return def, Credential{}, source, ErrUnavailable
-			}
-			def.Endpoint = s.localBrokerEndpoint
-			def.LocalBroker = true
-		}
-		source = item
-	} else {
-		parsed, _, err := parseDocument[SourceDefinition](input)
+		return s.connectionForStoredSource(ctx, item)
+	}
+	parsed, _, err := parseDocument[SourceDefinition](input)
+	if err != nil {
+		return def, Credential{}, source, err
+	}
+	def = parsed
+	if err := def.Validate(); err != nil {
+		return def, Credential{}, source, err
+	}
+	if err := s.checkMQTTServer(def); err != nil {
+		return def, Credential{}, source, err
+	}
+	credential := Credential{}
+	if def.CredentialRef != "" {
+		item, err := repo.NewSourceStreamRepo(ctx).Credential(ctx, 0, def.CredentialRef)
 		if err != nil {
-			return def, Credential{}, source, err
+			return def, credential, source, ErrCredential
 		}
-		def = parsed
+		credential, err = s.cipher.Open(0, item.Ciphertext)
+		if err != nil {
+			return def, credential, source, err
+		}
+	}
+	def, credential, err = s.resolveSourceTLS(ctx, 0, def, credential)
+	guard, _ := ctx.Value(programSecretGuardKey{}).(*ProgramSecretGuard)
+	guard.observeCredential(credential)
+	return def, credential, source, err
+}
+
+// Resolve a connection from an already loaded Source snapshot. Callers that
+// already validated a frozen ConfigRevision use this to avoid fetching the
+// same Source row multiple times before dispatching a program call.
+func (s *Service) connectionForStoredSource(ctx context.Context, source repo.Source) (SourceDefinition, Credential, repo.Source, error) {
+	var def SourceDefinition
+	if source.Builtin == repo.LocalBrokerSource && s.mqttServerDisabled {
+		return def, Credential{}, source, mqtt.ErrManagedDisabled
+	}
+	if source.DesiredState == "disabled" {
+		return def, Credential{}, source, invalid("desiredState", "sourceDisabled")
+	}
+	if err := json.Unmarshal([]byte(source.Document), &def); err != nil {
+		return def, Credential{}, source, err
+	}
+	if source.Builtin == repo.LocalBrokerSource {
+		if s.localBrokerEndpoint == "" {
+			return def, Credential{}, source, ErrUnavailable
+		}
+		def.Endpoint = s.localBrokerEndpoint
+		def.LocalBroker = true
 	}
 	if err := def.Validate(); err != nil {
 		return def, Credential{}, source, err
@@ -812,16 +866,16 @@ func (s *Service) connectionSnapshot(ctx context.Context, id int64, input any) (
 	}
 	credential := Credential{}
 	if def.CredentialRef != "" {
-		item, err := repo.NewSourceStreamRepo(ctx).Credential(ctx, id, def.CredentialRef)
+		item, err := repo.NewSourceStreamRepo(ctx).Credential(ctx, source.ID, def.CredentialRef)
 		if err != nil {
 			return def, credential, source, ErrCredential
 		}
-		credential, err = s.cipher.Open(id, item.Ciphertext)
+		credential, err = s.cipher.Open(source.ID, item.Ciphertext)
 		if err != nil {
 			return def, credential, source, err
 		}
 	}
-	def, credential, err := s.resolveSourceTLS(ctx, id, def, credential)
+	def, credential, err := s.resolveSourceTLS(ctx, source.ID, def, credential)
 	guard, _ := ctx.Value(programSecretGuardKey{}).(*ProgramSecretGuard)
 	guard.observeCredential(credential)
 	return def, credential, source, err
@@ -848,8 +902,8 @@ func (s *Service) probeData(ctx context.Context, id int64, input any, timeoutMs 
 			return nil, repo.ErrConflict
 		}
 		resources := declaredResources(def, source)
-		if def.connectionOnlySQL() || potentiallyWritingSQL(def) {
-			err = probeNamedSQL(operationCtx, def, credential)
+		if def.connectionOnlySQL() || potentiallyWritingSQL(def) || def.IsODBC() {
+			err = s.testSQLConnection(operationCtx, id, def, credential)
 		} else if len(resources) == 0 {
 			return nil, invalid("resourceRef", "undeclared")
 		} else {
@@ -919,11 +973,27 @@ func (s *Service) discover(ctx context.Context, id, revision int64, parent strin
 		return nil, repo.ErrConflict
 	}
 	browseADS := def.Protocol == ADS && strings.HasPrefix(parent, ads.SymbolParent)
-	if browseADS {
+	browseODBC := def.IsODBC() && strings.HasPrefix(parent, "odbc:")
+	if browseADS || browseODBC {
 		subject, ok := contextx.SubjectFrom(ctx)
 		if !ok || !contextx.HasResource(subject, "uns.source.manage") || subject.AuthType == "apiKey" && subject.APIKeyPermission == "read_only" {
 			return nil, ErrForbidden
 		}
+	}
+	if browseODBC {
+		if s.runtime == nil {
+			return nil, ErrUnavailable
+		}
+		if def.ODBCWritable() || selectionOnly || resourceRefs != nil {
+			return nil, invalid("parentResourceRef", "invalid")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		items, err := s.runtime.Discover(ctx, id, def, credential, parent)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"list": items, "total": len(items), "truncated": len(items) > 0 && items[0].Metadata["truncated"] == true}, nil
 	}
 	if selectionOnly {
 		if def.Protocol == OPCDA {
@@ -1069,6 +1139,11 @@ func (s *Service) SaveCredential(ctx context.Context, id, revision int64, creden
 			if d.ConnectionRole() == ServerRole && !d.HTTP.Anonymous && credential.Secret == "" && credential.Values["token"] == "" {
 				return ErrCredential
 			}
+		} else if document["protocol"] == string(RTSP) {
+			if credential.Kind != "basic" || len(credential.Values) != 0 || credential.OAuth != nil ||
+				credential.CertificateFileID != 0 || credential.PrivateKeyFileID != 0 || credential.CAFileID != 0 {
+				return ErrCredential
+			}
 		} else if document["protocol"] == string(SNMP) {
 			if !ValidSNMPCredential(credential) {
 				return ErrCredential
@@ -1137,6 +1212,11 @@ func (s *Service) SaveCredential(ctx context.Context, id, revision int64, creden
 			return err
 		}
 		document["credentialRef"] = ref
+		if definition.Protocol == RTSP {
+			// Changing credentials creates a new camera configuration. Require fresh local consent.
+			delete(definition.Extensions, cameraUploadExtension)
+			delete(document, "extensions")
+		}
 		if len(definition.Extensions) > 0 {
 			document["extensions"] = definition.Extensions
 		}
@@ -1156,7 +1236,7 @@ func (s *Service) SaveCredential(ctx context.Context, id, revision int64, creden
 		return nil, err
 	}
 	s.refreshSource(ctx, id)
-	return s.sourceView(item), nil
+	return s.sourceView(ctx, item), nil
 }
 
 type programReleaseNumbersKey struct{}
@@ -1345,7 +1425,52 @@ func (s *Service) Deploy(ctx context.Context, id, revision, sourceRevision, vers
 	if err := decodeStoredProgram([]byte(raw), &def); err != nil {
 		return nil, err
 	}
+	if versionID == 0 {
+		def, err = s.refreshDraftSourceRevisions(ctx, def)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return s.deployProgramV2(ctx, item, revision, versionID, def, raw)
+}
+
+// Draft publication reuses the current Source configuration revision. A Source
+// permission revoke/restore or metadata save advances configRevision without
+// changing the Stream draft; publishing the draft must validate the declared
+// resources against that current configuration rather than fail with a stale
+// binding revision conflict. Historical rollback keeps its original binding
+// revision and remains fenced by the strict deployment check.
+func (s *Service) refreshDraftSourceRevisions(ctx context.Context, def StreamDefinition) (StreamDefinition, error) {
+	update := func(bindings []ProgramSourceBinding) error {
+		for i := range bindings {
+			if bindings[i].Target != nil {
+				continue
+			}
+			id, err := strconv.ParseInt(bindings[i].SourceID, 10, 64)
+			if err != nil || id <= 0 {
+				continue
+			}
+			source, err := repo.NewSourceStreamRepo(ctx).Source(ctx, id)
+			if err != nil {
+				return err
+			}
+			bindings[i].ConfigRevision = source.ConfigRevision
+		}
+		return nil
+	}
+	if def.ProgramSources != nil {
+		def.ProgramSources = append([]ProgramSourceBinding(nil), def.ProgramSources...)
+		if err := update(def.ProgramSources); err != nil {
+			return def, err
+		}
+	}
+	if def.ProgramSourceBindings != nil {
+		def.ProgramSourceBindings = append([]ProgramSourceBinding(nil), def.ProgramSourceBindings...)
+		if err := update(def.ProgramSourceBindings); err != nil {
+			return def, err
+		}
+	}
+	return def, nil
 }
 
 func (s *Service) Disable(ctx context.Context, id, revision int64, remove bool) (map[string]any, error) {

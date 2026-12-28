@@ -140,6 +140,7 @@ export const ButtonPermission = {
   'Vision.task.run': 'Vision.task.run',
   'Vision.results.review': 'Vision.results.review',
   // 数据开放
+  'OpenData.mcpGrantManage': 'OpenData.mcpGrantManage',
   'OpenData.addKey': 'dataopen.addKey',
   'OpenData.enable': 'dataopen.enable',
   'OpenData.disable': 'dataopen.disable',

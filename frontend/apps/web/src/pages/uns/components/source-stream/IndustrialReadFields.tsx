@@ -1,3 +1,5 @@
+import AdsPoints from './AdsPoints';
+import { adsTypes, adsWidth, adsPointLimit, validAddress, validAdsWidth } from './ads-points.ts';
 import { dpRates } from './monitor-fields.ts';
 import { streamPointsOnly } from './scalar-fields.ts';
 import { ChevronDown, Plus, Trash2 } from 'lucide-react';
@@ -205,6 +207,98 @@ export default function IndustrialReadFields({
         ))}
     </>
   );
+  if (protocol === 'ads') {
+    const targets = value.writePoints ?? [];
+    const save = (writePoints: typeof targets) => onChange({ ...value, writePoints });
+    const patch = (index: number, fields: Partial<(typeof targets)[number]>) =>
+      save(targets.map((p, i) => (i === index ? { ...p, ...fields } : p)));
+    return (
+      <>
+        {connection}
+        <div className={styles.repeatFields}>
+          <div className={styles.repeatFieldsHeading}>
+            <strong>{t('Fieldbus.ads.writePoints')}</strong>
+            {!readOnly && (
+              <AdsPoints
+                points={targets}
+                onChange={(rows) =>
+                  save([
+                    ...targets,
+                    ...rows
+                      .filter((row) => row.engineering?.enabled !== false)
+                      .map(({ id, address, dataType, count }) => ({ id, address, dataType, count })),
+                  ])
+                }
+                renderActions={({ importCsv }) => (
+                  <Button size="small" onClick={importCsv}>
+                    {t('Fieldbus.ads.import')}
+                  </Button>
+                )}
+              />
+            )}
+          </div>
+          <div className={styles.configGroupList}>
+            {targets.map((p, i) => (
+              <div key={i} className={styles.industrialPointFields}>
+                <label className={styles.field}>
+                  {t('Fieldbus.pointId')}
+                  <Input readOnly={readOnly} value={p.id} onChange={(e) => patch(i, { id: e.target.value })} />
+                </label>
+                <label className={styles.field}>
+                  {t('Fieldbus.pointAddress')}
+                  <Input
+                    readOnly={readOnly}
+                    value={p.address}
+                    placeholder="symbol:.speed"
+                    status={p.address && !validAddress(p.address) ? 'error' : undefined}
+                    onChange={(e) => patch(i, { address: e.target.value })}
+                  />
+                </label>
+                <label className={styles.field}>
+                  {t('Fieldbus.pointCount')} (B)
+                  <InputNumber
+                    min={1}
+                    max={1024}
+                    precision={0}
+                    disabled={readOnly || !!adsWidth(p.dataType)}
+                    value={p.count}
+                    status={validAdsWidth(p.dataType, p.count) ? undefined : 'error'}
+                    onChange={(count) => patch(i, { count: count ?? 0 })}
+                  />
+                </label>
+                <label className={styles.field}>
+                  {t('Fieldbus.dataType')}
+                  <Select
+                    disabled={readOnly}
+                    value={p.dataType}
+                    options={adsTypes.map((value) => ({ value, label: value }))}
+                    onChange={(dataType) => patch(i, { dataType, count: adsWidth(dataType) ?? p.count })}
+                  />
+                </label>
+                {!readOnly && (
+                  <Button
+                    aria-label={t('Fieldbus.removePoint')}
+                    icon={<Trash2 size={16} />}
+                    onClick={() => save(targets.filter((_, j) => i !== j))}
+                  />
+                )}
+              </div>
+            ))}
+            {!readOnly && (
+              <Button
+                className={styles.formAddButton}
+                icon={<Plus size={16} />}
+                disabled={targets.length >= adsPointLimit}
+                onClick={() => save([...targets, { id: '', address: '', dataType: 'INT', count: 2 }])}
+              >
+                {t('Writeback.addFieldbusPoint')}
+              </Button>
+            )}
+          </div>
+        </div>
+      </>
+    );
+  }
   if (streamPointsOnly(protocol)) return connection;
   return (
     <>

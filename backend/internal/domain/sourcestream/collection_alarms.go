@@ -135,6 +135,13 @@ func (s *Service) runObservedWatch(ctx context.Context, sourceID int64, targets 
 	if s.collectionAlarms == nil && len(targets) == 0 {
 		return watch(emit)
 	}
+	return s.observeWatch(ctx, sourceID, emit, watch, func(context.Context) ([]ExecutionRef, error) {
+		return targets, nil
+	})
+}
+
+func (s *Service) observeWatch(ctx context.Context, sourceID int64, emit func(SourceInput) error,
+	watch func(func(SourceInput) error) error, failureTargets func(context.Context) ([]ExecutionRef, error)) error {
 	var callbackFailure atomic.Bool
 	err := watch(func(input SourceInput) error {
 		err := emit(input)
@@ -145,14 +152,17 @@ func (s *Service) runObservedWatch(ctx context.Context, sourceID int64, targets 
 	})
 	if err != nil && ctx.Err() == nil && !callbackFailure.Load() {
 		s.observeAlarmWatch(sourceID, false, "sourceWatchFailed")
-		if len(targets) > 0 {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		targets, lookupErr := failureTargets(writeCtx)
+		if lookupErr != nil {
+			collectionWatchHealthLog.Errorf(ctx, "Cannot resolve Stream acquisition targets: source=%d", sourceID)
+		} else if len(targets) > 0 {
 			ids, versions := make([]int64, 0, len(targets)), make([]int64, 0, len(targets))
 			for _, target := range targets {
 				ids = append(ids, target.StreamID)
 				versions = append(versions, target.VersionID)
 			}
-			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer cancel()
 			if saveErr := repo.NewSourceStreamRepo(writeCtx).RecordAcquisitionFailure(writeCtx, ids, versions, acquisitionFailureReason(err), time.Now()); saveErr != nil {
 				collectionWatchHealthLog.Errorf(ctx, "Cannot record Stream acquisition failure: source=%d", sourceID)
 			}

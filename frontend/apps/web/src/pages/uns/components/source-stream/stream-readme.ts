@@ -33,3 +33,20 @@ export function entryMode(kind: ProgramEntry['kind']) {
   if (kind === 'source-event' || kind === 'uns-event') return 'message';
   return 'request';
 }
+
+export const subscriptionPreviewSize = 5;
+
+export function readmeTriggers(entries: ProgramEntry[]) {
+  const subscriptions = entries.filter((entry) => entry.kind === 'source-event');
+  if (subscriptions.length <= subscriptionPreviewSize) return { triggers: entries, subscriptions: [] };
+  return { triggers: entries.filter((entry) => entry.kind !== 'source-event'), subscriptions };
+}
+
+export function matchingSubscriptions(entries: ProgramEntry[], search: string) {
+  const query = search.trim().toLowerCase();
+  if (!query) return entries;
+  return entries.filter(
+    (entry) =>
+      entry.id.toLowerCase().includes(query) || entry.resourceRefs?.some((ref) => ref.toLowerCase().includes(query))
+  );
+}

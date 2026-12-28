@@ -52,7 +52,7 @@ export default function SourceTLSFields({
     };
   }, [onReadingChange]);
   const { sql, http, opcua } = document;
-  const sqlMode = sql && !sql.query && !sql.wms;
+  const sqlMode = sql && !sql.query && !sql.wms && !document.endpoint.startsWith('odbc://');
   const issue = tlsCredentialIssue(document, value);
   if (issue === 'validation.tlsTransport')
     return (

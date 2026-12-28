@@ -30,7 +30,14 @@ func execute(ctx context.Context, svcCtx *svc.ServiceContext, operation string, 
 		data, err = management.Launchpad(ctx)
 	case "NativeAppLaunchpadPreferences":
 		input := request.(*types.NativeAppLaunchpadPreferencesReq)
-		data, err = management.SaveLaunchpadPreferences(ctx, input.Revision, input.OrderedAppIds, input.PinnedAppIds)
+		var folders []repo.NativeAppLaunchpadFolder
+		if input.Folders != nil {
+			folders = make([]repo.NativeAppLaunchpadFolder, len(input.Folders))
+			for i, folder := range input.Folders {
+				folders[i] = repo.NativeAppLaunchpadFolder{ID: folder.Id, Name: folder.Name, AppIDs: folder.AppIds}
+			}
+		}
+		data, err = management.SaveLaunchpadPreferences(ctx, input.Revision, input.OrderedAppIds, input.PinnedAppIds, folders)
 	case "NativeAppLaunchpadView":
 		data, err = management.RecordLaunchpadView(ctx, request.(*types.NativeAppIdReq).AppId)
 	case "NativeAppWorkList":

@@ -106,7 +106,7 @@ func TestSourceMetadataAndStatePreserveExecutableVersions(t *testing.T) {
 	ctx := programContext()
 	s := domain.New(&protocolFixture{resources: []domain.NativeResource{{ID: "mqtt:data/value", Models: []domain.AccessModel{domain.Publish}}}}, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	defer s.Close()
-	require.NoError(t, s.StartProgramExecutions(ctx))
+	startAuthorizedPrograms(t, ctx, s)
 	s.SetAsyncReady(func() bool { return true })
 	s.SetWatchState(func(domain.WatchQuery) string { return "ready" })
 	r := repo.NewSourceStreamRepo(ctx)

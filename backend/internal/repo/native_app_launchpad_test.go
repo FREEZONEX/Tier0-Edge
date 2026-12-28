@@ -23,7 +23,7 @@ func TestNativeAppLaunchpadPreferencesConcurrentFirstWrite(t *testing.T) {
 	initial, err := prefs.Preferences(ctx, userID)
 	require.NoError(t, err)
 	require.Equal(t, repo.NativeAppLaunchpadPreferences{
-		UserID: userID, OrderedAppIDs: []string{}, PinnedAppIDs: []string{},
+		UserID: userID, OrderedAppIDs: []string{}, PinnedAppIDs: []string{}, Folders: []repo.NativeAppLaunchpadFolder{},
 	}, initial)
 
 	input := initial
@@ -97,9 +97,13 @@ ALTER TABLE public.sys_user_config
     DROP COLUMN launchpad_user_id,
     DROP COLUMN launchpad_revision,
     DROP COLUMN launchpad_ordered_app_ids,
-    DROP COLUMN launchpad_pinned_app_ids;
+    DROP COLUMN launchpad_pinned_app_ids,
+    DROP COLUMN launchpad_folders;
 DELETE FROM public.sys_schema_migration
-WHERE scope='common' AND version='3.0.0' AND sequence=43 AND name='merge_native_app_launchpad_preferences';
+WHERE scope='common' AND version='3.0.0' AND (
+    (sequence=43 AND name='merge_native_app_launchpad_preferences') OR
+    (sequence=60 AND name='native_app_launchpad_folders')
+);
 `).Error)
 	legacy, err := os.ReadFile("migrations/versions/common/V3.0.0_038__native_app_launchpad.sql")
 	require.NoError(t, err)
@@ -147,12 +151,12 @@ INSERT INTO native_app_launchpad_preferences (user_id, revision, ordered_app_ids
 	first, err := prefs.Preferences(ctx, 90)
 	require.NoError(t, err)
 	require.Equal(t, repo.NativeAppLaunchpadPreferences{
-		UserID: 90, Revision: 6, OrderedAppIDs: []string{"app-b", "app-a"}, PinnedAppIDs: []string{"app-a"},
+		UserID: 90, Revision: 6, OrderedAppIDs: []string{"app-b", "app-a"}, PinnedAppIDs: []string{"app-a"}, Folders: []repo.NativeAppLaunchpadFolder{},
 	}, first)
 	second, err := prefs.Preferences(ctx, 91)
 	require.NoError(t, err)
 	require.Equal(t, repo.NativeAppLaunchpadPreferences{
-		UserID: 91, Revision: 3, OrderedAppIDs: []string{"app-c"}, PinnedAppIDs: []string{},
+		UserID: 91, Revision: 3, OrderedAppIDs: []string{"app-c"}, PinnedAppIDs: []string{}, Folders: []repo.NativeAppLaunchpadFolder{},
 	}, second)
 	second.PinnedAppIDs = []string{"app-c"}
 	next, err := prefs.SavePreferences(ctx, second)
@@ -162,6 +166,8 @@ INSERT INTO native_app_launchpad_preferences (user_id, revision, ordered_app_ids
 	require.ErrorIs(t, err, repo.ErrConflict)
 
 	for _, statement := range []string{
+		"UPDATE sys_user_config SET launchpad_folders='{}' WHERE user_id=91",
+		"UPDATE sys_user_config SET launchpad_folders=to_jsonb(array_fill('{}'::jsonb, ARRAY[101])) WHERE user_id=91",
 		"UPDATE sys_user_config SET launchpad_revision=-1 WHERE user_id=91",
 		"UPDATE sys_user_config SET launchpad_ordered_app_ids='{}' WHERE user_id=91",
 		"UPDATE sys_user_config SET launchpad_pinned_app_ids=to_jsonb(array_fill('app'::text, ARRAY[2001])) WHERE user_id=91",

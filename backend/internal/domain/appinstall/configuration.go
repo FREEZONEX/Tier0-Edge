@@ -530,7 +530,12 @@ func (m *Management) prepareInstallConfiguration(ctx context.Context, request *I
 		if json.Unmarshal(definition.Data, &header) != nil {
 			return errors.New("App definition invalid")
 		}
-		previous.Name, previous.Description = header.Name, header.Description
+		if request.MCP != nil {
+			// A code deployment must not rewrite the existing App definition or its grants.
+			previous.Name, previous.Description = header.Name, header.Description
+		} else {
+			previous.Name, previous.Description = bundle.Name, bundle.Description
+		}
 	} else if err != nil && !errors.Is(err, repo.ErrNotFound) {
 		return err
 	}

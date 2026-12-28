@@ -24,6 +24,18 @@ type BrowseNode struct {
 	HasChildren bool   `json:"hasChildren"`
 }
 
+// A hierarchical server may return the same ItemID in both branch and leaf
+// enumerations. Keep its first name and position, and expose both roles.
+func mergeBrowseNode(nodes []BrowseNode, index map[string]int, node BrowseNode) []BrowseNode {
+	if i, ok := index[node.ItemID]; ok {
+		nodes[i].IsItem = nodes[i].IsItem || node.IsItem
+		nodes[i].HasChildren = nodes[i].HasChildren || node.HasChildren
+		return nodes
+	}
+	index[node.ItemID] = len(nodes)
+	return append(nodes, node)
+}
+
 // Browse lists the children of branch using the OPC DA address-space browser.
 // An empty branch browses the root. The server determines whether the
 // namespace is flat or hierarchical.
@@ -71,7 +83,7 @@ func (c *Client) Browse(ctx context.Context, branch, filter string) ([]BrowseNod
 		filters = []opcda.BrowseType{opcda.BrowseTypeBranch, opcda.BrowseTypeLeaf}
 	}
 	nodes := make([]BrowseNode, 0)
-	seen := make(map[string]bool)
+	index := make(map[string]int)
 	appendFilter := func(filterType opcda.BrowseType) error {
 		res, err := browse.BrowseOPCItemIDs(ctx, &iopcbrowseserveraddressspace.BrowseOPCItemIDsRequest{
 			This:             c.this,
@@ -96,12 +108,7 @@ func (c *Client) Browse(ctx context.Context, branch, filter string) ([]BrowseNod
 			if resolved, err := browse.GetItemID(ctx, &iopcbrowseserveraddressspace.GetItemIDRequest{This: c.this, ItemDataID: name}); err == nil && resolved != nil && resolved.ItemID != "" {
 				itemID = resolved.ItemID
 			}
-			key := itemID
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			nodes = append(nodes, BrowseNode{
+			nodes = mergeBrowseNode(nodes, index, BrowseNode{
 				Name: name, ItemID: itemID,
 				IsItem:      filterType != opcda.BrowseTypeBranch,
 				HasChildren: filterType == opcda.BrowseTypeBranch,

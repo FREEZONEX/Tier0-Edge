@@ -55,6 +55,7 @@ export const sqlDatabases = {
   mysql: { port: 3306 },
   sqlserver: { port: 1433 },
   oracle: { port: 1521 },
+  odbc: { port: null },
 };
 export type DatabaseType = keyof typeof sqlDatabases | 'influxdb';
 type DisplayDocument = Pick<SourceDocument, 'protocol' | 'role' | 'sourceType'> &
@@ -74,7 +75,7 @@ export function databaseType(doc: DisplayDocument): DatabaseType | undefined {
   if (doc.protocol !== 'edge-sql') return;
   const scheme = doc.endpoint?.split('://')[0].toLowerCase();
   if (scheme === 'postgres' || scheme === 'postgresql') return 'postgresql';
-  if (scheme === 'sqlserver' || scheme === 'mysql' || scheme === 'oracle') return scheme;
+  if (scheme === 'sqlserver' || scheme === 'mysql' || scheme === 'oracle' || scheme === 'odbc') return scheme;
 }
 
 export function sourceTypeLabelKey(document: DisplayDocument): string {

@@ -28,8 +28,14 @@ export function sourceHealthLabelKey(source: Pick<Source, 'health' | 'connection
   return `SourceStream.health.${source.health}`;
 }
 
-export function sourceCheckSuccess(check: SourceCheckResult, t: ReturnType<typeof useTranslate>) {
+export function sourceCheckSuccess(
+  check: SourceCheckResult,
+  source: Pick<Source, 'protocol' | 'document'>,
+  t: ReturnType<typeof useTranslate>
+) {
   if (check.mode === 'data') return t('SourceStream.dataVerified');
+  if (source.protocol === 'mqtt' && check.stage === 'protocol')
+    return t(source.document?.role === 'server' ? 'SourceStream.mqttBridgeOnly' : 'SourceStream.mqttHandshakeOnly');
   if (check.stage === 'udp') return t('SourceStream.udpReady');
   if (check.stage === 'tls') return t('SourceStream.tlsVerified');
   if (check.stage === 'connect') return t('SourceStream.portReached');
@@ -37,11 +43,16 @@ export function sourceCheckSuccess(check: SourceCheckResult, t: ReturnType<typeo
 }
 
 export function sourceCheckMessage(check: SourceCheckResult, protocol: Protocol, t: ReturnType<typeof useTranslate>) {
+  if (protocol === 'rtsp') {
+    if (check.errorCode === 'SOURCE_CAMERA_DECODER_MISSING') return t('SourceStream.cameraDecoderMissing');
+    if (check.errorCode === 'SOURCE_CAMERA_CODEC_UNSUPPORTED') return t('SourceStream.cameraCodecUnsupported');
+    if (check.errorCode === 'SOURCE_AUTH_FAILED') return t('SourceStream.credentialInvalid');
+  }
   // OPC DA reports which configured points failed and their HRESULT; keep that
   // per-point detail instead of replacing it with the generic translation.
   if (protocol === 'opcda' && check.errorCode === 'SOURCE_POINT_READ_FAILED' && check.message) return check.message;
   if (check.errorCode === 'SOURCE_DATA_CHECK_UNSUPPORTED') {
-    if (['mqtt', 'tcp', 'usb-hid'].includes(protocol))
+    if (['mqtt', 'tcp', 'usb-hid', 'rtsp'].includes(protocol))
       return t('SourceStream.check.streamSample') + ' (' + check.errorCode + ')';
     if (['s7', 'bacnet-ip', 'knxnet-ip', 'snmp'].includes(protocol))
       return t('SourceStream.check.configurePoint') + ' (' + check.errorCode + ')';
@@ -50,7 +61,10 @@ export function sourceCheckMessage(check: SourceCheckResult, protocol: Protocol,
   // 运行时将标准协议或网络状态码作为消息末尾的括号后缀。
   const native = message.match(/ \((Bad[A-Za-z0-9]+|E[A-Z0-9_]+)\)$/);
   if (native) message = message.slice(0, -native[0].length);
-  if (check.errorCode && (protocol === 'opcua' || sharedCheckCodes.has(check.errorCode))) {
+  const mqttCheck =
+    protocol === 'mqtt' &&
+    (check.errorCode === 'SOURCE_PROTOCOL_MISMATCH' || check.errorCode === 'SOURCE_CONNECTION_UNAVAILABLE');
+  if (check.errorCode && (protocol === 'opcua' || mqttCheck || sharedCheckCodes.has(check.errorCode))) {
     const key = `SourceStream.check.${check.errorCode}`;
     const translated = t(key, {}, message);
     if (translated !== key) message = translated;

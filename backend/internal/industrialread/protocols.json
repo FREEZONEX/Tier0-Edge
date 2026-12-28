@@ -550,7 +550,7 @@
     "name": "Beckhoff ADS",
     "network": "tcp",
     "defaultPort": 48898,
-    "description": "Authorized TwinCAT ADS connection. Select read-only PLC symbols or addresses and polling interval in the Stream.",
+    "description": "TwinCAT ADS. Configure collection in Streams and explicitly allow typed writeback targets on the connection.",
     "schema": {
       "type": "object",
       "additionalProperties": false,
@@ -585,6 +585,59 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 10000
+        },
+        "writePoints": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "address",
+              "dataType",
+              "count"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+              },
+              "address": {
+                "type": "string",
+                "maxLength": 256,
+                "description": "symbol:.speed or 0x4020:byteOffset"
+              },
+              "dataType": {
+                "type": "string",
+                "enum": [
+                  "BOOL",
+                  "SINT",
+                  "USINT",
+                  "BYTE",
+                  "INT",
+                  "UINT",
+                  "WORD",
+                  "DINT",
+                  "UDINT",
+                  "DWORD",
+                  "LINT",
+                  "ULINT",
+                  "LWORD",
+                  "REAL",
+                  "LREAL",
+                  "STRING",
+                  "STRING_LATIN1",
+                  "WSTRING"
+                ]
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1024
+              }
+            }
+          }
         }
       }
     },

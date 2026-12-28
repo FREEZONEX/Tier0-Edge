@@ -87,3 +87,29 @@ func TestProgramV2EffectTerminalStates(t *testing.T) {
 		require.False(t, claimed)
 	}
 }
+
+func TestProgramV2EffectReserveAndClaim(t *testing.T) {
+	r, _, stream, version := programV2Fixture(t)
+	ctx := context.Background()
+	runID := "reserve-and-claim-run"
+	_, err := r.ReserveRun(ctx, repo.StreamRun{ID: runID, StreamID: stream.ID, VersionID: version.ID, EntryID: "tick", Model: "program", Status: "processing", Summary: "{}", CreatedAt: time.Now().UnixMilli()})
+	require.NoError(t, err)
+	effect := repo.StreamProgramEffect{RunID: runID, EntryID: "tick", CallID: "call-1", OpID: "source.publish", RequestHash: strings.Repeat("e", 64)}
+	item, claimed, err := r.ReserveAndClaimProgramEffect(ctx, effect)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, "dispatching", item.Status)
+	_, claimed, err = r.ReserveAndClaimProgramEffect(ctx, effect)
+	require.NoError(t, err)
+	require.False(t, claimed)
+	require.NoError(t, r.FinishProgramEffect(ctx, runID, "tick", "call-1", effect.RequestHash, "completed", `{"ok":true}`))
+	stored, claimed, err := r.ReserveAndClaimProgramEffect(ctx, effect)
+	require.NoError(t, err)
+	require.False(t, claimed)
+	require.Equal(t, "completed", stored.Status)
+	require.JSONEq(t, `{"ok":true}`, stored.Result)
+	conflict := effect
+	conflict.RequestHash = strings.Repeat("f", 64)
+	_, _, err = r.ReserveAndClaimProgramEffect(ctx, conflict)
+	require.ErrorIs(t, err, repo.ErrConflict)
+}

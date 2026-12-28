@@ -3,6 +3,7 @@ package opcdaruntime
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,24 @@ type Config struct {
 	Username string
 	Password string
 	Timeout  time.Duration
+}
+
+func targetCredentials(ctx context.Context, cfg Config) (*adauth.Credential, *adauth.Target, error) {
+	user := strings.TrimSpace(cfg.Username)
+	host := strings.TrimSpace(cfg.Host)
+	// adauth infers an omitted Windows domain from the target hostname. For IP
+	// literals that performs reverse DNS and fails with SOURCE_DNS_FAILED on
+	// networks without PTR records. Local NTLM accounts use .\username, while
+	// explicit DOMAIN\user or user@domain values remain unchanged.
+	if net.ParseIP(strings.Trim(host, "[]")) != nil && !strings.ContainsAny(user, "@\\/") {
+		user = `.\` + user
+	}
+	credentials := &adauth.Options{User: user, Password: cfg.Password}
+	creds, target, err := credentials.WithTarget(ctx, "host", host)
+	if err != nil {
+		return nil, nil, fmt.Errorf("opcda: prepare credentials: %w", err)
+	}
+	return creds, target, nil
 }
 
 // Client owns a DCOM connection and serializes operations on its remote object.
@@ -82,10 +101,9 @@ func connect(ctx context.Context, cfg Config, dialer dcerpc.Dialer) (*Client, er
 		}
 	}()
 	ctx = lifetime
-	credentials := &adauth.Options{User: cfg.Username, Password: cfg.Password}
-	creds, target, err := credentials.WithTarget(ctx, "host", cfg.Host)
+	creds, target, err := targetCredentials(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("opcda: prepare credentials: %w", err)
+		return nil, err
 	}
 	opts, err := dcerpcauth.AuthenticationOptions(ctx, creds, target, &dcerpcauth.Options{DisableSPNEGO: true})
 	if err != nil {

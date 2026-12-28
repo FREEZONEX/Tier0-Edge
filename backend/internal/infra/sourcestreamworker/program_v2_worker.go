@@ -106,7 +106,11 @@ func watchSpecs(plans []sourcestream.ExecutionPlan) (map[int64]sourceWatchSpec, 
 		}
 		spec.Revision = plan.SourceRevision
 		spec.Refs = append(spec.Refs, refs...)
-		spec.Targets = append(spec.Targets, plan.ExecutionRef)
+		// Camera consumers are resolved at delivery. Changes to the receiving
+		// Streams must not reopen the decoder, evict images or reset its clock.
+		if len(refs) != 1 || refs[0] != sourcestream.CameraEventsResource {
+			spec.Targets = append(spec.Targets, plan.ExecutionRef)
+		}
 		if qos > spec.QoS {
 			spec.QoS = qos
 		}

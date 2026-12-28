@@ -1,4 +1,5 @@
 {
+  "Database connection. ODBC uses odbc://DSN with separate read and write Sources. Declare updates and procedures only for ODBC. A connection-only Source uses Stream acquisition.queries for SQL reads.": "数据库连接。ODBC 使用 odbc://DSN，采集和写入分别配置连接。仅 ODBC 可声明更新目标和存储过程。仅包含连接的 Source 通过 Stream 的 acquisition.queries 声明 SQL 查询。",
   "Optional display columns for records mode. Applies to all rows of collectionId. Sample columns show each row's latest sample.": "记录视图可选的展示列，适用于来源表的所有行。采样列展示每行的最新采样。",
   "Round-trip only. Preserves native typed point encodings, poll defaults, and installed resource identities while exposing canonical connection fields. Migrate the points before importing into targets without this extension.": "用于兼容旧配置的往返编辑。在输出统一连接字段的同时，保留原生点位类型、轮询默认值及已有资源标识。向不支持此扩展的目标导入前，请先迁移点位。",
   "Exact decimal int64 revision.": "使用精确的十进制字符串表示 int64 修订号。",
@@ -131,6 +132,7 @@
   "Target-managed TLS references. Targets without reference resolution must explicitly report unsupported. Prefer protocol caCertificate for public CA material; private keys belong in credentials.values.": "目标管理的 TLS 引用。缺少引用解析能力的目标须明确返回不支持。公开 CA 材料优先使用协议字段 caCertificate，私钥放在 credentials.values。",
   "Managed MQTT device ingress allocation. Requires mqtt protocol and server role; targets without this capability must reject it as unsupported, never ignore it.": "受管 MQTT 设备接入分配。要求 mqtt 协议和服务端角色。缺少该能力的目标须明确返回不支持。",
   "Symbolic tag or member (Motor.Speed). Atomic values only, no PCCC or implicit I/O. Result is typed little-endian hex.": "符号标签或成员，例如 Motor.Speed。仅支持原子值，不支持 PCCC 或隐式 I/O。结果为带类型的小端序十六进制。",
+  "symbol:.speed or 0x4020:byteOffset": "符号地址（如 symbol:.speed）或标志区字节地址（如 0x4020:0）。",
   "D:0:word or M:0:bit; decimal offsets. Binary 3E frames.": "地址格式为 D:0:word 或 M:0:bit，使用十进制偏移和二进制 3E 帧。",
   "DM:0, CIO:0, W:0, H:0. Count is words. Local FINS network only.": "地址格式为 DM:0、CIO:0、W:0 或 H:0。count 以字为单位，仅支持本地 FINS 网络。",
   "Index group:index offset, e.g. 0x4020:0. Count is bytes. PLC AMS route must already authorize this client.": "地址格式为索引组:索引偏移，例如 0x4020:0。count 以字节为单位。PLC 的 AMS 路由须已授权该客户端。",

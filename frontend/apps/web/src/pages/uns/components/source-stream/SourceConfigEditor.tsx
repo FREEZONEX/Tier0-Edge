@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState, type FC, type ReactElement, type ReactNode } from 'react';
 import { Alert, Checkbox, Collapse, Input, InputNumber, Segmented, Select } from 'antd';
 import SourceValidatedField from './SourceValidatedField';
-import { sourceFieldIssues } from './source-field-validation';
+import { cameraFields, sourceFieldIssues } from './source-field-validation';
 import SourceAdvancedFields from './SourceAdvancedFields';
 import SourceJsonCode from './SourceJsonCode';
 import ComButton from '@/components/com-button';
@@ -13,11 +13,13 @@ import { useTranslate } from '@/hooks';
 import { MAX_LENGTHS } from '@/utils/limits';
 import type { ProtocolDefinition, SourceDocument, SourceTypeDefinition } from '@/apis/core-api/source-stream';
 import styles from './index.module.scss';
+import cameraStyles from './camera.module.scss';
 import OPCUAServerNodes from './OPCUAServerNodes';
 import OPCUAEndpointDiscovery from './OPCUAEndpointDiscovery';
 import OPCDAItemBrowser from './OPCDAItemBrowser';
 import OPCDAServerPicker from './OPCDAServerPicker';
 import SqlSourceFields from './SqlSourceFields';
+import OdbcSourceFields from './OdbcSourceFields';
 import KafkaFields from './KafkaFields';
 import TCPFields from './TCPFields';
 import IndustrialReadFields from './IndustrialReadFields';
@@ -31,6 +33,19 @@ import { influxDestination, validSourceType } from './source-types';
 import HIDDevicePicker from './HIDDevicePicker';
 import { useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { readMqttEndpoint, updateMqttEndpoint } from './mqtt-endpoint';
+import {
+  modeOfPermissionTopics,
+  topicsForPermissionMode,
+  validatePermissionTopics,
+  type MqttPermissionKind,
+  type MqttPermissionMode,
+} from './mqtt-permission';
+
+const mqttIssueKeys = {
+  required: 'validation.mqttTopicsRequired',
+  all: 'validation.mqttSelectAll',
+  wildcards: 'validation.mqttNoWildcard',
+} as const;
 
 const snmpWriteTypes = ['integer', 'gauge', 'octet-string'];
 
@@ -57,6 +72,7 @@ export function readSourceDocument(text: string): SourceDocument | undefined {
       'industrial',
       'kafka',
       'tcp',
+      'camera',
       'knx',
       'bacnet',
       'snmp',
@@ -85,6 +101,13 @@ export function readSourceDocument(text: string): SourceDocument | undefined {
       return;
     }
     if (configCount !== 1) return;
+    if (d.protocol === 'rtsp') {
+      return d.role === 'client' &&
+        d.camera?.sampling?.mode === 'fixed' &&
+        cameraFields.every(({ key }) => typeof d.camera[key] === 'number')
+        ? d
+        : undefined;
+    }
     if (d.protocol === 'kafka') {
       return (!d.role || d.role === 'client') && Array.isArray(d.kafka?.partitions) ? d : undefined;
     }
@@ -290,6 +313,7 @@ export function readSourceDocument(text: string): SourceDocument | undefined {
 }
 
 const endpointExamples: Partial<Record<SourceDocument['protocol'], string>> = {
+  rtsp: 'rtsp://camera.local:554/stream1',
   tcp: 'tcp://device:9000',
   mqtt: 'mqtt://broker:1883',
   opcua: 'opc.tcp://device:4840',
@@ -348,10 +372,30 @@ const SourceConfigEditor: FC<{
   const scheme = schemes && /^([a-z][a-z\d+.-]*):/i.exec(doc?.endpoint ?? '')?.[1].toLowerCase();
   const unsupportedScheme = Boolean(schemes && scheme && !schemes.includes(scheme));
   const mqttEndpoint = doc?.protocol === 'mqtt' && doc.role !== 'server' ? readMqttEndpoint(doc.endpoint) : undefined;
+  const permissionOwner = sourceId === undefined ? 'draft' : String(sourceId);
+  const [mqttPermissionOverrides, setMqttPermissionOverrides] = useState<{
+    owner: string;
+    publish?: MqttPermissionMode;
+    subscribe?: MqttPermissionMode;
+  }>({ owner: '' });
+  const permissionOverrides = mqttPermissionOverrides.owner === permissionOwner ? mqttPermissionOverrides : undefined;
+  const publishPermissionMode = permissionOverrides?.publish ?? modeOfPermissionTopics(doc?.mqtt?.topicFilters);
+  const subscribePermissionMode =
+    permissionOverrides?.subscribe ?? modeOfPermissionTopics(doc?.mqtt?.serverSubscribeTopics);
+  const publishPermissionIssue =
+    doc?.role === 'server' && doc.protocol === 'mqtt'
+      ? validatePermissionTopics(publishPermissionMode, doc.mqtt?.topicFilters ?? [], 'publish')
+      : undefined;
+  const subscribePermissionIssue =
+    doc?.role === 'server' && doc.protocol === 'mqtt'
+      ? validatePermissionTopics(subscribePermissionMode, doc.mqtt?.serverSubscribeTopics ?? [], 'subscribe')
+      : undefined;
+  const mqttPermissionIssue = publishPermissionIssue ?? subscribePermissionIssue;
   const isHid = doc?.protocol === 'usb-hid';
   const selectedProtocol = protocol ?? doc?.protocol;
   const [fixedSql] = useState(() => Boolean(doc?.sql?.query || doc?.sql?.wms));
   const sqlForm = selectedProtocol === 'edge-sql' && !fixedSql;
+  const DatabaseFields = doc?.endpoint.startsWith('odbc://') ? OdbcSourceFields : SqlSourceFields;
   const openProtocolForm = selectedProtocol === 'open-protocol';
   const fileForm = selectedProtocol === 'file-read';
   const jsonOnly = fixedSql;
@@ -361,17 +405,6 @@ const SourceConfigEditor: FC<{
   const influxValid =
     (!doc?.extensions?.influxdb2 && !doc?.extensions?.influxdb18) ||
     (validInfluxDestination(influx) && (!influxV2 || doc?.http?.authentication === 'custom'));
-  const opcdaItemIds = doc?.opcda?.itemIds ?? [];
-  const opcdaWritableItemIds = doc?.opcda?.writableItemIds ?? [];
-  const opcdaValid =
-    !doc?.opcda ||
-    (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(doc.opcda.clsid) &&
-      opcdaItemIds.length <= 1024 &&
-      new Set(opcdaItemIds).size === opcdaItemIds.length &&
-      opcdaItemIds.every((item) => item.trim() && new TextEncoder().encode(item).length <= 1024) &&
-      opcdaWritableItemIds.length <= opcdaItemIds.length &&
-      new Set(opcdaWritableItemIds).size === opcdaWritableItemIds.length &&
-      opcdaWritableItemIds.every((item) => opcdaItemIds.includes(item)));
   const packet = doc?.modbus?.registrationPacket ?? '';
   const packetValid = packet.length <= 128 && !/[^ -~]/.test(packet);
   const snmpPoints = doc?.snmp?.points ?? [];
@@ -398,9 +431,9 @@ const SourceConfigEditor: FC<{
     (!influxValid && 'validation.influxTarget') ||
     (!parametersValid && 'invalidParameters') ||
     (!headersValid && 'httpHeadersInvalid') ||
-    (!opcdaValid && 'validation.opcda') ||
     (!packetValid && 'validation.registrationPacket') ||
     (!snmpPointsValid && 'snmp.invalidPoints') ||
+    (mqttPermissionIssue && mqttIssueKeys[mqttPermissionIssue]) ||
     (sqlForm && sqlIssue) ||
     (doc && openProtocolForm && !validOpenProtocolConfig(doc) && 'validation.controller') ||
     (doc && fileForm && !validFileSourceConfig(doc) && 'validation.fileSource') ||
@@ -410,16 +443,38 @@ const SourceConfigEditor: FC<{
     unsupportedScheme ||
     !parametersValid ||
     !headersValid ||
-    !opcdaValid ||
     !packetValid ||
     !snmpPointsValid ||
+    Boolean(mqttPermissionIssue) ||
     (isHid && !hidValid && !!doc?.endpoint);
   useEffect(() => {
     onValidityChange?.(!configurationIssue, hasInvalidDraft, configurationIssue);
   }, [configurationIssue, hasInvalidDraft, onValidityChange]);
   const change = (patch: Partial<SourceDocument>) => doc && onChange(JSON.stringify({ ...doc, ...patch }, null, 2));
+  const jsonChange = (text: string) => {
+    setMqttPermissionOverrides({ owner: permissionOwner });
+    onChange(text);
+  };
   const mqtt = (patch: Partial<NonNullable<SourceDocument['mqtt']>>) =>
     doc?.mqtt && change({ mqtt: { ...doc.mqtt, ...patch } });
+  const updateMqttPermissionMode = (kind: MqttPermissionKind, nextMode: MqttPermissionMode) => {
+    if (!doc?.mqtt) return;
+    setMqttPermissionOverrides((current) => ({
+      ...(current.owner === permissionOwner ? current : { owner: permissionOwner }),
+      [kind]: nextMode === 'specified' ? 'specified' : undefined,
+    }));
+    const topics = kind === 'publish' ? doc.mqtt.topicFilters : doc.mqtt.serverSubscribeTopics;
+    const nextTopics = topicsForPermissionMode(nextMode, topics);
+    mqtt(kind === 'publish' ? { topicFilters: nextTopics } : { serverSubscribeTopics: nextTopics });
+  };
+  const updateMqttPermissionTopics = (kind: MqttPermissionKind, topics: string[]) => {
+    if (!doc?.mqtt) return;
+    setMqttPermissionOverrides((current) => ({
+      ...(current.owner === permissionOwner ? current : { owner: permissionOwner }),
+      [kind]: 'specified',
+    }));
+    mqtt(kind === 'publish' ? { topicFilters: topics } : { serverSubscribeTopics: topics });
+  };
   const opcda = (patch: Partial<NonNullable<SourceDocument['opcda']>>) => {
     if (!doc?.opcda) return;
     const next = { ...doc.opcda, ...patch };
@@ -456,6 +511,7 @@ const SourceConfigEditor: FC<{
       doc?.role !== 'server' &&
       protocol &&
       [
+        'rtsp',
         'opcua',
         'ethercat',
         'io-link',
@@ -470,21 +526,26 @@ const SourceConfigEditor: FC<{
         'mqtt',
       ].includes(protocol)
         ? `endpoint.${protocol}`
-        : [
-              'mqttHost',
-              'mqttPort',
-              'unitId',
-              'registrationPacket',
-              'payloadFormat',
-              'securityMode',
-              'securityPolicy',
-              'publishTopics',
-              'clientId',
-              'snmp.authProtocol',
-              'snmp.pollInterval',
-            ].includes(key)
-          ? key
-          : undefined;
+        : ['mqttPublishPermission', 'mqttSubscribePermission'].includes(key)
+          ? key === 'mqttPublishPermission'
+            ? 'mqtt.publishPermission'
+            : 'mqtt.subscribePermission'
+          : [
+                'camera.maxFps',
+                'mqttHost',
+                'mqttPort',
+                'unitId',
+                'registrationPacket',
+                'payloadFormat',
+                'securityMode',
+                'securityPolicy',
+                'publishTopics',
+                'clientId',
+                'snmp.authProtocol',
+                'snmp.pollInterval',
+              ].includes(key)
+            ? key
+            : undefined;
     const label =
       key === 'httpPort' ? (
         <ProtocolFieldHelp
@@ -504,6 +565,10 @@ const SourceConfigEditor: FC<{
         'name',
         'clientId',
         'mqttHost',
+        'opcdaClsid',
+        'camera.maxFps',
+        'camera.maxWidth',
+        'camera.jpegQuality',
         'oauth.clientId',
         'oauth.authorizationUrl',
         'oauth.tokenUrl',
@@ -521,6 +586,44 @@ const SourceConfigEditor: FC<{
         error={issue ? t('SourceStream.' + issue) : undefined}
         wide={wide}
       />
+    );
+  };
+  const mqttPermissionField = (kind: MqttPermissionKind) => {
+    const publish = kind === 'publish';
+    const mode = publish ? publishPermissionMode : subscribePermissionMode;
+    const topics = publish ? (doc?.mqtt?.topicFilters ?? []) : (doc?.mqtt?.serverSubscribeTopics ?? []);
+    const issue = publish ? publishPermissionIssue : subscribePermissionIssue;
+    return field(
+      publish ? 'mqttPublishPermission' : 'mqttSubscribePermission',
+      <div className={styles['mqtt-permission-control']}>
+        <Segmented
+          block
+          value={mode}
+          disabled={readOnly}
+          aria-label={t(publish ? 'SourceStream.mqttPublishPermission' : 'SourceStream.mqttSubscribePermission')}
+          options={(['all', 'specified', 'none'] as const).map((value) => ({
+            value,
+            label: t('SourceStream.mqttPermission.' + value),
+          }))}
+          onChange={(value) => updateMqttPermissionMode(kind, value as MqttPermissionMode)}
+        />
+        {mode === 'specified' && (
+          <Select
+            className={styles['mqtt-permission-topics']}
+            suffixIcon={<ChevronDown size={16} aria-hidden />}
+            mode="tags"
+            tokenSeparators={['\n']}
+            aria-label={t(publish ? 'SourceStream.mqttPublishPermission' : 'SourceStream.mqttSubscribePermission')}
+            placeholder={t('SourceStream.mqttPermission.addTopic')}
+            value={topics}
+            disabled={readOnly}
+            status={showValidation && issue ? 'error' : undefined}
+            onChange={(nextTopics: string[]) => updateMqttPermissionTopics(kind, nextTopics)}
+          />
+        )}
+        {showValidation && issue && <Alert type="error" showIcon message={t('SourceStream.' + mqttIssueKeys[issue])} />}
+      </div>,
+      true
     );
   };
   const SecurityGroup = creating && doc?.opcua ? 'details' : Fragment;
@@ -579,7 +682,7 @@ const SourceConfigEditor: FC<{
             />
           )}
         {sqlForm ? (
-          <SqlSourceFields
+          <DatabaseFields
             document={doc}
             change={change}
             readOnly={readOnly}
@@ -743,6 +846,27 @@ const SourceConfigEditor: FC<{
             {doc.http?.anonymous && <Alert type="warning" showIcon message={t('SourceStream.httpAnonymousRisk')} />}
           </div>
         </>
+      )}
+      {doc.camera && (
+        <div className={cameraStyles.fields}>
+          {cameraFields.map(({ key, min, max, step }) => (
+            <Fragment key={key}>
+              {field(
+                'camera.' + key,
+                <InputNumber
+                  aria-label={t('SourceStream.camera.' + key)}
+                  min={min}
+                  max={max}
+                  step={step}
+                  precision={key === 'maxFps' ? undefined : 0}
+                  value={doc.camera![key] || null}
+                  disabled={readOnly}
+                  onChange={(value) => change({ camera: { ...doc.camera!, [key]: value ?? 0 } })}
+                />
+              )}
+            </Fragment>
+          ))}
+        </div>
       )}
       <SecurityGroup {...(SecurityGroup === 'details' ? { className: styles.securityDisclosure } : {})}>
         {creating && doc.opcua && (
@@ -945,9 +1069,9 @@ const SourceConfigEditor: FC<{
           doc.mqtt) && <h3 className={styles.groupTitle}>{t('SourceStream.protocol')}</h3>}
       {doc.opcda && (
         <>
-          {field(
-            'opcdaClsid',
-            <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+          <div className={styles.opcdaPicker}>
+            {field(
+              'opcdaClsid',
               <Input
                 aria-label={t('SourceStream.opcdaClsid')}
                 value={doc.opcda.clsid}
@@ -955,14 +1079,14 @@ const SourceConfigEditor: FC<{
                 placeholder="D9A0B0C1-5E21-49C7-9C0E-2D7B6A1F0001"
                 onChange={(event) => opcda({ clsid: event.target.value })}
               />
-              <OPCDAServerPicker
-                sourceId={sourceId}
-                endpoint={doc.endpoint}
-                disabled={readOnly}
-                onPick={(clsid) => opcda({ clsid })}
-              />
-            </div>
-          )}
+            )}
+            <OPCDAServerPicker
+              sourceId={sourceId}
+              endpoint={doc.endpoint}
+              disabled={readOnly}
+              onPick={(clsid) => opcda({ clsid })}
+            />
+          </div>
           {field(
             'opcdaPollInterval',
             <InputNumber
@@ -974,11 +1098,10 @@ const SourceConfigEditor: FC<{
               onChange={(value) => value !== null && opcda({ pollIntervalMs: value })}
             />
           )}
-          {field(
-            'opcdaItemIds',
-            <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+          <div className={`${styles.opcdaPicker} ${styles['full-width']}`}>
+            {field(
+              'opcdaItemIds',
               <Select
-                style={{ flex: 1, minWidth: 0 }}
                 mode="tags"
                 aria-label={t('SourceStream.opcdaItemIds')}
                 value={doc.opcda.itemIds ?? []}
@@ -992,22 +1115,21 @@ const SourceConfigEditor: FC<{
                   });
                 }}
               />
-              <OPCDAItemBrowser
-                sourceId={sourceId}
-                disabled={readOnly}
-                existingItemIds={doc.opcda.itemIds ?? []}
-                onAdd={(items) => {
-                  const merged = [...new Set([...(doc.opcda?.itemIds ?? []), ...items])];
-                  const selected = new Set(merged);
-                  opcda({
-                    itemIds: merged,
-                    writableItemIds: (doc.opcda?.writableItemIds ?? []).filter((item) => selected.has(item)),
-                  });
-                }}
-              />
-            </div>,
-            true
-          )}
+            )}
+            <OPCDAItemBrowser
+              sourceId={sourceId}
+              disabled={readOnly}
+              existingItemIds={doc.opcda.itemIds ?? []}
+              onAdd={(items) => {
+                const merged = [...new Set([...(doc.opcda?.itemIds ?? []), ...items])];
+                const selected = new Set(merged);
+                opcda({
+                  itemIds: merged,
+                  writableItemIds: (doc.opcda?.writableItemIds ?? []).filter((item) => selected.has(item)),
+                });
+              }}
+            />
+          </div>
           {field(
             'opcdaWritableItemIds',
             <Select
@@ -1330,19 +1452,8 @@ const SourceConfigEditor: FC<{
           true
         )}
 
-      {doc.mqtt &&
-        doc.role === 'server' &&
-        field(
-          'serverSubscribeTopics',
-          <Select
-            suffixIcon={<ChevronDown size={16} aria-hidden />}
-            mode="tags"
-            value={doc.mqtt.serverSubscribeTopics || []}
-            disabled={readOnly}
-            onChange={(serverSubscribeTopics) => mqtt({ serverSubscribeTopics })}
-          />,
-          true
-        )}
+      {doc.mqtt && doc.role === 'server' && mqttPermissionField('publish')}
+      {doc.mqtt && doc.role === 'server' && mqttPermissionField('subscribe')}
       <SourceAdvancedFields doc={doc} readOnly={readOnly} change={change} />
     </div>
   );
@@ -1374,10 +1485,10 @@ const SourceConfigEditor: FC<{
       {previewOnly && doc ? (
         <>
           <div hidden={mode === 'json'}>{connection}</div>
-          {mode === 'json' && <SourceJsonCode value={value} onChange={onChange} readOnly fill />}
+          {mode === 'json' && <SourceJsonCode value={value} onChange={jsonChange} readOnly fill />}
         </>
       ) : jsonOnly || mode === 'json' || !doc ? (
-        <SourceJsonCode value={value} onChange={onChange} readOnly={readOnly} fill />
+        <SourceJsonCode value={value} onChange={jsonChange} readOnly={readOnly} fill />
       ) : (
         <>{connection}</>
       )}

@@ -42,5 +42,5 @@ func (s *Service) SetSourceState(ctx context.Context, id, revision int64, desire
 		return nil, err
 	}
 	s.refreshSource(ctx, id)
-	return s.sourceView(item), nil
+	return s.sourceView(ctx, item), nil
 }

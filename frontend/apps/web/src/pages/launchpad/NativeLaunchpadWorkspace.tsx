@@ -92,6 +92,7 @@ export default function NativeLaunchpadWorkspace() {
       >
         <div id="launchpad-apps-pane" className={styles.apps}>
           <NativeLaunchpadPage
+            key={userId}
             hideToolbar
             onOpenMessage={(item) => {
               setMessageSelection({ item, userId, sequence: ++selectionSequence.current });

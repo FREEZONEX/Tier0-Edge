@@ -245,7 +245,11 @@ func (s *Service) testSubscription(ctx context.Context, def StreamDefinition, su
 }
 
 func subscriptionContext(sourceID int64, input SourceInput, dryRun bool) map[string]any {
-	return map[string]any{"sourceId": sourceID, "topic": strings.TrimPrefix(input.ResourceRef, "mqtt:"), "resourceRef": input.ResourceRef, "receivedAt": input.ReceivedAt, "dryRun": dryRun}
+	metadata := map[string]any{"sourceId": sourceID, "topic": strings.TrimPrefix(input.ResourceRef, "mqtt:"), "resourceRef": input.ResourceRef, "receivedAt": input.ReceivedAt, "dryRun": dryRun}
+	if input.Message != nil {
+		metadata["message"] = input.Message
+	}
+	return metadata
 }
 
 func subscriptionMode(document string) string {

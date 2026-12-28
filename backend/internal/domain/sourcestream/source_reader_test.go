@@ -17,16 +17,18 @@ import (
 )
 
 func TestSourceReaderAuthorizationAndReadOnlyBoundary(t *testing.T) {
-	store, _ := testkit.NewTestDB(t)
+	testkit.NewTestDB(t)
 	ctx := contextx.WithSubject(context.Background(), contextx.Subject{UserID: 1, ResourceKeys: map[string]struct{}{
 		"uns.source": {}, "uns.read": {}, "uns.stream.manage": {},
 	}})
 	runtime := &protocolFixture{resources: []domain.NativeResource{
 		{ID: "opcua:temperature", Models: []domain.AccessModel{domain.Publish, domain.RequestReply}},
+		{ID: "opcua:pressure", Models: []domain.AccessModel{domain.Publish}},
 		{ID: "opcua:reset", Models: []domain.AccessModel{domain.RequestReply, domain.Subscribe}},
 	}}
 	s := domain.New(runtime, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	def := domain.SourceDefinition{Name: "受控只读源", Protocol: domain.OPCUA, Endpoint: "opc.tcp://fixture:4840", RuntimeLocation: "local", OPCUA: &domain.OPCUAOptions{SecurityMode: "None", SecurityPolicy: "None", SamplingIntervalMs: 100, NodeIDs: []string{"temperature", "reset"}}}
+	defer s.Close()
+	def := domain.SourceDefinition{Name: "受控只读源", Protocol: domain.OPCUA, Endpoint: "opc.tcp://fixture:4840", RuntimeLocation: "local", OPCUA: &domain.OPCUAOptions{SecurityMode: "None", SecurityPolicy: "None", SamplingIntervalMs: 100, NodeIDs: []string{"temperature", "pressure", "reset"}}}
 	view, err := s.CreateSource(ctx, def, 0)
 	require.NoError(t, err)
 	id := view["id"].(int64)
@@ -56,18 +58,31 @@ func TestSourceReaderAuthorizationAndReadOnlyBoundary(t *testing.T) {
 	_, err = read(ctx, bad)
 	require.ErrorIs(t, err, streamexec.ErrSourceDenied)
 	require.Equal(t, 1, runtime.calls, "rejected calls must never reach protocol runtime")
-	// Source 配置版本变化时，原能力快照立即失效；历史启停标记不再控制准入。
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=?", id).Update("config_revision", 2).Error)
-	_, err = read(ctx, call)
-	require.ErrorIs(t, err, repo.ErrConflict)
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=?", id).Updates(map[string]any{"config_revision": 1, "desired_state": "disabled"}).Error)
-	_, err = read(ctx, call)
-	require.NoError(t, err, "legacy disabled marker does not block a live Source")
-	require.NoError(t, store.CommonDB().Model(&repo.Source{}).Where("id=?", id).Update("desired_state", "enabled").Error)
-	// 创建 reader 后再改原清单，不会增加可读资源。
-	grants[0].ReadResources = append(grants[0].ReadResources, "opcua:unknown")
+	// 修改调用方原清单，不能增加可读的已发现点位。
+	grants[0].ReadResources[0] = "opcua:pressure"
+	bad.ResourceRef = "opcua:pressure"
 	_, err = read(ctx, bad)
 	require.ErrorIs(t, err, streamexec.ErrSourceDenied)
+	// 停用时禁止读取；恢复后原配置快照仍然有效。
+	view, err = s.SetSourceState(ctx, id, currentSourceRevision(t, ctx, s, id), "disabled", "")
+	require.NoError(t, err)
+	_, err = read(ctx, call)
+	require.Error(t, err)
+	require.Equal(t, 1, runtime.calls)
+	view, err = s.SetSourceState(ctx, id, view["revision"].(int64), "enabled", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, view["configRevision"])
+	_, err = read(ctx, call)
+	require.NoError(t, err)
+	require.Equal(t, 2, runtime.calls)
+	// 通过正式配置写入路径生成新修订，旧授权不得继续使用。
+	def.Endpoint = "opc.tcp://fixture:4841"
+	view, err = s.UpdateSource(ctx, id, view["revision"].(int64), def, "")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, view["configRevision"])
+	_, err = read(ctx, call)
+	require.ErrorIs(t, err, repo.ErrConflict)
+	require.Equal(t, 2, runtime.calls)
 	_, err = s.SourceReader(context.Background(), grants)
 	require.ErrorIs(t, err, domain.ErrForbidden)
 	for _, missing := range []string{"uns.source", "uns.read", "uns.stream.manage"} {

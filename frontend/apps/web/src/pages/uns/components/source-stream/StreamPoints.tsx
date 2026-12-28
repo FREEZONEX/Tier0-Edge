@@ -445,6 +445,7 @@ function PointPage({
           record={history.record}
           collection={history.collection}
           nodeId={nodeId}
+          streamId={streamId}
           onClose={() => setHistory(undefined)}
         />
       )}

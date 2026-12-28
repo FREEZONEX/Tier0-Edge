@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS sys_user_config (
     launchpad_revision BIGINT NOT NULL DEFAULT 0 CHECK (launchpad_revision >= 0),
     launchpad_ordered_app_ids JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(launchpad_ordered_app_ids) = 'array' AND jsonb_array_length(launchpad_ordered_app_ids) <= 2000),
     launchpad_pinned_app_ids JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(launchpad_pinned_app_ids) = 'array' AND jsonb_array_length(launchpad_pinned_app_ids) <= 2000),
+    launchpad_folders JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(launchpad_folders) = 'array' AND jsonb_array_length(launchpad_folders) <= 100),
     -- Keep the preference owner's cascade without changing the user config contract.
     launchpad_user_id BIGINT GENERATED ALWAYS AS (
         CASE WHEN launchpad_revision > 0 OR launchpad_ordered_app_ids <> '[]'::jsonb

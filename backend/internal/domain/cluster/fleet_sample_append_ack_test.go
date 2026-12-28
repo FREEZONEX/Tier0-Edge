@@ -36,18 +36,6 @@ func TestFleetSampleBatchFailureRequiresIndex(t *testing.T) {
 	require.Equal(t, storageSampleAppendFailure{Index: 0, Code: "CONFLICT"}, first)
 }
 
-func TestFleetSampleHTTPSReceiptDelay(t *testing.T) {
-	plan, err := fleetlink.SelectPlan(fleetlink.WSS, fleetlink.HTTPS, "", false)
-	require.NoError(t, err)
-	cloud := storageConnection{CenterType: "cloud", ManagementTransport: fleetlink.WSS, Channels: plan}
-	legacy := storageConnection{CenterType: "cloud"}
-	enterprise := storageConnection{ManagementTransport: fleetlink.WSS, Channels: plan}
-	for i, ms := range []time.Duration{15, 30, 60, 120, 120, 120} {
-		require.Equal(t, ms*time.Millisecond, cloud.sampleAckDelay(uint(i)))
-		require.Equal(t, 15*time.Millisecond, legacy.sampleAckDelay(uint(i)))
-		require.Equal(t, 15*time.Millisecond, enterprise.sampleAckDelay(uint(i)))
-	}
-}
 
 func TestFleetSampleCloudOutboxBatchReplayAndRetention(t *testing.T) {
 	store, edge := newTestCluster(t)
@@ -86,7 +74,7 @@ func TestFleetSampleCloudOutboxBatchReplayAndRetention(t *testing.T) {
 			batches = append(batches, *batch)
 			mu.Unlock()
 			status = http.StatusAccepted
-			result = storageSampleAppendAdmission{Accepted: true}
+			result = map[string]bool{"accepted": true}
 		case storageSampleAppendAckAction:
 			mu.Lock()
 			batch := batches[len(batches)-1]
@@ -98,8 +86,6 @@ func TestFleetSampleCloudOutboxBatchReplayAndRetention(t *testing.T) {
 			ack := storageSampleAppendAck{BatchID: batch.BatchID, Hash: batch.Hash, Count: len(events)}
 			switch ackAttempts.Add(1) {
 			case 1:
-				result = storageSampleAppendAcks{} // Admission preceded visibility of the durable ACK.
-			case 2:
 				ack.Hash = "different"
 				result = storageSampleAppendAcks{Acks: []storageSampleAppendAck{ack}}
 			default:
@@ -172,6 +158,12 @@ func TestFleetSampleBackfillWindowKeepsUnconfirmedPage(t *testing.T) {
 	require.NoError(t, db.Create(&repo.StorageCollectionMapping{CollectionID: collection.ID, CenterID: center, TargetCollectionID: target, SourceRevision: collection.Revision}).Error)
 	require.NoError(t, repo.NewStorageOutboxRepo(db).EnqueueOutbox(ctx, repo.OutboxEvent{EventID: "capacity", EventType: repo.CollectionStorageEvent, AggregateID: "seed", Payload: json.RawMessage(`{}`)}))
 	require.NoError(t, db.Exec("UPDATE uns_storage_queue_budget SET max_events=1 WHERE budget_id='collection-storage'").Error)
+	// This replay test needs an already eligible window, independent of UTC.
+	policy, err := repo.GetStorageUploadPolicy(ctx)
+	require.NoError(t, err)
+	_, changed, err := repo.SaveStorageUploadPolicy(ctx, policy.Revision, repo.StorageUploadConfig{Mode: repo.StorageUploadImmediate})
+	require.NoError(t, err)
+	require.True(t, changed)
 	base := time.Now().UnixMilli()
 	const total = 20
 	samples := make([]unsmeta.SampleInput, total)
@@ -209,7 +201,7 @@ func TestFleetSampleBackfillWindowKeepsUnconfirmedPage(t *testing.T) {
 			posted = append(posted, *request.Payload.AppendBatch)
 			mu.Unlock()
 			code = http.StatusAccepted
-			data = storageSampleAppendAdmission{Accepted: true}
+			data = map[string]bool{"accepted": true}
 		case storageSampleAppendAckAction:
 			mu.Lock()
 			batch := posted[len(posted)-1]
@@ -336,12 +328,7 @@ func TestFleetSampleWorkerConfirmsConcurrentPages(t *testing.T) {
 			case <-ctx.Done():
 				return
 			}
-			status = http.StatusAccepted
-			data = storageSampleAppendAdmission{Accepted: true}
-		case storageSampleAppendAckAction:
-			mu.Lock()
-			ack := acks[request.Payload.BatchIDs[0]]
-			mu.Unlock()
+
 			data = storageSampleAppendAcks{Acks: []storageSampleAppendAck{ack}}
 		default:
 			t.Errorf("unexpected Sample action %s", request.Payload.Action)
@@ -456,7 +443,7 @@ func testBackfillRetry(t *testing.T, retry string) {
 			posted = append(posted, *request.Payload.AppendBatch)
 			mu.Unlock()
 			code = http.StatusAccepted
-			data = storageSampleAppendAdmission{Accepted: true}
+			data = map[string]bool{"accepted": true}
 		case storageSampleAppendAckAction:
 			mu.Lock()
 			batch := posted[len(posted)-1]
@@ -565,6 +552,8 @@ func TestFleetBackfillWorkersDrainBatches(t *testing.T) {
 		workers.Add(1)
 		go func() { defer workers.Done(); edge.runCollectionStorageBackfill(workCtx) }()
 	}
+	// This fixture starts only the backfill pool, without its startup listener.
+	signalStorage(edge.storageSignals().backfill)
 	defer func() { cancel(); workers.Wait() }()
 	require.Eventually(t, func() bool {
 		var pending, staged int64
@@ -615,7 +604,7 @@ func TestFleetSampleWSSLostReplyAndReceiptValidation(t *testing.T) {
 				b := wire.Payload.AppendBatch
 				switch b.BatchID {
 				case "admitted":
-					return response(202, storageSampleAppendAdmission{Accepted: true})
+					return response(202, map[string]bool{"accepted": true})
 				case "wrong":
 					return response(200, storageSampleAppendAcks{Acks: []storageSampleAppendAck{{BatchID: b.BatchID, Hash: "wrong", Count: 1}}})
 				case "missing":

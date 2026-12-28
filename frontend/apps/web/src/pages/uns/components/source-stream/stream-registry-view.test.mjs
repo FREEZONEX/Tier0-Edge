@@ -38,6 +38,15 @@ test('resolveStreamFlow formats standard source to collection flow', () => {
   });
 });
 
+test('flow labels fall back to IDs without permission, including names stored in the workflow', () => {
+  const stream = makeStream();
+  stream.document.extensions = { workflow: { connections: [{ id: '10', name: 'MES' }] } };
+  assert.equal(resolveStreamFlow(stream, {}, {}).text, 'MES → col-orders');
+  assert.equal(resolveStreamFlow(stream, undefined, { 'col-orders': '工单集合' }).text, '#10 → 工单集合');
+  assert.equal(resolveStreamFlow(stream, { 10: 'MES' }).tooltip, 'MES → col-orders');
+  assert.deepEqual(resolveStreamFlow(stream), { text: '#10 → col-orders', tooltip: '#10 → col-orders' });
+});
+
 test('resolveStreamFlow reverses direction for writeback streams', () => {
   const flow = resolveStreamFlow(
     makeStream({

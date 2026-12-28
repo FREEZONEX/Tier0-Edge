@@ -62,7 +62,7 @@ func (s *Service) ProcessRawSampleWindow(ctx context.Context, raws []RawInput, s
 // PrepareRawSampleWindow computes and validates a window without committing
 // output or dispatching host operations. The caller commits windows in order.
 func (s *Service) PrepareRawSampleWindow(ctx context.Context, raws []RawInput, sink StreamSink) func(context.Context) bool {
-	if len(raws) < 2 || len(raws) > MaxRawSampleWindowSize {
+	if len(raws) < 2 || len(raws) > MaxRawSampleWindowSize || s.rawSampleProbeCachedUnsupported(raws) {
 		return nil
 	}
 	first := raws[0]
@@ -137,6 +137,10 @@ func (s *Service) PrepareRawSampleWindow(ctx context.Context, raws []RawInput, s
 					return nil
 				}
 				plans[ref] = plan
+			}
+			if !rawSamplePlanProbeSupported(plan) {
+				s.markRawSampleProbeUnsupported(ref)
+				return nil
 			}
 			candidate.plan = plan
 			candidates[ref] = candidate
@@ -356,4 +360,44 @@ func mapPreparedSourceInputs(messageID string, byRef map[ExecutionRef]rawSourceP
 		byRef[ref] = candidate
 	}
 	return byRef
+}
+
+func rawSamplePlanProbeSupported(plan *rawSourceFrozenPlan) bool {
+	if plan == nil || len(plan.manifest.Topics) == 0 || len(plan.manifest.Sources) > 1 {
+		return false
+	}
+	for _, topic := range plan.manifest.Topics {
+		if !topic.Canonical() {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) rawSampleProbeCachedUnsupported(raws []RawInput) bool {
+	s.rawProbeMu.Lock()
+	defer s.rawProbeMu.Unlock()
+	if len(s.rawProbeUnsupported) == 0 {
+		return false
+	}
+	for _, raw := range raws {
+		for _, ref := range raw.Plans {
+			if _, ok := s.rawProbeUnsupported[ref]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) markRawSampleProbeUnsupported(ref ExecutionRef) {
+	s.rawProbeMu.Lock()
+	defer s.rawProbeMu.Unlock()
+	if s.rawProbeUnsupported == nil {
+		s.rawProbeUnsupported = map[ExecutionRef]struct{}{}
+	}
+	if len(s.rawProbeUnsupported) >= 4096 {
+		clear(s.rawProbeUnsupported)
+	}
+	s.rawProbeUnsupported[ref] = struct{}{}
 }

@@ -17,6 +17,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCollectorInputPreservesSourceMessage(t *testing.T) {
+	message := &sourcestream.SourceMessage{Topic: "factory/pump/telemetry", QoS: 2, Retain: true}
+	input := sourcestream.SourceInput{ResourceRef: "mqtt:factory/pump/telemetry", ReceivedAt: 1234, Data: json.RawMessage(`{"value":7}`), Message: message}
+	encoded, err := json.Marshal(collectorMember[sourcestream.SourceInput]{MessageID: "delivery", Input: input})
+	require.NoError(t, err)
+	var decoded collectorMember[collectorInput]
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	require.Equal(t, message, decoded.Input.Message)
+
+	var raw sourcestream.RawInput
+	require.NoError(t, json.Unmarshal([]byte(`{"messageId":"legacy","sourceId":1,"input":{"resourceRef":"mqtt:factory/pump/telemetry","data":{"value":7},"receivedAt":1234},"plans":[]}`), &raw))
+	require.Nil(t, raw.Input.Message, "older RAW events remain compatible")
+}
+
 func TestCollectorEnvelopeSplitsBeforePublishAndPreservesIdentity(t *testing.T) {
 	conn, _ := programTestNATS(t)
 	w := &Worker{connection: conn, policy: messagePolicy{maxAge: time.Hour}}

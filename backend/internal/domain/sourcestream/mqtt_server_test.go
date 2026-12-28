@@ -113,6 +113,53 @@ func TestMQTTServerConfigurationAndScopedCredentials(t *testing.T) {
 	}
 }
 
+func TestMQTTServerPermissionTriStateAuthorization(t *testing.T) {
+	testkit.NewTestDB(t)
+	ctx := context.Background()
+	svc := domain.New(&protocolFixture{}, scripttest.New(t), base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	cases := []struct {
+		name           string
+		publish        []string
+		subscribe      []string
+		publishTopic   string
+		publishAllow   bool
+		subscribeTopic string
+		subscribeAllow bool
+	}{
+		{name: "publish all", publish: []string{"#"}, publishTopic: "arbitrary/deep/device/topic", publishAllow: true, subscribeTopic: "commands/reset"},
+		{name: "subscribe all", subscribe: []string{"#"}, publishTopic: "telemetry/value", subscribeTopic: "commands/reset", subscribeAllow: true},
+		{name: "both denied", publishTopic: "telemetry/value", subscribeTopic: "commands/reset"},
+		{name: "concrete scopes", publish: []string{"telemetry/temperature"}, subscribe: []string{"commands/reset"}, publishTopic: "telemetry/temperature", publishAllow: true, subscribeTopic: "commands/reset", subscribeAllow: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			def := domain.SourceDefinition{Name: "MQTT Server " + tc.name, Protocol: domain.MQTT, Role: domain.ServerRole, Endpoint: "mqtt://managed", RuntimeLocation: "local",
+				MQTT: &domain.MQTTOptions{ClientID: "bridge", QoS: 1, TopicFilters: tc.publish, ServerSubscribeTopics: tc.subscribe}}
+			view, err := svc.CreateSource(ctx, def, 0)
+			require.NoError(t, err)
+			view, err = svc.SaveCredential(ctx, view["id"].(int64), view["revision"].(int64), domain.Credential{Kind: "basic", Username: "device", Secret: "test-only"}, "")
+			require.NoError(t, err)
+			id := view["id"].(int64)
+			ref := view["document"].(map[string]any)["credentialRef"].(string)
+			username := fmt.Sprintf("source:%d:%s:device", id, ref)
+			clientID := domain.MQTTServerClientPrefix(id, ref) + "device-1"
+			prefix := domain.MQTTServerPrefix(id, ref)
+
+			allowed, err := svc.AuthorizeMQTTSource(ctx, username, clientID, prefix+tc.publishTopic, "publish")
+			require.NoError(t, err)
+			require.Equal(t, tc.publishAllow, allowed, "publish topic must be evaluated after stripping the managed prefix")
+			allowed, err = svc.AuthorizeMQTTSource(ctx, username, clientID, prefix+tc.subscribeTopic, "subscribe")
+			require.NoError(t, err)
+			require.Equal(t, tc.subscribeAllow, allowed)
+			if tc.name == "publish all" {
+				allowed, err = svc.AuthorizeMQTTSource(ctx, username, clientID, tc.publishTopic, "publish")
+				require.NoError(t, err)
+				require.False(t, allowed, "topics outside the managed namespace are never allowed")
+			}
+		})
+	}
+}
+
 func TestMQTTTopicObserverScopesFollowSourceConfiguration(t *testing.T) {
 	testkit.NewTestDB(t)
 	ctx := context.Background()

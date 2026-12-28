@@ -27,8 +27,18 @@ export function normalizeNativePreferences(
 ): NativeLaunchpadPreferences {
   const apps = arrangeNativeApps(items, preferences.orderedAppIds);
   const available = new Set(apps.map((app) => app.appId));
+  const assigned = new Set<string>();
+  const folders = preferences.folders?.flatMap((folder) => {
+    const appIds = folder.appIds.filter((id) => {
+      if (!available.has(id) || assigned.has(id)) return false;
+      assigned.add(id);
+      return true;
+    });
+    return appIds.length ? [{ ...folder, appIds }] : [];
+  });
   return {
     revision: preferences.revision,
+    ...(folders && { folders }),
     orderedAppIds: apps.map((app) => app.appId),
     pinnedAppIds: [...new Set(preferences.pinnedAppIds)].filter((id) => available.has(id)),
   };

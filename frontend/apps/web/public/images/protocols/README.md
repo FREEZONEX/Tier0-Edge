@@ -70,6 +70,7 @@
 | `ngp`                                    | `ngp.png`                 | [厂商或协议组织](https://www.grasp.com.cn/)                                                                                                                 |
 | `oauth2`                                 | `oauth2.webp`             | [官方产品或厂商标识](https://oauth.net/2/)                                                                                                                  |
 | `onshape`                                | `onshape.webp`            | [官方产品或厂商标识](https://www.onshape.com/en/)                                                                                                           |
+| `opcda`                                  | `OPC DA`                  | [标准代号或产品契约名称](https://github.com/FREEZONEX/Tier0-Edge/tree/main/backend/internal/domain/sourcestream)                                   |
 | `opcua`                                  | `opcua.webp`              | [OPC UA technology mark, V21/2026, cover](https://opcfoundation.org/opcua-en.pdf)                                                                           |
 | `open-protocol`                          | `open-protocol.webp`      | [官方产品或厂商标识](https://www.atlascopco.com/en-us/itba)                                                                                                 |
 | `openbom`                                | `openbom.webp`            | [官方产品或厂商标识](https://www.openbom.com/)                                                                                                              |

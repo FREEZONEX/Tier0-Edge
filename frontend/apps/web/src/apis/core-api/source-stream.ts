@@ -102,6 +102,7 @@ export type Protocol =
   | 'bacnet-ip'
   | 'snmp'
   | 'usb-hid'
+  | 'rtsp'
   | 'http-api'
   | 'oauth2'
   | 'edge-sql'
@@ -142,6 +143,7 @@ export interface IndustrialOptions {
   stopBits?: number;
   parity?: 'none' | 'even' | 'odd';
   points?: IndustrialPoint[];
+  writePoints?: { id: string; address: string; count: number; dataType: string }[];
   slot?: number;
   sourceNode?: number;
   destinationNode?: number;
@@ -155,6 +157,12 @@ export interface SourceDocument extends JsonObject {
   fieldbusTimeoutMs?: number;
   industrial?: IndustrialOptions;
   kafka?: { fetchMaxWaitMs?: number; partitions: { topic: string; partition: number }[]; group?: string };
+  camera?: {
+    maxFps: number;
+    maxWidth: number;
+    jpegQuality: number;
+    sampling: { mode: 'fixed' };
+  };
   tcp?: {
     framing: 'chunk' | 'delimiter' | 'fixed';
     delimiterHex?: string;
@@ -182,6 +190,8 @@ export interface SourceDocument extends JsonObject {
   sql?: {
     queryTimeoutMs?: number;
     insertTargets?: Record<string, { table: string; columns: string[] }>;
+    updateTargets?: Record<string, { table: string; columns: string[]; keys: string[] }>;
+    procedures?: Record<string, { procedure: string; parameters: string[] }>;
     queries?: Record<string, string>;
     query?: string;
     wms?: JsonObject;
@@ -631,6 +641,7 @@ export interface Page<T> {
   list: T[];
   total: number;
   failed24hTotal?: number;
+  truncated?: boolean;
 }
 export interface StreamSubscription {
   activeVersion: string;
@@ -794,6 +805,48 @@ type SourceCertificateCredential = {
   secret?: string;
   values?: Record<string, string>;
 };
+
+export async function previewSourceCamera(
+  id: RuntimeInt64,
+  configRevision: RuntimeInt64,
+  signal: AbortSignal
+): Promise<{ image: Blob; captureMs: number } | { error: string }> {
+  const parseResponse = (image: Blob, headers: Record<string, unknown>, status?: number) => ({
+    image,
+    captureMs: Number(headers['x-capture-ms']),
+    status,
+  });
+  const { image, captureMs, status } = (await coreApi.post(
+    `/uns/sources/${requireRuntimeInt64(id)}/camera/frame`,
+    { configRevision: requireRuntimeInt64(configRevision) },
+    {
+      signal,
+      timeout: 16000,
+      responseType: 'blob',
+      headers: { 'Cache-Control': 'no-store' },
+      _noCode: true,
+      _noMessage: true,
+      validateStatus: (status: number) => [200, 403, 409, 502, 503, 504].includes(status),
+      transformResponse: parseResponse,
+    }
+  )) as ReturnType<typeof parseResponse>;
+  if (status === 403) return { error: 'SourceStream.forbidden' };
+  if (status === 409) return { error: 'SourceStream.savedSourceChanged' };
+  if (status === 504) return { error: 'SourceStream.check.SOURCE_TIMEOUT' };
+  if (status === 502 || status === 503) {
+    const { msg } = JSON.parse(await image.text());
+    if (
+      msg === 'SourceStream.cameraDecoderMissing' ||
+      msg === 'SourceStream.credentialInvalid' ||
+      msg === 'SourceStream.cameraCodecUnsupported' ||
+      msg === 'SourceStream.protocolFailed'
+    )
+      return { error: msg };
+  }
+  if (status !== 200 || image.type !== 'image/jpeg' || !image.size || !Number.isSafeInteger(captureMs) || captureMs < 1)
+    return { error: 'SourceStream.camera.previewFailed' };
+  return { image, captureMs };
+}
 
 export const probeSourceCertificateCandidate = (
   id: RuntimeInt64,

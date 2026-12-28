@@ -105,6 +105,26 @@ func TestRecordSubscribeCursorScopeRetentionAndDatabase(t *testing.T) {
 	}
 }
 
+func TestRecordChangesPurgeOldestFirst(t *testing.T) {
+	store, _, ctx := subscribeFixture(t)
+	db := store.UnsDB()
+	// 按写入顺序和按过期时间选出的第一行不同，恰好落在截止时间上的记录必须保留。
+	assert.NoError(t, db.Exec(`INSERT INTO public.uns_record_change (collection_id, record_id, revision, change, created_at)
+		VALUES ('data', 'tail', 1, 'record', 2), ('data', 'oldest', 1, 'record', 1), ('data', 'cutoff', 1, 'record', 3)`).Error)
+	deleted, err := repo.PurgeRecordChanges(ctx, db, 3, 1)
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, deleted)
+	var ids []string
+	assert.NoError(t, db.Raw("SELECT record_id FROM public.uns_record_change WHERE created_at <= 3 ORDER BY created_at").Scan(&ids).Error)
+	assert.Equal(t, []string{"tail", "cutoff"}, ids)
+
+	deleted, err = repo.PurgeRecordChanges(ctx, db, 3, 2)
+	assert.NoError(t, err)
+	assert.EqualValues(t, 1, deleted)
+	assert.NoError(t, db.Raw("SELECT record_id FROM public.uns_record_change WHERE created_at <= 3").Scan(&ids).Error)
+	assert.Equal(t, []string{"cutoff"}, ids)
+}
+
 func TestRecordSubscribeWakeRevocationAndCancellation(t *testing.T) {
 	_, s, ctx := subscribeFixture(t)
 	// A failed step must not leave a waiter polling after the fixture's database closes.

@@ -24,6 +24,28 @@ type result struct {
 
 // SumReadWrite packs variable-length results after all status/length pairs.
 func (s *Session) lookup(group uint32, names []string, width int) ([]result, error) {
+	if !s.singleLookup {
+		results, err := s.sumLookup(group, names, width)
+		if !unsupportedSum(err) {
+			return results, err
+		}
+		s.singleLookup = true
+	}
+	results := make([]result, len(names))
+	for i, name := range names {
+		body := append([]byte(name), 0)
+		data, err := s.exchange(9, append(words(group, 0, uint32(width), uint32(len(body))), body...), width)
+		if code, ok := err.(resultError); ok {
+			results[i].code = uint32(code)
+		} else if err != nil {
+			return nil, err
+		} else {
+			results[i].data = data
+		}
+	}
+	return results, nil
+}
+func (s *Session) sumLookup(group uint32, names []string, width int) ([]result, error) {
 	n := len(names)
 	var commands, body []byte
 	for _, name := range names {
@@ -142,6 +164,32 @@ func (s *Session) guards() ([]byte, int) {
 }
 
 func (s *Session) read(headers []byte, size int) ([]byte, []byte, error) {
+	n := len(headers) / 12
+	if !s.singleRead {
+		status, data, err := s.sumRead(headers, size)
+		if !unsupportedSum(err) {
+			return status, data, err
+		}
+		s.singleRead = true
+	}
+	status, data := make([]byte, 4*n), make([]byte, size)
+	pos := 0
+	for i := range n {
+		h := headers[i*12 : (i+1)*12]
+		width := int(binary.LittleEndian.Uint32(h[8:]))
+		b, err := s.request(2, h, width)
+		if code, ok := err.(resultError); ok {
+			binary.LittleEndian.PutUint32(status[4*i:], uint32(code))
+		} else if err != nil {
+			return nil, nil, err
+		} else {
+			copy(data[pos:], b)
+		}
+		pos += width
+	}
+	return status, data, nil
+}
+func (s *Session) sumRead(headers []byte, size int) ([]byte, []byte, error) {
 	n := len(headers) / 12
 	total := 4*n + size
 	data, err := s.request(9, append(words(0xf080, uint32(n), uint32(total), uint32(len(headers))), headers...), total)
@@ -265,6 +313,23 @@ func (s *Session) chunk(points []Point, values map[string]any, retry bool) error
 }
 
 func (s *Session) releaseBatch(handles []byte) error {
+	if !s.singleRelease {
+		err := s.sumRelease(handles)
+		if !unsupportedSum(err) {
+			return err
+		}
+		s.singleRelease = true
+	}
+	for len(handles) > 0 {
+		_, err := s.request(3, append(words(0xf006, 0, 4), handles[:4]...), 0)
+		if err != nil && err != resultError(0x710) && err != resultError(0x711) {
+			return err
+		}
+		handles = handles[4:]
+	}
+	return nil
+}
+func (s *Session) sumRelease(handles []byte) error {
 	n := uint32(len(handles) / 4)
 	payload := words(0xf081, n, 4*n, 16*n)
 	for range n {

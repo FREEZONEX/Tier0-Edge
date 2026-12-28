@@ -8,6 +8,7 @@ import styles from './index.module.scss';
 
 export function initialCollection(protocol: Protocol): StreamCollection {
   switch (protocol) {
+    case 'rtsp':
     case 'usb-hid':
       return {};
     case 'http-api':

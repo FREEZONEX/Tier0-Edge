@@ -43,14 +43,14 @@ func StageCollectorSampleBackfillBatch(tx *gorm.DB, bindingID, collectionID stri
 		AND EXISTS (SELECT 1 FROM public.uns_collection_storage_sample_binding b
 		            WHERE b.id=?::uuid AND b.policy->>'collectionId'=?)
 	), written AS (
-		INSERT INTO public.uns_collection_storage_sample_backfill_batch(binding_id,collection_id,generation,identities)
+		INSERT INTO public.uns_collection_storage_sample_backfill_batch(binding_id,collection_id,generation,identities,release_at_ms,upload_policy_revision)
 		SELECT ?::uuid,?,pg_current_xact_id(),
 		 jsonb_agg(jsonb_build_object('recordId',"recordId",'time',"time")
-		           ORDER BY "recordId","time")
-		FROM valid HAVING count(*)=? AND count(*)>0 RETURNING 1
+		           ORDER BY "recordId","time"),max(release_at_ms),max(upload_policy_revision)
+        FROM valid CROSS JOIN (`+collectionStorageAdmissionSQL+`) admission HAVING count(*)=? AND count(*)>0 RETURNING 1
 	) SELECT (SELECT count(*) FROM expected) AS returned,
 		(SELECT count(*) FROM valid) AS valid,(SELECT count(*) FROM written) AS written`,
-		string(payload), bindingID, bindingID, collectionID, bindingID, collectionID, expected).Scan(&result).Error
+		string(payload), bindingID, bindingID, collectionID, bindingID, collectionID, defaultStorageUploadIntervalMS, expected).Scan(&result).Error
 	if err != nil {
 		return err
 	}
@@ -118,14 +118,14 @@ func ExpandCollectionSampleBackfillBatch(tx *gorm.DB, bindingID string, id int64
 		SELECT * FROM public.uns_collection_storage_sample_backfill_batch
 		WHERE id=? AND binding_id=?::uuid AND status='pending' FOR UPDATE
 	), keys AS MATERIALIZED (
-		SELECT b.binding_id,b.collection_id,b.generation,k."recordId" AS record_id,k."time" AS millis
+		SELECT b.binding_id,b.collection_id,b.generation,b.release_at_ms,b.upload_policy_revision,b.registered_at,k."recordId" AS record_id,k."time" AS millis
 		FROM batch b CROSS JOIN LATERAL jsonb_to_recordset(b.identities) AS k("recordId" text,"time" bigint)
 	), valid AS MATERIALIZED (
-		SELECT DISTINCT binding_id,collection_id,generation,record_id,millis FROM keys
+		SELECT DISTINCT binding_id,collection_id,generation,record_id,millis,release_at_ms,upload_policy_revision,registered_at FROM keys
 		WHERE record_id<>'' AND char_length(record_id)<=128 AND millis>0 AND millis<=253402300799999
 	), written AS (
-		INSERT INTO public.uns_collection_storage_sample_backfill(binding_id,collection_id,record_id,sample_time,generation)
-		SELECT binding_id,collection_id,record_id,TIMESTAMPTZ 'epoch'+millis*interval '1 millisecond',generation
+		INSERT INTO public.uns_collection_storage_sample_backfill(binding_id,collection_id,record_id,sample_time,generation,release_at_ms,upload_policy_revision,registered_at)
+		SELECT binding_id,collection_id,record_id,TIMESTAMPTZ 'epoch'+millis*interval '1 millisecond',generation,release_at_ms,upload_policy_revision,registered_at
 		FROM valid WHERE (SELECT count(*) FROM valid)=(SELECT jsonb_array_length(identities) FROM batch)
 		ON CONFLICT DO NOTHING RETURNING 1
 	), deleted AS (
@@ -313,8 +313,9 @@ func TransferCollectionSampleBackfillBatchPreparedSubset(tx *gorm.DB, batch Coll
 	}
 	var updated int64
 	err := tx.Raw(`WITH staged AS (
-		INSERT INTO public.uns_collection_storage_window(window_id,collection_id,payload,queued_events,queued_bytes)
-		VALUES(?::uuid,?,?::jsonb,?,?) RETURNING id
+		INSERT INTO public.uns_collection_storage_window(window_id,collection_id,payload,queued_events,queued_bytes,next_retry_time)
+        SELECT ?::uuid,?,?::jsonb,?,?,b.release_at_ms
+        FROM public.uns_collection_storage_sample_backfill_batch b WHERE b.id=? RETURNING id
 	), page AS (
 		INSERT INTO public.uns_collection_storage_window_page(window_id,offset_index,batch_id,sample_count,payload)
 		SELECT id,0,?::uuid,?,?::jsonb FROM staged RETURNING window_id
@@ -324,7 +325,7 @@ func TransferCollectionSampleBackfillBatchPreparedSubset(tx *gorm.DB, batch Coll
 		WHERE b.id=? AND b.binding_id=?::uuid AND b.collection_id=? AND b.generation=?::xid8
 		 AND b.identities=?::jsonb AND b.status='pending' AND EXISTS(SELECT 1 FROM page)
 		RETURNING 1
-	) SELECT count(*) FROM updated`, windowID, batch.CollectionID, string(intent), usage.Events, usage.Bytes,
+	) SELECT count(*) FROM updated`, windowID, batch.CollectionID, string(intent), usage.Events, usage.Bytes, batch.ID,
 		pageID, len(samples), string(payload), string(remaining), batch.ID, batch.BindingID, batch.CollectionID, batch.Generation, string(batch.Identities)).Scan(&updated).Error
 	if err != nil {
 		return err
@@ -342,8 +343,9 @@ func stageTransferredCollectionSampleBackfillBatch(tx *gorm.DB, batch Collection
 	}
 	var removed int64
 	err := tx.Raw(`WITH staged AS (
-		INSERT INTO public.uns_collection_storage_window(window_id,collection_id,payload,queued_events,queued_bytes)
-		VALUES(?::uuid,?,?::jsonb,?,?) RETURNING id
+		INSERT INTO public.uns_collection_storage_window(window_id,collection_id,payload,queued_events,queued_bytes,next_retry_time)
+        SELECT ?::uuid,?,?::jsonb,?,?,b.release_at_ms
+        FROM public.uns_collection_storage_sample_backfill_batch b WHERE b.id=? RETURNING id
 	), page AS (
 		INSERT INTO public.uns_collection_storage_window_page(window_id,offset_index,batch_id,sample_count,payload)
 		SELECT id,0,?::uuid,?,?::jsonb FROM staged RETURNING window_id
@@ -352,7 +354,7 @@ func stageTransferredCollectionSampleBackfillBatch(tx *gorm.DB, batch Collection
 		WHERE b.id=? AND b.binding_id=?::uuid AND b.collection_id=? AND b.generation=?::xid8
 		 AND b.identities=?::jsonb AND b.status='pending' AND EXISTS(SELECT 1 FROM page)
 		RETURNING 1
-	) SELECT count(*) FROM removed`, windowID, batch.CollectionID, string(intent), usage.Events, usage.Bytes,
+	) SELECT count(*) FROM removed`, windowID, batch.CollectionID, string(intent), usage.Events, usage.Bytes, batch.ID,
 		pageID, sampleCount, string(payload), batch.ID, batch.BindingID, batch.CollectionID, batch.Generation, string(batch.Identities)).Scan(&removed).Error
 	if err != nil {
 		return err

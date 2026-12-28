@@ -229,8 +229,8 @@ func readCloudRecords(reader io.Reader, collection *CloudCollection) error {
 }
 
 // Updates keep local business records, so a freshly exported snapshot may differ.
-// Check source and format here. The per-Collection plan checks grants and
-// definitions against both the installed manifest and the current local data.
+// Compare only the source identity and Collection definitions/grants. Existing
+// Collections never replay snapshot rows or workload seeds during replacement.
 func validateCloudSnapshotReplacement(old, next *CloudCollections) error {
 	if old == nil && next == nil {
 		return nil
@@ -452,16 +452,16 @@ func (m *Management) previewCloudCollections(ctx context.Context, appID string, 
 			parent = cloudResourceID(appID, "directory", strings.Join(c.DirectoryPath, "/"))
 		}
 		declaration := unsmeta.Document{SchemaVersion: 1, Name: c.Name, Description: c.Description, ParentID: parent, RecordSchema: c.RecordSchema, SampleSchema: c.SampleSchema, Indexes: c.Indexes}
-		changed := !cloudCollectionDocumentEquivalent(current, declaration)
+		rawChanges := cloudUpgradeChanges(current, declaration)
 		if !appGrants[id] {
-			if changed {
+			if len(rawChanges) > 0 {
 				return nil, cloudPlanConflict(c.Alias, "the App grant was revoked; review the grant before changing this Collection definition")
 			}
 			plan = append(plan, MetadataPlanItem{Kind: "collection", Key: c.CollectionID, ResourceID: id, CollectionID: id, Name: c.Name, Alias: c.Alias, Action: "retain", Permissions: planPermissions(id)})
 			continue
 		}
-		target := current
-		if changed {
+		target := declaration
+		if len(rawChanges) > 0 {
 			if !c.OwnedBySourceApp {
 				return nil, cloudPlanConflict(c.Alias, "only a provenance-verified App-owned Collection may change")
 			}

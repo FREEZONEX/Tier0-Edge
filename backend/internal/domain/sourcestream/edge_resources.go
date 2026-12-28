@@ -133,7 +133,46 @@ func (s *Service) EdgeResourceCatalog(ctx context.Context, id, revision int64) (
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": strconv.FormatInt(id, 10), "configRevision": row.ConfigRevision, "protocol": def.Protocol, "sourceType": def.SourceType, "resources": declaredResources(def, row)}, nil
+	catalog := map[string]any{"id": strconv.FormatInt(id, 10), "configRevision": row.ConfigRevision, "protocol": def.Protocol, "sourceType": def.SourceType, "resources": declaredResources(def, row)}
+	if def.Protocol == RTSP && s.cameraUploadAllowed(ctx, def) {
+		catalog["resources"] = []edgeResource{cameraUploadResource(def.Camera, row.ConfigRevision)}
+	}
+	if def.Protocol == HTTP && def.SourceType == "" {
+		catalog["httpRequest"] = def.edgeHTTPClient()
+	}
+	return catalog, nil
+}
+
+func (d SourceDefinition) edgeHTTPClient() bool {
+	return d.Protocol == HTTP && d.SourceType == "" && d.ConnectionRole() == ClientRole && d.HTTP != nil
+}
+
+// EdgeHTTPRequest is an effect even for GET. Only an enabled, revision-pinned
+// local client can supply the endpoint and credentials.
+func (s *Service) EdgeHTTPRequest(ctx context.Context, id, revision int64, raw json.RawMessage) (json.RawMessage, error) {
+	subject, ok := contextx.SubjectFrom(ctx)
+	if !ok || subject.AuthType != "fleetTask" || subject.FleetTask == nil || subject.FleetTask.Scope != "runtime.execute" ||
+		subject.FleetTask.NodeID == "" || subject.FleetTask.GrantID == "" || !contextx.HasResource(subject, "uns.write") {
+		return nil, ErrForbidden
+	}
+	if id <= 0 || revision <= 0 || !validEdgeHTTPRequest(raw) {
+		return nil, invalid("options", "invalidHTTPOptions")
+	}
+	row, def, err := edgeResourceSource(ctx, id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if row.DesiredState != "enabled" || !def.edgeHTTPClient() {
+		return nil, ErrEdgeReferenceRejected
+	}
+	ctx, guard := WithProgramSecretGuard(ctx)
+	data, err := s.HTTPProgramCall(ctx, row, def, streamexec.ProgramCall{Kind: "source.request", SourceID: strconv.FormatInt(id, 10), Options: raw})
+	if err != nil {
+		return nil, err
+	}
+	result := streamexec.ProgramResult{Data: data}
+	guard.RedactResult(&result)
+	return result.Data, nil
 }
 
 // VisitDeclaredSourceSchemas inspects the local catalog without contacting the
@@ -238,6 +277,41 @@ func (s *Service) EdgeResourceRead(ctx context.Context, id, revision int64, ref 
 		item, e := s.edgeDevicePreview(ctx, row, def, ref)
 		if e != nil {
 			return nil, e
+		}
+		result["items"], result["returned"], result["truncated"] = []any{item}, 1, false
+	case def.usesIndustrialDriver():
+		if params != (EdgeResourceReadParams{Limit: params.Limit}) || (params.Limit != nil && *params.Limit != 1) {
+			return nil, invalid("params", "unsupported")
+		}
+		available, e := industrialResourceSet(def)
+		if e != nil {
+			return nil, e
+		}
+		if _, ok := available[ref]; !ok {
+			return nil, invalid("resourceRef", "undeclared")
+		}
+		if s.runtime == nil {
+			return nil, ErrUnavailable
+		}
+		connection, credential, rev, e := s.connection(ctx, row.ID, nil)
+		if e != nil {
+			return nil, e
+		}
+		if rev != row.Revision {
+			return nil, repo.ErrConflict
+		}
+		ctx = context.WithValue(ctx, watchConfigRevisionKey{}, revision)
+		value, e := s.runtime.Invoke(ctx, row.ID, connection, credential, ref, map[string]any{"operation": "read"})
+		if e != nil {
+			return nil, e
+		}
+		raw, e := json.Marshal(map[string]any{"value": value})
+		if e != nil || len(raw) > 256*1024 {
+			return nil, ErrVendorResponse
+		}
+		var item map[string]any
+		if json.Unmarshal(raw, &item) != nil || item == nil {
+			return nil, ErrVendorResponse
 		}
 		result["items"], result["returned"], result["truncated"] = []any{item}, 1, false
 	case supportsBoundedReads(def):

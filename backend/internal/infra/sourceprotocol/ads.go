@@ -2,14 +2,18 @@ package sourceprotocol
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
 	"backend/internal/domain/sourcestream"
 	"backend/internal/industrialread/ads"
+	"backend/internal/industrialread/wire"
 )
 
-// Only a Stream Watch supplies points. Browsing returns no executable resources.
+// 浏览结果不授予读写权限。只有连接显式登记的写回目标可调用。
 type adsHandler struct {
 	industrialHandler
 	mu       sync.Mutex
@@ -100,7 +104,7 @@ func (h *adsHandler) Discover(ctx context.Context, r wireRequest) ([]sourcestrea
 	}
 	q, ok := strings.CutPrefix(r.Parent, ads.SymbolParent)
 	if !ok {
-		return nil, nil
+		return h.industrialHandler.Discover(ctx, r)
 	}
 	session, release, e := h.acquire(ctx, r)
 	if e != nil {
@@ -116,4 +120,59 @@ func (h *adsHandler) Discover(ctx context.Context, r wireRequest) ([]sourcestrea
 		out = append(out, sourcestream.NativeResource{ID: "ads:symbol:" + p.Name, Name: p.Name, Models: []sourcestream.AccessModel{}, Metadata: map[string]any{"origin": "symbol", "plcType": p.PLCType, "dataType": p.DataType, "count": p.Size}})
 	}
 	return out, nil
+}
+
+func (h *adsHandler) Invoke(ctx context.Context, r wireRequest, ref string, input any) (any, error) {
+	if r.Definition.WatchIndustrial != nil {
+		return nil, ErrProtocol
+	}
+	args, _ := input.(map[string]any)
+	var raw json.RawMessage
+	if input != nil {
+		switch args["operation"] {
+		case "read":
+			if len(args) != 1 {
+				return nil, ErrProtocol
+			}
+		case "write":
+			value, ok := args["value"]
+			if !ok || len(args) != 2 {
+				return nil, ErrProtocol
+			}
+			var err error
+			raw, err = json.Marshal(value)
+			if err != nil {
+				return nil, err
+			}
+		default:
+			return nil, ErrProtocol
+		}
+	}
+	session, release, err := h.acquire(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	point, ok := session.WritePoint(ref)
+	if !ok {
+		return nil, fmt.Errorf("undeclared ADS target")
+	}
+	if raw == nil {
+		values, err := session.Poll(ctx, []ads.Point{point})
+		if err != nil {
+			return nil, err
+		}
+		v := values["ads:"+point.ID]
+		if bad, ok := v.(ads.Bad); ok {
+			return nil, fmt.Errorf("ADS readback: %s", bad)
+		}
+		return v, nil
+	}
+	if err := session.Write(ctx, ref, raw); err != nil {
+		if errors.Is(err, wire.ErrWriteUnconfirmed) {
+			return nil, wireFailure(wireResultUnknown, err)
+		}
+		return nil, err
+	}
+	return map[string]any{"receipt": "operation-accepted", "operation": "write", "resourceRef": ref}, nil
 }

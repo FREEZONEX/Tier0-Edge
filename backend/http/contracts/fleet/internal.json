@@ -1085,6 +1085,55 @@
           }
         }
       }
+    },
+    "/api/core/v2/fleet/connection/reconnect": {
+      "post": {
+        "operationId": "fleetV2ConnectionReconnect",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Retry the current Edge registration without changing credentials or access permissions",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetV2Reconnect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/FleetV2Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/FleetV2ReconnectResult"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Tier0Session": []
+          }
+        ],
+        "x-audience": "platform-management"
+      }
     }
   },
   "components": {
@@ -2353,6 +2402,21 @@
           },
           "collectionScope": {
             "$ref": "#/components/schemas/FleetV2CollectionScopeResult"
+          },
+          "managementRetry": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "lastAttemptAt": {
+                "type": "integer"
+              },
+              "nextAttemptAt": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "lastAttemptAt"
+            ]
           }
         },
         "required": [
@@ -2424,6 +2488,47 @@
         "required": [
           "list",
           "total"
+        ]
+      },
+      "FleetV2Reconnect": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "centerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "nodeId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "registeredAt": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "centerId",
+          "nodeId",
+          "registeredAt"
+        ]
+      },
+      "FleetV2ReconnectResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "requested",
+              "inProgress"
+            ]
+          }
+        },
+        "required": [
+          "state"
         ]
       }
     },

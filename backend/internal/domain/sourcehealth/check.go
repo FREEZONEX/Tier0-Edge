@@ -56,11 +56,15 @@ func New(mode, stage string, started time.Time, err error) Result {
 	var unknown x509.UnknownAuthorityError
 	var host x509.HostnameError
 	var invalid x509.CertificateInvalidError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	var roots x509.SystemRootsError
 	var network net.Error
 	switch {
 	case errors.As(err, &dns):
 		r.Stage, r.ErrorCode, r.Message = "dns", "SOURCE_DNS_FAILED", "Source hostname could not be resolved"
-	case errors.As(err, &certificate) || errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid):
+	case errors.As(err, &certificate) || errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid) ||
+		errors.As(err, &record) || errors.As(err, &alert) || errors.As(err, &roots):
 		r.Stage, r.ErrorCode, r.Message = "tls", "SOURCE_TLS_FAILED", "TLS certificate, hostname or trust verification failed"
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout():
 		r.ErrorCode, r.Message = "SOURCE_TIMEOUT", "Source check timed out during "+stage

@@ -72,7 +72,7 @@ $launcherResource = & (Join-Path $PSScriptRoot 'compile-windows-icon.ps1') -Icon
 Push-Location (Join-Path $repoRoot 'backend')
 try {
   foreach ($component in @(@('backend','.'),@('stream-executor','./cmd/stream-executor'),@('source-runtime','./cmd/source-runtime'),@('fleet-agent','./fleet-agent/cmd/fleet-agent'),@('Start','./cmd/native-launcher'),@('Uninstall','./cmd/native-uninstaller'))) {
-    $linkFlags = "-s -w -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$($productPlan.productVersion) -X backend/internal/runtimeenv.BuildRevision=$sourceRevision -X backend/internal/runtimeenv.BuildNativeSiteProfile=$env:TIER0_NATIVE_SITE_PROFILE -X backend/internal/nativeupgrade.ReleasePolicyPublicKey=$policyKey"
+    $linkFlags = "-s -w -X backend/internal/runtimeenv.BuildDeployment=native -X backend/internal/runtimeenv.BuildVersion=$($productPlan.productVersion) -X backend/internal/runtimeenv.BuildRevision=$sourceRevision -X backend/internal/nativedesktop.SitePins=$env:TIER0_NATIVE_SITE_PINS -X backend/internal/nativeupgrade.ReleasePolicyPublicKey=$policyKey"
     if ($component[0] -in @('Start','Uninstall')) { $linkFlags += ' -H=windowsgui' }
     $buildArgs = @('build','-buildvcs=false','-trimpath','-ldflags',$linkFlags)
     # Native networking follows Backend's direct center connection policy.
@@ -159,6 +159,8 @@ New-Item -ItemType Directory -Force -Path $licenseTarget | Out-Null
 foreach ($name in $licenses.Keys) {
   Copy-Item -LiteralPath (Join-Path $CacheRoot "licenses/$name") -Destination $licenseTarget
 }
+& bash (Join-Path $repoRoot 'backend/camera-ffmpeg/build.sh').Replace('\','/') windows/amd64 $OutputRoot $CacheRoot
+if ($LASTEXITCODE -ne 0) { throw 'Camera decoder build failed.' }
 Copy-Item -LiteralPath (Join-Path $tailscaleModule.Dir 'LICENSE') -Destination (Join-Path $OutputRoot 'licenses/Tailscale-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'doc/windows-native-network.md') -Destination (Join-Path $OutputRoot 'NETWORK.md')
 & (Join-Path $PSScriptRoot 'assert-windows-native-payload.ps1') -PayloadRoot $OutputRoot

@@ -461,3 +461,45 @@ test('Sample-only workflow preserves the existing identity in single and batch w
     { recordId: 'b', sample: { belt_speed: 42 } },
   ]);
 });
+
+test('RTSP binds read-only camera events before discovery and writes only frame metadata', async () => {
+  const source = makeSource({ protocol: 'rtsp', document: { protocol: 'rtsp', role: 'client' } });
+  assert.deepEqual(resolveProtocolAdapter(source).availableIntents(source), ['workflow']);
+  const workflow = readWorkflow(initialCollectionWorkflow(source, 'collection:frames'));
+  assert.deepEqual(workflowIssues(workflow), []);
+  assert.equal(workflow.trigger.kind, 'source-event');
+  const outputs = [];
+  let handler;
+  const compiled = {};
+  Function('module', compileWorkflow(workflow))(compiled);
+  compiled.exports({
+    sources: {
+      use: (grant) => {
+        assert.deepEqual(grant.resources, ['camera:events']);
+        return grant;
+      },
+    },
+    uns: { use: () => ({ write: (row) => outputs.push(row) }) },
+    stream: {
+      onMessage: (registration, callback) => {
+        assert.deepEqual(registration.resourceRefs, ['camera:events']);
+        assert.ok(!('qos' in registration));
+        handler = callback;
+      },
+    },
+  });
+  for (const state of ['disconnected', 'recovered']) await handler({ input: { kind: 'status', state } });
+  assert.deepEqual(outputs, []);
+  const frame = {
+    kind: 'frame',
+    frameId: 'gate-1',
+    captureMs: 1712345678000,
+    mediaRef: 'camera:gate-1',
+    width: 640,
+    height: 480,
+    bytes: 12345,
+    reason: 'first',
+  };
+  await handler({ input: frame });
+  assert.deepEqual(outputs, [{ recordId: frame.frameId, record: frame, mode: 'upsert' }]);
+});

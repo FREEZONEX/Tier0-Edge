@@ -230,7 +230,7 @@ func (s *Service) loadProgramV2Plan(ctx context.Context, stream repo.Stream, ver
 	if stream.Status != "enabled" || version.ActivatedAt <= 0 {
 		return StreamDefinition{}, errInactivePlan
 	}
-	if _, err := repo.NewSourceStreamRepo(ctx).ProgramVersionSources(ctx, version); err != nil {
+	if err := repo.NewSourceStreamRepo(ctx).ValidateProgramVersionSources(ctx, version); err != nil {
 		if errors.Is(err, repo.ErrStreamDependencyDeleted) {
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			stopErr := repo.NewSourceStreamRepo(stopCtx).FailProgramV2DependencyDeleted(stopCtx, stream.ID, version.ID, "", "", "", 0)

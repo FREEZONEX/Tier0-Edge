@@ -161,9 +161,11 @@ func New(protocol, endpoint string, options json.RawMessage) (Source, error) {
 		return Source{spec: Spec{Protocol: protocol, Network: network}, endpoint: endpoint, timeout: timeout}, nil
 	}
 	if protocol == "ads" {
-		// ADS has no Source-owned resources. Only a Stream can supply a point list.
 		driver, err := ads.New(options)
-		return Source{spec: Spec{Protocol: protocol, Network: network}, endpoint: endpoint, adsDriver: driver}, err
+		if err != nil {
+			return Source{}, err
+		}
+		return Source{spec: Spec{Protocol: protocol, Network: network}, endpoint: endpoint, adsDriver: driver, points: driver.WriteResources()}, nil
 	}
 	factory := factories[protocol]
 	if factory == nil {
@@ -287,6 +289,9 @@ func (s Source) pointAt(ctx context.Context, address, ref string, input json.Raw
 }
 
 func (s Source) transfer(ctx context.Context, address, ref string, input json.RawMessage) (any, error) {
+	if s.adsDriver != nil {
+		return nil, fmt.Errorf("ADS requires a shared session")
+	}
 	for _, p := range s.points {
 		if ref == s.spec.Protocol+":"+p.ID {
 			bounded, cancel := context.WithTimeout(ctx, s.timeout)

@@ -27,6 +27,11 @@ export function enterpriseSourceSchema(name,shared) {
  const kafka=JSON.parse(readFileSync(new URL('../../../internal/kafkaread/options.schema.json',import.meta.url),'utf8'));
  doc.properties.kafka=kafka;doc.properties.industrial={type:'object'};
  doc.properties.opcda=structuredClone(opcdaOptions);
+ doc.properties.camera={type:'object',additionalProperties:false,required:['maxFps','maxWidth','jpegQuality','sampling'],properties:{
+  maxFps:{type:'number',minimum:0.01,maximum:5},maxWidth:{type:'integer',minimum:64,maximum:4096},jpegQuality:{type:'integer',minimum:1,maximum:100},
+  sampling:{type:'object',additionalProperties:false,required:['mode'],properties:{mode:{const:'fixed'}}}
+ }};
+ doc.allOf.push({if:{required:['protocol'],properties:{protocol:{const:'rtsp'}}},then:{required:['camera'],properties:{endpoint:{pattern:'^rtsp://'},role:{const:'client'}}},else:{not:{required:['camera']}}});
  doc.allOf.push({if:{required:['protocol'],properties:{protocol:{const:'opcda'}}},then:{required:['opcda'],properties:{endpoint:{pattern:'^opcda://'},role:{const:'client'}}},else:{not:{required:['opcda']}}});
  doc.properties.tcp={type:'object',additionalProperties:false,required:['framing','maxFrameBytes'],properties:{framing:{type:'string',enum:['chunk','delimiter','fixed']},delimiterHex:{type:'string',maxLength:128,pattern:'^([0-9a-fA-F]{2})*$'},includeDelimiter:{type:'boolean'},fixedSize:{type:'integer',minimum:1,maximum:65536},maxFrameBytes:{type:'integer',minimum:1,maximum:65536},idleTimeoutMs:{type:'integer',anyOf:[{const:0},{minimum:1000,maximum:3600000}]}}};
  doc.allOf.push({if:{required:['protocol'],properties:{protocol:{const:'tcp'}}},then:{required:['tcp'],properties:{endpoint:{pattern:'^tcp://'}}},else:{not:{required:['tcp']}}});
@@ -37,7 +42,7 @@ export function enterpriseSourceSchema(name,shared) {
   description:'Round-trip only. Preserves native typed point encodings, poll defaults, and installed resource identities while exposing canonical connection fields. Migrate the points before importing into targets without this extension.'
  };
  const compatibility={required:['extensions'],properties:{extensions:{required:[compatibilityKey]}}};
- doc.properties.protocol.enum=[...new Set([...doc.properties.protocol.enum,'kafka','tcp','opcda',...industrial.map(s=>s.protocol)])];
+ doc.properties.protocol.enum=[...new Set([...doc.properties.protocol.enum,'kafka','tcp','rtsp','opcda',...industrial.map(s=>s.protocol)])];
  doc.properties.snmp={type:'object',additionalProperties:false,required:['authProtocol'],properties:{
   authProtocol:{type:'string',enum:['sha256','sha1']},pollIntervalMs:{type:'integer',minimum:100,maximum:3600000},
   points:{type:'array',maxItems:256,items:{type:'object',additionalProperties:false,required:['id','oid'],properties:{
@@ -101,9 +106,13 @@ export function enterpriseSourceSchema(name,shared) {
  if(name!=='SQLConnection')return schema;
  const sql=schema;
  sql.properties.insertTargets={type:'object',maxProperties:64,additionalProperties:{type:'object',required:['table','columns'],additionalProperties:false,properties:{table:{type:'string',maxLength:127},columns:{type:'array',minItems:1,maxItems:64,uniqueItems:true,items:{type:'string',maxLength:63}}}}};
+ const insert=sql.properties.insertTargets.additionalProperties;
+ const {columns,table}=insert.properties;
+ sql.properties.updateTargets={type:'object',maxProperties:64,additionalProperties:{...insert,required:['table','columns','keys'],properties:{table,columns,keys:columns}}};
+ sql.properties.procedures={type:'object',maxProperties:64,additionalProperties:{...insert,required:['procedure','parameters'],properties:{procedure:table,parameters:{...columns,minItems:0}}}};
  delete sql.oneOf;
  sql.not={required:['query','queries']};
- sql.description='Database connection. A connection-only Source uses Stream acquisition.queries for SQL reads.';
+ sql.description='Database connection. ODBC uses odbc://DSN with separate read and write Sources. Declare updates and procedures only for ODBC. A connection-only Source uses Stream acquisition.queries for SQL reads.';
  sql.properties.queries.description='Optional Source-owned named queries. A Stream may declare its own queries only when the Source has no preset or named queries.';
  return sql;
 }
@@ -135,7 +144,8 @@ export function applyUnifiedSourceStream(source){
  }
  const patch=source.schemas.SourceDefinitionPatch.properties;
  patch.opcda=structuredClone(opcdaOptions);
- patch.protocol.enum=[...new Set([...patch.protocol.enum,'opcda'])];
+ patch.camera=structuredClone(source.schemas.SourceDefinition.properties.camera);
+ patch.protocol.enum=[...new Set([...patch.protocol.enum,'opcda','rtsp'])];
  patch.modbus={anyOf:[patch.modbus,{type:'object',additionalProperties:false,required:['registrationPacket'],properties:{registrationPacket:modbusRegistrationPacket}}]};
  for(const key of ['fieldbusTimeoutMs','connectionCheckTimeoutMs']){const {description,...range}=source.schemas.SourceDefinition.properties[key];patch[key]=range;}
  source.schemas.SourceCheckResult=structuredClone(effective.schemas.SourceCheckResult);

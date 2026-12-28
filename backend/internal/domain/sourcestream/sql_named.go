@@ -3,6 +3,7 @@ package sourcestream
 import (
 	"backend/internal/contextx"
 	"backend/internal/infra/edgesql"
+	"backend/internal/infra/odbc"
 	"backend/internal/infra/oracleread"
 	"backend/internal/repo"
 	"context"
@@ -92,6 +93,28 @@ func (s *Service) namedSQLRead(ctx context.Context, row repo.Source, def SourceD
 	if credential.Kind != "basic" {
 		return nil, ErrCredential
 	}
+	if def.IsODBC() {
+		if s.runtime == nil {
+			return nil, ErrUnavailable
+		}
+		if def.ODBCWritable() {
+			return nil, ErrForbidden
+		}
+		op := odbc.Operation{Kind: "select", Statement: statement, Limit: limit, Input: def.odbcArguments}
+		if _, err := op.Arguments(); err != nil {
+			return nil, invalid("args", "invalid")
+		}
+		data, err := s.runtime.Invoke(ctx, row.ID, current, credential, ref, op)
+		if err != nil {
+			return nil, err
+		}
+		page, ok := data.(map[string]any)
+		if !ok || page == nil {
+			return nil, ErrUnavailable
+		}
+		page["resourceRef"], page["configRevision"], page["collectedAt"] = ref, row.ConfigRevision, time.Now().UnixMilli()
+		return page, nil
+	}
 	if potentiallyWritingSQL(def) {
 		subject, ok := contextx.SubjectFrom(ctx)
 		if ctx.Value(sqlProgramExecutionKey{}) != true {
@@ -140,6 +163,10 @@ func sqlConfiguredResource(d SourceDefinition, ref string) *NativeResource {
 	if d.Protocol != EdgeSQL || d.SQL == nil {
 		return nil
 	}
+	if op, ok := d.odbcTarget(ref); ok {
+		_, name, _ := strings.Cut(ref, ":")
+		return &NativeResource{ID: ref, Name: name, Models: []AccessModel{Subscribe}, Metadata: map[string]any{"operation": op.Kind, "target": op.Name, "columns": op.Columns, "keys": op.Keys, "writable": true, "effect": "write"}}
+	}
 	if name, ok := strings.CutPrefix(ref, oracleread.InsertPrefix); ok {
 		if t, declared := d.SQL.InsertTargets[name]; declared {
 			return &NativeResource{ID: ref, Name: name, Models: []AccessModel{Subscribe}, Metadata: map[string]any{"table": t.Table, "columns": t.Columns, "writable": true, "effect": "write"}}
@@ -165,6 +192,14 @@ func sqlInsertResources(d SourceDefinition) []NativeResource {
 	var out []NativeResource
 	for name := range d.SQL.InsertTargets {
 		out = append(out, *sqlConfiguredResource(d, oracleread.InsertPrefix+name))
+	}
+	if d.IsODBC() {
+		for name := range d.SQL.UpdateTargets {
+			out = append(out, *sqlConfiguredResource(d, odbc.UpdatePrefix+name))
+		}
+		for name := range d.SQL.Procedures {
+			out = append(out, *sqlConfiguredResource(d, odbc.CallPrefix+name))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out

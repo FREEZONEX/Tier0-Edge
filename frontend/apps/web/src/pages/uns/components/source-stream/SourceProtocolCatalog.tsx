@@ -75,6 +75,7 @@ const catalog: CatalogEntry[] = [
   { id: 'bacnet-ip', category: 'industrial' },
   { id: 'snmp', category: 'industrial' },
   { id: 'open-protocol', category: 'industrial' },
+  { id: 'rtsp', role: 'client', category: 'industrial' },
   { id: 'usb-hid', category: 'industrial' },
   { id: 'kafka', category: 'messaging' },
   { id: 'mqtt', category: 'messaging' },

@@ -80,7 +80,6 @@ func Latest(ctx context.Context) (*Release, error) {
 	var installed struct {
 		ProductVersion string `json:"productVersion"`
 		Revision       uint32 `json:"revision"`
-		SiteProfile    string `json:"siteProfile"`
 	}
 	if err = json.Unmarshal(raw, &installed); err != nil {
 		return nil, err
@@ -88,9 +87,9 @@ func Latest(ctx context.Context) (*Release, error) {
 	if installed.ProductVersion != runtimeenv.BuildVersion {
 		return nil, errors.New("installed package version does not match the launcher")
 	}
-	site := installed.SiteProfile
-	if site == "" {
-		site = nativedesktop.LegacySiteProfile
+	site, err := nativedesktop.SiteFromManifest(raw)
+	if err != nil {
+		return nil, err
 	}
 	profile, ok := nativedesktop.LookupSiteProfile(site)
 	if !ok {
@@ -103,7 +102,11 @@ func latestRelease(ctx context.Context, profile nativedesktop.SiteProfile, name,
 	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
 	defer cancel()
 	prefix := ossPrefix + profile.UpdatePath + "/"
-	res, err := request(ctx, http.MethodGet, prefix+"latest/release.json")
+	manifest := name + ".release.json"
+	res, err := request(ctx, http.MethodGet, prefix+"latest/"+manifest)
+	if errors.Is(err, errReleaseNotFound) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s release: %w", profile.UpdatePath, err)
 	}
@@ -129,6 +132,9 @@ func releaseFromManifest(body io.Reader, profile nativedesktop.SiteProfile, name
 		}
 		revision := latest.Revision
 		if a.Revision != nil {
+			if *a.Revision != latest.Revision {
+				return nil, errors.New("package revision does not match its batch")
+			}
 			revision = *a.Revision
 		}
 		order, err := runtimeenv.CompareNativeVersions(version, revision, installedVersion, installedRevision)

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	domainmqtt "backend/internal/domain/mqtt"
+	"backend/internal/domain/sourcehealth"
 	"backend/internal/domain/sourcestream"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -410,6 +411,12 @@ func (r *Runtime) Probe(ctx context.Context, id int64, def sourcestream.SourceDe
 			def.MQTT = &options
 		}
 		_, err := r.withMQTT(ctx, id, def, credential, func(context.Context, mqtt.Client) (any, error) { return nil, nil })
+		switch {
+		case errors.Is(err, packets.ErrorRefusedBadProtocolVersion), errors.Is(err, packets.ErrorRefusedIDRejected), errors.Is(err, packets.ErrorProtocolViolation):
+			return sourcehealth.Fail("protocol", "SOURCE_PROTOCOL_MISMATCH", "MQTT broker rejected the connection handshake", err)
+		case errors.Is(err, packets.ErrorRefusedServerUnavailable):
+			return sourcehealth.Fail("connect", "SOURCE_CONNECTION_UNAVAILABLE", "MQTT broker reported that it is unavailable", err)
+		}
 		return err
 	default:
 		if driver := r.drivers[def.Protocol]; driver != nil {
@@ -573,7 +580,7 @@ func (r *Runtime) WatchWithKnownSubscriptions(ctx context.Context, id int64, def
 	if def.Protocol == sourcestream.ModbusTCP && def.ConnectionRole() == sourcestream.ClientRole {
 		return r.sharedModbusRanges(ctx, id, def, credential, emit)
 	}
-	if def.Protocol == sourcestream.USBHID || def.Protocol == sourcestream.TCP {
+	if def.Protocol == sourcestream.USBHID || def.Protocol == sourcestream.TCP || def.Protocol == sourcestream.RTSP {
 		return r.sharedSourceWatch(ctx, id, def, credential, known, emit)
 	}
 	if def.Protocol == sourcestream.MQTT && def.ConnectionRole() != sourcestream.ServerRole && def.MQTT != nil && !def.MQTT.Ephemeral {
@@ -723,7 +730,8 @@ func (r *Runtime) watchWithKnownSubscriptions(ctx context.Context, id int64, def
 		if def.MQTT.PacketEnvelope {
 			data = map[string]any{"topic": message.Topic(), "payload": data, "payloadBase64": base64.StdEncoding.EncodeToString(message.Payload()), "qos": message.Qos(), "retain": message.Retained(), "duplicate": message.Duplicate(), "receivedAt": receivedAt}
 		}
-		input := Input{ResourceRef: "mqtt:" + message.Topic(), Data: data, ReceivedAt: receivedAt}
+		input := Input{ResourceRef: "mqtt:" + message.Topic(), Data: data, ReceivedAt: receivedAt,
+			Message: &sourcestream.SourceMessage{Topic: message.Topic(), QoS: int(message.Qos()), Retain: message.Retained()}}
 		if queue == nil {
 			if err := emit(input); err != nil {
 				fail(err)
@@ -791,11 +799,16 @@ func (r *Runtime) watchWithKnownSubscriptions(ctx context.Context, id int64, def
 		// Broker returns 0x80. A rejected/downgraded subscription is not ready.
 		result, ok := token.(*mqtt.SubscribeToken)
 		if !ok {
-			return ErrProtocol
+			return mqttSubscriptionError("MQTT_SUBSCRIBE_INVALID", "MQTT broker returned an invalid subscription acknowledgement")
 		}
 		granted, exists := result.Result()[filter]
-		if !exists || granted != qos {
-			return ErrProtocol
+		switch {
+		case granted == 0x80:
+			return mqttSubscriptionError("MQTT_SUBSCRIBE_REFUSED", "MQTT broker refused the requested topic subscription")
+		case !exists || granted > qos:
+			return mqttSubscriptionError("MQTT_SUBSCRIBE_INVALID", "MQTT broker returned an invalid subscription acknowledgement")
+		case granted < qos:
+			return mqttSubscriptionError("MQTT_SUBSCRIBE_QOS_DOWNGRADED", "MQTT broker granted a lower QoS than the configured subscription requires")
 		}
 	}
 	if halted.Load() {
@@ -819,6 +832,10 @@ func (r *Runtime) watchWithKnownSubscriptions(ctx context.Context, id int64, def
 	case err := <-failed:
 		return err
 	}
+}
+
+func mqttSubscriptionError(code, message string) error {
+	return sourcestream.WithNativeError(ErrProtocol, &sourcestream.NativeErrorDetail{Code: code, Message: message})
 }
 
 const mqttAcceptanceWindow = 1024

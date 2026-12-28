@@ -15,12 +15,18 @@ export function ancestorIds(item: UnsMetadata | undefined, byId: ReadonlyMap<str
   return ancestors;
 }
 
-export function namespaceTree(items: UnsMetadata[], search = ''): UnsTreeNode[] {
+export function namespaceMatcher(search: string) {
   const query = search.trim().toLowerCase();
+  return (item: UnsMetadata) =>
+    !query || item.id.toLowerCase().includes(query) || item.data.name.toLowerCase().includes(query);
+}
+
+export function namespaceTree(items: UnsMetadata[], search = ''): UnsTreeNode[] {
+  const matches = namespaceMatcher(search);
   const byId = new Map(items.map((item) => [item.id, item]));
   const visible = new Set<string>();
   for (const item of items) {
-    if (query && ![item.id, item.data.name].some((value) => value.toLowerCase().includes(query))) continue;
+    if (!matches(item)) continue;
     let current: UnsMetadata | undefined = item;
     while (current && !visible.has(current.id)) {
       visible.add(current.id);

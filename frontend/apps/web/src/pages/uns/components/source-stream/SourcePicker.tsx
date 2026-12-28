@@ -1,7 +1,7 @@
 import { sourceHealthLabelKey } from './source-check-message';
 import { type RuntimeInt64, sameRuntimeInt64 } from '../../../../apis/core-api/runtime-int64.ts';
 import SourceProtocolIcon, { protocolIconId } from './SourceProtocolIcon';
-import { useSourceStreamApi } from '@/apis/core-api/source-stream-scope';
+import { useSourceStreamScope } from '@/apis/core-api/source-stream-scope';
 import { useState } from 'react';
 import { Alert, Empty, Input, Pagination, Spin } from 'antd';
 import { Add, Checkmark, Search } from '@carbon/icons-react';
@@ -46,7 +46,7 @@ export function SourcePickerList({
   onCreate,
   mqttBroker,
 }: SourcePickerOptions) {
-  const sourceStreamApi = useSourceStreamApi();
+  const { api: sourceStreamApi, nodeId } = useSourceStreamScope();
   const t = useTranslate();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -90,7 +90,10 @@ export function SourcePickerList({
                   .map((source) => {
                     const selected = selectedIds.some((id) => sameRuntimeInt64(id, source.id));
                     const current = currentId !== undefined && sameRuntimeInt64(source.id, currentId);
-                    const reason = source.document ? disabledReason?.(source) : t('SourceStream.forbidden');
+                    const reason =
+                      source.document && !(nodeId && source.protocol === 'rtsp')
+                        ? disabledReason?.(source)
+                        : t('SourceStream.forbidden');
                     return (
                       <button
                         key={source.id}

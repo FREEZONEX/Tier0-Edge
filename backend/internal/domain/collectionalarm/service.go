@@ -25,16 +25,17 @@ const (
 )
 
 type Service struct {
-	directory  string
-	diskEvents bool
-	standalone bool
-	mu         sync.Mutex
-	durable    localState
-	index      atomic.Pointer[ruleIndex]
-	active     atomic.Pointer[activeStreams]
-	dropped    atomic.Uint64
-	queue      chan observationBatch
-	start      sync.Once
+	directory                         string
+	diskEvents                        bool
+	standalone                        bool
+	mu                                sync.Mutex
+	durable                           localState
+	index                             atomic.Pointer[ruleIndex]
+	active                            atomic.Pointer[activeStreams]
+	dropped                           atomic.Uint64
+	queue                             chan observationBatch
+	deliveryReady, localDeliveryReady chan struct{}
+	start                             sync.Once
 
 	// These are owned by the evaluation worker while holding mu. They are
 	// deliberately reconstructed after restart instead of treating stale
@@ -111,7 +112,8 @@ func OpenWithEventDirectory(rulesDirectory, eventDirectory string) (*Service, er
 	}
 	service := &Service{
 		directory: directory, diskEvents: eventDirectory != "", durable: state,
-		queue:      make(chan observationBatch, queueCapacity),
+		queue:         make(chan observationBatch, queueCapacity),
+		deliveryReady: make(chan struct{}, 1), localDeliveryReady: make(chan struct{}, 1),
 		candidates: make(map[string]*candidate), watches: make(map[int64]watchObservation),
 		periodicWatches: make(map[int64]watchObservation),
 	}
@@ -468,6 +470,19 @@ func (s *Service) AcknowledgeEvents(ids []string) error {
 	return s.replaceState(next, false)
 }
 
+func (s *Service) DeliveryReady() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.deliveryReady
+}
+func (s *Service) LocalDeliveryReady() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.localDeliveryReady
+}
+
 func (s *Service) replaceState(state localState, configurationChanged bool) error {
 	if s.diskEvents || configurationChanged {
 		snapshot := state
@@ -481,7 +496,20 @@ func (s *Service) replaceState(state localState, configurationChanged bool) erro
 			return err
 		}
 	}
+	prior := s.durable
 	s.durable = state
+	if len(state.Pending) > len(prior.Pending) || len(state.Pending) > 0 && state.Target != prior.Target {
+		select {
+		case s.deliveryReady <- struct{}{}:
+		default:
+		}
+	}
+	if len(state.LocalPending) > len(prior.LocalPending) {
+		select {
+		case s.localDeliveryReady <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 

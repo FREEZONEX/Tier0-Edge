@@ -29,6 +29,12 @@ Edge 版免激活，Enterprise 版需要有效授权。
 本包需要 Windows x64。Fleet Agent 内置独立 tsnet 网络；云端身份与应用数据随 data/ 保留。
 Edge 托盘菜单「检查更新」可下载完整包并升级。请为备份预留磁盘空间，在升级前暂停外部写入。
 
+可选 ODBC 连接
+使用 64 位 ODBC 数据源管理器和匹配的 64 位厂商驱动，创建当前运行账号可用的系统 DSN。
+启动 Tier0.exe 前，在启动环境中分别设置 TIER0_ODBC_READ_DSNS 和 TIER0_ODBC_WRITE_DSNS。
+每项仅填允许访问的 DSN 名，多个名称用逗号分隔，读写不能重叠。默认两项为空，禁止 ODBC 访问。
+更改后需完全退出并重新启动 Tier0。只读账号和写入账号的凭据分别在 Connect 中保存。
+
 功能边界：
 - 真实新版 UNS Backend/前端、PostgreSQL + TimescaleDB、NATS。
 - 缓存默认使用进程内存适配器，不运行 Redis/Garnet，不依赖 .NET。

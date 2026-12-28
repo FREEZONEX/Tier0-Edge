@@ -47,9 +47,9 @@ func APIKeyResourceKeysForPermission(permission string) []string {
 	)
 	full := append([]string{}, write...)
 	full = append(full,
-		// Device operations can have side effects; read/write-data keys alone
-		// must never acquire permission to invoke a Stream operation.
-		"uns.stream.execute",
+		// Device and stream-request operations can have side effects; keep them
+		// out of read/write profiles. Source/Stream management scopes, including
+		// uns.stream.execute, must be granted explicitly.
 		"control.read",
 		"control.execute",
 		"control.write",

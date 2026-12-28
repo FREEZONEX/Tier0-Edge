@@ -189,7 +189,7 @@ func fleetAuditBusinessType(op string) (string, bool) {
 		return auditdomain.BizDeploy, true
 	case "rolloutCancel":
 		return auditdomain.BizCancel, true
-	case "rolloutRetry":
+	case "rolloutRetry", "connectionReconnect":
 		return auditdomain.BizRetry, true
 	case "securityExceptionsApprove":
 		return auditdomain.BizApprove, true

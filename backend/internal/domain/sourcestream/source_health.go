@@ -156,7 +156,7 @@ func (s *Service) CheckSource(ctx context.Context, id int64, mode string, timeou
 			err = sourcehealth.Fail("validation", "SOURCE_DATA_CHECK_UNSUPPORTED", "Test the query in its Stream", nil)
 		} else if potentiallyWritingSQL(def) {
 			err = sourcehealth.Fail("validation", "SOURCE_DATA_CHECK_UNSUPPORTED", "Automatic validation cannot execute potentially writing SQL queries", nil)
-		} else if def.Protocol.UsesIndustrialAcquisition() || def.Protocol == MQTT || def.Protocol == USBHID || def.Protocol == TCP || def.ConnectionRole() == ServerRole {
+		} else if def.Protocol.UsesIndustrialAcquisition() || def.Protocol == MQTT || def.Protocol == USBHID || def.Protocol == TCP || def.Protocol == RTSP || def.ConnectionRole() == ServerRole {
 			err = sourcehealth.Fail("validation", "SOURCE_DATA_CHECK_UNSUPPORTED", "Use a bounded Stream sample test to validate event or listener data", nil)
 		} else if (def.S7 != nil && len(def.S7.Points) == 0) || (def.BACnet != nil && len(def.BACnet.Points) == 0) ||
 			(def.KNX != nil && len(def.KNX.Points) == 0) {
@@ -302,6 +302,12 @@ func (s *Service) CheckSource(ctx context.Context, id int64, mode string, timeou
 			result.Message = "TLS handshake succeeded. API authorization and data access were not tested."
 		case "udp":
 			result.Message = "Local UDP transport ready. Device response has not been verified."
+		case "protocol":
+			if def.Protocol == MQTT && def.ConnectionRole() == ServerRole {
+				result.Message = "The internal MQTT broker handshake succeeded. External device connections and topic permissions were not tested."
+			} else if def.Protocol == MQTT {
+				result.Message = "MQTT CONNECT/CONNACK completed. Topic subscription authorization was not tested."
+			}
 		}
 	}
 	return recordSourceCheck(ctx, id, revision, result)
@@ -474,7 +480,7 @@ func (s *Service) checkConnection(ctx context.Context, id int64, def SourceDefin
 			return "configuration", ErrUnavailable
 		}
 		if def.SQL.Query == "" {
-			return "authentication", probeNamedSQL(ctx, def, c)
+			return "authentication", s.testSQLConnection(ctx, id, def, c)
 		}
 		endpoint, err := url.Parse(def.Endpoint)
 		if err != nil {

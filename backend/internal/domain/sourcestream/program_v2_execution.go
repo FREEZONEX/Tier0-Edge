@@ -21,13 +21,13 @@ import (
 // Admission precedes user code. A missing result after admission is ambiguous:
 // replay may resume persisted Topic outputs, but must never repeat device I/O.
 func (s *Service) prepareProgramV2Task(ctx context.Context, messageID string, ref ExecutionRef, input any, receivedAt int64, resourceRef string, topicID int64, activeOnly bool, lineage []int64, metadataRefs ...string) (repo.StreamTask, bool, error) {
-	return s.prepareProgramV2TaskVersion(ctx, messageID, ref, input, receivedAt, resourceRef, topicID, activeOnly, lineage, nil, metadataRefs...)
+	return s.prepareProgramV2TaskVersion(ctx, messageID, ref, input, receivedAt, resourceRef, topicID, activeOnly, lineage, nil, nil, false, metadataRefs...)
 }
 
 // A RAW entry may reuse its immutable matching version within this invocation.
 // Admission/freezing still lock and validate current Source/Stream state; every
 // actual SDK call still reads its own live execution snapshot.
-func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID string, ref ExecutionRef, input any, receivedAt int64, resourceRef string, topicID int64, activeOnly bool, lineage []int64, matchedVersion *repo.StreamVersion, metadataRefs ...string) (repo.StreamTask, bool, error) {
+func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID string, ref ExecutionRef, input any, receivedAt int64, resourceRef string, topicID int64, activeOnly bool, lineage []int64, matchedVersion *repo.StreamVersion, message *SourceMessage, completeEmpty bool, metadataRefs ...string) (repo.StreamTask, bool, error) {
 	ctx, ownerID, release, err := s.acquireProgramExecution(ctx)
 	if err != nil {
 		return repo.StreamTask{}, false, err
@@ -76,6 +76,9 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 		return repo.StreamTask{}, false, repo.ErrInvalidArgument
 	}
 	hashInput := []any{ref.StreamID, ref.VersionID, ref.EntryID, ref.SourceID, resourceRef, topicID, json.RawMessage(raw)}
+	if message != nil {
+		hashInput = append(hashInput, message)
+	}
 	if metadataTopicID != "" || collectionID != "" {
 		hashInput = append(hashInput, metadataTopicID, collectionID)
 	}
@@ -98,6 +101,7 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 		}
 	}
 	summary, _ := json.Marshal(summaryFields)
+	admittedSummary := string(summary)
 	run := repo.StreamRun{ID: runID, SourceID: ref.SourceID, StreamID: ref.StreamID, VersionID: ref.VersionID, EntryID: ref.EntryID,
 		Model: "program", Status: "processing", MessageID: messageID, Summary: string(summary), CreatedAt: time.Now().UnixMilli(), InputReceivedAt: receivedAt, InputResourceRef: resourceRef,
 		RolloutBindingIdentity: ref.RolloutBindingIdentity}
@@ -151,8 +155,12 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 	if metadataTopicID != "" {
 		inputTopicID = metadataTopicID
 	}
-	metadata := def.pointContext(strconv.FormatInt(ref.SourceID, 10), raw, map[string]any{"sourceId": strconv.FormatInt(ref.SourceID, 10), "streamId": strconv.FormatInt(ref.StreamID, 10), "versionId": strconv.FormatInt(ref.VersionID, 10),
-		"runId": runID, "resourceRef": resourceRef, "topicId": inputTopicID, "collectionId": collectionID, "receivedAt": receivedAt, "dryRun": false})
+	metadataFields := map[string]any{"sourceId": strconv.FormatInt(ref.SourceID, 10), "streamId": strconv.FormatInt(ref.StreamID, 10), "versionId": strconv.FormatInt(ref.VersionID, 10),
+		"runId": runID, "resourceRef": resourceRef, "topicId": inputTopicID, "collectionId": collectionID, "receivedAt": receivedAt, "dryRun": false}
+	if message != nil {
+		metadataFields["message"] = message
+	}
+	metadata := def.pointContext(strconv.FormatInt(ref.SourceID, 10), raw, metadataFields)
 	observed := &programHostDiagnostics{}
 	workerScope := ""
 	for _, entry := range manifest.Entries {
@@ -216,7 +224,30 @@ func (s *Service) prepareProgramV2TaskVersion(ctx context.Context, messageID str
 	}
 	task := repo.StreamTask{ID: runID, SourceID: ref.SourceID, StreamID: ref.StreamID, VersionID: ref.VersionID, EntryID: ref.EntryID,
 		SourceRevision: ref.SourceRevision, Model: "program", Output: string(output), ReceivedAt: receivedAt}
-	task, err = r.PutProgramV2Task(ctx, task, run)
+	// A program with only host effects has no UNS output, checkpoint, or
+	// record check to commit after the frozen Task is persisted. Complete its
+	// Task and Run in the same transaction instead of a second commit pass.
+	var completionSummary string
+	inlineComplete := completeEmpty && len(result.Outputs) == 0 && result.Checkpoint == nil
+	if inlineComplete {
+		var merged map[string]any
+		if json.Unmarshal([]byte(admittedSummary), &merged) != nil {
+			return repo.StreamTask{}, false, fail(repo.ErrInvalidArgument)
+		}
+		merged["phase"], merged["targets"], merged["usesNATS"], merged["operationRepeated"] = "uns-commit", []any{}, true, false
+		addRunLogs(merged, result.Logs)
+		recordCommitError(merged, nil)
+		encoded, marshalErr := json.Marshal(merged)
+		if marshalErr != nil {
+			return repo.StreamTask{}, false, fail(repo.ErrInvalidArgument)
+		}
+		completionSummary = string(encoded)
+	}
+	if inlineComplete {
+		task, err = r.PutCompletedProgramV2Task(ctx, task, run, completionSummary, result.DurationMs)
+	} else {
+		task, err = r.PutProgramV2Task(ctx, task, run)
+	}
 	if err != nil {
 		if errors.Is(err, repo.ErrStreamDependencyDeleted) {
 			return repo.StreamTask{}, false, s.failProgramV2Run(ctx, run, err)
@@ -405,12 +436,15 @@ func (s *Service) processProgramV2Raw(ctx context.Context, raw RawInput, ref Exe
 	if samples, _ := ctx.Value(rawSourceSampleKey{}).(*rawSourceSamples); samples != nil && samples.probeOnly {
 		return errRawSampleProbe
 	}
-	task, _, err := s.prepareProgramV2TaskVersion(ctx, raw.MessageID, ref, raw.Input.Data, raw.Input.ReceivedAt, raw.Input.ResourceRef, raw.TopicID, false, raw.Lineage, &version, raw.MetadataTopicID, raw.CollectionID)
+	task, _, err := s.prepareProgramV2TaskVersion(ctx, raw.MessageID, ref, raw.Input.Data, raw.Input.ReceivedAt, raw.Input.ResourceRef, raw.TopicID, false, raw.Lineage, &version, raw.Input.Message, true, raw.MetadataTopicID, raw.CollectionID)
 	if errors.Is(err, repo.ErrProgramSourceCommitted) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if task.Status == "succeeded" {
+		return nil
 	}
 	_, err = s.commitProgramV2Task(ctx, task, raw.Lineage, sink, true)
 	return err

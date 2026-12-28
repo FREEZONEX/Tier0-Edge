@@ -81,7 +81,17 @@ func (e *Edge) LastReport() (sentAt int64, failed bool) {
 	}
 	return n, false
 }
-func (e *Edge) Report(ctx context.Context, event []byte) (err error) {
+func (e *Edge) Report(ctx context.Context, event []byte) error {
+	return e.publish(ctx, event, true)
+}
+
+// Signal shares event sequencing and encryption but does not count as a
+// heartbeat or refresh the health of the telemetry channel.
+func (e *Edge) Signal(ctx context.Context, event []byte) error {
+	return e.publish(ctx, event, false)
+}
+
+func (e *Edge) publish(ctx context.Context, event []byte, heartbeat bool) (err error) {
 	if !e.Ready() {
 		return ErrOffline
 	}
@@ -94,6 +104,9 @@ func (e *Edge) Report(ctx context.Context, event []byte) (err error) {
 		return ErrOffline
 	}
 	defer func() {
+		if !heartbeat {
+			return
+		}
 		if err != nil {
 			e.lastReport.Store(-1)
 		} else {

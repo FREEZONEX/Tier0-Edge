@@ -48,7 +48,10 @@ func (m *opcdaTestManager) Read(_ context.Context, _ int64, _ opcdaruntime.Confi
 }
 func (m *opcdaTestManager) Browse(_ context.Context, _ int64, _ opcdaruntime.Config, branch, _ string) ([]opcdaruntime.BrowseNode, error) {
 	m.branch = branch
-	return []opcdaruntime.BrowseNode{{Name: "Plant", ItemID: "Plant", HasChildren: true}}, nil
+	return []opcdaruntime.BrowseNode{
+		{Name: "Plant", ItemID: "Plant", HasChildren: true},
+		{Name: "Reactor1", ItemID: "Plant.Reactor1", HasChildren: true, IsItem: true},
+	}, nil
 }
 func (m *opcdaTestManager) Write(_ context.Context, _ int64, _ opcdaruntime.Config, ids []string, values []any) ([]opcdaruntime.WriteResult, error) {
 	m.writeIDs = append([]string(nil), ids...)
@@ -119,8 +122,14 @@ func TestOPCDABrowseAndWriteGuards(t *testing.T) {
 		Data  []sourcestream.NativeResource `json:"data"`
 		Error string                        `json:"error"`
 	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &listed); err != nil || listed.Error != "" || manager.branch != "Plant" || len(listed.Data) != 1 || listed.Data[0].ID != "opcda:Plant" || listed.Data[0].Metadata["browsable"] != true {
+	if err := json.Unmarshal(recorder.Body.Bytes(), &listed); err != nil || listed.Error != "" || manager.branch != "Plant" ||
+		len(listed.Data) != 2 || listed.Data[0].ID != "opcda:Plant" || listed.Data[0].Metadata["browsable"] != true || len(listed.Data[0].Models) != 0 {
 		t.Fatalf("unexpected browse response: %s (branch=%q)", recorder.Body.String(), manager.branch)
+	}
+	dual := listed.Data[1]
+	if dual.ID != "opcda:Plant.Reactor1" || dual.Metadata["browsable"] != true || dual.Metadata["isItem"] != true ||
+		dual.Metadata["writable"] != false || !reflect.DeepEqual(dual.Models, []sourcestream.AccessModel{sourcestream.Publish, sourcestream.RequestReply}) {
+		t.Fatalf("dual-role point must be browsable and selectable without granting write access: %+v", dual)
 	}
 	list := wireRequest{SourceID: 1, Definition: definition, Credential: credential}
 	raw, _ = json.Marshal(list)
@@ -136,6 +145,14 @@ func TestOPCDABrowseAndWriteGuards(t *testing.T) {
 	write := wireRequest{
 		SourceID: 1, Definition: definition, Credential: credential, ResourceRef: "opcda:Plant.Reactor1.Pressure",
 		Input: map[string]any{"operation": "write", "value": float64(42.5), "valueType": "r8"},
+	}
+	undeclared := write
+	undeclared.ResourceRef = dual.ID
+	raw, _ = json.Marshal(undeclared)
+	recorder = httptest.NewRecorder()
+	runtime.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/invoke", bytes.NewReader(raw)))
+	if len(manager.writeIDs) != 0 || !bytes.Contains(recorder.Body.Bytes(), []byte(`"error"`)) {
+		t.Fatalf("browsed point gained write access: %s", recorder.Body.String())
 	}
 	raw, _ = json.Marshal(write)
 	recorder = httptest.NewRecorder()

@@ -44,3 +44,13 @@ type UpgradeOperation struct {
 	Download        *UpgradeDownloadProgress `json:"download,omitempty"`
 	UpdatedAt       int64                    `json:"updatedAt"`
 }
+
+// LocalUpgrade binds a supervisor result to the enrollment that authorized
+// the request. Only the operation is sent on that enrollment's secure link.
+type LocalUpgrade struct {
+	CenterID       string           `json:"centerId"`
+	NodeID         string           `json:"nodeId"`
+	InstallationID string           `json:"installationId"`
+	RegisteredAt   int64            `json:"registeredAt"`
+	Operation      UpgradeOperation `json:"operation"`
+}

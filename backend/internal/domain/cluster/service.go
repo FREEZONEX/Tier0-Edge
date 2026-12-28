@@ -37,6 +37,8 @@ type Service struct {
 	overlay            fleetOverlay
 	mu                 sync.Mutex
 	storageMu          sync.Mutex
+	storageOnce        sync.Once
+	storageWake        storageSignals
 	storageCtx         context.Context
 	storageCancel      context.CancelFunc
 	storageWg          sync.WaitGroup

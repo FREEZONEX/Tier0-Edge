@@ -6,6 +6,21 @@
 
 包内含 PostgreSQL 17 / TimescaleDB、Node.js、NATS、统一协议运行时 `source-runtime`（Modbus、OPC UA、S7、KNXnet/IP、BACnet/IP）、Backend/Web 和独立 Fleet Agent。Backend 按需启动包内的 `stream-executor` 来执行 Stream 脚本，无需配置服务或端口。Node.js 用于运行 App、原生 MQTT 适配器（Aedes）和安装管理脚本。内置 npm 和 pnpm 支持安装源码包，兼容的预构建包可离线启动。请仅安装可信 App，它们以 Edge 服务账号运行。Edition 由二进制编译绑定为 Edge，免激活。具体发行版和业务功能的实测范围以该包的验收记录为准。
 
+## 可选 ODBC 连接
+
+需要 ODBC 时，在主机安装 unixODBC（`libodbc.so.2`）与对应架构的厂商驱动。通过管理员维护的
+`/etc/odbcinst.ini` 注册驱动，在 `/etc/odbc.ini` 配置系统 DSN。保证 `tier0-edge` 服务账号可读。
+在 `tier0-edge.service` 的 systemd 覆盖配置中设置两份互不重叠的 DSN 名单，多个名称用逗号分隔。
+
+```ini
+[Service]
+Environment="TIER0_ODBC_READ_DSNS=QualityRead"
+Environment="TIER0_ODBC_WRITE_DSNS=ProductionWrite"
+```
+
+变更需在维护窗口重新加载服务配置并重启服务。未配置时默认禁止 ODBC 访问。数据库凭据在
+Connect 单独设置。采集账号只授予查询权限，写入账号只授予已确认目标所需的权限。
+
 ## 安装
 
 下载与 CPU 架构匹配的 `.run`，在文件所在目录执行以下命令。

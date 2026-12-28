@@ -7,6 +7,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDecodeProgramResourcesIndustrialSourcePoints(t *testing.T) {
+	source := Source{
+		ID: 9501, Protocol: "modbus-rtu", ConfigRevision: 1, DesiredState: "enabled", Resources: "[]",
+		Document: `{"protocol":"modbus-rtu","endpoint":"tcp://127.0.0.1:4001","industrial":{"unitId":1,"points":[
+			{"id":"co-0","address":"coil:0","count":2,"writable":true},
+			{"id":"hr-0","address":"holding:0","count":2,"writable":false}
+		]}}`,
+	}
+	var resources []sourceresource.NativeResource
+	require.NoError(t, source.DecodeProgramResources(&resources))
+	require.Len(t, resources, 2)
+	require.Equal(t, "modbus-rtu:co-0", resources[0].ID)
+	require.Equal(t, []sourceresource.AccessModel{sourceresource.Publish, sourceresource.Subscribe}, resources[0].Models)
+	require.EqualValues(t, 2, resources[0].Metadata["count"])
+	require.Equal(t, true, resources[0].Metadata["writable"])
+	require.Equal(t, "modbus-rtu:hr-0", resources[1].ID)
+	require.Equal(t, []sourceresource.AccessModel{sourceresource.Publish}, resources[1].Models)
+
+	contract, err := programSourceContract(source, []string{"modbus-rtu:co-0", "modbus-rtu:hr-0"})
+	require.NoError(t, err)
+	require.NoError(t, contract.validate(source))
+}
+
 func TestDecodeProgramResourcesFieldbusProtocols(t *testing.T) {
 	cases := []struct {
 		name     string

@@ -137,7 +137,7 @@ func industrialReadCatalog() []map[string]any {
 		if document.Protocol == IOLink {
 			schemes = append(schemes, "https")
 		}
-		if document.Protocol.UsesIndustrialAcquisition() {
+		if document.Protocol.UsesIndustrialAcquisition() && document.Protocol != ADS {
 			models = []AccessModel{Publish}
 		}
 		if document.Protocol == PROFINET {

@@ -65,9 +65,10 @@ type collectorMember[T any] struct {
 // Keep source JSON intact until the executor consumes it, including integers
 // outside the exact range of float64.
 type collectorInput struct {
-	ResourceRef string          `json:"resourceRef"`
-	ReceivedAt  int64           `json:"receivedAt"`
-	Data        json.RawMessage `json:"data"`
+	ResourceRef string                      `json:"resourceRef"`
+	ReceivedAt  int64                       `json:"receivedAt"`
+	Data        json.RawMessage             `json:"data"`
+	Message     *sourcestream.SourceMessage `json:"message,omitempty"`
 }
 
 type collectorFrame[T any] struct {
@@ -100,7 +101,7 @@ func (w *Worker) processCollectorBatch(ctx context.Context, e collectorEnvelope)
 	var failures []error
 	for i := range e.Plans {
 		for j, member := range e.Members {
-			raws[j] = sourcestream.RawInput{MessageID: member.MessageID, SourceID: e.SourceID, Input: sourcestream.SourceInput{ResourceRef: member.Input.ResourceRef, ReceivedAt: member.Input.ReceivedAt, Data: member.Input.Data}, Plans: e.Plans[i : i+1]}
+			raws[j] = sourcestream.RawInput{MessageID: member.MessageID, SourceID: e.SourceID, Input: sourcestream.SourceInput{ResourceRef: member.Input.ResourceRef, ReceivedAt: member.Input.ReceivedAt, Data: member.Input.Data, Message: member.Input.Message}, Plans: e.Plans[i : i+1]}
 		}
 		if err := w.service.ProcessStandardCollectorBatch(ctx, e.MessageID, raws, w.sink); err != nil {
 			if errors.Is(err, sourcestream.ErrBatchUnsupported) && !repo.IsDurableRawMessageID(e.MessageID) {
@@ -127,7 +128,7 @@ func (w *Worker) processCollectorGroup(ctx context.Context, envelopes []collecto
 		}
 		raws := make([]sourcestream.RawInput, len(envelope.Members))
 		for j, member := range envelope.Members {
-			raws[j] = sourcestream.RawInput{MessageID: member.MessageID, SourceID: envelope.SourceID, Input: sourcestream.SourceInput{ResourceRef: member.Input.ResourceRef, ReceivedAt: member.Input.ReceivedAt, Data: member.Input.Data}, Plans: envelope.Plans}
+			raws[j] = sourcestream.RawInput{MessageID: member.MessageID, SourceID: envelope.SourceID, Input: sourcestream.SourceInput{ResourceRef: member.Input.ResourceRef, ReceivedAt: member.Input.ReceivedAt, Data: member.Input.Data, Message: member.Input.Message}, Plans: envelope.Plans}
 		}
 		partition, ok := durableCollectorPartition(raws[0])
 		if !ok {

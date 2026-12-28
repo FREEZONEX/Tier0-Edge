@@ -109,7 +109,7 @@ func (s *Service) CheckFleetRuntimeAccess(packet unsv2.FleetRuntimePacket) error
 	if err := s.CheckFleetMetadataAccess(packet.Operation); err != nil {
 		return err
 	}
-	if packet.EngineerScope != nil && packet.Operation == "streamProgramInvoke" {
+	if packet.Operation == unsv2.FleetSourceHTTPRequest || packet.EngineerScope != nil && packet.Operation == "streamProgramInvoke" {
 		return s.CheckFleetControlAccess()
 	}
 	return nil

@@ -16,6 +16,7 @@ func fleetV2Actions() []ResourceAction {
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/control-grants/save", Methods: "POST"},
 		{ResourceID: 173, ActionType: "api", ActionValue: "/api/core/v2/fleet/current/get", Methods: "POST"},
 		{ResourceID: 110, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/users", Methods: "POST"},
+		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/reconnect", Methods: "POST"},
 		{ResourceID: 177, ActionType: "api", ActionValue: "/api/core/v2/fleet/connection/configure", Methods: "POST"}}
 }
 func IsFleetV2Route(method, path string) bool {

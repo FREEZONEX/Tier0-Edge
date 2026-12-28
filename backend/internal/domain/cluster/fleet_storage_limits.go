@@ -24,17 +24,38 @@ const (
 )
 
 type storageBatchLimits struct {
-	Record          int `json:"record"`
-	Sample          int `json:"sample"`
-	Stream          int `json:"stream"`
-	MaxRequestBytes int `json:"maxRequestBytes"`
+	Record          int  `json:"record"`
+	Sample          int  `json:"sample"`
+	Stream          int  `json:"stream"`
+	MaxRequestBytes int  `json:"maxRequestBytes"`
+	Zstd            bool `json:"zstd,omitempty"`
 }
 
 type storagePeerLimits struct {
 	limits         storageBatchLimits
 	expires        time.Time
+	retryAt        time.Time
 	memberReceipts bool
 	memberExpires  time.Time
+}
+
+// Capability probes and data sends share a destination. A probe may fall
+// back to local limits, but its Retry-After still applies to the next send.
+func (s *Service) deferStoragePeer(conn storageConnection, delay time.Duration) {
+	if delay <= 0 {
+		return
+	}
+	until := time.Now().Add(delay)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.storagePeers == nil {
+		s.storagePeers = make(map[storageConnection]storagePeerLimits)
+	}
+	peer := s.storagePeers[conn]
+	if until.After(peer.retryAt) {
+		peer.retryAt = until
+		s.storagePeers[conn] = peer
+	}
 }
 
 var defaultStorageBatchLimits = storageBatchLimits{Record: 512, Sample: defaultStorageSampleItems, Stream: 512, MaxRequestBytes: storageRequestBytes}
@@ -62,10 +83,12 @@ func storageBatchEnv(key string, fallback, maximum int) int {
 }
 
 func (s *Service) storageBatches() storageBatchLimits {
-	if s.storageLimits.MaxRequestBytes == 0 {
-		return defaultStorageBatchLimits
+	limits := s.storageLimits
+	if limits.MaxRequestBytes == 0 {
+		limits = defaultStorageBatchLimits
 	}
-	return s.storageLimits
+	limits.Zstd = true
+	return limits
 }
 
 // Bound the first queue lease before the destination advertises its page size.
@@ -94,6 +117,7 @@ func (s *Service) storageSendLimitsWithFallback(conn storageConnection, maxBytes
 	return storageBatchLimits{
 		Record: min(local.Record, limits.Record), Sample: min(local.Sample, limits.Sample),
 		Stream: min(local.Stream, limits.Stream), MaxRequestBytes: min(local.MaxRequestBytes, limits.MaxRequestBytes),
+		Zstd: limits.Zstd,
 	}
 }
 
@@ -166,6 +190,11 @@ func (s *Service) probeStorageCollectionCapabilities(ctx context.Context, conn s
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	raw, err := s.callStorageConsumer(bounded, conn, "storage.target", target, "", map[string]any{"action": "capabilities"})
+	// The best-effort probe has no outbox retry of its own. Without a
+	// server hint, defer the fallback write by the first busy interval.
+	if storagePeerBusy(err) && sampleRetryHint(err) == 0 {
+		s.deferStoragePeer(conn, time.Second)
+	}
 	var response storagePeerCapabilities
 	if err == nil && json.Unmarshal(raw, &response) == nil {
 		s.rememberStoragePeerLimits(conn, response)
@@ -191,7 +220,12 @@ func (s *Service) resetStoragePeerLimits(conn storageConnection, err error) {
 		peer.Code == "STREAM_OUTPUT_INVALID_REQUEST" || peer.Code == "FLEET_STORAGE_REJECTED")
 	if rejected || errors.As(err, &fault) && fault.Code == "INVALID_REQUEST" {
 		s.mu.Lock()
-		delete(s.storagePeers, conn)
+		// A concurrent schema rejection invalidates capabilities only.
+		if until := s.storagePeers[conn].retryAt; time.Now().Before(until) {
+			s.storagePeers[conn] = storagePeerLimits{retryAt: until}
+		} else {
+			delete(s.storagePeers, conn)
+		}
 		s.mu.Unlock()
 	}
 }

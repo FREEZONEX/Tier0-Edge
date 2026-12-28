@@ -10,6 +10,12 @@ type SourceStreamEnvelope {
 
 type SourceStreamEmpty {}
 
+type SourceCameraFrameReq {
+    sourceId int64 `path:"sourceId"`
+    configRevision string `json:"configRevision"`
+    mediaRef string `json:"mediaRef,optional"`
+}
+
 type SourceHIDPreviewReq {
 	endpoint string `json:"endpoint"`
 	timeoutMs int `json:"timeoutMs"`
@@ -321,6 +327,18 @@ service backend {
 	)
 	@handler SourceHIDPreview
 	post /sources/usb-hid/preview (SourceHIDPreviewReq) returns (SourceStreamEnvelope)
+
+	@doc (
+		summary: "获取本机 RTSP 相机单帧"
+		description: "仅可读取当前连接配置。指定 mediaRef 时仅读取未过期的对应帧，省略时临时预览。返回 JPEG 及 X-Capture-Ms。"
+		authType: "admin"
+		resource: "uns.source"
+		action: "manage"
+		group: "core/sourcestream"
+		recordLogMode: "1"
+	)
+	@handler SourceCameraFrame
+	post /sources/:sourceId/camera/frame (SourceCameraFrameReq) returns (string)
 
 	@doc (
 		summary:       "发现 Source 原生资源"

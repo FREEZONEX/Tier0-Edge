@@ -57,17 +57,22 @@ func capacityInt(t *testing.T, key string, fallback, low, high int) int {
 	return n
 }
 
-func capacityExecutor(t *testing.T, ctx context.Context) *streamexecutor.Client {
+func capacityExecutor(t *testing.T, ctx context.Context) streamexecutor.Executor {
 	t.Helper()
 	binary := os.Getenv("CAPACITY_EXECUTOR")
 	if binary == "" {
 		binary = os.Getenv("TEST_STREAM_EXECUTOR_BINARY")
 	}
 	require.True(t, filepath.IsAbs(binary), "CAPACITY_EXECUTOR must be a prebuilt absolute path")
+	slots := capacityInt(t, "CAPACITY_EXECUTOR_SLOTS", 4, 1, 8)
+	if os.Getenv("CAPACITY_EXECUTOR_MODE") == "local" {
+		executor := streamexecutor.NewLocal(binary, slots)
+		require.NoError(t, executor.Ready(ctx))
+		return executor
+	}
 	dir, err := os.MkdirTemp("", "t0-cap-")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	slots := capacityInt(t, "CAPACITY_EXECUTOR_SLOTS", 4, 1, 8)
 	var sockets []string
 	for i := 0; i < slots; i++ {
 		socket := filepath.Join(dir, fmt.Sprintf("%d.sock", i))

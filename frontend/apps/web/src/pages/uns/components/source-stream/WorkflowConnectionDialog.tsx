@@ -10,7 +10,7 @@ import ProModal from '@/components/pro-modal';
 import { useTranslate } from '@/hooks';
 import SourcePicker from './SourcePicker';
 import SourceCreateDialog from './SourceCreateDialog';
-import { sourceInsertionModes } from './program-document';
+import { CAMERA_EVENTS, sourceInsertionModes } from './program-document';
 import { validConnectionAlias, type WorkflowConnection } from './program-workflow';
 import { connectionFromSource, isHTTPConnection } from './workflow-connections';
 import styles from './workflow.module.scss';
@@ -43,9 +43,13 @@ export default function WorkflowConnectionDialog({
     ready: !!value,
   });
   const source = selected ?? data;
-  const resources =
-    source?.resources.filter((item) => sourceInsertionModes(source, item.id).some((mode) => mode !== 'http-server')) ??
-    [];
+  const availableResources = (item: Source) =>
+    item.protocol === 'rtsp'
+      ? [{ id: CAMERA_EVENTS, name: t('SourceStream.camera.events') }]
+      : item.resources.filter((resource) =>
+          sourceInsertionModes(item, resource.id).some((mode) => mode !== 'http-server')
+        );
+  const resources = source ? availableResources(source) : [];
   const aliasOK = validConnectionAlias(alias) && !aliases.includes(alias);
   const modes = source ? sourceInsertionModes(source, resource).filter((mode) => mode !== 'http-server') : [];
   const connection = source && connectionFromSource(source, alias, resource, preferredMode);
@@ -131,18 +135,11 @@ export default function WorkflowConnectionDialog({
             setCreating(true);
           }}
           disabledReason={(item) =>
-            isHTTPConnection(item) ||
-            item.resources.some((resource) =>
-              sourceInsertionModes(item, resource.id).some((mode) => mode !== 'http-server')
-            )
-              ? undefined
-              : t('Workflow.unsupportedSource')
+            isHTTPConnection(item) || availableResources(item).length ? undefined : t('Workflow.unsupportedSource')
           }
           onSelect={(item) => {
             setSelected(item);
-            const available = item.resources.filter((resource) =>
-              sourceInsertionModes(item, resource.id).some((mode) => mode !== 'http-server')
-            );
+            const available = availableResources(item);
             setResource(!isHTTPConnection(item) && available.length === 1 ? available[0].id : '');
             setPicker(false);
           }}
@@ -154,7 +151,7 @@ export default function WorkflowConnectionDialog({
           onClose={() => setCreating(false)}
           onCreated={(item) => {
             setSelected(item);
-            setResource('');
+            setResource(item.protocol === 'rtsp' ? CAMERA_EVENTS : '');
             setCreating(false);
           }}
         />

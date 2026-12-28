@@ -7,10 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"time"
 
 	"backend/internal/domain/unsv2"
+	"backend/internal/fleetlink"
 	"backend/internal/repo"
 	"golang.org/x/sync/semaphore"
 )
@@ -18,10 +18,9 @@ import (
 const (
 	storageSampleAppendAction    = "appendSampleBatch"
 	storageSampleAppendAckAction = "sampleBatchAcks"
-	storageSampleAppendAckPoll   = 15 * time.Millisecond
 )
 
-var errSampleBatchRequired = &unsv2.Fault{Code: "FLEET_SAMPLE_BATCH_REQUIRED", Message: "Fleet Sample delivery requires appendSampleBatch and sampleBatchAcks"}
+var errSampleBatchRequired = &unsv2.Fault{Code: "FLEET_SAMPLE_BATCH_REQUIRED", Message: "Fleet Sample delivery requires a committed appendSampleBatch receipt"}
 
 // Older queued Record writes may also carry a Sample. Sending their Record
 // acknowledgement alone must never retire the attached Sample.
@@ -85,14 +84,9 @@ type storageSampleAppendAck struct {
 }
 
 type storageSampleAppendAcks struct {
-	Acks []storageSampleAppendAck `json:"acks"`
+	Accepted bool                     `json:"accepted,omitempty"`
+	Acks     []storageSampleAppendAck `json:"acks"`
 }
-
-type storageSampleAppendAdmission struct {
-	Accepted bool `json:"accepted"`
-}
-
-func (storageSampleAppendAdmission) HTTPStatus() int { return http.StatusAccepted }
 
 func storageSampleAppendHash(samples json.RawMessage) string {
 	sum := sha256.Sum256(samples)
@@ -113,8 +107,7 @@ func (ack storageSampleAppendAck) matches(batch storageSampleAppendBatch, count 
 	return true
 }
 
-// Only a durable receipt, pushed on WSS or queried after HTTP admission,
-// can retire a local batch.
+// 仅与冻结批次完全匹配的最终回执可以推进发件箱。
 func (s *Service) sendStorageSampleAppend(ctx context.Context, conn storageConnection, target, source, batchID string, rows []storageSampleAppendRow) (storageSampleAppendAck, error) {
 	s.storageCollectionLimits(ctx, conn, target)
 	samples, err := json.Marshal(rows)
@@ -122,15 +115,6 @@ func (s *Service) sendStorageSampleAppend(ctx context.Context, conn storageConne
 		return storageSampleAppendAck{}, err
 	}
 	return s.sendStorageSampleAppendBody(ctx, conn, target, source, batchID, samples, len(rows))
-}
-
-// A cloud 202 may wait on another replica's append worker. Probe immediately,
-// then space out empty HTTPS replies without changing the delivery deadline.
-func (c storageConnection) sampleAckDelay(misses uint) time.Duration {
-	if c.CenterType == "cloud" && supportsDataSocket(c) {
-		return storageSampleAppendAckPoll << min(misses, 3)
-	}
-	return storageSampleAppendAckPoll
 }
 
 func (s *Service) sendStorageSampleAppendBody(ctx context.Context, conn storageConnection, target, source, batchID string, samples json.RawMessage, count int) (storageSampleAppendAck, error) {
@@ -143,6 +127,36 @@ func (s *Service) sendStorageSampleAppendBody(ctx context.Context, conn storageC
 	batch := storageSampleAppendBatch{BatchID: batchID, SourceCollectionID: source, Hash: hash, Samples: samples}
 	bounded, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	raw, err := s.callStorageConsumer(bounded, conn, "storage.target", target, "", map[string]any{
+		"action": storageSampleAppendAction, "appendBatch": batch,
+	})
+	// 新请求直接取得持久回执。仅在响应丢失，或切换期间收到旧 HTTP 受理结果时，
+	// 按原批查证一次。仍无有效回执就把原批留在持久发件箱。
+	var response storageSampleAppendAcks
+	if err == nil && json.Unmarshal(raw, &response) != nil {
+		return storageSampleAppendAck{}, errStorageBatchReceipt
+	}
+	acceptedOnly := err == nil && response.Accepted && response.Acks == nil && s.storageTransport(conn).name == fleetlink.HTTPS
+	if (errors.Is(err, errStorageReplyLost) || acceptedOnly) && bounded.Err() == nil {
+		raw, err = s.callStorageConsumer(bounded, conn, "storage.target", target, "", map[string]any{
+			"action": storageSampleAppendAckAction, "batchIds": []string{batchID},
+		})
+		response = storageSampleAppendAcks{}
+		if err == nil && json.Unmarshal(raw, &response) != nil {
+			return storageSampleAppendAck{}, errStorageBatchReceipt
+		}
+	}
+	if err != nil {
+		s.resetStoragePeerLimits(conn, err)
+		return storageSampleAppendAck{}, err
+	}
+	if len(response.Acks) != 1 || !response.Acks[0].matches(batch, count) {
+		return storageSampleAppendAck{}, errStorageBatchReceipt
+	}
+	return response.Acks[0], nil
+}
+
+func (s *Service) acquireAppendCredit(ctx context.Context, size int64) (func(), error) {
 	s.mu.Lock()
 	if s.sampleAppendCredit == nil {
 		s.sampleAppendCredit = semaphore.NewWeighted(storageSampleInFlightBytes)
@@ -153,61 +167,13 @@ func (s *Service) sendStorageSampleAppendBody(ctx context.Context, conn storageC
 	s.mu.Unlock()
 	select {
 	case slots <- struct{}{}:
-		defer func() { <-slots }()
-	case <-bounded.Done():
-		return storageSampleAppendAck{}, bounded.Err()
+
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	if err := credit.Acquire(bounded, int64(len(samples))); err != nil {
-		return storageSampleAppendAck{}, err
+	if err := credit.Acquire(ctx, size); err != nil {
+		<-slots
+		return nil, err
 	}
-	defer credit.Release(int64(len(samples)))
-	raw, err := s.callStorageConsumer(bounded, conn, "storage.target", target, "", map[string]any{
-		"action": storageSampleAppendAction, "appendBatch": batch,
-	})
-	request := map[string]any{"action": storageSampleAppendAckAction, "batchIds": []string{batchID}}
-	direct := s.storageTransport(conn).receipt == receiptInline
-	if direct && errors.Is(err, errStorageReplyLost) && bounded.Err() == nil {
-		// The write may already be durable. Query once over the same selected
-		// protocol. The outbox owns retry of the original immutable batch.
-		raw, err = s.callStorageConsumer(bounded, conn, "storage.target", target, "", request)
-	}
-	if err != nil {
-		s.resetStoragePeerLimits(conn, err)
-		return storageSampleAppendAck{}, err
-	}
-	if !direct {
-		var admission storageSampleAppendAdmission
-		if json.Unmarshal(raw, &admission) != nil || !admission.Accepted {
-			return storageSampleAppendAck{}, errStorageBatchReceipt
-		}
-	}
-	for misses := uint(0); ; misses++ {
-		if !direct {
-			raw, err = s.callStorageConsumer(bounded, conn, "storage.target", target, "", request)
-			if err != nil {
-				return storageSampleAppendAck{}, err
-			}
-		}
-		var response storageSampleAppendAcks
-		if json.Unmarshal(raw, &response) != nil || len(response.Acks) > 1 {
-			return storageSampleAppendAck{}, errStorageBatchReceipt
-		}
-		if len(response.Acks) == 1 {
-			ack := response.Acks[0]
-			if !ack.matches(batch, count) {
-				return storageSampleAppendAck{}, errStorageBatchReceipt
-			}
-			return ack, nil
-		}
-		if direct {
-			return storageSampleAppendAck{}, errStorageBatchReceipt
-		}
-		timer := time.NewTimer(conn.sampleAckDelay(misses))
-		select {
-		case <-bounded.Done():
-			timer.Stop()
-			return storageSampleAppendAck{}, bounded.Err()
-		case <-timer.C:
-		}
-	}
+	return func() { credit.Release(size); <-slots }, nil
 }

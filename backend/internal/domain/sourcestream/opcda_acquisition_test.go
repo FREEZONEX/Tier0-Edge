@@ -163,5 +163,56 @@ func TestOPCDADeclaredWritebackPublishesWithoutDiscovery(t *testing.T) {
 	require.Len(t, stub.invokes, 1)
 	payload := stub.invokes[0].input.(map[string]any)
 	require.Equal(t, "write", payload["operation"])
-	require.Equal(t, float64(4321), payload["value"])
+	require.Equal(t, json.RawMessage("4321"), payload["value"])
+}
+
+func TestOPCDASourceUpdateRequiresReverificationBeforeDeploy(t *testing.T) {
+	store, _ := testkit.NewTestDB(t)
+	ctx := programV2ServiceContext("uns.stream.manage", "uns.stream.execute", "uns.source", "uns.read", "uns.write")
+	r := repo.NewSourceStreamRepo(store)
+	definition := SourceDefinition{
+		Name: "OPC DA update", Protocol: OPCDA, Endpoint: "opcda://127.0.0.1", RuntimeLocation: "local",
+		OPCDA: &OPCDAOptions{
+			CLSID: "D9A0B0C1-5E21-49C7-9C0E-2D7B6A1F0001", ItemIDs: []string{"Bucket Brigade.Int4"},
+		},
+	}
+	require.NoError(t, definition.Validate())
+	raw, err := json.Marshal(definition)
+	require.NoError(t, err)
+	source, err := r.CreateSource(ctx, repo.Source{ID: 9403, Name: definition.Name, Protocol: string(OPCDA), Document: string(raw)})
+	require.NoError(t, err)
+	require.NoError(t, r.ObserveSource(ctx, source.ID, source.Revision, "healthy", "", nil))
+
+	stub := &writebackStubRuntime{}
+	svc := New(stub, programV2RealExecutor{}, "")
+	t.Cleanup(svc.Close)
+	svc.SetAsyncReady(func() bool { return true })
+
+	definition.OPCDA.ItemIDs = []string{"Bucket Brigade.Int4", "Bucket Brigade.Boolean"}
+	updated, err := svc.UpdateSource(ctx, source.ID, source.Revision, definition, "")
+	require.NoError(t, err)
+	require.Equal(t, "unverified", updated["health"])
+	require.NotContains(t, updated, "connectionCheck", "changed configuration cannot reuse the old verification")
+	require.Greater(t, updated["configRevision"].(int64), source.ConfigRevision)
+
+	streamDef := programV2Definition(`module.exports = api => {
+  const source = api.sources.use({ id: "9403", resources: ["opcda:Bucket Brigade.Int4"] });
+  api.stream.onRequest({ id: "read" }, async () => source.read("opcda:Bucket Brigade.Int4"));
+};`)
+	streamDef.Name = "OPC DA reverify"
+	rawDoc := programV2Raw(t, streamDef)
+	saved, err := svc.saveProgramV2(ctx, 0, 0, streamDef, rawDoc)
+	require.NoError(t, err)
+	streamRow, err := r.Stream(ctx, saved["id"].(int64))
+	require.NoError(t, err)
+	_, err = svc.deployProgramV2(ctx, streamRow, streamRow.Revision, 0, streamDef, rawDoc)
+	var unhealthy *repo.SourceNotHealthyError
+	require.ErrorAs(t, err, &unhealthy)
+	require.Equal(t, source.ID, unhealthy.ID)
+	require.Contains(t, unhealthy.Error(), "Check its connection")
+
+	_, err = svc.Probe(ctx, source.ID, nil, 1000)
+	require.NoError(t, err)
+	_, err = svc.deployProgramV2(ctx, streamRow, streamRow.Revision, 0, streamDef, rawDoc)
+	require.NoError(t, err)
 }

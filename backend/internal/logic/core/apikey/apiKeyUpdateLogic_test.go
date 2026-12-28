@@ -1,7 +1,8 @@
 // TASK-028 ApiKeyUpdateLogic 单元测试：
-//   目标：覆盖 API Key 更新（名称/权限更新、resourceKeys 按权限重算）。
-//   正常路径：更新成功返回新名称与归一化权限，落库生效。
-//   异常情况：更新不存在的 key 返回 404；名称超长返回 400。
+//
+//	目标：覆盖 API Key 更新（名称/权限更新、保留已授予的 resourceKeys）。
+//	正常路径：更新成功返回新名称与归一化权限，落库生效。
+//	异常情况：更新不存在的 key 返回 404；名称超长返回 400。
 package apikey
 
 import (
@@ -17,6 +18,9 @@ import (
 func TestApiKeyUpdate_Success(t *testing.T) {
 	svcCtx, ctx := newSvcEnv(t)
 	keyID, _ := mustCreateAPIKey(t, svcCtx, ctx, "old-name")
+	var before repo.APIKey
+	require.NoError(t, svcCtx.App.Store.CommonDB().First(&before, keyID).Error)
+	require.NotEmpty(t, before.ResourceKeys)
 
 	l := NewApiKeyUpdateLogic(ctx, svcCtx)
 	resp, err := l.ApiKeyUpdate(&types.ApiKeyUpdateReq{
@@ -33,10 +37,9 @@ func TestApiKeyUpdate_Success(t *testing.T) {
 	require.NoError(t, svcCtx.App.Store.CommonDB().First(&key, keyID).Error)
 	require.Equal(t, "new-name", key.Name)
 	require.Equal(t, "full_access", key.Permission)
-	// 权限变更后 resourceKeys 应重算为 full 集合。
-	for _, rk := range repo.APIKeyResourceKeysForPermission("full") {
-		require.Contains(t, key.ResourceKeys, rk)
-	}
+	// 提升权限上限时，已授权的资源保持不变。
+	require.Equal(t, before.ResourceKeys, key.ResourceKeys)
+	require.Equal(t, before.ResourceKeys, view["resourceKeys"])
 }
 
 func TestApiKeyUpdate_NameOnly(t *testing.T) {
