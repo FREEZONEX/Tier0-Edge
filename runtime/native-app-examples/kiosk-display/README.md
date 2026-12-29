@@ -1,8 +1,8 @@
 # Kiosk Display
 
-This dependency-free Node.js App shows simulated line speed and equipment
-alarms in Chinese. It has no machine connection, data grants, platform API
-key or controls. Use Node.js 22.20 or later.
+This dependency-free Node.js App shows simulated line speed, a local speed
+comparison and equipment alarms in Chinese. It has no machine connection,
+data grants, platform API key or equipment controls. Use Node.js 22.20 or later.
 
 1. Put `meta.json`, `package.json`, `kiosk.json`, `server.mjs` and `index.html`
    at the root of a ZIP. Import the ZIP on the App page of a build with
@@ -14,7 +14,10 @@ key or controls. Use Node.js 22.20 or later.
    no alarms, an axis fault, an axis and a sensor fault together, and the
    sensor fault alone. The cycle follows the server clock and can start in
    any phase. Speed and time keep updating every second throughout.
-4. Reload the screen to reconnect. Revoke its grant to stop the display.
+4. While axis 2 is healthy, select “设为本屏基准”. The difference starts at
+   0.0 m/min. Watch it change with speed. The next axis 2 fault clears the
+   reference. A sensor-only alarm allows a new comparison.
+5. Reload the screen to reconnect. Revoke its grant to stop the display.
    When replacing an installed release, review and pair the new release
    as described in [kiosk access](../../../doc/native-app-kiosk.md).
 
@@ -27,6 +30,7 @@ snapshot. This example defines the following payload.
 {
   "at": 1767225612000,
   "speed": 84.4,
+  "speedRun": null,
   "alarms": [
     { "axis": 2, "code": "E-017" },
     { "device": "出料传感器", "code": null }
@@ -43,6 +47,30 @@ snapshot. This example defines the following payload.
   code units. The page renders them as text.
 - A fresh `alarms: []` clears all markers. A missing or malformed list
   invalidates the snapshot. The App never acknowledges or resets a fault.
+- `speedRun` identifies samples that the App can compare. The example
+  generates a new UUID at startup, after an axis 2 fault, on a non-increasing
+  source clock or after a gap of at least five seconds. During an axis 2
+  fault it sends `null`. Both read paths and all screens share the same
+  source identifier. The reference value stays private to each screen.
+
+## Per-screen speed reference
+
+The button captures the current speed and sample time in this document.
+It makes no request. Selecting it again replaces only this screen's
+reference. A reading of 85.9 against a reference of 84.4 shows +1.5 m/min.
+
+If both paths fail, the page hides the reading and difference and disables
+the button. A newer valid sample can resume the comparison only before the
+previous sample's original deadline, with a source gap under five seconds
+and the same `speedRun`. Each accepted sample advances the deadline.
+Duplicates never advance it. A conflicting copy at the same timestamp
+disables comparison while the original speed and alarms retain their deadline.
+
+After expiry, a source change, an invalid new sample or an axis 2 fault,
+set a new reference. Older payloads with no `speedRun` can still show speed
+and alarms. Comparison requires a string of 1–64 ASCII letters, digits,
+underscores or hyphens. Reloading the page or replacing its iframe also
+starts with no reference.
 
 ## Freshness and recovery
 

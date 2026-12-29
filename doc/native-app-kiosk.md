@@ -171,7 +171,9 @@ Use only declared read paths, without parameters. The shell accepts messages
 from the active frame and performs the same-origin requests. A single read
 returns JSON. A stream uses standard SSE message events. The page receives
 `{type: 'tier0-data', path, data, requestStartedAt}` with the original text, or
-`{type: 'tier0-error', path}`. Check `event.source === parent`, the message
+`{type: 'tier0-error', path}`. Single-read errors also carry `requestStartedAt`
+so a view can distinguish an older outstanding read from a current probe.
+Check `event.source === parent`, the message
 type, path, schema and sample timestamp. The shell records `requestStartedAt`
 as `performance.timeOrigin + performance.now()` in milliseconds immediately
 before each request, including each SSE reconnect. Use the same expression
@@ -213,3 +215,25 @@ sensor loss) or produces more alarms than fit on screen, clear only the
 invalid measurement or summarize overflow rather than hiding valid active
 alarms behind an unknown state. Keep the view read-only. Clearing a display
 marker sends no acknowledgement, reset or control request to the equipment.
+
+### Keep a display reference across short interruptions
+
+For a relative gauge, keep the operator's zero or comparison value separate
+from the live reading and trend window. Capture it from a valid sample in
+the view. When data is unavailable, hide derived values and disable capture.
+Never replay a stale sample, extend its deadline or silently set a new zero.
+
+The [speed comparison example](../runtime/native-app-examples/kiosk-display/README.md#per-screen-speed-reference)
+uses an App-defined `speedRun` in both JSON and SSE. The producer changes it
+when comparability breaks, including faults a disconnected screen could
+miss. The view accepts only a newer, fresh sample in the same run before the
+previous deadline. For a real dial, check the equipment instance, advancing
+scan, position continuity and relevant fault flags at the source. Choose a
+gap limit suitable for the instrument. Discard the reference whenever the
+App cannot establish continuity. The example's five seconds apply to its
+simulated one-second cadence.
+
+Normal lease renewal with the same view keeps the iframe. A reload, offline
+reset, failed authorization or grant change can destroy it. A new view must
+start without a reference. Pairing restores access only. The gateway stores
+no display values and the sandbox needs no extra permission or write path.

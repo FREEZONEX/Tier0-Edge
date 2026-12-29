@@ -1,25 +1,33 @@
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 const page = await readFile(new URL('./index.html', import.meta.url));
 
 // Simulate a full snapshot, including faults without a reported code.
-function sample() {
+function sample(previous) {
   const at = Date.now();
   const speed = 82 + 8 * Math.sin(at / 8000) + Math.sin(at / 1100);
   const phase = Math.floor(at / 6000) % 4;
   const alarms = [];
   if (phase === 1 || phase === 2) alarms.push({ axis: 2, code: 'E-017' });
   if (phase === 2 || phase === 3) alarms.push({ device: '出料传感器', code: null });
-  return JSON.stringify({ at, speed: Number(speed.toFixed(1)), alarms });
+  // Mark comparable samples at the source. A viewer can miss an entire
+  // fault during a reconnect. Axis 2 drives this line, the sensor does not.
+  const continuous = previous && at > previous.at && at - previous.at < 5000;
+  const speedRun = alarms.some(item => item.axis === 2) ? null :
+    (continuous && previous.speedRun) || randomUUID();
+  return { at, speed: Number(speed.toFixed(1)), alarms, speedRun };
 }
 
 export function createDisplayServer(base = '') {
   const streams = new Set();
   // Sample once per second, independently of reads. Never replay a backlog.
-  let latest = sample();
+  let current = sample();
+  let latest = JSON.stringify(current);
   const timer = setInterval(() => {
-    latest = sample();
+    current = sample(current);
+    latest = JSON.stringify(current);
     for (const stream of streams) {
       if (!stream.writableNeedDrain) stream.write(`data: ${latest}\n\n`);
     }

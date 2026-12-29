@@ -41,7 +41,8 @@ Review the role mapping during import. Role keys are shared across the workspace
 An App can describe candidate display views in an optional `kiosk.json` beside
 `meta.json` at the package root. The standalone [Kiosk Display](kiosk-display/)
 example shows simulated speed and active equipment alarms from the same
-snapshot over JSON and SSE. It includes a self-contained display page.
+snapshot over JSON and SSE. It also shows how to keep a [per-screen
+reference](kiosk-display/README.md#per-screen-speed-reference) across a brief interruption.
 Package this example separately using its README.
 
 ```json

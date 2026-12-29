@@ -13,6 +13,7 @@ const ok = () => Response.json(grant);
 
 async function screen(path, ...responses) {
   const listeners = {}, nodes = {}, frames = [], calls = [], timers = new Map();
+  let elapsed = 0;
   const get = id => nodes[id] ??= {hidden: true};
   const document = {
     getElementById: get,
@@ -21,6 +22,7 @@ async function screen(path, ...responses) {
   };
   const context = {
     window: {addEventListener(type, fn) { listeners[type] = fn; }},
+    performance: {timeOrigin: 1000, now: () => elapsed},
     navigator: {onLine: false}, location: {pathname: path, origin: 'http://192.168.10.2'},
     document, AbortController, clearTimeout: timer => timers.delete(timer),
     setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
@@ -28,8 +30,31 @@ async function screen(path, ...responses) {
   };
   vm.runInNewContext(script, context);
   await settle();
-  return {listeners, get, frames, calls, timers};
+  return {listeners, get, frames, calls, timers, advance(ms) { elapsed += ms; }};
 }
+
+test('failed single reads report their own start time even when the response arrives late', async () => {
+  const path = '/sample';
+  const s = await screen(base, () => Response.json({...grant, readPaths: [path]}),
+    () => { throw new TypeError('network'); },
+    () => new Response('', {headers: {'Content-Type': 'text/event-stream'}}),
+    () => new Response('', {status: 502}),
+    () => ({ok: true, headers: new Headers(), text: async () => { throw new TypeError('body'); }}));
+  const source = s.frames[0].contentWindow;
+  const replies = [];
+  source.postMessage = message => replies.push(message);
+  const send = type => s.listeners.message({source, origin: 'null', data: {type, path}});
+  send('tier0-ready');
+  for (let i = 0; i < 4; i++) {
+    send('tier0-read');
+    s.advance(50);
+    await settle();
+    assert.equal(replies.length, i + 1);
+    assert.equal(replies[i].type, 'tier0-error');
+    assert.equal(replies[i].path, path);
+    assert.equal(replies[i].requestStartedAt, 1000 + i * 50);
+  }
+});
 
 for (const path of [base, base + 'screen/app']) {
   test('offline signal with a reachable gateway rechecks immediately at ' + path, async () => {

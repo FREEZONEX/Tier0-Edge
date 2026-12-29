@@ -102,8 +102,8 @@ async function read(v, path) {
   const ctl = new AbortController();
   v.reads.set(path, ctl);
   const timeout = setTimeout(() => ctl.abort(), 15000);
+  const started = performance.timeOrigin + performance.now();
   try {
-    const started = performance.timeOrigin + performance.now();
     const res = await fetch(v.base + path, {signal: ctl.signal, cache: 'no-store', redirect: 'error'});
     if (v !== view) return;
     if (res.status === 403) {
@@ -119,11 +119,11 @@ async function read(v, path) {
     }
     if (res.headers.get('Content-Type')?.startsWith('text/event-stream')) {
       ctl.abort();
-      return reply(v, path);
+      return reply(v, path, undefined, started);
     }
     reply(v, path, res.ok ? await res.text() : undefined, started);
   } catch {
-    reply(v, path);
+    reply(v, path, undefined, started);
   } finally {
     clearTimeout(timeout);
     v.reads.delete(path);

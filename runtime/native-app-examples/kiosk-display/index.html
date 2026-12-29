@@ -31,14 +31,21 @@
   code { color: #ffb4a1; font: 650 1em ui-monospace, monospace }
   #diagnostics:has(li:nth-child(5)) { font-size: max(15px, .8em) }
   #diagnostics:has(li:nth-child(5)) + main output { font-size: min(22vw, 19vh) }
-  main { align-self: center; padding: 4vmin 0 }
+  main { align-self: center; padding: 3vmin 0 }
   h1, footer, .scale, .unit { color: #a6bbc3; font-weight: 500 }
   h1 { margin: 0; font-size: 1em }
-  output { font-size: min(24vw, 32vh); line-height: 1.15; font-weight: 650; letter-spacing: -.055em }
+  output { font-size: min(24vw, 28vh); line-height: 1.15; font-weight: 650; letter-spacing: -.055em }
   .unit { margin-left: .5em; font-size: 1.3em }
   .track { background: #28414a; border-radius: 2px; margin-top: 3vmin; height: 1.8vmin; overflow: hidden }
   #fill { height: 100%; background: #5be6bb; width: 0 }
   .scale { margin-top: .65em; font-size: .72em }
+  .comparison { display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1.2em; margin-top: 3vmin; font-size: .85em }
+  .comparison span { white-space: nowrap }
+  #delta { font-size: 1.2em; color: #8fe3ce }
+  #basis { color: #a6bbc3 }
+  #zero { padding: .45em .9em; font: inherit; color: #8fe3ce; background: #123b3a; border: 1px solid #498a84; border-radius: .4em; cursor: pointer }
+  #zero:disabled { background: transparent; color: #a6bbc3; border-color: #39515c; cursor: default }
+  #zero:focus-visible { outline: 2px solid #f5cc81; outline-offset: 3px }
   footer { border-top: 1px solid #28414a; padding-top: 3vmin; font-size: .85em }
   time { color: #e0eff0 }
 </style>
@@ -55,6 +62,11 @@
   <output id="value">—</output><span class="unit">m/min</span>
   <div class="track"><div id="fill"></div></div>
   <div class="scale"><span>0</span><span>30</span><span>60</span><span>90</span><span>120</span></div>
+  <div class="comparison">
+    <button type="button" id="zero" disabled aria-describedby="basis">设为本屏基准</button>
+    <span>相对变化 <b id="delta">—</b> m/min</span>
+    <span id="basis">等待采样</span>
+  </div>
 </main>
 <footer>
   <span>最后采样 · UTC+8</span>
@@ -68,6 +80,9 @@
   const diagnostics = document.getElementById('diagnostics');
   const summary = document.getElementById('summary');
   const alarms = document.getElementById('alarms');
+  const zero = document.getElementById('zero');
+  const delta = document.getElementById('delta');
+  const basis = document.getElementById('basis');
   const maxAge = 5000;
   const pollInterval = 2000;
   let latest = 0;
@@ -77,6 +92,31 @@
   let lastPath;
   let lastAlarms;
   let streamFailed = false;
+  // Per document only. A transport failure hides all readings without
+  // changing either the captured reference or the last sample's deadline.
+  let point, reference;
+
+  function expired(now = performance.now()) {
+    return now >= expires || (latest && Date.now() - latest >= maxAge);
+  }
+  function compare() {
+    zero.disabled = !lastPath || !point;
+    if (zero.disabled || !reference) {
+      delta.textContent = '—';
+      basis.textContent = !lastPath ? '等待新采样' : !point ? '当前不可设基准' : '尚未设基准';
+      return;
+    }
+    const change = Math.round(point.speed * 10) - Math.round(reference.speed * 10);
+    delta.textContent = (change > 0 ? '+' : '') + (change / 10).toFixed(1);
+    basis.textContent = '基准 ' + reference.speed.toFixed(1) + ' m/min · ' + reference.time;
+  }
+  zero.onclick = () => {
+    if (!lastPath || !point) return;
+    if (expired()) return unavailable('数据源中断');
+    const { run, speed, time } = point;
+    reference = { run, speed, time };
+    compare();
+  };
 
   function read() {
     lastPoll = performance.now();
@@ -91,9 +131,14 @@
     return item.axis === undefined ? label(item.device) :
       item.device === undefined && Number.isSafeInteger(item.axis) && item.axis >= 0;
   }
+  function validSnapshot(frame) {
+    return Number.isFinite(frame.speed) && frame.speed >= 0 && frame.speed <= 120 &&
+      Array.isArray(frame.alarms) && frame.alarms.length <= 16 && frame.alarms.every(validAlarm);
+  }
+  const alarmKey = items => JSON.stringify(items, ['axis', 'device', 'code']);
   function showAlarms(items) {
     // Announce changes only, even while the speed updates every second.
-    const key = JSON.stringify(items, ['axis', 'device', 'code']);
+    const key = alarmKey(items);
     if (key === lastAlarms) return;
     lastAlarms = key;
     diagnostics.className = items.length ? 'fault' : 'clear';
@@ -108,7 +153,7 @@
       return row;
     }));
   }
-  function unavailable(reason) {
+  function unavailable(reason, interrupted = false) {
     value.textContent = '—';
     fill.style.width = '0%';
     state.textContent = reason;
@@ -118,11 +163,19 @@
     alarms.replaceChildren();
     lastAlarms = lastPath = undefined;
     streamFailed = false;
-    expires = 0;
+    if (!interrupted || expired()) {
+      point = reference = undefined;
+      expires = 0;
+    }
+    compare();
   }
 
   addEventListener('message', ({ source, data }) => {
     if (source !== parent || !['/events', '/sample'].includes(data?.path)) return;
+    // The shell coalesces outstanding reads. A probe requested on stream
+    // failure may still be waiting on a read older than the last SSE event.
+    const superseded = data.path === '/sample' && lastPath === '/events' &&
+      data.requestStartedAt < performance.timeOrigin + received;
     if (data.type === 'tier0-error') {
       if (data.path === '/events') {
         // Routine lease rotation closes SSE and reconnects through the shell.
@@ -133,7 +186,8 @@
         return;
       }
       // A failed fallback read must not erase a healthy live stream.
-      if (!lastPath || lastPath === '/sample' || streamFailed) unavailable('数据源中断');
+      if (superseded && streamFailed) return read();
+      if (!lastPath || lastPath === '/sample' || streamFailed) unavailable('数据源中断', true);
       return;
     }
     if (data.type !== 'tier0-data') return;
@@ -144,21 +198,33 @@
     if (!Number.isSafeInteger(frame?.at) || frame.at <= 0) {
       // A read started before the latest SSE update can fail late, without a
       // timestamp to order it by. Stream start time cannot date individual events.
-      if (data.path === '/sample' && lastPath === '/events' &&
-          data.requestStartedAt < performance.timeOrigin + received) return;
+      if (superseded) {
+        if (streamFailed) read();
+        return;
+      }
       return unavailable('采样无效');
     }
     const age = Date.now() - frame.at;
     if (age >= maxAge || age < -1000) return;
     // After expiry, recover if both clocks stepped backward past the last frame.
     if (!expires && latest > Date.now() + 1000) latest = 0;
-    if (frame.at <= latest) return;
+    if (frame.at < latest) return;
+    if (frame.at === latest) {
+      // A contradictory copy cannot overwrite a live alarm or be used
+      // as a reference. An identical copy never extends the deadline.
+      if (point && (!validSnapshot(frame) || point.speed !== frame.speed || point.run !== frame.speedRun ||
+          point.alarms !== alarmKey(frame.alarms))) {
+        point = reference = undefined;
+        compare();
+      }
+      return;
+    }
+    if (expired() || frame.at - latest >= maxAge || reference?.run !== frame.speedRun) {
+      reference = undefined;
+    }
     // Both paths carry complete snapshots. Never mix alarms and speed across frames.
     latest = frame.at;
-    if (!Number.isFinite(frame.speed) || frame.speed < 0 || frame.speed > 120 ||
-        !Array.isArray(frame.alarms) || frame.alarms.length > 16 || !frame.alarms.every(validAlarm)) {
-      return unavailable('采样无效');
-    }
+    if (!validSnapshot(frame)) return unavailable('采样无效');
     lastPath = data.path;
     if (data.path === '/events') streamFailed = false;
     received = performance.now();
@@ -169,6 +235,13 @@
     state.textContent = '实时同步';
     state.className = 'live';
     showAlarms(frame.alarms);
+    if (typeof frame.speedRun === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(frame.speedRun) &&
+        !frame.alarms.some(item => item.axis === 2)) {
+      point = { run: frame.speedRun, speed: frame.speed, time: stamp.textContent.slice(-8), alarms: lastAlarms };
+    } else {
+      point = reference = undefined;
+    }
+    compare();
   });
 
   parent.postMessage({ type: 'tier0-ready' }, '*');
@@ -176,7 +249,7 @@
   read();
   setInterval(() => {
     const now = performance.now();
-    if (expires && (now >= expires || (latest && Date.now() - latest >= maxAge))) {
+    if (expires && expired(now)) {
       unavailable('数据源中断');
     }
     if (now - Math.max(received, lastPoll) >= pollInterval) read();

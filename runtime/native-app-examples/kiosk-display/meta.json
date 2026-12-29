@@ -1,7 +1,7 @@
 {
   "name": "Kiosk Display",
-  "version": "1.1.0",
-  "description": "Read-only line speed and equipment alarms using simulated samples.",
+  "version": "1.2.0",
+  "description": "Read-only line speed, per-screen speed comparison and equipment alarms using simulated samples.",
   "runtime": {
     "artifactMode": "prebuilt",
     "entry": "server.mjs",
